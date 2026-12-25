@@ -40,6 +40,14 @@ function actionHarness(resultFor: (actionId: string, input: unknown) => unknown)
   };
 }
 
+/** The process input stream is the boundary: the command reads this stream until it is restored. */
+function replaceProcessStdin(stdin: PassThrough): () => void {
+  const original = Object.getOwnPropertyDescriptor(process, 'stdin');
+  if (!original) throw new Error('Expected the process to own its input stream');
+  Object.defineProperty(process, 'stdin', { configurable: true, get: () => stdin });
+  return () => { Object.defineProperty(process, 'stdin', original); };
+}
+
 describe('workflow document CLI commands', () => {
   it.each(['import', 'export'] as const)('forwards compiled project targeting for file %s', async (operation) => {
     const harness = actionHarness(() => operation === 'import'
@@ -85,7 +93,7 @@ describe('workflow document CLI commands', () => {
 
   it('settles interrupted stdin import without waiting for EOF or executing an Action', async () => {
     const stdin = new PassThrough();
-    const stdinBoundary = vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
+    const restoreStdin = replaceProcessStdin(stdin);
     const controller = new AbortController();
     const harness = actionHarness(() => ({}));
     const output = captureStdoutJsonOutput();
@@ -106,7 +114,7 @@ describe('workflow document CLI commands', () => {
     } finally {
       stdin.end();
       await command;
-      stdinBoundary.mockRestore();
+      restoreStdin();
       output.restore();
       process.exitCode = undefined;
     }
@@ -115,7 +123,7 @@ describe('workflow document CLI commands', () => {
   it('imports stdin through the canonical unsaved document Action', async () => {
     const harness = actionHarness(() => ({ ok: true, classification: 'unsaved_definition', document: DOCUMENT }));
     const stdin = new PassThrough();
-    const stdinBoundary = vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
+    const restoreStdin = replaceProcessStdin(stdin);
     const raw = JSON.stringify(DOCUMENT).replace('Summarize the current work', 'Résumé 🦋');
     const bytes = Buffer.from(raw);
     // Split a multi-byte character across input chunks; decoding follows accumulation.
@@ -144,7 +152,7 @@ describe('workflow document CLI commands', () => {
         data: { classification: 'unsaved_definition', document: DOCUMENT },
       });
     } finally {
-      stdinBoundary.mockRestore();
+      restoreStdin();
       output.restore();
       process.exitCode = undefined;
     }

@@ -16,6 +16,7 @@ import {
     type PluginServices,
 } from '@happier-dev/plugin-sdk';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { ConversationProviderObservationIngestInputV1 } from '@happier-dev/channels-protocol/v1';
 
@@ -389,6 +390,7 @@ describe('Channels C3 physical E2EE ingress batches', () => {
             })));
         }
         const ingressMutationStart = boundary.capturedMutationRequests.length;
+        const unavailableServices = createUnavailablePluginServices();
         const context = {
             plugin: { id: CHANNELS_PLUGIN_ID, version: '0.0.0' },
             contribution: {
@@ -419,10 +421,11 @@ describe('Channels C3 physical E2EE ingress batches', () => {
             invokedAtMs: 1,
             signal: new AbortController().signal,
             services: {
-                storage: { account },
+                ...unavailableServices,
+                storage: { ...unavailableServices.storage, account },
                 // Notification delivery is a separate host boundary from Data custody.
                 notifications: { send: async () => ({ deliveries: [], replayed: false }) },
-            } as PluginServices,
+            },
         } satisfies PluginInvocationContext;
         const now = Date.now();
         const ingress = createIngress(now);

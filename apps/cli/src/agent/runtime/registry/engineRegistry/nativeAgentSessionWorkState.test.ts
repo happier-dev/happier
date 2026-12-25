@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     SessionWorkStateItemV1Schema,
+    SessionWorkStateV1Schema,
     buildDeterministicSessionWorkStateItemId,
 } from '@happier-dev/protocol';
 
@@ -377,11 +378,9 @@ describe('native Agent work-state transcript step boundaries', () => {
     it('stamps old stored items without positions only from their next transition', async () => {
         const harness = createStepHarness();
         await harness.publishPlan([{ title: 'Reproduce', status: 'complete' }, { title: 'Fix', status: 'active' }]);
-        const legacy = harness.readMetadata() as Record<string, unknown> & {
-            sessionWorkStateV1: { items: Record<string, unknown>[] };
-        };
-        const strippedItems = legacy.sessionWorkStateV1.items.map(({ startedSeq: _s, completedSeq: _c, ...rest }) => rest);
-        const restored = createStepHarness({ sessionWorkStateV1: { ...legacy.sessionWorkStateV1, items: strippedItems } });
+        const legacy = SessionWorkStateV1Schema.parse(Reflect.get(harness.readMetadata(), 'sessionWorkStateV1'));
+        const strippedItems = legacy.items.map(({ startedSeq: _s, completedSeq: _c, ...rest }) => rest);
+        const restored = createStepHarness({ sessionWorkStateV1: { ...legacy, items: strippedItems } });
         expect(restored.items()).toEqual([
             { title: 'Reproduce', status: 'complete' },
             { title: 'Fix', status: 'active' },

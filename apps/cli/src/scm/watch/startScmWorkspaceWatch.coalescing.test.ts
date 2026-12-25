@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createDeferred } from '@/testkit/async/deferred';
 import { createScmBackendRegistry } from '@/scm/registry';
-import type { ScmBackend } from '@/scm/types';
+import type { ScmBackend, ScmBackendContext } from '@/scm/types';
 import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { startScmWorkspaceWatch } from './startScmWorkspaceWatch';
 
@@ -18,7 +18,7 @@ describe('startScmWorkspaceWatch steady-state coalescing and backend reuse', () 
         const backend: ScmBackend = {
             id: 'git',
             selection: { modeSelectionScores: { '.git': 200 } },
-            detectRepo: async ({ cwd }) => {
+            detectRepo: async ({ cwd }: Parameters<ScmBackend['detectRepo']>[0]) => {
                 detectRepoCalls += 1;
                 return { isRepo: true, rootPath: cwd, mode: '.git' };
             },
@@ -31,7 +31,7 @@ describe('startScmWorkspaceWatch steady-state coalescing and backend reuse', () 
                 return { success: true, paths: ['dist/'] };
             },
             workspaceIntegration: {
-                watchInputs: async ({ context }) => {
+                watchInputs: async ({ context }: Readonly<{ context: ScmBackendContext }>) => {
                     watchInputsCalls += 1;
                     return {
                         paths: [`${context.cwd}/.git/index`, `${context.cwd}/.git/HEAD`],
@@ -49,12 +49,12 @@ describe('startScmWorkspaceWatch steady-state coalescing and backend reuse', () 
             kind: 'local',
             id: 'local:test',
             realpath: async (path: string) => path,
-            watchTree: (targets, options) => {
+            watchTree: (...[targets, options]: Parameters<WorkspaceSource['watchTree']>) => {
                 onBeforeDirectoryChange = targets[0]?.onBeforeDirectoryChange;
                 queueMicrotask(() => options?.onReady?.());
                 return () => undefined;
             },
-            watchFile: (path, onFileChange, options) => {
+            watchFile: (...[path, onFileChange, options]: Parameters<WorkspaceSource['watchFile']>) => {
                 fileCallbacks.set(path, () => { void onFileChange(path); });
                 queueMicrotask(() => { void options?.onWatcherAttached?.(); });
                 return () => { fileCallbacks.delete(path); };

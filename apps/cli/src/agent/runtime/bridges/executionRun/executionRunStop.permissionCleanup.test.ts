@@ -160,7 +160,9 @@ describe('stopExecutionRun permission cleanup', () => {
       createRuntime: () => { throw new Error('Voice runtime is not used by this test'); },
     });
     const finishRun = vi.fn(async () => {
-      runs.set(runId, { ...run, status: 'cancelled', finishedAtMs: 2 });
+      const current = runs.get(runId);
+      if (!current) throw new Error('Expected the stopping Run');
+      runs.set(runId, { ...current, status: 'cancelled', finishedAtMs: 2 });
       events.push('terminal-published');
     });
 

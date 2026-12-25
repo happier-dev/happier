@@ -530,6 +530,7 @@ it.each([
       if (++firstClaims === decidingHosts) release();
       await bothDecisionsArrived;
     }
+    return undefined;
   });
   try {
     await runWithServerHttpBaseUrl(server.baseUrl, async () => {

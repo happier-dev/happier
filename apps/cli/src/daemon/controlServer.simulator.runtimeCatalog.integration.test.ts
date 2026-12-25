@@ -36,7 +36,7 @@ describe('daemon control server: simulator preview endpoints', () => {
             requestShutdown: () => {},
             onHappySessionWebhook: () => {},
             controlToken: 'test-token',
-            simulatorPreview,
+            resolveSimulatorPreview: () => simulatorPreview,
         });
 
         try {

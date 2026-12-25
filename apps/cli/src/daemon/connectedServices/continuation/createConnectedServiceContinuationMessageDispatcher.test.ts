@@ -188,11 +188,10 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
   });
 
   it('asks only for the queued message when the person turned resume prompts off', async () => {
-    const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
-      ok: true as const, sessionId: 'session-1', localId: input.localId ?? 'missing', waited: false, suppressed: true as const,
+    const sendMessage = vi.fn<typeof import('./sendSessionContinuationMessage').sendSessionContinuationMessage>(async input => ({
+      ok: true, sessionId: 'session-1', localId: input.localId, waited: false, suppressed: true,
     }));
-    const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials,
-      sendMessage: sendMessage as typeof import('@/session/services/sendSessionMessage').sendSessionMessage });
+    const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials, sendMessage });
     await expect(dispatcher.enqueueInterruptedOriginContinuation({ sessionId: 'session-1', attemptId: 'attempt-1',
       interruptedOriginId: 'failure-boundary-1', interruption: 'provider_failed_turn', resumePromptMode: 'off',
     })).resolves.toEqual({ status: 'disabled' });

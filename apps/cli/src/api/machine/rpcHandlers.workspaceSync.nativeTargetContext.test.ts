@@ -204,7 +204,9 @@ describe('workspace sync native target context projection', () => {
     const verifyMachineAdmissionCurrent = vi.fn(async () => true);
 
     const workspaceSyncPrivateExecution = {
-      input: { operationId },
+      input: { operationId, action: { kind: 'copy_once' as const, contentPolicy },
+        sourceMachineId: 'source-machine', targetMachineId: 'target-machine',
+        sourceRootPath: sourceRoot, targetRootPath: targetRoot },
       phase: 'open' as const,
       bindRelationship,
       execution: {

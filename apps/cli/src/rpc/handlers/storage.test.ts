@@ -556,7 +556,7 @@ describe('lazy storage Machine RPC', () => {
             const watch = handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!({ machineId: identity.machineId, sinceRevision: warm.revision },
                 { ...context('viewer', 'use'), signal: controller.signal });
             let reply: unknown;
-            const observed = watch.then(value => { reply = value; }, () => {});
+            const observed = watch.then((value: unknown) => { reply = value; }, () => {});
             service.invalidate();
             await vi.waitFor(() => expect(reply).toMatchObject({
                 changed: true, summary: { measurement: { status: 'measuring', hasMeasured: false } },

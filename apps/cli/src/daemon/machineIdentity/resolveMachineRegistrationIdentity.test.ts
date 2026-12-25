@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 function createJwt(sub: string): string {
     return [
@@ -69,7 +70,7 @@ describe('resolveMachineRegistrationIdentity', () => {
             const identity = await resolveMachineRegistrationIdentity({
                 machineId: 'machine-new',
                 token: createJwt('account-1'),
-                contentPublicKey: new Uint8Array([1, 2, 3]),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array([1, 2, 3])),
             });
 
             expect(identity).toEqual(expect.objectContaining({
@@ -89,7 +90,7 @@ describe('resolveMachineRegistrationIdentity', () => {
             expect(identity.payload).toHaveProperty('installationXWingPublicKey', identity.installationXWingPublicKey);
             expect(await resolveMachineRegistrationIdentity({
                 machineId: 'machine-new', token: createJwt('account-1'),
-                contentPublicKey: new Uint8Array([1, 2, 3]),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array([1, 2, 3])),
             })).toEqual(identity);
             expect(verifyMachineInstallationProof({
                 payload: identity.payload,

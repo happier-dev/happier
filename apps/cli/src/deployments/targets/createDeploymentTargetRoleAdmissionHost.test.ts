@@ -413,9 +413,6 @@ it('Q020 M1: opens Environment artifact under custodian custody for foreign Link
 
         const service = createDeploymentDatabasesServiceForHost({
             seed: {
-                plugin: { id: 'happier.database.workbench', version: '0.0.0' },
-                contribution: { id: 'targets-list', qualifiedId: DATABASE_TARGETS_LIST_ACTION_ID_V1 },
-                occurrenceId: 'workbench',
                 correlationId: 'q020-m1-list',
                 surface: 'cli',
                 signal: new AbortController().signal,

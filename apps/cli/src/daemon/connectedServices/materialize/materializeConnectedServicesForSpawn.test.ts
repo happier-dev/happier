@@ -116,8 +116,8 @@ it.each(['files', 'environment'] as const)('applies only the %s leaves produced 
       consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
       // The Account-store boundary chooses the credential mode; host orchestration stays real.
       materializeAccount: async ({ request }) => request.kind === 'environment'
-        ? { kind: 'environment', env: mode === 'environment' ? { TEST_SELECTED_API_KEY: 'selected-key-B' } : {} }
-        : { kind: 'files', files: mode === 'files' ? { '.credentials.json': Buffer.from('{"token":"selected-B"}') } : {} },
+        ? { kind: 'environment', env: Object.fromEntries(mode === 'environment' ? [['TEST_SELECTED_API_KEY', 'selected-key-B']] : []) }
+        : { kind: 'files', files: Object.fromEntries(mode === 'files' ? [['.credentials.json', Buffer.from('{"token":"selected-B"}')]] : []) },
     });
     bindingLease = fixture.owner.activateSessionPurposeBindings({
       sessionId: `mode-${mode}`, purposes: declaration.purposes, bindings: [fixture.binding],
@@ -147,8 +147,8 @@ it.each(['files', 'environment'] as const)('applies only the %s leaves produced 
       expect(result?.env.TEST_SELECTED_API_KEY).toBe('selected-key-B');
       expect(result?.env.CLAUDE_CONFIG_DIR).toBeUndefined();
       expect(result?.env.HAPPIER_CLAUDE_NATIVE_CONFIG_DIR).toBeUndefined();
-      const descriptor = await runtimeFixture!.registry.contributes.agentDefinitionsById.get('claude')!.catalogEntry
-        .getConnectedServiceStateSharingDescriptor!();
+      const descriptor = await runtimeFixture!.registry.contributes.agentDefinitionsById.get('claude')?.catalogEntry
+        ?.getConnectedServiceStateSharingDescriptor?.();
       if (!descriptor?.nativeHome) throw new Error('Native-home declaration missing');
       const target = resolveConnectedServiceNativeHomeTargetRoot({ activeServerDir: join(root, 'server'),
         agentId: 'claude', nativeHome: descriptor.nativeHome, target: fixture.binding.target });
@@ -174,7 +174,7 @@ it.each([false, true])('refuses a selected Account with no usable leaves (unrela
     const fixture = createForegroundPurposeOwnerFixture({
       consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
       materializeAccount: async ({ account, request }) => request.kind === 'environment'
-        ? { kind: 'environment', env: account.accountId === 'unrelated-account' ? { TEST_UNRELATED_API_KEY: 'unrelated-key' } : {} }
+        ? { kind: 'environment', env: Object.fromEntries(account.accountId === 'unrelated-account' ? [['TEST_UNRELATED_API_KEY', 'unrelated-key']] : []) }
         : { kind: 'files', files: {} },
     });
     const bindings = [fixture.binding, ...(withUnrelated ? [{ purpose: otherPurpose, target: { kind: 'account' as const,
@@ -329,7 +329,7 @@ it.skipIf(process.platform !== 'linux')('persists the admitted Account policy in
   const agentHome = join(root, 'member');
   const runtimeHome = join(agentHome, 'runtime', 'retained-session');
   const memberConfig = join(runtimeHome, 'native-home', 'settings.json');
-  let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+  let result = null as Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>>;
   try {
     await mkdir(join(runtimeHome, 'native-home'), { recursive: true, mode: 0o700 });
     await writeFile(memberConfig, JSON.stringify({ cleanupPeriodDays: 14, theme: 'member' }), { mode: 0o600 });
@@ -690,8 +690,8 @@ beforeAll(async () => {
       accountSettingsRecordAdapter: {
         bindOperation: async () => ({
           readRecord: async model => ({ status: 'present', revision: 1,
-            values: model.identity.pluginId === 'happier.agent.claude' && retentionPolicyForTest
-              ? { claudeSessionRetentionV1: retentionPolicyForTest } : {} }),
+            values: Object.fromEntries(model.identity.pluginId === 'happier.agent.claude' && retentionPolicyForTest
+              ? [['claudeSessionRetentionV1', retentionPolicyForTest]] : []) }),
           writeRecord: async () => { throw new Error('Materialization must not write Account preferences'); },
         }),
       },
@@ -825,7 +825,7 @@ describe('materializeConnectedServicesForSpawn', () => {
         processEnv: { ANTHROPIC_API_KEY: 'machine-secret', OPENAI_API_KEY: 'machine-secret', CLAUDE_CODE_OAUTH_TOKEN: 'machine-secret' },
       });
       expect(result?.producedConnectedAccountPurposes).toEqual(['kimi-code-api-key']);
-      const prepare = findCatalogEntry(agentId).prepareConnectedAccountLaunchEnvironment;
+      const prepare = findCatalogEntry(agentId)?.prepareConnectedAccountLaunchEnvironment;
       if (!prepare || !result) throw new Error('Runner account preparation missing');
       const prepared = prepare({ purposes: result.producedConnectedAccountPurposes!, modelId: 'selected-model',
         launchEnvironment: { values: result.env, unset: result.unsetEnvKeys ?? [] } });
@@ -1965,7 +1965,7 @@ describe('materializeConnectedServicesForSpawn', () => {
       await writeFile(transcript, '{"sessionId":"s"}\n');
       const observation = (file: string) => validateExternalSessionObservationWatchFileChanges({
         requested: { files: [file] },
-        linkedSource: { source: { root: home }, remoteSessionId: 's', linkData: {} },
+        linkedSource: { source: { kind: 'native-home', root: home }, remoteSessionId: 's', linkData: {} },
         filesystemReadAllowedPaths: new Set([home]),
         materializedStateObservationBinding: first!.materializedStateObservationBinding,
       });

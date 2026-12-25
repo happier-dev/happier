@@ -601,7 +601,7 @@ it.each([
           transportMaterial: transport.material,
         });
         const outcome = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
-          principal: { accountId: binding.accountId, authentication, authority: 'account_automation', sessionActionOrigin }, surface: 'agent',
+          principal: { accountId: binding.accountId, authentication, authority: 'account_automation', sessionActionOrigin },
           currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
           currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
           externalActionMachineRequestPrivateKey: installation.privateKey, executor: ingress.executor,

@@ -95,11 +95,11 @@ describe('Session built-in Happier tools selection', () => {
       overrides: {
         getWorkDepth: () => 0,
         getHostTurnWorkDepth: () => 0,
-        getActiveTurnAdmissionWitness: () => ({ turnId: 'wake-turn', inputId: 'wake-input',
-          userMessageSeq: 1, userMessageSeqs: [1],
-          agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }),
       },
     });
+    session.getActiveTurnAdmissionWitness = () => ({ turnId: 'wake-turn', inputId: 'wake-input',
+      userMessageSeq: 1, userMessageSeqs: [1],
+      agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
     session.sessionWakeControl = createScheduledSessionWakes({ homeDir: home, deviceKeyFile: join(home, 'device-key.json'),
       home: 'home', accountId: 'owner-account', sessionId,
       connection: { readEpoch: () => 0, subscribe: () => () => undefined }, onError: error => { throw error; } }).control;

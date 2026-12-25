@@ -600,7 +600,7 @@ describe('createMachineVitalsSampler', () => {
         let counters: CounterFixture = { busy: 0, total: 0, rx: 0, tx: 0, mem: 100, cpuPct: null, failure: 'helper_failing' };
         const sampler = await setup({ readPolicy: () => policy }, async () => JSON.stringify(counters), input => starts.push(input.sampledAt));
         await sampler.start();
-        let release = sampler.demandWatch('summary');
+        let release = sampler.demandWatch('summary', -1);
         try {
             await vi.advanceTimersByTimeAsync(20);
             expect(sampler.state()).toEqual({ state: 'unavailable', reason: 'helper_failing' });
@@ -619,7 +619,7 @@ describe('createMachineVitalsSampler', () => {
             expect(sampler.state()).toEqual({ state: 'reporting' });
             expect(sampler.latest()?.sampledAt).toBe(initialTime + 60_000);
         } finally {
-            release();
+            release(false);
             await sampler.stop();
         }
     });
@@ -642,7 +642,7 @@ describe('createMachineVitalsSampler', () => {
             release = demand();
             await vi.advanceTimersByTimeAsync(intervalMs);
             await sampler.start();
-            release();
+            release(false);
             await vi.advanceTimersByTimeAsync(60_000 - (Date.now() - initialTime));
             await sampler.start();
             expect(reads).toEqual([
@@ -650,7 +650,7 @@ describe('createMachineVitalsSampler', () => {
                 { elapsedMs: 6_000, intervalMs: 60_000 }, { elapsedMs: 60_000, intervalMs: 60_000 },
             ]);
             expect(sampler.minutes(initialTime)).toMatchObject([{ t: initialTime + 60_000, cpu: 50, rx: 60_000, tx: 60_000 }]);
-        } finally { release(); await sampler.stop(); }
+        } finally { release(false); await sampler.stop(); }
     });
 
     it('records unavailable minute rates after counter reset or an interface change, then recovers', async () => {

@@ -84,7 +84,7 @@ it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-gives-up'] as cons
     }, ...(account === 'guest-gives-up' ? { accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } : {}) });
     let exited = false;
     const homeReads = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
-        if (String(url, options).endsWith('/v1/account/encryption/currentness')) {
+        if (String(url).endsWith('/v1/account/encryption/currentness')) {
             return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
                 contentKeyFingerprint: null, updatedAt: 1 } };
         }

@@ -74,7 +74,7 @@ describe('startup stale-runner refresh', () => {
           asks.push(request.sessionId);
           return await endRunnerForItsPerson({ ...request, readLiveWork: async () => state.work,
             stopSession: async (_sessionId, options) => {
-              if (await options.beforeSignalExactTrackedRunner?.() === false) return { status: 'incomplete', reason: 'runner_signal_incomplete' };
+              if (await options.beforeSignalExactTrackedRunner?.(runner) === false) return { status: 'incomplete', reason: 'runner_signal_incomplete' };
               stops.push(runner.pid);
               tracked.length = 0;
               return { status: 'stopped' };

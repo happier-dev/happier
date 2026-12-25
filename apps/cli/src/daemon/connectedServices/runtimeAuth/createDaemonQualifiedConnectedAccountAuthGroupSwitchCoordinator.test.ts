@@ -2,6 +2,7 @@ import {
     QualifiedConnectedAccountGroupV4Schema,
     QualifiedConnectedAccountGroupActiveAccountV4Schema,
     QualifiedConnectedAccountGroupMemberMutationV4Schema,
+    QualifiedConnectedAccountGroupMemberV4Schema,
     QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema,
     buildProviderAccountUsageRecordId,
     buildQualifiedPluginContributionKey,
@@ -491,7 +492,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     return currentGroup = { ...currentGroup, generation: currentGroup.generation + 1,
                         members: currentGroup.members.map(member =>
                             isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === connectedAccountId
-                                ? { ...member, enabled: false, state: state ?? member.state } : member) };
+                                ? QualifiedConnectedAccountGroupMemberV4Schema.parse({ ...member, enabled: false, state: state ?? member.state }) : member) };
                 },
             },
             applyGeneration: async () => ({ ok: true, mode: 'spawn_next_turn' }),
@@ -523,7 +524,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     disabled.push(connectedAccountId);
                     return currentGroup = { ...currentGroup, generation: currentGroup.generation + 1,
                         members: currentGroup.members.map(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === connectedAccountId
-                            ? { ...member, enabled: false, state: state ?? member.state } : member) };
+                            ? QualifiedConnectedAccountGroupMemberV4Schema.parse({ ...member, enabled: false, state: state ?? member.state }) : member) };
                 },
             }, applyGeneration: async () => ({ ok: true }),
         });
@@ -537,7 +538,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         let currentGroup = group({ activeConnectedAccountId: 'backup', generation: 8, runtimeStateRevision: 3 });
         currentGroup = { ...currentGroup, policy: { ...currentGroup.policy, autoDisablePlanInvalidAccounts: true },
             members: currentGroup.members.map(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === 'backup'
-                ? { ...member, state: { modelUnavailableUntilMsByModelId: { [model]: 100_000 } } } : member) };
+                ? QualifiedConnectedAccountGroupMemberV4Schema.parse({ ...member, state: { modelUnavailableUntilMsByModelId: { [model]: 100_000 } } }) : member) };
         const coordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ token: 'server-token', nowMs: () => 1_000,
             resolveRequiredModelIds: () => model === 'live-model' ? [model] : [],
             api: { readGroup: async () => currentGroup, listAccounts: async () => accounts(),
@@ -550,7 +551,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     expect(connectedAccountId).toBe('primary');
                     return currentGroup = { ...currentGroup, generation: currentGroup.generation + 1,
                         members: currentGroup.members.map(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === connectedAccountId
-                            ? { ...member, enabled: false, state: state ?? member.state } : member) };
+                            ? QualifiedConnectedAccountGroupMemberV4Schema.parse({ ...member, enabled: false, state: state ?? member.state }) : member) };
                 },
             }, applyGeneration: async () => ({ ok: true }),
         });

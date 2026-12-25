@@ -917,6 +917,7 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
         return { ok: true, snapshot: null, receipt: { idempotencyKey: `reset:${profileId}`, status: 'consumed' } };
       },
     });
+    if (!trigger) throw new Error('Expected the switch entry point of this case');
     await expect(coordinator[trigger]({
       sessionId: 'source-session', serviceId: 'openai-codex', groupId: 'main', reason: 'usage_limit', observedProfileId: 'primary',
       ...(startedModel ? { modelId: startedModel, providerLimitId: startedModel } : { providerLimitId: 'five_hour' }),

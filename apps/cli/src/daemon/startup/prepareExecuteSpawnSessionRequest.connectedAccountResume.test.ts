@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StoredProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
@@ -205,8 +206,9 @@ describe('connected-account session creation → inactive resume admission', () 
     const sessions = choice === 'sandbox' ? { kind: 'sandbox', configuredSandboxId: 'container', lifecycle: 'fresh' } : { kind: 'directly' };
     const prepared = await prepareExecuteSpawnSessionRequest({
       request: { credentials, options: { directory: '/controller/project', existingSessionId: 'guest-resume' },
-        operationContext: { credentials, serverHttpBaseUrl: 'https://home.test', readSnapshot: () => null,
-          machineAdmission: { actorAccountId: 'guest-account', custodianAccountId: 'owner-account', role } },
+        operationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
+          snapshot: null, isCurrent: async () => true,
+          machineAdmission: { actorAccountId: 'guest-account', custodianAccountId: 'owner-account', role } }),
         readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: { isolationPolicyV1: {
           configuredSandboxes: { container: { provisioner: { pluginId: 'happier.docker', localId: 'docker' }, presetId: 'default' } },
           workKinds: { sessions, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },

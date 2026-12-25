@@ -199,7 +199,7 @@ it('opens an admitted encrypted credential while a second launch refreshes the s
   };
   const open = (launched: Awaited<ReturnType<typeof launch>>) => resolveRuntimeProviderCredential({
     credentialRef: { connectionId: admission.connection.connectionId, machineId: 'machine', ...launched,
-      protocol: 'openai-responses', transport: { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+      protocol: 'openai-responses', transport: {
         destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
     getAccountSettingsSnapshot: admission.getAccountSettingsSnapshot,
   });
@@ -225,7 +225,7 @@ it.each(['snapshot', 'materializer'] as const)('retains the %s failure through r
   const result = await resolveRuntimeProviderCredential({
     credentialRef: { connectionId: admission.connection.connectionId, machineId: 'machine',
       reference: { kind: 'apiKey', secretId: 'secret', secretRecordFingerprint: 'fingerprint' },
-      protocol: 'openai-responses', transport: { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+      protocol: 'openai-responses', transport: {
         destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
     getAccountSettingsSnapshot: () => { if (phase === 'snapshot') throw failure; return admission.snapshot; },
     resolveSavedSecretMaterializer: async () => { throw failure; },

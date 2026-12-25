@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DoctorSnapshotResourceVitalsSchema, DoctorSnapshotSchema } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { startDaemonControlServer } from './controlServer';
-import { createDaemonEventLoopStallMonitor } from './diagnostics/daemonEventLoopStallMonitor';
+import { createDaemonSelfVitalsReader } from './diagnostics/daemonEventLoopStallMonitor';
 import { createMinuteHistoryStore } from './vitals/history/minuteHistoryStore';
 import { createMachineVitalsSampler } from './vitals/createMachineVitalsSampler';
 import { createMachineResourceSummary } from './resources/machineResourceSummary';
@@ -33,17 +33,17 @@ it('reads canonical sampler/attention/self facts through authenticated Doctor wi
     },
   } });
   const summary = createMachineResourceSummary({ sampler, readNearlyFull: () => null, onError: error => { throw error; } });
-  const monitor = createDaemonEventLoopStallMonitor({ getActiveRpcOperations: () => [], warn: () => {} });
+  const selfVitals = createDaemonSelfVitalsReader();
   const server = await startDaemonControlServer({ getChildren: () => [], machineId: 'doctor-machine',
     stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
     requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'doctor-test-token',
     readDoctorResourceVitals: () => ({ sample: sampler.latest(), attention: summary.getSummary()?.attention ?? null,
-      self: monitor.snapshot() }),
+      self: selfVitals.snapshot() }),
   });
   let serverStopped = false;
   try {
     await sampler.start();
-    monitor.start();
+    selfVitals.sample();
     const url = `http://127.0.0.1:${server.port}/doctor/vitals`;
     expect((await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(401);
     const response = await fetch(url, { method: 'POST', body: '{}',
@@ -80,7 +80,6 @@ it('reads canonical sampler/attention/self facts through authenticated Doctor wi
     if (!serverStopped) await server.stop();
     await clearDaemonStateForTestTeardown();
     await clearCredentials();
-    monitor.stop();
     summary.stop();
     await sampler.stop();
     await rm(directory, { recursive: true, force: true });

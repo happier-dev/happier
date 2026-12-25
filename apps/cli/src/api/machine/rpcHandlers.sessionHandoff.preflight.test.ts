@@ -300,17 +300,19 @@ describe('installed source handoff preflight', () => {
     // sealed request with the requester Account's content key, as its child admission does.
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const { target } = request.envelope;
+      if (!target) throw new Error('Expected the child request to name its target');
       const signed = verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: 'session.handoff',
         target: root.binding.target, installationId: 'source-installation', requestId: root.binding.requestId,
         method: 'POST', path: new URL(String(url)).pathname, body, publicKey: keys.publicKey,
         signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) });
       const opened = openExternalActionRequestV2({ envelope: request.envelope,
-        binding: projectExternalActionEncryptionBindingV2({ ...root.binding, target: request.envelope.target }),
+        binding: projectExternalActionEncryptionBindingV2({ ...root.binding, target }),
         material: { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) },
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
       if (!signed || !opened) return { status: 403, data: { error: 'action_forbidden' } };
       return { status: 200, data: { v: 1, token: 'target-preflight-child', binding: { ...root.binding,
-        machineId: 'target', installationId: 'target-installation', target: request.envelope.target,
+        machineId: 'target', installationId: 'target-installation', target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest } } } };
     });

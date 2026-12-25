@@ -128,7 +128,7 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
                     nextAction: { destination: 'variables' },
                 });
                 expect(capturedLogs).toHaveLength(2);
-                expect(capturedLogs).toEqual(expect.arrayContaining(incumbentIds));
+                expect(capturedLogs).toEqual(expect.arrayContaining([...incumbentIds]));
                 return;
             } else if (mode === 'restartLoop' || mode === 'restarted') {
                 const error = await activation.catch((failure: unknown) => failure);

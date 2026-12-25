@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -46,7 +47,9 @@ it('names the missing Home role on that refusal and the managed controller recei
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } });
   // A Session-origin enrollment child is not original custody; without a Home role it is refused.
-  const binding = { ...authorization.binding, sessionActionOrigin: { sessionId: 'session' } } as typeof authorization.binding;
+  const binding = { ...authorization.binding, sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({ v: 1,
+    caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+    sourceTurnId: 'turn', callerPermissionMode: 'default', requestId: 'admin-access' }) };
   const client = new ApiMachineClient('fixture-token', { id: target.machineId, encryptionMode: 'plain',
     metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
   const createContext = createRequesterAccountOperationContext({ machineId: target.machineId, custodianAccountId: 'owner',

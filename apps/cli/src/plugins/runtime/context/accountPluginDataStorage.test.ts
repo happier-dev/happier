@@ -302,7 +302,6 @@ describe('Account plugin Data storage host', () => {
             contribution: { ...definition, migrations: [] } });
         const value = { id: 'retained-union', status: 'closed', privateNote: 'retained' };
         const encoded = collectionCodec.encodePluginCollectionLogicalValueV1({
-            writePolicy: admitAccountWritePolicy({ mode: credentials.encryption ? 'e2ee' : 'plain', accountScopedWriteV2At: null }),
             contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema), value,
             encryptionMode: credentials.encryption ? 'e2ee' : 'plain',
             material: credentials.encryption ? { type: 'dataKey', machineKey: encryptedMachineKey } : null,

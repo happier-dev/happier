@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { registerMachineRpcHandlers } from './rpcHandlers';
+import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { RpcHandlerContext } from '../rpc/types';
 import { createDirectPeerTransferRegistry } from '@/machines/transfer/directPeerTransport';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -46,12 +47,16 @@ describe('rpcHandlers (direct transfer exports)', () => {
 
     it('releases recording bytes for the admitted requester and preserves them for a different requester', async () => {
         const mgr = createRpcHandlerManager();
+        const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {} });
+        vi.spyOn(rpcHandlerManager, 'registerHandler').mockImplementation((method, handler) => {
+            mgr.handlers.set(method, async (data, context) => await handler(data, context));
+        });
         const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
         const transferId = 'recording-transfer';
         const requester = 'recording-requester';
         registry.publishTransfer({ transferId, requesterAccountId: requester, payload: Buffer.from('recording bytes') });
         const registration = registerMachineRpcHandlers({
-            rpcHandlerManager: mgr as Parameters<typeof registerMachineRpcHandlers>[0]['rpcHandlerManager'],
+            rpcHandlerManager,
             handlers: {
                 spawnSession: async () => { throw new Error('Unexpected spawn'); },
                 stopSession: async () => true,

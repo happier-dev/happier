@@ -121,7 +121,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
     }
     const credentials = { token: '', encryption: null };
     const result = await commitDaemonLaunchSession({
-      api: new ApiClient(credentials), credentials, options: { directory: '/repo' },
+      api: await ApiClient.create(credentials), credentials, options: { directory: '/repo' },
       directory: '/repo', accountSettings: {},
     });
     const detail = {
@@ -155,8 +155,8 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
         throw Object.assign(new Error('Request failed with status code 400'), { isAxiosError: true, response });
       });
       const credentials = { token: '', encryption: null };
-      const teamCredentialBindings = [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'selected-resource',
-        expectedResourceRevision: 3, deliveryMode: 'brokered', teamId: 'selected-team' }] as const;
+      const teamCredentialBindings = [{ v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'selected-resource',
+        expectedResourceRevision: 3, deliveryMode: 'brokered' as const, teamId: 'selected-team' }];
       const committed = await commitDaemonLaunchSession({
         api: await ApiClient.create(credentials), credentials, options: { directory: '/repo', teamCredentialBindings },
         directory: '/repo', accountSettings: {},

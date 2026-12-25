@@ -236,7 +236,8 @@ describe('memory guard episode on the incumbent minute sampler', () => {
     const unit = createHappierLinuxScopeName('v1.0123456789ab.session.ceiling')!;
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'ceiling', startedBy: 'daemon', processStartTimeMs: 20 };
     const policy = MachineGuardPolicyV1Schema.parse({ sessionMemoryCeiling: { bytes: 1000 } });
-    const activity = await createActivityLog({ activeServerDir: directory, nowMs: Date.now });
+    const activity = await createActivityLog({ activeServerDir: directory, nowMs: Date.now,
+      resourceSummary: { reportAutomaticAction() {} } });
     const ceiling = createSessionMemoryCeiling({ capability: { status: 'available' }, activeServerDir: directory, activityLog: activity,
       readPolicy: () => policy,
       readSessions: async () => [{ tracked, root: { owner: { kind: 'session', sessionId: 'ceiling' }, pid: 42,

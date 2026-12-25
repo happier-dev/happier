@@ -32,7 +32,7 @@ vi.mock('@/daemon/controlClient', async importOriginal => ({
 
 function reportedPrimary(): SessionHeldAgentV1 | undefined {
   const report = daemon.notifySessionHolder.mock.lastCall?.[0];
-  if (report?.sessionId === 'held-pty-session') return report.heldAgentsV1[0];
+  return report?.sessionId === 'held-pty-session' ? report.heldAgentsV1[0] : undefined;
 }
 
 /**

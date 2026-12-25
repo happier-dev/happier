@@ -101,7 +101,7 @@ it('consumes the admitted Run source without rereading Account selection, and wi
     // A pushed source withdrawal refreshes the issued snapshot before comparing
     // its source with the captured selection, without waiting for another turn.
     issuedSnapshot = { ...fixture.snapshot, scopeKey: issuedScope, providerConnectionsCatalog: {
-      ...catalog, revision: catalog.revision + 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      ...catalog, revision: Number(catalog.revision) + 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
     } };
     await custody.revalidateRetainedClaims();
     expect(await issuedOpened.revalidate()).toBe(false);

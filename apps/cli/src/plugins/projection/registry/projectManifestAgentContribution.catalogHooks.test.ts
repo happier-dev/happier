@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PluginAgentContributionV2 } from '@happier-dev/protocol';
-
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -38,7 +36,7 @@ function projectExternalAgent(
             ...(toolDelivery ? { tools: { delivery: toolDelivery } } : {}),
         },
         ...(catalog ? { catalog } : {}),
-    } as unknown as PluginAgentContributionV2;
+    } as unknown as Parameters<typeof projectManifestAgentContribution>[0]['definition'];
 
     return projectManifestAgentContribution({
         definition,

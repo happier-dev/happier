@@ -253,7 +253,7 @@ describe('W12-L: automationWorker perf cost contracts', () => {
         const gate = createDeferred<void>();
         activeGates.set(claim.runId, gate);
         maxConcurrentClaimed = Math.max(maxConcurrentClaimed, activeGates.size);
-        await claim.acquireMachineStartCapacity?.(claim.signal);
+        await claim.acquireMachineStartCapacity?.(claim.signal, undefined);
         await gate.promise;
         activeGates.delete(claim.runId);
         completedRunIds.push(claim.runId);

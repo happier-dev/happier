@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ApprovalProfileV1Schema, type ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { isActionAvailableOnToolSurface } from '@/agent/tools/happierTools/actionToolCatalog';
@@ -11,18 +12,21 @@ import { createSessionActionSettingsView } from './actionsSettingsProvider';
 describe('Session advertisement under an approval profile', () => {
   const account = normalizeActionsSettingsV1({
     v: 1,
-    approvalProfiles: [
-      {
-        id: 'careful',
-        name: 'Careful agent',
-        actions: { 'session.list': { disabledSurfaces: ['agent'] } },
-      },
-    ],
     machineApprovalProfiles: { 'machine-a': 'careful' },
   });
-  const provider = { getActionsSettings: () => account };
+  const profiles: readonly ReadableApprovalProfileV1[] = [{
+    id: 'careful',
+    profile: ApprovalProfileV1Schema.parse({
+      id: 'careful',
+      name: 'Careful agent',
+      actions: { 'session.list': { disabledSurfaces: ['agent'] } },
+    }),
+    access: 'owner',
+    revision: { headerVersion: 1, bodyVersion: 1 },
+  }];
+  const provider = { getActionsSettings: () => account, getApprovalProfiles: () => profiles };
 
-  it('hides an Action the Session profile turns Off, following Session > Machine > Account at each read', () => {
+  it('hides an Action the Session profile turns Off, following the Session at each read', () => {
     let metadata: Record<string, unknown> = { machineId: 'machine-b' };
     const isEnabled = createMcpActionEnablement({
       surface: 'agent',
@@ -32,8 +36,9 @@ describe('Session advertisement under an approval profile', () => {
       ),
     });
     expect(isEnabled('session.list')).toBe(true);
+    // Session creation already stamped the Machine's default profile; this view doesn't choose it again.
     metadata = { machineId: 'machine-a' };
-    expect(isEnabled('session.list')).toBe(false);
+    expect(isEnabled('session.list')).toBe(true);
     metadata = { machineId: 'machine-b', approvalProfileId: 'careful' };
     expect(isEnabled('session.list')).toBe(false);
     metadata = { machineId: 'machine-a', approvalProfileId: 'deleted' };
@@ -49,7 +54,7 @@ describe('Session advertisement under an approval profile', () => {
 
   it('reuses the merged policy across per-tool enablement reads until a fact changes', () => {
     const view = createSessionActionSettingsView(provider, () => ({
-      machineId: 'machine-a',
+      approvalProfileId: 'careful',
     }));
     const first = view.getActionsSettings();
     expect(view.getActionsSettings()).toBe(first);

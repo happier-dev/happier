@@ -39,8 +39,8 @@ async function createFixture() {
     agentId: 'kimi', contributions: runtime.registry.contributes,
   })!;
   const scope = declaration.fileMaterializationPurposes[0]!;
-  const descriptor = await runtime.registry.contributes.agentDefinitionsById.get('kimi')!.catalogEntry
-    .getConnectedServiceStateSharingDescriptor!();
+  const descriptor = await runtime.registry.contributes.agentDefinitionsById.get('kimi')?.catalogEntry
+    ?.getConnectedServiceStateSharingDescriptor?.();
   if (!descriptor?.nativeHome) throw new Error('Native-home declaration missing');
   const leases: Array<{ dispose(): void }> = [];
   const results: Array<NonNullable<Awaited<ReturnType<typeof materializeConnectedServicesForSpawn>>>> = [];

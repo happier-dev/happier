@@ -196,7 +196,6 @@ it('replays machine presence after deferred eager startup automation refresh in 
     const fixture = await createAdmittedPluginRuntimeFixture({
         runtimeOptions: {
             pluginIds: [pluginId],
-            credentials,
             declarationPublication: {},
             resolveCurrentMachineId: () => machineId,
             resolveAuthenticatedAccountId: async () => 'presence-owner',

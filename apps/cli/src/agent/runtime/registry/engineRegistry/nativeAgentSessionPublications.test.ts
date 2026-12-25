@@ -39,7 +39,7 @@ describe('createNativeAgentSessionPublications', () => {
           ? { all: [{ id: 'openai', options: { baseURL: OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL },
             models: { 'selected-model': { id: 'selected-model', name: 'Selected model' } } }], connected: ['openai'] }
           : path === '/session' ? { id: 'catalog-native-session' } : {};
-        return { ok: true, status: 200, headers: { 'content-type': 'application/json' },
+        return { ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' },
           body: new Response(JSON.stringify(body)).body };
       },
     });
