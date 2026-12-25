@@ -10385,7 +10385,7 @@ const ru: typeof en = {
         areaPolicies: 'Политики',
         areaEmail: 'Почта',
         areaServerSettings: 'Настройки Home',
-        hostedSecretUsed: ({ service, purpose }: { service: string; purpose: string }) => `использовал сохранённый секрет для ${purpose} в ${service}`,
+        hostedSecretUsed: ({ area }: { area: string }) => area ? `использовал сохранённый секрет (${area})` : 'использовал сохранённый секрет',
         areaSecrets: 'Сохранённые секреты',
         areaPeople: 'Люди',
         fieldRole: 'Роль',

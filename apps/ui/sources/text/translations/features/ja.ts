@@ -10305,7 +10305,7 @@ const ja: typeof en = {
         areaPolicies: 'ポリシー',
         areaEmail: 'メール',
         areaServerSettings: 'Home設定',
-        hostedSecretUsed: ({ service, purpose }: { service: string; purpose: string }) => `${service} で ${purpose} のために保存済みシークレットを使用しました`,
+        hostedSecretUsed: ({ area }: { area: string }) => area ? `保存済みシークレットを使用しました（${area}）` : '保存済みシークレットを使用しました',
         areaSecrets: '保存済みシークレット',
         areaPeople: 'メンバー',
         fieldRole: 'ロール',

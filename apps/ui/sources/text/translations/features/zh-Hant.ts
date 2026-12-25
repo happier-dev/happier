@@ -10265,7 +10265,7 @@ const zhHant: typeof en = {
         areaPolicies: '政策',
         areaEmail: '郵件',
         areaServerSettings: 'Home設定',
-        hostedSecretUsed: ({ service, purpose }: { service: string; purpose: string }) => `在 ${service} 中為 ${purpose} 使用了已儲存的密鑰`,
+        hostedSecretUsed: ({ area }: { area: string }) => area ? `使用了已儲存的密鑰（${area}）` : '使用了已儲存的密鑰',
         areaSecrets: '已儲存的密鑰',
         areaPeople: '成員',
         fieldRole: '角色',

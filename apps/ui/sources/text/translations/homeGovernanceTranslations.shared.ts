@@ -1505,7 +1505,7 @@ export const en = {
         madeOwner: ({ target }: { target: string }) => `made ${target} an owner`,
         assignedOwner: 'assigned the first owner',
         changedPolicies: 'changed policies',
-        hostedSecretUsed: ({ service, purpose }: { service: string; purpose: string }) => `used a saved secret for ${purpose} in ${service}`,
+        hostedSecretUsed: ({ area }: { area: string }) => area ? `used a saved secret for ${area}` : 'used a saved secret',
         areaSecrets: 'Saved secrets',
         changedSetting: ({ setting }: { setting: string }) => `changed ${setting}`,
         discardedSetting: ({ setting }: { setting: string }) => `discarded the pending change to ${setting}`,

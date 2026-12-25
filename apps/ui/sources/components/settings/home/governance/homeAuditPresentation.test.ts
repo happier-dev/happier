@@ -3,7 +3,7 @@ import { HomeAdministrationEventV1Schema } from '@happier-dev/protocol/home/gove
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => params && 'area' in params ? `${key}(area=${params.area})` : key });
 });
 
 import { isHomeBillingEvent, presentHomeAuditEvent, presentHomeBillingLedgerEvent } from './homeAuditPresentation';
@@ -59,11 +59,15 @@ describe('public-profile administration activity', () => {
 });
 
 describe('hosted worker secret activity', () => {
-    it('shows the purpose and service without a credential value', () => {
+    it.each([
+        ['cloud_machine_wake', 'homeGovernance.activity.hostedSecretUsed(area=homeFeatures.machines.title)'],
+        ['growth_x_publish', 'homeGovernance.activity.hostedSecretUsed(area=homeGovernance.costGrowth)'],
+        ['a_later_purpose', 'homeGovernance.activity.hostedSecretUsed(area=)'],
+    ])('names the area that used the secret for %s, never the raw purpose, service or credential', (purpose, verb) => {
         const event = HomeAdministrationEventV1Schema.parse({ ...base, action: 'hosted_worker.secret_used',
-            summary: { resourceId: 'secret-1', service: 'telegram', purpose: 'send_message', jobId: 'job-1' } });
+            summary: { resourceId: 'secret-1', service: 'always_on', purpose, jobId: 'job-1' } });
         expect(presentHomeAuditEvent(event)).toMatchObject({
-            verb: 'homeGovernance.activity.hostedSecretUsed',
+            verb,
             area: 'homeGovernance.activity.areaSecrets',
             changes: [],
         });

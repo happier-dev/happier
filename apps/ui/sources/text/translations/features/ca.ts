@@ -10348,7 +10348,7 @@ const ca: typeof en = {
         areaPolicies: 'Polítiques',
         areaEmail: 'Correu',
         areaServerSettings: 'Configuració del Home',
-        hostedSecretUsed: ({ service, purpose }: { service: string; purpose: string }) => `ha utilitzat un secret desat per a ${purpose} a ${service}`,
+        hostedSecretUsed: ({ area }: { area: string }) => area ? `ha utilitzat un secret desat (${area})` : 'ha utilitzat un secret desat',
         areaSecrets: 'Secrets desats',
         areaPeople: 'Persones',
         fieldRole: 'Rol',

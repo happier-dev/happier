@@ -36,6 +36,22 @@ import {
     isPrepaidCreditMeter,
 } from './billing/homeBillingPresentation';
 
+/** The part of Happier a Home worker used a saved secret for; a purpose this App doesn't know yet names none. */
+function hostedSecretArea(purpose: string): string {
+    if (purpose.startsWith('growth_')) return t('homeGovernance.costGrowth');
+    switch (purpose) {
+        case 'voice_mint': return t('homeFeatures.voice.title');
+        case 'webhook_ingress': return t('homeFeatures.plugins.webhooks.title');
+        case 'channel_status_notice': return t('homeFeatures.bots.title');
+        case 'telegram_automation_result': return t('homeFeatures.workflows.title');
+        case 'cloud_machine_wake': return t('homeFeatures.machines.title');
+        case 'cloud_session': return t('homeFeatures.sessions.title');
+        case 'api_deploy': return t('homeFeatures.deployments.title');
+        case 'hosted_home_provision': return t('settings.servers');
+        default: return '';
+    }
+}
+
 /**
  * How one administration event reads on the Activity page (lab `hcActivity-A`): "**Actor** did
  * what", the area it touched, and the strict `{field, from, to}` lines its summary carries. A secret
@@ -247,7 +263,7 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
         }
         case 'hosted_worker.secret_used':
             return {
-                verb: t('homeGovernance.activity.hostedSecretUsed', { service: event.summary.service, purpose: event.summary.purpose }),
+                verb: t('homeGovernance.activity.hostedSecretUsed', { area: hostedSecretArea(event.summary.purpose) }),
                 area: t('homeGovernance.activity.areaSecrets'),
                 changes: [],
             };
