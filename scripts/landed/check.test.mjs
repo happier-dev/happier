@@ -59,7 +59,7 @@ cd "$copy/$cwd" && TMPDIR=$copy PATH="$copy/node_modules/.bin:$PATH" "$@"
     } });
     return { ...structuredClone(entry), events, checked, notes };
   };
-  return { repo, write, commit, start, types };
+  return { repo, write, commit, start, types, entry };
 }
 
 test('reads the small packages in one run, and one that ends early loses only what it had not begun', async t => {
@@ -182,6 +182,21 @@ test('reads the apps every two hours in turn and before other runs, the others w
   const second = await types();
   assert.deepEqual([second.checked, second.notes], [['packages/a'], {}], 'nor does an app that failed go before others again at once');
   assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/ui \|.*next reading after/u);
+});
+
+test('of the apps the one whose last reading is the oldest comes first', async t => {
+  const { write, commit, start, types, entry } = repository(t);
+  const apps = ['apps/server', 'apps/ui', 'apps/cli'];
+  for (const folder of apps) {
+    write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
+    write(`${folder}/src/own.ts`, "import 'node:fs';\n");
+  }
+  start();
+  assert.deepEqual((await types()).checked, apps, 'without a reading in their own order');
+  apps.forEach((folder, i) => { entry.packages[folder].began = [2, 3, 1][i]; });
+  for (const folder of apps) write(`${folder}/src/own.ts`, "import 'node:os';\n");
+  commit('feat: change all', 'ONE');
+  assert.deepEqual((await types()).checked, ['apps/cli', 'apps/server', 'apps/ui']);
 });
 
 test('reads first what was never read and changed lately', async t => {

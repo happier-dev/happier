@@ -37,7 +37,8 @@ const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
-// The launcher gives these types a large place each, all others share a small one. The apps take turns in this order, and
+// The launcher gives these types a large place each, all others share a small one. Of the apps the one whose
+// last reading is the oldest comes first, without one in this order, and they come
 // before the runs of others (--queue-first): everybody needs their lists, and reads them here instead of making them again.
 const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
 export const LARGE = [APPS, ['packages/tests']]; // each group has a loop of its own
@@ -224,10 +225,10 @@ export async function types({ entry, sha, tell, large }) {
     else if (one.tried !== sha) due.push({ folder, changed: one.sha ? since(one.sha).own.has(folder) : recent.has(folder) });
   }
   if (!due.length) return;
-  // The large ones take turns. Of the small ones, what may end the run again comes last, and
+  // Of the large ones the oldest reading comes first. Of the small ones, what may end the run again comes last, and
   // first those with a change of their own, then those never read.
   const last = folder => entry.packages[folder];
-  due = due.sort((a, b) => large ? large.indexOf(a.folder) - large.indexOf(b.folder)
+  due = due.sort((a, b) => large ? (last(a.folder).began ?? 0) - (last(b.folder).began ?? 0) || large.indexOf(a.folder) - large.indexOf(b.folder)
     : Boolean(last(a.folder).reason) - Boolean(last(b.folder).reason) || b.changed - a.changed || Boolean(last(a.folder).sha) - Boolean(last(b.folder).sha)).map(({ folder }) => folder);
   const finish = (folder, started, run) => {
     const found = diagnostics(run.output, folder);
