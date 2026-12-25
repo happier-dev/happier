@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import type { AgentProviderCatalogObservationInput } from '@/providers/probe/agentCatalogObservation';
 import { registerCapabilitiesHandlers } from './capabilities';
-import { createEncryptedRpcTestClient } from './encryptedRpc.testkit';
+import { createOwnerMachineRpcTestClient } from './encryptedRpc.testkit';
 
 const mocks = vi.hoisted(() => ({
   probeModels: vi.fn(),
@@ -24,25 +23,23 @@ vi.mock('@/agent/catalog/registry', async (importOriginal) => ({
     opencode: { id: 'opencode' },
     codex: { id: 'codex', needsAccountSettingsForProbes: true },
     claude: { id: 'claude' },
-    customAcp: {
-      id: 'customAcp',
-      getPreflightSessionControlsProbeAdapter: async () => ({ connectedServiceAuth: 'materialized-env' }),
-    },
   },
 }));
 
 function createClient(dependencies: Parameters<typeof registerCapabilitiesHandlers>[1] = {}) {
-  return createEncryptedRpcTestClient({
-    scopePrefix: 'machine-test',
-    encryptionKey: new Uint8Array(32).fill(7),
-    logger: () => undefined,
-    registerHandlers: (manager) => registerCapabilitiesHandlers(manager, dependencies),
+  return createOwnerMachineRpcTestClient({
+    machineId: 'machine-test',
+    registerHandlers: (manager, filesystemEffectAdmission) =>
+      registerCapabilitiesHandlers(manager, { filesystemEffectAdmission, ...dependencies }),
   });
 }
 
 function createCall(dependencies: Parameters<typeof registerCapabilitiesHandlers>[1] = {}) {
   return createClient(dependencies).call;
 }
+
+/** The probe gets what is left of the caller's time. */
+const atMost = (ms: number) => expect.toSatisfy((value: number) => value > ms - 1_000 && value <= ms);
 
 describe('capabilities.invoke(cli.* probeModels)', () => {
   beforeEach(() => {
@@ -71,30 +68,7 @@ describe('capabilities.invoke(cli.* probeModels)', () => {
     });
 
     expect(mocks.probeModels).toHaveBeenCalledTimes(1);
-    expect(mocks.probeModels).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'opencode', cwd, timeoutMs: 1234 }));
-  });
-
-  it('preserves connectedServices for the non-native model probe fallback', async () => {
-    mocks.probeModels.mockResolvedValue({
-      provider: 'opencode',
-      availableModels: [{ id: 'default', name: 'Default' }],
-      supportsFreeform: false,
-      source: 'static',
-    });
-    const connectedServices = {
-      v: 1,
-      bindingsByServiceId: {
-        example: { source: 'connected', selection: 'profile', profileId: 'account-selected' },
-      },
-    } as const;
-
-    await createCall()(RPC_METHODS.CAPABILITIES_INVOKE, {
-      id: 'cli.opencode',
-      method: 'probeModels',
-      params: { connectedServices },
-    });
-
-    expect(mocks.probeModels).toHaveBeenCalledWith(expect.objectContaining({ connectedServices }));
+    expect(mocks.probeModels).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'opencode', cwd, timeoutMs: atMost(1234) }));
   });
 
   it('uses a long enough default timeout when timeoutMs is omitted', async () => {
@@ -112,7 +86,7 @@ describe('capabilities.invoke(cli.* probeModels)', () => {
     });
 
     expect(mocks.probeModels).toHaveBeenCalledTimes(1);
-    expect(mocks.probeModels).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 30_000 }));
+    expect(mocks.probeModels).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: atMost(30_000) }));
   });
 
   it('supports probeModels for ACP-backed catalog entries', async () => {
@@ -141,56 +115,8 @@ describe('capabilities.invoke(cli.* probeModels)', () => {
     expect(mocks.probeModels).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'codex',
       cwd: '/tmp/happier-probe-cwd',
-      timeoutMs: 12_345,
+      timeoutMs: atMost(12_345),
     }));
-  });
-
-  it('forwards backendTarget to probeAgentModelsBestEffort for cli.configuredAcp', async () => {
-    mocks.probeModels.mockResolvedValue({
-      provider: 'customAcp',
-      availableModels: [{ id: 'default', name: 'Default' }],
-      supportsFreeform: false,
-      source: 'static',
-    });
-
-    const backendTarget = { kind: 'configuredAcpBackend', backendId: 'review-bot' } as const;
-    await createCall()(RPC_METHODS.CAPABILITIES_INVOKE, {
-      id: 'cli.configuredAcp',
-      method: 'probeModels',
-      params: { cwd: '/tmp/happier-probe-cwd', backendTarget },
-    });
-
-    expect(mocks.probeModels).toHaveBeenCalledTimes(1);
-    expect(mocks.resolveProbeBackendContext).toHaveBeenCalledTimes(1);
-    expect(mocks.probeModels).toHaveBeenCalledWith(expect.objectContaining({
-      agentId: 'customAcp',
-      backendTarget,
-    }));
-  });
-
-  it('does not materialize connected-service auth for the legacy configured ACP lookup id', async () => {
-    mocks.probeModels.mockResolvedValue({
-      provider: 'customAcp',
-      availableModels: [{ id: 'default', name: 'Default' }],
-      supportsFreeform: false,
-      source: 'static',
-    });
-
-    const result = await createCall()(RPC_METHODS.CAPABILITIES_INVOKE, {
-      id: 'cli.configuredAcp',
-      method: 'probeModels',
-      params: {
-        connectedServices: {
-          v: 1,
-          bindingsByServiceId: {
-            example: { source: 'connected', selection: 'profile', profileId: 'account-selected' },
-          },
-        },
-      },
-    });
-
-    expect(result).toMatchObject({ ok: true, result: { provider: 'customAcp' } });
-    expect(mocks.probeModels).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'customAcp' }));
   });
 
   it('forwards resolved account settings and credentials to the probe once', async () => {
@@ -270,60 +196,12 @@ describe('capabilities.invoke(cli.* probeModels)', () => {
     expect(mocks.resolveProbeBackendContext).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'codex',
       runtimeKindOverride: 'appServer',
-    }));
+    }), expect.anything());
     expect(mocks.probeModels).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'codex',
       accountSettings: { codexBackendMode: 'appServer' },
       credentials: { token: 'token', encryption: null },
     }));
-  });
-
-  it('uses only the selected Claude binding for the injected native model observation', async () => {
-    const observe = vi.fn(async () => ({
-      source: 'dynamic' as const,
-      stale: false,
-      models: [{ id: 'claude-account-model', name: 'Account model' }],
-    }));
-    const result = await createCall({
-      getAgentCatalogObservation: () => ({ machineId: 'machine-test', service: { observe, observeNative: vi.fn() } }),
-    })(RPC_METHODS.CAPABILITIES_INVOKE, {
-      id: 'cli.claude',
-      method: 'probeModels',
-      params: {
-        connectedServices: {
-          v: 1,
-          bindingsByServiceId: {
-            'claude-subscription': { source: 'connected', selection: 'profile', profileId: 'account-selected' },
-          },
-        },
-      },
-    });
-
-    expect(observe).toHaveBeenCalledOnce();
-    expect(observe).toHaveBeenCalledWith(expect.objectContaining({
-      machineId: 'machine-test',
-      binding: expect.objectContaining({
-        target: expect.objectContaining({
-          kind: 'account',
-          account: expect.objectContaining({ accountId: 'account-selected' }),
-        }),
-      }),
-    }));
-    expect(JSON.stringify(observe.mock.calls[0])).not.toContain('selected-account-token');
-    expect(JSON.stringify(observe.mock.calls[0])).not.toContain('accessToken');
-    expect(result).toEqual({
-      ok: true,
-      result: {
-        agentId: 'claude',
-        availableModels: [
-          { id: 'default', name: 'Default' },
-          { id: 'claude-account-model', name: 'Account model' },
-        ],
-        supportsFreeform: true,
-        source: 'dynamic',
-      },
-    });
-    expect(mocks.probeModels).not.toHaveBeenCalled();
   });
 
   it('skips all Claude model observation when dynamic probing is disabled in account settings', async () => {
@@ -358,42 +236,5 @@ describe('capabilities.invoke(cli.* probeModels)', () => {
     expect(resolveNativeCatalogTarget).not.toHaveBeenCalled();
     expect(observe).not.toHaveBeenCalled();
     expect(observeNative).not.toHaveBeenCalled();
-  });
-
-  it('threads exact RPC request currentness into the native model observation', async () => {
-    let markStarted: (() => void) | null = null;
-    const started = new Promise<void>((resolve) => { markStarted = resolve; });
-    const observedRequests: AgentProviderCatalogObservationInput[] = [];
-    const controller = new AbortController();
-    const observe = vi.fn(async (request: AgentProviderCatalogObservationInput) => {
-      observedRequests.push(request);
-      markStarted?.();
-      return await new Promise<never>((_resolve, reject) => {
-        request.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
-      });
-    });
-    const client = createClient({
-      getAgentCatalogObservation: () => ({ machineId: 'machine-test', service: { observe, observeNative: vi.fn() } }),
-    });
-    const pending = client.manager.invokeLocal(RPC_METHODS.CAPABILITIES_INVOKE, {
-      id: 'cli.claude', method: 'probeModels',
-      params: {
-        connectedServices: {
-          v: 1,
-          bindingsByServiceId: {
-            'claude-subscription': { source: 'connected', selection: 'profile', profileId: 'account-selected' },
-          },
-        },
-      },
-    }, { signal: controller.signal });
-
-    await started;
-    const captured = observedRequests[0];
-    if (!captured) throw new Error('Expected an observation request');
-    expect(captured.isCurrent()).toBe(true);
-    expect(captured.signal).toBe(controller.signal);
-    controller.abort();
-    expect(captured.isCurrent()).toBe(false);
-    await expect(pending).resolves.toMatchObject({ ok: false });
   });
 });

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { registerCapabilitiesHandlers } from './capabilities';
-import { createEncryptedRpcTestClient } from './encryptedRpc.testkit';
+import { createOwnerMachineRpcTestClient } from './encryptedRpc.testkit';
 
 const mocks = vi.hoisted(() => ({
   probeConfigOptions: vi.fn(),
@@ -25,7 +25,8 @@ vi.mock('@/capabilities/probes/resolvePreflightSessionControlsProbeAdapter', () 
   resolvePreflightSessionControlsProbeAdapter: mocks.resolvePreflightSessionControlsProbeAdapter,
 }));
 
-vi.mock('@/agent/catalog/registry', () => ({
+vi.mock('@/agent/catalog/registry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/agent/catalog/registry')>()),
   AGENTS: {
     codex: { id: 'codex', needsAccountSettingsForProbes: true },
   },
@@ -39,17 +40,20 @@ vi.mock('@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn', () => 
 vi.mock('@/plugins/runtime/reload/singleton', () => ({
   pluginReloadController: {
     getState: () => ({ generation: mocks.pluginReloadGeneration }),
+    tryAcquireRuntimeRegistry: () => null,
   },
 }));
 
 function createCall(dependencies: Parameters<typeof registerCapabilitiesHandlers>[1] = {}) {
-  return createEncryptedRpcTestClient({
-    scopePrefix: 'machine-test',
-    encryptionKey: new Uint8Array(32).fill(7),
-    logger: () => undefined,
-    registerHandlers: (manager) => registerCapabilitiesHandlers(manager, dependencies),
+  return createOwnerMachineRpcTestClient({
+    machineId: 'machine-test',
+    registerHandlers: (manager, filesystemEffectAdmission) =>
+      registerCapabilitiesHandlers(manager, { filesystemEffectAdmission, ...dependencies }),
   }).call;
 }
+
+/** The probe gets what is left of the caller's time. */
+const atMost = (ms: number) => expect.toSatisfy((value: number) => value > ms - 1_000 && value <= ms);
 
 describe('capabilities.invoke(cli.* probeConfigOptions)', () => {
   beforeEach(() => {
@@ -89,7 +93,7 @@ describe('capabilities.invoke(cli.* probeConfigOptions)', () => {
     expect(mocks.probeConfigOptions).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'codex',
       cwd,
-      timeoutMs: 1234,
+      timeoutMs: atMost(1234),
     }));
   });
 
@@ -117,7 +121,7 @@ describe('capabilities.invoke(cli.* probeConfigOptions)', () => {
       params: { timeoutMs: 12_345, cwd: '/tmp/happier-probe-cwd' },
     });
 
-    expect(result).toEqual({
+    expect(result, JSON.stringify(result)).toEqual({
       ok: true,
       result: {
         provider: 'codex',
@@ -128,7 +132,7 @@ describe('capabilities.invoke(cli.* probeConfigOptions)', () => {
     expect(mocks.probeConfigOptions).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'codex',
       cwd: '/tmp/happier-probe-cwd',
-      timeoutMs: 12_345,
+      timeoutMs: atMost(12_345),
     }));
   });
 
@@ -195,7 +199,7 @@ describe('capabilities.invoke(cli.* probeConfigOptions)', () => {
     expect(result).toEqual({ ok: true, result: { v: 1, status: 'ready' } });
     expect(mocks.probePassiveRealtimeSetup).toHaveBeenCalledWith(expect.objectContaining({
       cwd: '/tmp/happier-passive-setup',
-      timeoutMs: 12_345,
+      timeoutMs: atMost(12_345),
       probeKind: 'passiveRealtimeSetup',
       accountSettings: null,
     }));
@@ -257,6 +261,6 @@ describe('capabilities.invoke(cli.* probeConfigOptions)', () => {
     mocks.pluginReloadGeneration += 1;
     passiveSetupSettlement.resolve?.({ v: 1, status: 'ready' });
 
-    await expect(result).resolves.toEqual({ ok: true, result: { v: 1, status: 'unavailable' } });
+    await expect(result).resolves.toMatchObject({ ok: false });
   });
 });

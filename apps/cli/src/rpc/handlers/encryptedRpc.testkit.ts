@@ -1,6 +1,11 @@
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcRequest } from '@/api/rpc/types';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import {
+  createFilesystemEffectAdmission,
+  type FilesystemEffectAdmission,
+} from './fileSystem/accessPolicy/filesystemEffectAdmission';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 
 type EncryptionVariant = 'legacy';
@@ -72,4 +77,37 @@ export function createEncryptedRpcTestClient(
   };
 
   return { manager, call };
+}
+
+/** The person who set this computer up, calling it through the Home: what a daemon's admission sees from its own App. */
+export function createOwnerMachineRpcTestClient(options: Readonly<{
+  machineId: string;
+  encryptionKey?: Uint8Array;
+  registerHandlers: (manager: RpcHandlerManager, filesystemEffectAdmission: FilesystemEffectAdmission) => void;
+}>): EncryptedRpcTestClient {
+  const encryptionKey = options.encryptionKey ?? new Uint8Array(32).fill(7);
+  const homeServerIdentityId = 'home';
+  return createEncryptedRpcTestClient({
+    scopePrefix: options.machineId,
+    encryptionKey,
+    callerAuthority: 'present_user',
+    machineAdmission: {
+      actorAccountId: 'owner', custodianAccountId: 'owner', machineId: options.machineId,
+      installationId: 'installation', role: 'use', encryptionMode: 'plain',
+    },
+    manager: new RpcHandlerManager({
+      scopePrefix: options.machineId, encryptionKey, encryptionVariant: 'legacy',
+      authorizeRequest: request => authorizeMachineRpcRequest(request, {
+        machineId: options.machineId,
+        resolveCustodianAccountId: async () => 'owner',
+        resolveInstallationId: () => 'installation',
+        resolveHomeServerIdentityId: async () => homeServerIdentityId,
+        // The Home's authenticated ingress is the transport boundary.
+        verifyMachineAdmission: async () => true,
+      }),
+    }),
+    registerHandlers: manager => options.registerHandlers(manager, createFilesystemEffectAdmission({
+      resolveHomeServerIdentityId: async () => homeServerIdentityId,
+    })),
+  });
 }
