@@ -135,7 +135,8 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
                 || !hasCurrentMachineSocketInstallation(socket, machine.installationId)) return null;
         }
         return { recipientAccountIds: machine.active && input.continuingBeat ? [] : await resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId),
-            wasOffline: !machine.active, lastActiveAt: machine.lastActiveAt, newestOfConnection: input.isNewest?.() };
+            wasOffline: !machine.active, lastActiveAt: machine.lastActiveAt, newestOfConnection: input.isNewest?.(),
+            connected: !input.continuingBeat };
     }, input.continuingBeat ? {
         installationId: readVerifiedMachineSocketInstallationIdFromSocketData(socket.data),
     } : undefined);
@@ -146,7 +147,7 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
     }
     // Ordinary beats only renew reachability. Transitions and changed work facts
     // publish their separate content-free notifications.
-    const publication = publishMachineAliveObservation(userId, machineId, timestamp, presence, !input.continuingBeat,
+    const publication = publishMachineAliveObservation(userId, machineId, Math.max(timestamp, presence.lastActiveAt.getTime()), presence, !input.continuingBeat,
         input.workSummaryChanged === true);
     const activityInstallation = input.managedActivityChanged === true
         ? readVerifiedMachineSocketInstallationIdFromSocketData(socket.data) : null;

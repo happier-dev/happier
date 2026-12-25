@@ -13,6 +13,8 @@ export interface MachineAliveAdmission {
     lastActiveAt: Date;
     /** Nothing newer came from this connection, so what it says about the computer's use counts although another message renewed it first. */
     newestOfConnection?: boolean;
+    /** This is the connect itself. It counts although another message of the new connection was stored first. */
+    connected?: boolean;
     /** This Machine's publication already queued by the semantic writer. */
     accountChanges?: readonly AccountChangePublication[];
     /** Set when the containing semantic writer already persisted active/lastActiveAt atomically under the same lock. */
@@ -34,8 +36,9 @@ export async function recordMachineAliveInTx(
     if (!current || !Number.isFinite(params.timestamp)
         || params.timestamp + resolvePresenceTimeoutConfig().machineTimeoutMs <= Date.now()) return null;
     if (params.timestamp < current.lastActiveAt.getTime()) {
-        if (current.wasOffline || !params.managedActivity || !current.newestOfConnection) return null;
-        params = { ...params, timestamp: current.lastActiveAt.getTime() };
+        const newestActivity = current.newestOfConnection ? params.managedActivity ?? undefined : undefined;
+        if (current.wasOffline || !newestActivity && !current.connected) return null;
+        params = { ...params, timestamp: current.lastActiveAt.getTime(), managedActivity: newestActivity };
     }
     const presenceAlreadyCurrent = !current.wasOffline
         && params.timestamp === current.lastActiveAt.getTime()

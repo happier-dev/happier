@@ -633,6 +633,42 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         } finally { now.mockRestore(); }
     });
 
+    it('tells the App that a Machine reconnected when its first state update is stored before the connect', async () => {
+        const owner = await db.account.create({ data: { publicKey: `presence-return-${randomUUID()}`, encryptionMode: 'plain' } });
+        const machine = await createMachine(owner.id);
+        const publisher = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } });
+        const reader = createFakeSocket({ data: { clientType: 'user-scoped' } });
+        const connection: ClientConnection = { userId: owner.id, connectionType: 'user-scoped', socket: reader as unknown as Socket };
+        eventRouter.addConnection(owner.id, connection);
+        writeAccountStoredContentCompatibilityForSocket(publisher as unknown as Socket, evaluateAccountStoredContentSocketCompatibility({
+            accountStoredContentCompatibility: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION }));
+        machineUpdateHandler(owner.id, publisher as unknown as Socket, { operationSocketBatchLimits: {
+            ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+        const stateReply = vi.fn();
+        const base = Date.now();
+        const now = vi.spyOn(Date, 'now').mockReturnValue(base);
+        try {
+            await observeMachineAliveFromSocket({ userId: owner.id, socket: publisher as unknown as Socket,
+                timestamp: base, continuingBeat: false, isCurrent: async () => {
+                    now.mockReturnValue(base + 40);
+                    await getSocketHandler(publisher, 'machine-update-state')({ machineId: machine.id,
+                        daemonState: encodePlainMachineStoredContent({ status: 'running', pid: 2 }), expectedVersion: machine.daemonStateVersion,
+                        expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, stateReply);
+                    return true;
+                } });
+            expect(stateReply).toHaveBeenCalledWith({ result: 'success', version: machine.daemonStateVersion + 1 });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { active: true, lastActiveAt: true } }))
+                .toEqual({ active: true, lastActiveAt: new Date(base + 40) });
+            // Without this word the App keeps "Can't reach from this Home" from before the computer slept.
+            expect(reader.emit.mock.calls.filter(([event, value]) => event === 'ephemeral' && value?.type === 'machine-activity')
+                .map(([, value]) => value)).toContainEqual(expect.objectContaining({ id: machine.id, active: true, reconnected: true }));
+        } finally {
+            now.mockRestore();
+            eventRouter.removeConnection(owner.id, connection);
+        }
+    });
+
     it('keeps what a daemon says about its use when another of its messages is stored first', async () => {
         const owner = await db.account.create({ data: { publicKey: `presence-overtaken-${randomUUID()}`, encryptionMode: 'plain' } });
         const machine = await createMachine(owner.id);
