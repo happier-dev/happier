@@ -805,8 +805,12 @@ vi.mock('@/components/sessions/new/hooks/useCreateNewSession', () => ({
     },
 }));
 
+const preflightModelsParams = vi.hoisted(() => vi.fn<(params: Readonly<{ cwd?: string | null }>) => void>());
 vi.mock('@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState', () => ({
-    useNewSessionPreflightModelsState: () => ({ preflightModels: null, modelOptions: [], probe: { phase: 'idle', refresh: vi.fn() } }),
+    useNewSessionPreflightModelsState: (params: Readonly<{ cwd?: string | null }>) => {
+        preflightModelsParams(params);
+        return { preflightModels: null, modelOptions: [], probe: { phase: 'idle', refresh: vi.fn() } };
+    },
 }));
 
 vi.mock('@/components/sessions/new/hooks/screenModel/useNewSessionPreflightSessionModesState', () => ({
@@ -1945,6 +1949,8 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             await settleNewSessionScreenModel();
             const model = hook.getCurrent();
             if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            // The Machine lists an Agent's models in the folder, but a server's folder isn't on that Machine.
+            expect(preflightModelsParams.mock.lastCall?.[0].cwd).toBe(remote ? '' : directory);
             const { machinePopover, pathPopover } = model.simpleProps;
             const popoverProps = { maxHeight: 420, requestClose: vi.fn() };
             const render = (content: typeof machinePopover) => typeof content?.renderContent === 'function'

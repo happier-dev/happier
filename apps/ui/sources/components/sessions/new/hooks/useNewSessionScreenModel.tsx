@@ -75,7 +75,7 @@ import { useCurrentRoutePathname } from '@/components/appShell/workspace/current
 import { useNewSessionPlacementSessions } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementSessions';
 import { SameFolderWorktreeHint } from '@/components/sessions/new/components/SameFolderWorktreeHint';
 import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
-import { useNewSessionProjectFilesPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement';
+import { readSelectedManagedProject, useNewSessionProjectFilesPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement';
 import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentProjectedAgentCapabilities';
 import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { useNewSessionPlacementMachines } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementMachines';
@@ -2525,6 +2525,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
             && !teamCredentialBindings?.length && !resumeSessionId.trim()
             && (modelSelectionForAuthoring?.v !== 2 || modelSelectionForAuthoring.ref.source === 'native')
             && (modelSelectionForAuthoring?.v !== 1 || modelSelectionForAuthoring.ref.providerConnectionId === null));
+    const hydratedSessionPlacement = hydratedTempAuthoringDraft?.sessionPlacement ?? hydratedPersistedContentAuthoringDraft?.sessionPlacement;
+    // An Agent lists its models in the folder it starts in. A server's folder isn't on the Machine that lists them.
+    const agentCatalogPath = readSelectedManagedProject({
+        selectedPath, hydratedPlacement: hydratedSessionPlacement,
+        machine: executionTarget?.kind === 'machine' && !managedMachineSelection ? executionTarget.target : null,
+    }) ? '' : selectedPath;
     const {
         connectedAccountSelected,
         preflightModels,
@@ -2550,7 +2556,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
         selectedMachineId: modelMachineId,
         capabilityServerId,
-        cwd: selectedPath,
+        cwd: agentCatalogPath,
         includeConfiguredDefaultModel: executionTarget?.kind === 'machine' && directoryKind === 'path'
             && !checkoutCreationDraft && !managedMachineSelection && !managedPlacementPreset && !managedWake
             && !ownIsolation.launchPreparable
@@ -2767,7 +2773,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const newSessionComposerCanSubmitRef = React.useRef(false);
     const newSessionComposerPresentedRef = React.useRef(false);
     newSessionComposerPresentedRef.current = newSessionRouteIsFocused && newSessionLayoutPresented;
-    const hydratedSessionPlacement = hydratedTempAuthoringDraft?.sessionPlacement ?? hydratedPersistedContentAuthoringDraft?.sessionPlacement;
     // A remote workspace's in-place Agent can run from its controller only when the Agent's daemon V2 row declares
     // it. The controller is the selected Machine, whose projection this screen already reads.
     const controllerAgentSupport = readAgentControllerWorkspaceSupport({
@@ -3782,7 +3787,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachineId,
         capabilityServerId,
         projectionCurrent,
-        selectedPath,
+        selectedPath: agentCatalogPath,
         favoriteModelSelections,
         setFavoriteModelSelections,
         favoriteBackendTargetKeys,

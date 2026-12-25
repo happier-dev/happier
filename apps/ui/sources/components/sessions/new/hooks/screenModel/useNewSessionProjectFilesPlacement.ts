@@ -47,6 +47,23 @@ export type ManagedProjectPlacementModel = Readonly<{
     selectAgent: (agent: InPlaceAgentLocation) => void;
 }>;
 
+/** The Project folder on a server or guest that the chosen Machine only opens: the folder isn't on that Machine. */
+export function readSelectedManagedProject(input: Readonly<{
+    selectedPath?: string;
+    machine: Readonly<{ serverId: string; machineId: string }> | null;
+    hydratedPlacement?: SessionPlacementSelectionV1;
+}>): InPlaceSelection['workspace'] | undefined {
+    const { hydratedPlacement: hydrated, machine } = input;
+    const source = hydrated?.kind === 'machine' ? hydrated.projectFilesSource : undefined;
+    const workspace = hydrated?.kind === 'in_place' ? hydrated.workspace
+        : source && 'workspace' in source ? source.workspace : undefined;
+    return workspace && machine && input.selectedPath
+        && areServerProfileIdentifiersEquivalent(machine.serverId, workspace.serverId)
+        && machine.machineId === workspace.controller.machineId
+        && normalizeWorkspaceRootPathV1(input.selectedPath) === normalizeWorkspaceRootPathV1(workspace.rootPath)
+        ? workspace : undefined;
+}
+
 /** Project files is part of the current placement, never an independent preference. */
 export function useNewSessionProjectFilesPlacement(input: Readonly<{
     draftKey: string;
@@ -80,12 +97,10 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     const hydrated = input.hydratedPlacement;
     const hydratedSource = hydrated?.kind === 'machine' ? hydrated.projectFilesSource : undefined;
     const hydratedManagedSource = hydratedSource && 'workspace' in hydratedSource ? hydratedSource : undefined;
-    const workspace = hydrated?.kind === 'in_place' ? hydrated.workspace : hydratedManagedSource?.workspace;
-    const managedProject = workspace && placement?.kind === 'machine' && input.selectedPath
-        && areServerProfileIdentifiersEquivalent(placement.target.serverId, workspace.serverId)
-        && placement.target.machineId === workspace.controller.machineId
-        && normalizeWorkspaceRootPathV1(input.selectedPath) === normalizeWorkspaceRootPathV1(workspace.rootPath)
-        ? workspace : undefined;
+    const managedProject = readSelectedManagedProject({
+        selectedPath: input.selectedPath, hydratedPlacement: hydrated,
+        machine: placement?.kind === 'machine' ? placement.target : null,
+    });
     const placementKey = placement?.kind === 'preset'
         ? JSON.stringify([input.draftKey, placement.kind, placement.homeId, placement.presetId])
         : placement?.kind === 'machine' ? JSON.stringify([input.draftKey, placement.kind, placement.target.serverId,
