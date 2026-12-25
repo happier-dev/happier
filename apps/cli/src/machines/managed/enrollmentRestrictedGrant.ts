@@ -1,18 +1,11 @@
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import { serializeRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { sealRestrictedWorkflowRunDeliveryV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { useTeamArmedWorkflowFirstStart } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { randomBytes } from 'node:crypto';
 
-import {
-  automationRunGrantXWingContextV1,
-  type AccountArmedWorkflowGrantV1, type AutomationTeamArmedWorkflowStartV1,
-} from '@happier-dev/protocol/automations/automationApiV3';
+import type { AccountArmedWorkflowGrantV1, AutomationTeamArmedWorkflowStartV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import {
-  sealMachineSecretGrantBoxV1,
-  signHostedRestrictedRunGrantOriginV2,
-} from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import {
   sealMachineInstallationKeySelfBindingV1, signMachineInstallationBindingV2, signMachineInstallationBindingV3,
   verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1,
@@ -105,18 +98,9 @@ export async function sealManagedEnrollmentRestrictedGrant(input: Readonly<{
       const signer = { delegation, delegateSigningSeed, randomBytes, scope };
       const installationBinding = await signMachineInstallationBindingV2(signer);
       if (!installationBinding) throw new ManagedMachineControllerError('automation_rearm_required');
-      const plaintext = serializeRestrictedWorkflowRunClaimPlaintext(start);
-      try {
-        const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext,
-          recipientXWingPublicKey: Buffer.from(installation.installationXWingPk, 'base64url'),
-          context: automationRunGrantXWingContextV1(scope), randomBytes });
-        const originProof = await signHostedRestrictedRunGrantOriginV2({ ...signer, sealedContent });
-        if (!originProof) throw new ManagedMachineControllerError('automation_rearm_required');
-        const { installationEd25519Pk: _ed, installationXWingPk: _xwing, ...deliveryScope } = scope;
-        return { installationBinding, restrictedRunGrant: { v: 1 as const, ...deliveryScope, sealedContent, originProof } };
-      } finally {
-        plaintext.fill(0);
-      }
+      const restrictedRunGrant = await sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: start });
+      if (!restrictedRunGrant) throw new ManagedMachineControllerError('automation_rearm_required');
+      return { installationBinding, restrictedRunGrant };
     },
   });
   if (!result) throw new ManagedMachineControllerError('automation_rearm_required');

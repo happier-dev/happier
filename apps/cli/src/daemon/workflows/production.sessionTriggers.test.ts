@@ -58,9 +58,10 @@ import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actio
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { getRandomBytes } from '@/api/encryption';
@@ -358,14 +359,15 @@ describe('scoped workflow claim admission', () => {
       encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run',
         suite: 'legacy', dataKey: runDataKey, recipientPublicKey: owner.publicKey, randomBytes: getRandomBytes })) }];
     owner.secretKey.fill(0);
+    const ownerWriteRecipient = { kind: 'other' as const, publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(14))).publicKey),
+      bindingFingerprint: recipientKeyEnvelopes[0].recipientContentPublicKeyFingerprint };
     const sealedContent = await sealMachineSecretGrantBoxV1({ recipientXWingPublicKey: recipient.publicKey,
       randomBytes: getRandomBytes, context: automationRunGrantXWingContextV1(scope),
       plaintext: new TextEncoder().encode(JSON.stringify({ v: 1, accountId, runId, automationRunId: runId,
         automationId: scope.automationId, templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId,
         accountCurrentness: witness, definition, triggerEvidence: null, triggerDefinition: null,
         resources: [], runDataKey: encodeBase64(runDataKey), recipientKeyEnvelopes,
-        ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(14))).publicKey),
-          bindingFingerprint: recipientKeyEnvelopes[0].recipientContentPublicKeyFingerprint },
+        ownerWriteRecipient,
         launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
           allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
       })) });
@@ -383,12 +385,16 @@ describe('scoped workflow claim admission', () => {
           accountMlDsa65Pk, recoverySecret, randomBytes: getRandomBytes,
         });
         if (!delegation) throw new Error('Expected the Home arming delegation');
-        const originProof = await signHostedRestrictedRunGrantOriginV2({
-          scope: { ...scope, ...installationPublicFacts },
-          delegation, delegateSigningSeed, sealedContent, randomBytes: getRandomBytes,
+        const delivery = await useArmedWorkflowRunClaimV1({
+          material: { v: 1, scope: { homeId, accountId, automationId, templateVersion, armingGrantId, presetId: 'preset' }, definition,
+            launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+            runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: witness, ownerWriteRecipient } },
+          runId, accountCurrentness: witness, runDataKey: runDataKey.slice(), randomBytes: getRandomBytes,
+          use: claim => sealRestrictedWorkflowRunDeliveryV1({ claim, scope: { ...scope, ...installationPublicFacts },
+            delegation, delegateSigningSeed, randomBytes: getRandomBytes }),
         });
-        if (!originProof) throw new Error('Expected the Home claim origin proof');
-        return { v: 1 as const, ...scope, sealedContent, originProof };
+        if (!delivery) throw new Error('Expected the sealed start');
+        return delivery;
       } finally {
         recoverySecret.fill(0);
         delegateSigningSeed.fill(0);

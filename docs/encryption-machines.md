@@ -1262,6 +1262,15 @@ that provider's refusal as the first answer, and tells Home so with
 use the recorded entry, also when the operator changed the order or stopped using
 that entry for new computers. The key of a removed entry must stay in the
 settings until its computers are gone.
+
+For each due time the Broker makes the Run's key itself. It seals the key for the
+person to the public key in their own arm, seals the start with that key to the new
+computer's installation, and wipes its copy. The Home passes both on and can open
+neither. `useArmedWorkflowRunClaimV1` and `sealRestrictedWorkflowRunDeliveryV1` make
+this start for the Home, the Broker and a paired controller alike. While it makes the
+start, the Broker could read this Run's steps and content; whoever operates the Broker
+is trusted with that.
+
 A Broker that runs from source needs `HAPPIER_DEV_GUEST_CLI_EXPORT=1` and
 `HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA` in its own environment, for the
 same Happier files its Home serves, or it makes no computers.

@@ -2,12 +2,10 @@ import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/home
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { randomBytes } from 'node:crypto';
 
-import { serializeArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -84,9 +82,10 @@ async function signReceipt(
     });
 }
 
-async function createReceipt(input: Readonly<{
+/** What the Broker signs for a computer it made: whose it is, and the sealed start only that computer can open. */
+export async function createPrivateProvisionBrokerReceipt(input: Readonly<{
     arm: PrivateProvisionBrokerArmV1;
-    operation: PrivateProvisionOperation;
+    operation: Pick<PrivateProvisionOperation, 'scheduledFor' | 'expiresAt'>;
     material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
     nativeResult: Extract<AcquireResultV1, { kind: 'bound' }>;
     installation: MachineInstallationPublicFactsV1;
@@ -116,21 +115,13 @@ async function createReceipt(input: Readonly<{
         const signer = { scope, delegation: arm.armingDelegation, delegateSigningSeed, randomBytes: random };
         const installationBinding = await signMachineInstallationBindingV2(signer);
         if (!installationBinding) return null;
-        const { installationId, installationEd25519Pk: _installationEd25519Pk, installationXWingPk: _installationXWingPk, ...runScope } = scope;
-        const plaintext = serializeArmedWorkflowRunMaterialV1(input.material.material);
-        let sealedContent: string;
-        try {
-            sealedContent = await sealMachineSecretGrantBoxV1({
-                plaintext,
-                recipientXWingPublicKey: decodeBase64(installation.installationXWingPk, 'base64url'),
-                context: automationRunGrantXWingContextV1({ ...runScope, installationId }),
-                randomBytes: random,
-            });
-        } finally {
-            plaintext.fill(0);
-        }
-        const originProof = await signHostedRestrictedRunGrantOriginV2({ ...signer, sealedContent });
-        if (!originProof) return null;
+        const { material } = input.material;
+        // The arm holds the Account state it was made in. The computer compares it with the Home's before it starts.
+        const hostedRunDelivery = await useArmedWorkflowRunClaimV1({
+            material, runId, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness, randomBytes: random,
+            use: claim => sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim }),
+        });
+        if (!hostedRunDelivery) return null;
         const unsigned = {
             v: 1 as const,
             brokerId: arm.brokerId,
@@ -140,13 +131,7 @@ async function createReceipt(input: Readonly<{
             nativeResult: input.nativeResult,
             installation,
             installationBinding,
-            hostedRunDelivery: {
-                v: 1 as const,
-                ...runScope,
-                installationId,
-                sealedContent,
-                originProof,
-            },
+            hostedRunDelivery,
         };
         return await signReceipt(unsigned, delegateSigningSeed);
     } finally {
@@ -191,7 +176,7 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
         || !sameStrictJsonValue(nativeResult.resource.value, provisioned.nativeResource)) {
         return null;
     }
-    return await createReceipt({ ...input, nativeResult, installation: provisioned.installation });
+    return await createPrivateProvisionBrokerReceipt({ ...input, nativeResult, installation: provisioned.installation });
 }
 
 /** The receipt this Broker signed for the operation, or nothing while its result still is something else. */

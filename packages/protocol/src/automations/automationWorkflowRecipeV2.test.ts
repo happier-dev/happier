@@ -156,6 +156,23 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     expect(readArmedWorkflowRunMaterialV1(serializeArmedWorkflowRunMaterialV1(previousMaterial), scope, recipient)).toEqual(previousMaterial);
     expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, presetId: 'other-preset' }, recipient)).toBeNull();
 
+    // The Run's key lives as long as its start is being made, also when making it fails.
+    const { ownerAccountCurrentness } = material.runKeyCensus;
+    let runKey: Uint8Array | undefined;
+    const start = { material, runId: 'run-1', accountCurrentness: { ...ownerAccountCurrentness, version: 9 }, randomBytes };
+    await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, use: async claim => {
+      runKey = claim.runDataKey;
+      expect(runKey.some(byte => byte !== 0)).toBe(true);
+      expect(claim.recipientKeyEnvelopes).toMatchObject([{ recipientAccountId: scope.accountId,
+        recipientContentPublicKeyFingerprint: recipient.bindingFingerprint }]);
+      throw new Error('sealing failed');
+    } })).rejects.toThrow('sealing failed');
+    expect(runKey?.every(byte => byte === 0)).toBe(true);
+    // An Account whose key was replaced since gets no start from the older arm.
+    await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start,
+      accountCurrentness: { ...ownerAccountCurrentness, contentKeyFingerprint: 'newer-root' }, use: async () => 'started',
+    })).resolves.toBeNull();
+
     const controllerSecret = new Uint8Array(32).fill(22);
     const controllerAccountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(controllerSecret)), 'base64url');
     const installationSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(23));

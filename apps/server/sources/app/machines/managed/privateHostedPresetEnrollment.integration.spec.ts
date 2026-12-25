@@ -1,23 +1,26 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { ArmedWorkflowRunMaterialV1Schema, projectWorkflowMaterializationLaunchFacts, readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
-import { signHostedRestrictedRunGrantOriginV2, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { openMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
-import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import {
     createPrivateProvisionBrokerArmSigningInputV1,
     createPrivateProvisionBrokerReceiptSigningInputV1,
     derivePrivateProvisionBrokerIdsV1,
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
     type PrivateProvisionBrokerArmV1,
-    type PrivateProvisionBrokerOperationReceiptV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
@@ -26,6 +29,7 @@ import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryp
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { createPrivateProvisionBrokerReceipt } from '@/app/deployments/privateBroker/privateProvisionBrokerEffect';
 import { computeProviderSettings } from '@/app/deployments/privateBroker/privateProvisionBroker.testFixture';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -110,16 +114,10 @@ describe('Private hosted preset enrollment', () => {
             }
             expect(await db.hostedSandboxLease.count({ where: { managedMachineId: managedId } })).toBe(0);
             const installationPublicKey = deriveEd25519KeyPair(randomBytes(32)).publicKey;
+            const guestRecipient = await createXWingDraft11Recipient(randomBytes(32));
             const installation = { installationId: randomUUID(), installationEd25519Pk: base64(installationPublicKey),
-                installationXWingPk: base64((await createXWingDraft11Recipient(randomBytes(32))).publicKey) };
+                installationXWingPk: base64(guestRecipient.publicKey) };
             const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId: installation.installationId });
-            const scope = { homeId, accountId, machineId, ...installation, automationId, runId, managedId,
-                templateVersion: 1, armingGrantId, automationRunId: runId };
-            const issuer = { scope, delegation, delegateSigningSeed, randomBytes };
-            const installationBinding = await signMachineInstallationBindingV2(issuer);
-            const originProof = await signHostedRestrictedRunGrantOriginV2({ ...issuer, sealedContent: 'broker-sealed-run' });
-            if (!installationBinding || !originProof) throw new Error('Expected the broker-signed guest proofs');
-            const { installationId, installationEd25519Pk: _ed, installationXWingPk: _xwing, ...runScope } = scope;
             const nativeResource = { sandboxId: 'exact-native-guest' };
             const expiresAt = scheduledAt + maxLeaseSeconds * 1_000;
             const pool = { providerRates: { e2b: 0.4 }, globalDailyLimitUsd: 50, maxLeaseSeconds, now: () => new Date(scheduledAt) };
@@ -127,12 +125,22 @@ describe('Private hosted preset enrollment', () => {
             await inTx(tx => recordSandboxCreditEntryInTx(tx, {
                 accountId, kind: 'purchased', credits: 10_000, key: 'private-enrollment-test-credit',
             }));
-            const body = { v: 1 as const, brokerId: arm.brokerId, armId: arm.armId, scheduledFor: scheduledAt, expiresAt,
-                nativeResult: { kind: 'bound' as const, resource: { contributionRef: provider, schemaVersion: 1, value: nativeResource } },
-                installation, installationBinding, hostedRunDelivery: { v: 1 as const, ...runScope, installationId,
-                    sealedContent: 'broker-sealed-run', originProof } };
-            const receipt: PrivateProvisionBrokerOperationReceiptV1 = { ...body, receiptSignature: base64(await signAccountMlDsa65(
-                createPrivateProvisionBrokerReceiptSigningInputV1(body), delegateSigningSeed, randomBytes)) };
+            const material = ArmedWorkflowRunMaterialV1Schema.parse({
+                v: 1, scope: { homeId, accountId, automationId, templateVersion: 1, armingGrantId, presetId },
+                definition: { workspace: { directory: '/test' }, executionTarget: { kind: 'session' }, inlineDefinition: { version: 1,
+                    blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Look at the report', references: [], attachments: [] } }] } },
+                launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+                runKeyCensus: { ownerAccountId: accountId,
+                    ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'test-content-key' },
+                    ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(currentRecipient.publicKey),
+                        bindingFingerprint: computeContentPublicKeyFingerprint(currentRecipient.publicKey) } },
+            });
+            const receipt = await createPrivateProvisionBrokerReceipt({ arm, operation: { scheduledFor: scheduledAt, expiresAt },
+                material: { material, delegateSigningSeed: base64(delegateSigningSeed) }, installation,
+                nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: nativeResource } } });
+            if (!receipt) throw new Error('Expected the Broker to sign for the computer it made');
+            const { receiptSignature: _receiptSignature, ...body } = receipt;
+            const { installationBinding, installation: { installationId } } = receipt;
             const enroll = (privateReceipt = receipt) => {
                 const request = { job, managedId, nativeResource, installationPublicKey,
                     privateProvision: { arm, scheduledFor: scheduledAt, receipt: privateReceipt } };
@@ -245,6 +253,18 @@ describe('Private hosted preset enrollment', () => {
                 admittedMachineInstallationId: installationId,
                 restrictedRunGrant: receipt.hostedRunDelivery,
             });
+            // What the Home hands on opens as this Run's start, on this computer only.
+            const { hostedRunDelivery: delivery } = receipt;
+            const open = (recipientXWingSeed: Uint8Array) => openMachineSecretGrantBoxV1({ sealedContent: delivery.sealedContent,
+                recipientXWingSeed, context: automationRunGrantXWingContextV1(delivery) });
+            const opened = await open(guestRecipient.secretKey);
+            const start = opened && readRestrictedWorkflowRunClaimPlaintext(opened, delivery);
+            expect(start).toMatchObject({ runId, definition: material.definition });
+            expect(await open(randomBytes(32))).toBeNull();
+            // The person's own devices read the Run with the key sealed for them.
+            const runKey = openEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', recipient: currentRecipient, kem: await loadXWingDraft11(),
+                envelope: decodeBase64(start?.recipientKeyEnvelopes[0]?.encryptedDataKey ?? '') });
+            expect(runKey).toEqual(start?.runDataKey);
             expect(await inTx(tx => listHostedManagedMachineIdsForAccountInTx(tx, accountId))).toEqual([managedId]);
             await db.managedMachine.update({ where: { id: managedId }, data: {
                 retention: { kind: 'until-delete' },

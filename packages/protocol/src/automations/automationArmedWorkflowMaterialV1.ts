@@ -18,7 +18,7 @@ import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema,
   openMachineSecretGrantBoxV1, readTeamControllerArmingDelegationV1, readTeamControllerArmingSigningSeedV1,
-  sealMachineSecretGrantBoxV1, verifyControllerArmingKeyProofV1, verifyRestrictedArmingDelegationV1,
+  sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2, verifyControllerArmingKeyProofV1, verifyRestrictedArmingDelegationV1,
   TeamControllerArmingKeyAttestationV1Schema, TeamControllerArmingScopeV1Schema,
   type RestrictedArmingDelegationV1, type RestrictedArmingDelegationScopeV1,
   type TeamControllerArmingKeyProof, type TeamControllerArmingScopeV1 } from '../deployments/machineSecretGrantV1.js';
@@ -33,12 +33,12 @@ import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/
 import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBrokerSetupV1,
   PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1, sealPrivateProvisionBrokerArmV1,
   type PrivateProvisionBrokerArmV1, type PrivateProvisionBrokerPublicKeyV1 } from '../machines/managed/privateProvisionBrokerV1.js';
-import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1,
+import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey,
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
-import { AutomationAccountCurrentnessWitnessV1Schema } from './automationAccountCurrentnessV1.js';
-import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1,
-  type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
+import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
+import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
+  type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
 import { openAutomationRunTriggerEvidenceForInstallationV1,
   type AutomationTriggerInstallationOccurrenceV1 } from './automationEventTriggerEvidence.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from './automationWorkflowRecipeSchemaV2.js';
@@ -459,10 +459,60 @@ export function readRestrictedWorkflowRunClaimPlaintext(
   return { ...claim, runDataKey: decodeBase64(runDataKey) };
 }
 
-export function serializeRestrictedWorkflowRunClaimPlaintext(
-  claim: Readonly<Omit<z.input<typeof scopedClaimPlaintextSchema>, 'runDataKey'> & { runDataKey: Uint8Array }>,
-): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(scopedClaimPlaintextSchema.parse({
+type ArmedRunTrigger = Awaited<ReturnType<typeof openAutomationRunTriggerEvidenceForInstallationV1>>;
+
+/**
+ * The one form an armed Workflow starts a Run with, whoever starts it. It makes the Run's key, seals it for the
+ * owner to the public key in their own arm, and wipes it when `use` ends.
+ */
+export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
+  material: ArmedWorkflowRunMaterialV1;
+  runId: string;
+  accountCurrentness: RestrictedWorkflowFirstStart['accountCurrentness'];
+  trigger?: ArmedRunTrigger;
+  /** For a start that has to reopen the same Run. Wiped like a new one. */
+  runDataKey?: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+  use: (claim: RestrictedWorkflowFirstStart) => Promise<T>;
+}>): Promise<T | null> {
+  const { material, runId, accountCurrentness, trigger, randomBytes } = input;
+  const { ownerAccountCurrentness, ownerWriteRecipient } = material.runKeyCensus;
+  const runDataKey = input.runDataKey ?? randomBytes(32);
+  try {
+    if (material.definition.visibleTeamId != null || ownerWriteRecipient?.kind !== 'other'
+      || !sameAutomationAccountContentIdentityV1(ownerAccountCurrentness, accountCurrentness)) return null;
+    const { accountId, automationId, templateVersion, armingGrantId } = material.scope;
+    const owner = await sealAccountRecipientDataKey({
+      recipient: { kind: 'other', recipient: { recipientAccountId: accountId,
+        publicKey: decodeBase64(ownerWriteRecipient.publicKey), bindingFingerprint: ownerWriteRecipient.bindingFingerprint } },
+      purpose: 'workflow-run', dataKey: runDataKey, randomBytes,
+    });
+    return await input.use({
+      v: 1, accountId, automationId, templateVersion, armingGrantId, runId, automationRunId: runId, accountCurrentness,
+      definition: material.definition, launchFacts: material.launchFacts,
+      triggerEvidence: trigger?.evidence ?? null, triggerDefinition: trigger?.triggerApproval ?? null,
+      resources: [], runDataKey, recipientKeyEnvelopes: [owner], ownerWriteRecipient,
+    });
+  } finally {
+    runDataKey.fill(0);
+  }
+}
+
+/** Seals a start to the one computer it is for and signs it with the arm's delegate. */
+export async function sealRestrictedWorkflowRunDeliveryV1(input: Omit<Parameters<typeof signHostedRestrictedRunGrantOriginV2>[0],
+  'sealedContent'> & Readonly<{ claim: RestrictedWorkflowFirstStart }>): Promise<HostedRestrictedRunDeliveryV2 | null> {
+  const { claim, ...signer } = input;
+  const { installationEd25519Pk: _ed25519, installationXWingPk, ...scope } = signer.scope;
+  const plaintext = new TextEncoder().encode(JSON.stringify(scopedClaimPlaintextSchema.parse({
     ...claim, runDataKey: encodeBase64(claim.runDataKey),
   })));
+  let sealedContent: string;
+  try {
+    sealedContent = await sealMachineSecretGrantBoxV1({ plaintext, context: automationRunGrantXWingContextV1(scope),
+      recipientXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'), randomBytes: signer.randomBytes });
+  } finally {
+    plaintext.fill(0);
+  }
+  const originProof = await signHostedRestrictedRunGrantOriginV2({ ...signer, sealedContent });
+  return originProof && { v: 1, ...scope, sealedContent, originProof };
 }

@@ -9,7 +9,10 @@ import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
 import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { openMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import {
     createPrivateProvisionBrokerArmSigningInputV1, signPrivateProvisionBrokerArmWithdrawalV1, PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
@@ -1030,6 +1033,14 @@ describe('private provision broker arm route', () => {
             expect(receipt).toMatchObject({ armId: arm.armId, scheduledFor, hostedRunDelivery: { runId, managedId },
                 installation, nativeResult: { kind: 'bound' } });
             expect(receipt.expiresAt).toBeGreaterThan(Date.now());
+            // The new computer opens the start the Broker sealed for it, as its first claim does.
+            const { hostedRunDelivery: delivery } = receipt;
+            const opened = await openMachineSecretGrantBoxV1({ sealedContent: delivery.sealedContent,
+                recipientXWingSeed: installationRecipient.secretKey, context: automationRunGrantXWingContextV1(delivery) });
+            expect(opened && readRestrictedWorkflowRunClaimPlaintext(opened, delivery)).toMatchObject({
+                accountId, runId, automationRunId: runId, definition: { inlineDefinition: { blocks: [{ id: 'wait' }] } },
+                recipientKeyEnvelopes: [{ recipientAccountId: accountId }],
+            });
             expect(receipt.expiresAt).toBeLessThan(request.leaseExpiresAt);
             const create = requests.find(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes');
             expect(create).toBeDefined();

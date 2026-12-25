@@ -7,7 +7,7 @@ import { WorkflowHostedSeriesConditionV1Schema } from '@happier-dev/protocol/wor
 import type { HostedDataViewPrepareDeliveryInputV1, HostedDataViewPrepareDeliveryResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { ConversationNotificationDestinationV1Schema, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import { HostedTelegramDeliveryMaterialV1Schema, TELEGRAM_CHANNEL_PLUGIN_ID } from '@happier-dev/plugins-channel-telegram/hosted';
-import { sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -15,20 +15,18 @@ import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machi
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
     HostedRestrictedRunGrantOriginScopeV1Schema, readTeamControllerArmingDelegationV1,
-    sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2,
     verifyRestrictedArmingDelegationV1, type HostedRestrictedRunGrantOriginScopeV1, type RestrictedArmingDelegationContextV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { readMachineInstallationBindingPayloadV1, type MachineInstallationBindingPayloadV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import { readArmedWorkflowRunMaterialV1, serializeRestrictedWorkflowRunClaimPlaintext, type ArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { readArmedWorkflowRunMaterialV1, sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1, type ArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import {
     AccountArmedWorkflowGrantV1Schema,
     HostedRestrictedRunDeliveryV2Schema,
-    automationRunGrantXWingContextV1,
     createHostedChannelsArmingSigningInputV1,
     type AccountArmedWorkflowGrantV1,
     type AutomationArmingGrantV1,
@@ -43,7 +41,6 @@ import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happ
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, type AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { TeamControllerArmingInstallationReadRequestV1, TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { allowHostedArmedWorkflowResourcesInTx, areArmedSavedSecretsCurrentInTx, allowSavedSecretAutomationUsesInTx, readOwnedHostedCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -51,7 +48,7 @@ import { readQualifiedConnectedAccountSourceIdentitiesInTx, readQualifiedConnect
 import { parseHostedDataViewDeliveryBinding, readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { readAccountSealRecipientInTx, type AccountSealRecipient } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, resolveTeamCredentialEntitlementsForResourcesInTx } from '@/app/teams/credentials/resourceAccess';
 import { resolveTeamCredentialResourceSourcesInTx } from '@/app/teams/credentials/resourceSourceResolver';
@@ -1257,40 +1254,17 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
         const { grant, frozenInputs: { accountCurrentness } } = start;
         const scope = { homeId, accountId, automationId, templateVersion: grant.templateVersion,
             armingGrantId: grant.armingGrantId, runId, automationRunId: runId, managedId, machineId, installationId };
-        const recipientXWingPublicKey = guest.installationXWingPublicKey;
         const originScope = HostedRestrictedRunGrantOriginScopeV1Schema.safeParse({
             ...scope,
             installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
-            installationXWingPk: encodeBase64(recipientXWingPublicKey, 'base64url'),
+            installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url'),
         });
         if (!originScope.success) throw new ManagedMachineError('automation_rearm_required');
 
-        const packet = await useHostedWorkflowMaterialInTx(tx, target, grant, async (material, recipient, delegateSigningSeed) => {
-            const { ownerWriteRecipient } = material.runKeyCensus;
-            if (material.definition.visibleTeamId != null || ownerWriteRecipient?.kind !== 'other'
-                || !sameAutomationAccountContentIdentityV1(material.runKeyCensus.ownerAccountCurrentness, accountCurrentness)) return null;
-            const runDataKey = randomBytes(32);
-            try {
-                const ownerEnvelope = await sealAccountRecipientDataKey({
-                    recipient, purpose: 'workflow-run', dataKey: runDataKey, randomBytes,
-                });
-                const plaintext = serializeRestrictedWorkflowRunClaimPlaintext({
-                    v: 1, accountId, automationId, templateVersion: grant.templateVersion,
-                    armingGrantId: grant.armingGrantId, runId, automationRunId: runId,
-                    accountCurrentness, definition: material.definition, launchFacts: material.launchFacts,
-                    triggerEvidence: null, triggerDefinition: null, resources: [], runDataKey, recipientKeyEnvelopes: [ownerEnvelope], ownerWriteRecipient,
-                });
-                const sealedContent = await sealMachineSecretGrantBoxV1({
-                    plaintext, recipientXWingPublicKey, context: automationRunGrantXWingContextV1(scope), randomBytes,
-                }).finally(() => plaintext.fill(0));
-                const originProof = await signHostedRestrictedRunGrantOriginV2({
-                    scope: originScope.data, sealedContent, delegateSigningSeed, randomBytes, delegation: grant.armingDelegation,
-                });
-                return originProof ? { v: 1 as const, ...scope, sealedContent, originProof } : null;
-            } finally {
-                runDataKey.fill(0);
-            }
-        });
+        const packet = await useHostedWorkflowMaterialInTx(tx, target, grant, (material, delegateSigningSeed) =>
+            useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness, randomBytes, use: claim => sealRestrictedWorkflowRunDeliveryV1({
+                claim, scope: originScope.data, delegation: grant.armingDelegation, delegateSigningSeed, randomBytes,
+            }) }));
         if (!packet) throw new ManagedMachineError('automation_rearm_required');
         return packet;
     });
@@ -1311,7 +1285,7 @@ async function useHostedWorkflowMaterialInTx<T>(
     tx: Tx,
     job: HostedWorkflowArmTarget,
     grant: HostedColdArm,
-    use: (material: ArmedWorkflowRunMaterialV1, recipient: Extract<AccountSealRecipient, { kind: 'other' }>, delegateSigningSeed: Uint8Array) => T | Promise<T>,
+    use: (material: ArmedWorkflowRunMaterialV1, delegateSigningSeed: Uint8Array) => T | Promise<T>,
 ): Promise<T | null> {
     const recipient = await readAccountSealRecipientInTx(tx, job.accountId);
     if (recipient.kind !== 'other') return null;
@@ -1320,7 +1294,7 @@ async function useHostedWorkflowMaterialInTx<T>(
         const material = readArmedWorkflowRunMaterialV1(plaintext, { homeId: job.homeId, accountId: job.accountId,
             automationId: grant.automationId, templateVersion: grant.templateVersion,
             armingGrantId: grant.armingGrantId, presetId: job.presetId }, recipient.recipient);
-        return material ? use(material, recipient, delegateSigningSeed) : null;
+        return material ? use(material, delegateSigningSeed) : null;
     });
 }
 
