@@ -34,11 +34,12 @@ export const telemetryRegressionActions = {
         execution: { target: 'daemon' as const }, dangerLevel: 'safe' as const, readOnly: false,
         inputSchema: publishComparisonInputSchema, resultSchema: publishComparisonResultSchema,
         async run(input: ProtocolActionSchemaInput<typeof publishComparisonInputSchema>, context: PluginInvocationContext) {
-            const { serverId, environmentId, serviceName, measure, deploymentId, comparison, changePercent, change } = input;
+            const { serverId, environmentId, serviceName, measure, deploymentId, comparison, change, worseEvent } = input;
+            const changePercent = worseEvent?.changePercent ?? input.changePercent;
             const publish = context.services.deploymentDatabases?.publishDeploymentComparison;
             if (!publish) throw new PluginError({ code: 'deployment_target_role_unavailable' });
             const measured = measure.kind === 'route' ? `${measure.routes.map(route => `${route.method} ${route.route}`).join(', ')} ${measure.statistic}`
-                : measure.kind === 'runtime' ? `${measure.metricName} ${measure.statistic}` : measure.kind;
+                : worseEvent ? worseEvent.name : measure.kind === 'runtime' ? `${measure.metricName} ${measure.statistic}` : measure.kind;
             await publish({ serverId, environmentId, deploymentId, outcome: comparison,
                 ...(changePercent !== null ? { changePercent } : change === undefined ? {} : { percentFromZero: change * 100 }),
                 checkId: computeCanonicalDomainSeparatedDigest('happier.telemetry.deployment-comparison.v1',

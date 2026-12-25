@@ -15,7 +15,7 @@ const publishComparison = (comparison: 'clean' | 'regression', comparisonScope: 
     kind: 'action' as const, id: `publish-${comparison}`, name: 'Report the result', actionId: PUBLISH_COMPARISON_ACTION_ID,
     input: { ...Object.fromEntries(['serverId', 'environmentId', 'serviceName', 'measure'].map(field => [field, configured(field)])),
         deploymentId: result(['liveDeploymentId'], comparisonScope), changePercent: result(['changePercent'], comparisonScope),
-        change: result(['change'], comparisonScope),
+        change: result(['change'], comparisonScope), worseEvent: { ...result(['worseEvent'], comparisonScope), optional: true as const },
         comparison: { kind: 'literal' as const, value: comparison } },
 });
 const settleIncidents = (comparison: 'clean' | 'regression', comparisonScope: number) => ({

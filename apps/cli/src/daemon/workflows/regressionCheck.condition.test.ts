@@ -7,16 +7,20 @@ import { evaluateWorkflowCondition, type WorkflowValueResolutionRuntime } from '
 const basis = { liveDeploymentId: 'live', previousDeploymentId: 'previous' };
 const windows = [{ since: 0, until: 1000 }, { since: 1000, until: 2000 }] as const;
 
-async function compareProduct(kind: 'events' | 'funnelConversion' | 'product', before: number, after: number) {
+async function compareProduct(kind: 'events' | 'funnelConversion' | 'product', before: number, after: number,
+  signups: readonly [number, number] = [0, 0]) {
   const at = <T>(window: { since: number }, earlier: T, later: T) => window.since === 0 ? earlier : later;
   const trend = (window: { since: number }) => ({ totalEvents: at(window, before, after), uniqueActors: 1, buckets: [] });
-  const breakdown = { rows: [], hasMore: false };
+  const breakdown = (window: { since: number }) => {
+    const events = at(window, ...signups);
+    return { rows: events ? [{ key: 'signup', events, uniqueActors: events }] : [], hasMore: false };
+  };
   return compareProductRegression({
     resolved: { basis, windows }, kind, invokedAtMs: 2000, funnelRequested: kind === 'funnelConversion',
     readTrend: async window => trend(window),
-    readEventBreakdown: async () => breakdown,
+    readEventBreakdown: async window => breakdown(window),
     readProductWindow: async window => ({ trend: trend(window),
-      breakdowns: { path: null, referrer: null, event: null, browser: null, device: null } }),
+      breakdowns: { path: null, referrer: null, event: breakdown(window), browser: null, device: null } }),
     ...(kind === 'funnelConversion' ? { readFunnel: async (window: { since: number }) => ({ medianSecondsToConvert: null, steps: [
       { index: 0, event: 'visit', actors: 1000, conversionFromStart: 1, dropoffFromPrevious: 0, medianSecondsFromPrevious: null },
       { index: 1, event: 'signup', actors: at(window, before, after), conversionFromStart: at(window, before, after) / 1000, dropoffFromPrevious: 0, medianSecondsFromPrevious: null },
@@ -61,6 +65,12 @@ it.each([
   ['a lower funnel conversion', () => compareProduct('funnelConversion', 100, 60), -40, regression],
   ['a higher funnel conversion', () => compareProduct('funnelConversion', 100, 140), 40, clean],
   ['less product use', () => compareProduct('product', 100, 60), -40, regression],
+  // The total can hold or rise while sign-ups fall; one event more or less in a handful is no fall.
+  ['fewer sign-ups behind more events', () => compareProduct('events', 100, 140, [20, 3]), 40, regression],
+  ['fewer sign-ups behind more product use', () => compareProduct('product', 100, 140, [20, 3]), 40, regression],
+  ['no sign-ups left behind more events', () => compareProduct('events', 100, 140, [20, 0]), 40, regression],
+  ['a handful of sign-ups moving by chance', () => compareProduct('events', 100, 140, [2, 1]), 40, clean],
+  ['more sign-ups', () => compareProduct('events', 100, 140, [20, 30]), 40, clean],
   ['a slower route', async () => compareRoute(100, 140), 40, regression],
   ['a faster route', async () => compareRoute(100, 60), -40, clean],
 ] as const)('judges %s after a deployment in the direction that hurts', async (_name, compare, changePercent, expected) => {

@@ -107,7 +107,7 @@ it('compares the same Hosted release for an App and an Agent Session without a C
         const mounted = invoke(requesterId, 'ui');
         await expect(mounted).resolves.toMatchObject({
             status: 'comparable', change: 3, liveDeploymentId: 'serving', previousDeploymentId: 'previous-release',
-            projectSourceId: sourceId,
+            projectSourceId: sourceId, worsePercent: 64, worseEvent: { name: 'sign_up', changePercent: -64 },
             // More events in total must not hide that sign-ups fell; no saved funnel is needed to see it.
             productDetails: { events: [
                 { key: 'sign_up', before: 50, after: 18, change: -0.64 }, { key: 'new_event', before: 0, after: 1, change: null },

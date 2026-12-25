@@ -19,10 +19,13 @@ export const regressionCompareInputSchema = defineProtocolUnion([
 ]);
 const evidence = { liveDeploymentId: text.optional(), previousDeploymentId: text.optional(),
     before: HealthCheckResultV1ProtocolSchema.optional(), after: HealthCheckResultV1ProtocolSchema.optional() };
+const worseEvent = defineProtocolObject({ name: text, changePercent: defineProtocolNumber() }, { policy: 'closed' });
 const comparable = { status: defineProtocolLiteral('comparable'), change: defineProtocolNumber(),
     changePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
     /** How much worse the live release is, whichever way that measure hurts; negative when it got better. */
     worsePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
+    /** The named event that fell further than the total, when `worsePercent` comes from it. */
+    worseEvent: worseEvent.optional(),
     changePercentUnavailableReason: defineProtocolLiteral('zero_baseline').optional(),
     /** The verdict on an error or conversion rate that started at zero, where no percentage can decide. */
     fromZero: defineProtocolUnion([defineProtocolLiteral('regression'), defineProtocolLiteral('clean')]).optional() };
@@ -93,5 +96,6 @@ export const publishComparisonInputSchema = defineProtocolObject({ serverId: tex
     changePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
     /** The absolute change; it is the rate itself when the window before was zero. */
     change: defineProtocolNumber().optional(),
+    worseEvent: worseEvent.optional(),
 }, { policy: 'closed' });
 export const publishComparisonResultSchema = defineProtocolObject({ published: defineProtocolLiteral(true) }, { policy: 'closed' });

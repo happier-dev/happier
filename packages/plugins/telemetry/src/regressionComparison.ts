@@ -164,6 +164,17 @@ function compareCounts(
 const compareNamedEvents = (before: Breakdown | null, after: Breakdown | null) =>
     compareCounts(before, after, row => row.events)?.filter(row => row.key !== pageview);
 
+/** A rising total can hide a named event that fell, such as sign-ups. A fall within the counting error of a small number is none. */
+function withWorstNamedEvent(result: ReturnType<typeof compareWindows> | ReturnType<typeof inconclusiveRegression>, events: ReturnType<typeof compareNamedEvents>) {
+    if (result.status !== 'comparable') return result;
+    const falls = (events ?? []).flatMap(({ key, before, after, change }) =>
+        before !== null && after !== null && change !== null && before - after > 2 * Math.sqrt(before)
+            ? [{ name: key, changePercent: change * 100 }] : []);
+    const worst = falls.sort((a, b) => a.changePercent - b.changePercent)[0];
+    return worst && (result.worsePercent === null || -worst.changePercent > result.worsePercent)
+        ? { ...result, worsePercent: -worst.changePercent, worseEvent: worst } : result;
+}
+
 function projectProductDetails(
     [before, after]: readonly [ProductWindow, ProductWindow],
     [beforeFunnel, afterFunnel]: readonly [Funnel | undefined, Funnel | undefined],
@@ -259,9 +270,10 @@ export async function compareProductRegression(input: {
             input.readTrend(trendWindow(before)), input.readTrend(trendWindow(after)),
             input.readEventBreakdown(before), input.readEventBreakdown(after),
         ]);
-        // A rising total can hide that sign-ups fell, so the named events always come with it, goal or no goal.
-        return { ...readProduct('events', [total(beforeTrend), total(afterTrend)]),
-            productDetails: { events: compareNamedEvents(beforeEvents, afterEvents), deviceShares: [] } };
+        // The named events always come with the total, goal or no goal.
+        const events = compareNamedEvents(beforeEvents, afterEvents);
+        return { ...withWorstNamedEvent(readProduct('events', [total(beforeTrend), total(afterTrend)]), events),
+            productDetails: { events, deviceShares: [] } };
     }
     const beforeFunnel = readFunnel?.(before);
     const afterFunnel = readFunnel?.(after);
@@ -275,8 +287,9 @@ export async function compareProductRegression(input: {
     ]);
     const events = readProduct('events', [total(beforeProduct.trend), total(afterProduct.trend)]);
     const funnelConversion = readProduct('funnelConversion', [conversion(beforeSteps), conversion(afterSteps)]);
-    return { ...events, funnelConversion, productDetails: {
-        ...projectProductDetails([beforeProduct, afterProduct], [beforeSteps, afterSteps]),
+    const details = projectProductDetails([beforeProduct, afterProduct], [beforeSteps, afterSteps]);
+    return { ...withWorstNamedEvent(events, details.events), funnelConversion, productDetails: {
+        ...details,
         ...(repositoryComparison ? { repositoryComparison } : {}),
     } };
 }
