@@ -326,6 +326,33 @@ describe('live Session producer at the host input RPC boundary', () => {
     await expect(source.read()).resolves.toMatchObject({ coverage: 'unknown' });
   });
 
+  it.each([
+    { name: 'a resting Session', activity: 'settled', since: 100 },
+    { name: 'a working Session', activity: 'active', since: 900 },
+  ] as const)('counts the time without use from the last work when the process of $name ends', async ({ activity, since }) => {
+    let now = 100;
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: 'session' };
+    let sessions = [tracked];
+    let ended = false;
+    const source = createSessionLiveWorkProducer({ readSessions: () => sessions, readActivity: async () => {
+      if (ended) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        throw new Error('unreachable');
+      }
+      return { session: activity, input: 'settled', agents: 'settled', attention: 'settled' };
+    } });
+    const inventory = createManagedActivityInventory({ producers: [source], now: () => now });
+    await inventory.read();
+    now = 900;
+    ended = true;
+    source.notifySessionsEnded([tracked]);
+    // The process is gone before its last read has failed.
+    sessions = [];
+    source.notifySessionsEnded([tracked]);
+    expect(await inventory.readDecision()).toEqual({ kind: 'idle', since });
+    inventory.dispose();
+  });
+
   it('does not apply a reply after its exact tracked process has been retired', async () => {
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon', happySessionId: 'session' };
     let sessions = [tracked];

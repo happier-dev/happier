@@ -43,6 +43,8 @@ export function createSessionLiveWorkProducer(params: Readonly<{
   notifySessionChanged(sessionId: string | null, pushed?: PushedSessionLiveWork): void;
   /** A runner can be asked again. That is no work: only a runner without a report is read. */
   notifySessionReachable(sessionId: string): void;
+  /** The processes of these Sessions ended. */
+  notifySessionsEnded(ended: readonly TrackedSession[]): void;
   subscribe(listener: LiveWorkListenerV1, sessionId?: string): () => void;
 }> {
   const listeners = new Set<Readonly<{ listener: LiveWorkListenerV1; sessionId?: string }>>();
@@ -59,6 +61,8 @@ export function createSessionLiveWorkProducer(params: Readonly<{
   const pushedRevisions = new WeakMap<TrackedSession, Readonly<{
     runnerPid: number; revision: number; sessionId: string; activity: SessionInputLiveWork;
   }>>();
+  // An exit is told twice, before and after the process leaves the set, and the read between them drops the report.
+  const endedAtRest = new WeakSet<TrackedSession>();
   const invalidatedSessionIds = new Set<string>();
   let invalidatedAll = true;
   const projectSessionItems = (tracked: TrackedSession, activity: SessionInputLiveWork): readonly LiveWorkItemV1[] => {
@@ -117,6 +121,11 @@ export function createSessionLiveWorkProducer(params: Readonly<{
     if (sessionId === null) invalidatedAll = true;
     else invalidatedSessionIds.add(sessionId);
     notifyListeners(sessionId);
+  };
+  /** Unattributed edges (process set, transport) reread every runner. */
+  const notifyChanged: LiveWorkListenerV1 = change => {
+    invalidatedAll = true;
+    for (const { listener } of listeners) listener(change);
   };
   return {
     async read(scope) {
@@ -218,10 +227,15 @@ export function createSessionLiveWorkProducer(params: Readonly<{
       const unsubscribeStartup = params.startup?.subscribeChanges(listener);
       return () => { listeners.delete(subscription); unsubscribeStartup?.(); };
     },
-    /** Unattributed edges (process set, transport) reread every runner. */
-    notifyChanged(change) {
-      invalidatedAll = true;
-      for (const { listener } of listeners) listener(change);
+    notifyChanged,
+    notifySessionsEnded(ended) {
+      // Ending a Session that was already resting is no use of the computer.
+      for (const tracked of ended) {
+        const last = retained.get(tracked);
+        if (last !== undefined && last.sessionId === tracked.happySessionId
+          && projectSessionLiveWorkItems(last.activity).every(item => item.state === 'settled')) endedAtRest.add(tracked);
+      }
+      notifyChanged(ended.length > 0 && ended.every(tracked => endedAtRest.has(tracked)) ? 'observation' : undefined);
     },
     notifySessionReachable(sessionId) { notifyListeners(sessionId, 'observation'); },
     notifySessionChanged(sessionId, pushed) {

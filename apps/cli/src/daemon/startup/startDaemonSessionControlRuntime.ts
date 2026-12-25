@@ -8437,7 +8437,7 @@ export async function startDaemonSessionControlRuntime(
     skillStore: params.skillStore,
     observeSessionScopeExit: async tracked => {
       const sessionId = normalizeOptionalString(tracked.happySessionId);
-      sessionLiveWorkProducer.notifySessionChanged(sessionId);
+      sessionLiveWorkProducer.notifySessionsEnded([tracked]);
       const runner = resolveTrackedSessionRunnerIdentity(tracked);
       // Explicit Stop retains the runner tuple until its attachment-fenced
       // control retirement publishes `stopped`. Unexpected exits, including
@@ -8675,7 +8675,7 @@ export async function startDaemonSessionControlRuntime(
       belongsToAnotherAccount: isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null),
     }));
     await onChildExitedBase(pid, exit);
-    notifySessionLiveWorkChanged();
+    sessionLiveWorkProducer.notifySessionsEnded(hostedBeforeExit.map(({ tracked }) => tracked));
     // The runner exit is the edge that ends its managed services and execution runs (I5).
     void retireEndedRunnerOwnedState().catch(error => {
       logger.warn('[DAEMON RUN] Ended-runner state retirement failed; the next runner exit or startup retries it', { error });
