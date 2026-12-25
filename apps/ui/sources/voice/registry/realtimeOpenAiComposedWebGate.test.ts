@@ -1332,6 +1332,63 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it('says in the reply to newer words that a tool result was not told, once and only until it is', async () => {
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    serveHostedVoiceCalls();
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
+    try {
+      const lifecycle = getVoiceSessionLifecycleController();
+      if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
+      await act(async () => { await lifecycle.toggle(null); });
+      const socket = XaiVoiceWebSocket.instances.at(-1)!;
+      const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
+      const sent = () => socket.sent.map(frame => JSON.parse(frame));
+      // What goes out with the request for a reply. Other notes, such as what is shared, come at their own time.
+      const goesOut = (from: number) => sent().slice(from).flatMap(event => event.type === 'response.create' ? ['response.create']
+        : event.item?.role === 'system' && event.item.content[0].text.includes('has not been told') ? ['untold'] : []);
+      const says = async (item: string) => {
+        const from = socket.sent.length;
+        emit({ type: 'input_audio_buffer.speech_started', item_id: item, event_id: `${item}_start` });
+        emit({ type: 'input_audio_buffer.speech_stopped', item_id: item, event_id: `${item}_end` });
+        emit({ type: 'input_audio_buffer.committed', item_id: item, event_id: `${item}_commit` });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: item, event_id: `${item}_text`, transcript: item });
+        await vi.waitFor(() => expect(goesOut(from).at(-1)).toBe('response.create'));
+        emit({ type: 'response.created', event_id: `${item}_created`, response: { id: item, status: 'in_progress' } });
+        return goesOut(from);
+      };
+      const ends = (id: string, output: readonly unknown[] = []) =>
+        emit({ type: 'response.done', event_id: `${id}_done`, response: { id, status: 'completed', output } });
+      const listsSessions = (id: string) => ends(id, [{ type: 'function_call', call_id: `${id}_call`, name: 'action_execute',
+        arguments: JSON.stringify({ actionId: 'session.list', input: {} }) }]);
+      const tells = async (id: string) => {
+        const from = socket.sent.length;
+        listsSessions(id);
+        await vi.waitFor(() => expect(goesOut(from)).toEqual(['response.create']), { timeout: 20_000 });
+        emit({ type: 'response.created', event_id: `${id}_telling_created`, response: { id: `${id}_telling`, status: 'in_progress' } });
+      };
+      expect(await says('first')).toEqual(['response.create']);
+      await tells('first');
+      // The person goes on before a word of the result was heard.
+      expect(await says('something else')).toEqual(['untold', 'response.create']);
+      expect(await says('and more')).toEqual(['response.create']);
+      await tells('and more');
+      ends('and more_telling');
+      expect(await says('thanks')).toEqual(['response.create']);
+    } finally {
+      const lifecycle = getVoiceSessionLifecycleController();
+      await screen.unmount();
+      await lifecycle?.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
+    }
+  });
+
   it('answers everything the person said when they go on before a reply is heard', async () => {
     const browser = installVoiceWebRtcBrowserBoundary({
       createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,

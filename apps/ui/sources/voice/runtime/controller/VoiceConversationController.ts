@@ -228,6 +228,8 @@ export type VoiceConversationController = Readonly<{
    * its own: not once a reply that has heard it is asked for, the person said Stop, or the connection is a new one.
    */
   captureFollowUp(): () => boolean;
+  /** Whether a tool result entered the conversation and no reply with it was heard yet. Says so once: the caller now tells the model. */
+  takeUntoldResult(): boolean;
   /** A reply that the person hasn't stopped is asked for, being made or waiting on a tool. */
   isAnswering(): boolean;
   /** When the person stopped speaking, until Voice's first sound, the person's next words or the end of the work. */
@@ -309,6 +311,8 @@ type Attempt = {
   replyAwaited: boolean;
   /** Rises when tool results handed over so far need no reply of their own anymore. */
   followUpsSettled: number;
+  /** A tool result nobody heard yet: the replies that began without it. Any other reply tells it. */
+  untoldResultBeside: ReadonlySet<string> | null;
   /** How this provider has shown that a reply begins; nothing waits for a sign it may never give. */
   replySign: 'response' | 'sound' | null;
   personSpeaking: boolean;
@@ -364,8 +368,13 @@ function clearInputOrigins(attempt: Attempt): void {
   attempt.outputStoppedByPerson = false;
   attempt.replyAwaited = false;
   attempt.followUpsSettled += 1;
+  attempt.untoldResultBeside = null;
   attempt.personSpeaking = false;
   attempt.silentSince = null;
+}
+
+function noteReplyTold(attempt: Attempt, responseId: string | undefined): void {
+  if (responseId === undefined || !attempt.untoldResultBeside?.has(responseId)) attempt.untoldResultBeside = null;
 }
 
 function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthetic' {
@@ -996,6 +1005,7 @@ export function createVoiceConversationController(
           } else if (event.type === 'assistant_output_started' && attempt.outputStoppedByPerson) {
             continue;
           }
+          if (event.type === 'assistant_output_started') noteReplyTold(attempt, event.responseId);
           // The word said before a tool call can end after the question began. Only the question's own end counts.
           if (event.type === 'assistant_output_stopped'
             && (event.responseId === undefined || event.responseId === attempt.replyIdForReadout)) {
@@ -1043,6 +1053,8 @@ export function createVoiceConversationController(
               attempt.pendingReadoutForReply = null;
             } else {
               attempt.replyFinishedForReadout = true;
+              // A reply can be text alone.
+              noteReplyTold(attempt, event.responseId);
               if (!isAnswering()) attempt.silentSince = null;
               maybeMarkPendingReadoutComplete(attempt);
             }
@@ -1207,6 +1219,7 @@ export function createVoiceConversationController(
       responseInputs: new Map(),
       replyAwaited: false,
       followUpsSettled: 0,
+      untoldResultBeside: null,
       replySign: null,
       personSpeaking: false,
       silentSince: null,
@@ -1553,7 +1566,14 @@ export function createVoiceConversationController(
   const captureFollowUp = (): (() => boolean) => {
     const attempt = current;
     const settled = attempt?.followUpsSettled;
+    if (attempt) attempt.untoldResultBeside = new Set([...attempt.responseInputs.keys(), ...attempt.activeToolResponseIds]);
     return () => !!attempt && owns(attempt) && attempt.followUpsSettled === settled;
+  };
+
+  const takeUntoldResult = (): boolean => {
+    const untold = !!current?.untoldResultBeside;
+    if (current) current.untoldResultBeside = null;
+    return untold;
   };
 
   const takeBackOpenReply = (): boolean => {
@@ -1574,6 +1594,7 @@ export function createVoiceConversationController(
     const attempt = current;
     if (!attempt || !owns(attempt)) return;
     attempt.followUpsSettled += 1;
+    attempt.untoldResultBeside = null;
     for (const id of attempt.responseInputs.keys()) readResponseStop(attempt, id).abort();
     for (const id of attempt.activeToolResponseIds) readResponseStop(attempt, id).abort();
     if (attempt.outputResponseId) readResponseStop(attempt, attempt.outputResponseId).abort();
@@ -1758,6 +1779,7 @@ export function createVoiceConversationController(
     getActiveControlSessionId,
     isTurnQuiet,
     captureFollowUp,
+    takeUntoldResult,
     isAnswering,
     silentSince: () => current?.silentSince ?? null,
     hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,

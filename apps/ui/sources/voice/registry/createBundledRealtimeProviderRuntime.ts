@@ -84,6 +84,9 @@ export function readRequestedTargetSessionAddress(
   return normalizeSessionAddress(targetRecord.serverId, targetRecord.sessionId);
 }
 
+const UNTOLD_TOOL_RESULT = 'An earlier tool result has not been told to the person yet, because they went on speaking. '
+  + 'In your next reply, answer what they just said and also tell them that result, unless they no longer want it.';
+
 function abortIfRequested(signal: AbortSignal): void {
   if (signal.aborted) throw Object.assign(new Error('voice_attempt_aborted'), { name: 'AbortError' });
 }
@@ -1558,7 +1561,11 @@ export function createBundledRealtimeProviderRuntime(
       if (visualConnection) void admitRealtimeVisualTurn(ledger, seq, visualConnection);
     },
     onPersonTurnFinished: finishVoiceVisualTurn,
-    onInputCommitted: (connection, signal) => sendSpokenObservation(connection, signal),
+    onInputCommitted: async (connection, signal) => {
+      if (await sendSpokenObservation(connection, signal)) return true;
+      await sendEvents(encodeUntoldResult());
+      return false;
+    },
     onConnectionReady: async ({ controlSessionId, attemptId, request, session, connection, signal }: Readonly<{
       controlSessionId: string;
       attemptId: number;
@@ -1655,7 +1662,10 @@ export function createBundledRealtimeProviderRuntime(
         abortIfRequested(signal);
         if (runtime!.isResponseStopped(responseId)) return;
         // A provider that can't speak exact words lets the model put them.
-        if (hostText && config.playHostText && (await config.playHostText({ text: hostText, signal })).status !== 'unavailable') return;
+        if (hostText && config.playHostText && (await config.playHostText({ text: hostText, signal })).status !== 'unavailable') {
+          runtime!.takeUntoldResult();
+          return;
+        }
         requestFollowUp({ responseId, turnOrigin, personTurnSeq }, isDue);
       },
     }),
@@ -1766,6 +1776,11 @@ export function createBundledRealtimeProviderRuntime(
       host.createMachineError({ kind: 'provider_error', reason }), attemptId);
   }
 
+  /** For a reply to the person's newer words: it would answer only those and leave an earlier result unsaid. */
+  function encodeUntoldResult(): readonly VoiceRealtimeJsonValue[] {
+    return runtime!.takeUntoldResult() ? config.encodeContextUpdate(UNTOLD_TOOL_RESULT) : [];
+  }
+
   async function sendSpokenObservation(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean> {
     if (isPrivateEntryOpen()) return true;
     const destination = config.readImageTurnDestination?.();
@@ -1801,14 +1816,15 @@ export function createBundledRealtimeProviderRuntime(
       if (observation.status !== 'sent') return false;
 
       // The provider's existing multimodal encoder puts the image before the response request.
-      const events = config.encodeTextTurn('', observation.result.images);
+      const pictures = config.encodeTextTurn('', observation.result.images);
       // Only a reply that is really asked for may take its place before the person's next words.
       runtime!.noteResponseRequested();
-      for (const event of events) {
+      if (pictures.length === 0) return false;
+      for (const event of [...encodeUntoldResult(), ...pictures]) {
         if (cancelled()) return true;
         await connection.sendControl(event);
       }
-      return events.length > 0;
+      return true;
     } finally {
       signal.removeEventListener('abort', abort);
       if (spokenObservation === turn) spokenObservation = null;
@@ -1851,7 +1867,7 @@ export function createBundledRealtimeProviderRuntime(
           const binding = visualConnection;
           if (binding && await sendSpokenObservation(binding.connection, binding.signal)) return;
           runtime!.noteResponseRequested();
-          return sendEvents(encodePostBargeInControls());
+          return sendEvents([...encodeUntoldResult(), ...encodePostBargeInControls()]);
         } }
       : {}),
     onInterruptError: () => {
@@ -2401,7 +2417,8 @@ export function createBundledRealtimeProviderRuntime(
           ) {
             throw new Error('voice_transcript_attempt_ownership_mismatch');
           }
-          await sendEvents(events.slice(1));
+          // A provider that answers a typed turn by itself has no request this could go with.
+          await sendEvents([...(events.length > 1 ? encodeUntoldResult() : []), ...events.slice(1)]);
         } catch (error) {
           rejectAcceptanceBarrier(error);
           throw error;

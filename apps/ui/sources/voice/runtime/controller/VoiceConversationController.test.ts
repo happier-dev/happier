@@ -3078,6 +3078,39 @@ describe('VoiceConversationController', () => {
     await controller.stop();
   });
 
+  it('says once that a tool result is untold, until a reply that has it is heard', async () => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      clientRequestsResponses: true,
+    });
+    await controller.start({ controlSessionId: 'untold-result' });
+    const emit = async (event: VoiceRealtimeJsonValue) => {
+      fixture.emitControl(event);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    expect(controller.takeUntoldResult()).toBe(false);
+    await emit({ type: 'response_created', responseId: 'other' });
+    controller.captureFollowUp();
+    // This reply began before the result came in.
+    await emit({ type: 'assistant_output_started', responseId: 'other' });
+    await emit({ type: 'response_finished', responseId: 'other' });
+    expect(controller.takeUntoldResult()).toBe(true);
+    expect(controller.takeUntoldResult()).toBe(false);
+    controller.captureFollowUp();
+    await emit({ type: 'response_created', responseId: 'telling' });
+    await emit({ type: 'assistant_output_started', responseId: 'telling' });
+    expect(controller.takeUntoldResult()).toBe(false);
+    controller.captureFollowUp();
+    controller.stopActiveResponse();
+    expect(controller.takeUntoldResult()).toBe(false);
+    await controller.stop();
+  });
+
   it('asks for a reply to a tool result when the open reply ended, unless something settled it since', async () => {
     const fixture = createConnectionFixture('sdk_handle');
     const controller = createVoiceConversationController({
