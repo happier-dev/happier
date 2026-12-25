@@ -7795,7 +7795,6 @@ export async function resolveWorkspaceSyncSourceWriterCleanupDestination(params:
     routing: WorkspaceSyncSourceWriterTargetRoutingV1;
     method: string;
     authenticatedAccountId?: string;
-    retirementActorAccountId?: string | null;
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines;
 }>): Promise<ResolvedWorkspaceSyncSourceWriterCleanupDestination | null> {
     if (!isWorkspaceSyncSourceWriterCleanupPhaseV1(params.routing.target.phase)) return null;
@@ -7820,28 +7819,11 @@ export async function resolveWorkspaceSyncSourceWriterCleanupDestination(params:
         return null;
     }
 
-    let targetAdmission = await resolveMachineAdmissionWithPrefetch({
+    const targetAdmission = await resolveMachineAdmissionWithPrefetch({
         actorAccountId: writer.custodianAccountId,
         machineId: params.routing.target.targetMachineId,
         requiredRole: 'use',
     }, machines);
-    if (targetAdmission.kind !== 'admitted' && params.retirementActorAccountId) {
-        const [sourceAccess, targetAccess] = await Promise.all([
-            resolveMachineAdmissionWithPrefetch({
-                actorAccountId: params.retirementActorAccountId,
-                machineId: params.routing.source.sourceMachineId,
-                requiredRole: 'use',
-            }, machines),
-            resolveMachineAdmissionWithPrefetch({
-                actorAccountId: params.retirementActorAccountId,
-                machineId: params.routing.target.targetMachineId,
-                requiredRole: 'use',
-            }, machines),
-        ]);
-        if (sourceAccess.kind === 'admitted' && targetAccess.kind === 'admitted') {
-            targetAdmission = targetAccess;
-        }
-    }
     if (targetAdmission.kind !== 'admitted') return null;
 
     const destination = await readPrefetchedOrDbMachine(params.routing.target.targetMachineId, machines);
@@ -7866,8 +7848,8 @@ export async function resolveWorkspaceSyncSourceWriterCleanupDestination(params:
     };
 }
 
-/** Reviewed cleanup spends the current SOURCE root without admitting the physical target again. */
-export async function readCurrentWorkspaceSyncCopyRetirementAuthorization(
+/** The current SOURCE root of a linked copy's review or retirement; it admits nothing at the physical target. */
+export async function readCurrentWorkspaceSyncCopyAuthorization(
     authorization: ExternalActionExecutionAuthorizationV1,
     routing: WorkspaceSyncSourceWriterTargetRoutingV1,
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
@@ -7875,7 +7857,9 @@ export async function readCurrentWorkspaceSyncCopyRetirementAuthorization(
     const binding = await auth.verifyExternalActionExecutionAuthorization(authorization.token);
     if (!binding || !matchesExternalActionAuthorizationBinding(binding, authorization.binding)
         || binding.serverIdentityId !== await initializeServerIdentityCache()
-        || !doesWorkspaceSyncCopyRetirementRootMatchV1(authorization, routing)
+        || !(isSignedWorkspaceSyncRequesterPhaseV1(routing, authorization)
+            ? doesSignedWorkspaceSyncCopyRequestMatchRoutingV1(authorization, routing)
+            : doesWorkspaceSyncCopyRetirementRootMatchV1(authorization, routing))
         || !await hasCurrentExternalActionSessionSource(binding)) return null;
     const current = await verifyCurrentExternalActionPrincipal(binding);
     const principal = current && projectVerifiedExternalActionBoundPrincipal(binding, current);
@@ -7943,10 +7927,13 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     sourceExecution?: WorkspaceSyncSourceExecutionV1,
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
 ): Promise<WorkspaceSyncHandoffWriterTargetAdmission | null> {
-    const signedHandoffRelease = isSignedWorkspaceSyncHandoffReleaseV1(routing, authorization);
-    if (routing.target.phase === 'release' && (!signedHandoffRelease
+    const cleanupPhase = isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.target.phase);
+    const signedHandoffRelease = routing.target.phase === 'release' && authorization.binding.actionId === SESSION_HANDOFF_ACTION_ID_V1;
+    // A linked copy's review or retirement names its link itself; a release names the operation that made it.
+    const copyRequest = cleanupPhase && routing.target.phase !== 'release';
+    if (cleanupPhase && (!isSignedWorkspaceSyncRequesterPhaseV1(routing, authorization)
         || targetReceiver || sourceExecution
-        || (routing.target.operationId !== routing.source.operationId
+        || (!copyRequest && routing.target.operationId !== routing.source.operationId
             && routing.target.operationId !== deriveWorkspaceSyncRelationshipId(routing.source.operationId)))) return null;
     const machines = prefetchedMachines ?? await prefetchWorkspaceSyncMachines([
         authorization.binding.machineId,
@@ -7964,8 +7951,9 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
             machines) : null;
     const verified = project ? projectSource?.verified
         : relationshipWrite ? relationshipSource?.verified
+        : copyRequest ? await readCurrentWorkspaceSyncCopyAuthorization(authorization, routing, machines)
         : !sourceExecution && await verifyWorkspaceSyncHandoffSourceAuthorization(authorization, routing.source, machines);
-    if (!verified || !relationshipWrite && (project ? verified.binding.machineId : verified.binding.handoffAdmission?.targetMachineId) !== routing.target.targetMachineId) return null;
+    if (!verified || !relationshipWrite && !copyRequest && (project ? verified.binding.machineId : verified.binding.handoffAdmission?.targetMachineId) !== routing.target.targetMachineId) return null;
     type AdmittedMachine = Extract<Awaited<ReturnType<typeof resolveMachineAdmission>>, { kind: 'admitted' }>;
     let resolvedSourceAccess: AdmittedMachine | undefined;
     let resolvedTargetAccess: AdmittedMachine | undefined;
@@ -8013,9 +8001,11 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     } else if (writer.installationId !== routing.source.sourceContext.machineAdmission.installationId) return null;
     // The original request names the folder: another person's Machine is then admitted as for a direct Sync link,
     // by what this person may do there now and not by what the handoff was admitted with.
-    const directLinkTarget = relationshipWrite
-        || !project && routing.source.originalActionEnvelope !== undefined && routing.target.phase !== 'release';
-    const target = !project && !directLinkTarget
+    // A review needs what the link itself needed; ending one's own link needs no more than Can use.
+    const review = copyRequest && isProjectWorkerCopyInspectActionIdV1(verified.binding.actionId);
+    const directLinkTarget = relationshipWrite || review
+        || !project && !copyRequest && routing.source.originalActionEnvelope !== undefined && routing.target.phase !== 'release';
+    const target = !project && !directLinkTarget && !copyRequest
         ? (machines.has(routing.target.targetMachineId)
             ? projectAdmittedExternalActionHandoffMachineFromRow(machines.get(routing.target.targetMachineId) ?? null, verified.binding,
                 routing.target.targetMachineId, targetReceiver?.routing.targetContext.machineAdmission)
@@ -8026,7 +8016,7 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
             machineId: routing.target.targetMachineId,
             ...(directLinkTarget ? { rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT }
                 : { requiredRole: 'use', operationRpcMethod: RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE }) }, machines);
-    if (!target || target.kind !== 'admitted' || !relationshipWrite && target.installationId !== (project
+    if (!target || target.kind !== 'admitted' || !relationshipWrite && !copyRequest && target.installationId !== (project
         ? verified.binding.installationId : verified.binding.handoffAdmission?.targetInstallationId)) return null;
     const physicalTarget = await readMachineDevcontainerWorkspaceSyncEndpointInTx(db, { accountServerId: routing.target.accountServerId,
         machineId: target.machineId, rootPath: routing.target.targetRootPath,
@@ -8561,11 +8551,12 @@ export async function verifyExternalActionMachineRpcExecution(
             request.workspaceSyncTargetRouting?.targetMachineId,
             separator > 0 ? request.method.slice(0, separator) : null,
         ]);
-        if (routing.target.phase === 'inspect' || routing.target.phase === 'remove') {
+        if ((routing.target.phase === 'inspect' || routing.target.phase === 'remove')
+            && !isSignedWorkspaceSyncRequesterPhaseV1(routing, execution.authorization)) {
             if (request.workspaceSyncTargetRouting || request.workspaceSyncSourceExecution
                 || execution.effectActionId !== binding.actionId || request.event !== undefined && request.event !== SOCKET_RPC_EVENTS.CALL
                 || !isWorkspaceSyncSourceWriterTargetMethodV1(routing.target.phase, request.method, routing.target.targetMachineId)) return null;
-            const verified = await readCurrentWorkspaceSyncCopyRetirementAuthorization(execution.authorization, routing, machines);
+            const verified = await readCurrentWorkspaceSyncCopyAuthorization(execution.authorization, routing, machines);
             const writer = await readPrefetchedOrDbMachine(routing.sourceWriter.machineId, machines);
             if (!verified || !writer?.installationPublicKey || writer.accountId !== routing.source.sourceContext.machineAdmission.custodianAccountId
                 || writer.installationId !== routing.sourceWriter.installationId || execution.installationId !== writer.installationId
@@ -8581,11 +8572,8 @@ export async function verifyExternalActionMachineRpcExecution(
         const admitted = await readCurrentWorkspaceSyncHandoffWriterTarget(execution.authorization, routing,
             request.workspaceSyncTargetRouting ? { routing: request.workspaceSyncTargetRouting,
                 machineId: request.method.slice(0, request.method.indexOf(':')) } : undefined, request.workspaceSyncSourceExecution, machines);
-        const phaseMethod = routing.target.phase === 'preflight' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
-            : routing.target.phase === 'prepare' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
-            : routing.target.phase === 'release' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE : null;
-        if (!admitted || execution.effectActionId !== admitted.verified.effectActionId || !phaseMethod
-            || request.method !== `${admitted.targetRoute?.parentMachineId ?? routing.target.targetMachineId}:${phaseMethod}`) return null;
+        if (!admitted || execution.effectActionId !== admitted.verified.effectActionId
+            || request.method !== `${admitted.targetRoute?.parentMachineId ?? routing.target.targetMachineId}:${readWorkspaceSyncTargetMethodV1(routing.target.phase)}`) return null;
         const signer = request.workspaceSyncTargetRouting ? admitted.target : admitted.writer;
         if (execution.installationId !== signer.installationId) return null;
         const writer = await readPrefetchedOrDbMachine(signer.machineId, machines);
@@ -8925,4 +8913,6 @@ export async function verifyExternalActionExecutionAuthorizationCurrentness(
     } } : publicVerified;
 }
 import { doesWorkspaceSyncCopyRetirementRootMatchV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
-import { isHandoffTargetNamedByOriginalRequestV1, isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
+import { doesSignedWorkspaceSyncCopyRequestMatchRoutingV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSignedCopyRequestV1';
+import { isProjectWorkerCopyInspectActionIdV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
+import { isHandoffTargetNamedByOriginalRequestV1, isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1, readWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';

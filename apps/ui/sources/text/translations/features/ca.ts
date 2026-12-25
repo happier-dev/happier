@@ -26245,6 +26245,7 @@ const ca = completeWorkspaceSyncTranslation({
         seedFromSharedMachineRefused: "El servidor ha rebutjat copiar l’espai de treball fent servir la màquina d’una altra persona.",
         dependenciesUnavailable: "No s’ha pogut comprovar a l’altra màquina si hi ha feina que utilitzi aquesta còpia. Torna-ho a provar o pregunta-ho al propietari d’aquella màquina.",
         provenanceConflict: "Aquestes carpetes ja estan sincronitzades amb un altre propòsit. Tria una altra carpeta.",
+        copyNotOwned: "Happier no ha pogut comprovar els fitxers d’aquesta còpia per a tu, així que no s’ha eliminat res. Encara pots treure la còpia i conservar-ne els fitxers, o demanar al propietari d’aquella màquina que elimini la carpeta.",
         notWorkerCopy: "Aquesta carpeta no es va crear com a còpia de treball, així que Happier l’ha deixat on era. No s’ha eliminat res.",
         workspaceUnavailable: "Aquesta carpeta ja no està disponible per a aquesta sincronització. Actualitza la sincronització i torna-ho a provar.",
         reviewedFolderChanged: "La carpeta ha canviat després que la revisessis. Revisa-la de nou per continuar.",

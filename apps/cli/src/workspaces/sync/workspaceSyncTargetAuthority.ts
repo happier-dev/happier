@@ -1183,7 +1183,7 @@ export function createWorkspaceSyncTargetAuthority(
     const raw = context && 'workspaceSyncSourceWriterTargetRouting' in context
       ? context.workspaceSyncSourceWriterTargetRouting : undefined;
     if (!raw) return undefined;
-    const { WorkspaceSyncSourceWriterTargetRoutingV1Schema, isSignedWorkspaceSyncHandoffReleaseV1 } = await import('@happier-dev/protocol/socketRpc');
+    const { WorkspaceSyncSourceWriterTargetRoutingV1Schema, isSignedWorkspaceSyncRequesterPhaseV1 } = await import('@happier-dev/protocol/socketRpc');
     const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(raw);
     const { phase: admittedPhase, ...target } = routing.target;
     if (admittedPhase !== phase || target.accountServerId !== localServerId) {
@@ -1197,12 +1197,14 @@ export function createWorkspaceSyncTargetAuthority(
       }
     } else {
       const admission = context?.machineAdmission;
-      if (isSignedWorkspaceSyncHandoffReleaseV1(routing, context?.callerInputAuthorization)) {
-        const handoff = context?.callerInputAuthorization?.binding.handoffAdmission;
-        if (context?.workspaceSyncTargetRouting || !admission || !handoff
+      const handoff = context?.callerInputAuthorization?.binding.handoffAdmission;
+      // A copy on the source's own computer never leaves this process: the installed writer carries it there.
+      if (isSignedWorkspaceSyncRequesterPhaseV1(routing, context?.callerInputAuthorization)
+        && (handoff || routing.source.sourceMachineId !== routing.target.targetMachineId)) {
+        if (context?.workspaceSyncTargetRouting || !admission
           || admission.machineId !== routing.target.targetMachineId
-          || admission.machineId !== handoff.targetMachineId
-          || admission.installationId !== handoff.targetInstallationId
+          || handoff && (admission.machineId !== handoff.targetMachineId
+            || admission.installationId !== handoff.targetInstallationId)
           || admission.actorAccountId !== context.callerInputAuthorization!.binding.accountId
           || !context.verifyMachineAdmissionCurrent || !await context.verifyMachineAdmissionCurrent()) {
           throw authorityError('workspace_sync_child_unavailable', 'The installed source writer cleanup transport is unavailable');
@@ -2891,6 +2893,19 @@ export function createWorkspaceSyncTargetAuthority(
         workspaceSyncSourceWriterTargetRouting: routing });
     };
   };
+  /** The person's own signed review reaches the TARGET as that person, as their link's creation did. */
+  const resolveRequesterTargetSender = async (context: RpcHandlerContext | undefined, phase: 'inspect',
+    relationshipId: string, sourceWorkspace: WorkspaceRefV1, targetWorkspace: WorkspaceRefV1) => {
+    const callPhase = dependencies.callWorkspaceTargetPhase;
+    if (!callPhase || resolveWorkspaceSyncExecutionMachineIdV1(sourceWorkspace) !== localMachineId) return undefined;
+    const machineId = resolveWorkspaceSyncExecutionMachineIdV1(targetWorkspace);
+    const routing = { v: 1 as const, phase, operationId: relationshipId, accountServerId: localServerId,
+      targetMachineId: machineId, targetRootPath: targetWorkspace.rootPath };
+    const requester = (await import('@/daemon/startup/requesterTargetPhaseContext')).buildSignedCopyTargetPhaseContext(context,
+      { target: routing, sourceRootPath: sourceWorkspace.rootPath });
+    return requester && (async (method: WorkspaceSyncTargetPhaseDescriptor['method'], request: unknown, signal?: AbortSignal) =>
+      await callPhase({ machineId, method, request, routing, ...(signal ? { signal } : {}) }, { ...requester, ...(signal ? { signal } : {}) }));
+  };
   /** The relationship's other endpoint, read from the same rows that named the TARGET. */
   const findRelationshipSourceWorkspace = (relationshipId: string, targetWorkspace: WorkspaceRefV1) => {
     const snapshot = readSnapshot(relationshipId);
@@ -2938,7 +2953,8 @@ export function createWorkspaceSyncTargetAuthority(
       const resolved = snapshot ? await resolveCommittedCopyPreview(request, snapshot) : await refreshCommittedCopyPreview(request, context);
       const { parsed, workspace } = resolved;
       if (isLocalWorkspace(workspace)) return await inspectCommittedCopyPreviewHere(request, resolved);
-      const send = resolveInstalledWriterTargetSender(context, 'inspect', parsed.expectedRelationship.relationshipId,
+      const send = await resolveRequesterTargetSender(context, 'inspect', parsed.expectedRelationship.relationshipId,
+        resolved.sourceWorkspace, workspace) ?? resolveInstalledWriterTargetSender(context, 'inspect', parsed.expectedRelationship.relationshipId,
         resolved.sourceWorkspace, workspace);
       const raw = send
         ? await send(RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, parsed, request.signal)

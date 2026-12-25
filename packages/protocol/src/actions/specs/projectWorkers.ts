@@ -79,6 +79,8 @@ export const ProjectWorkerCopyRetireResultV1Schema = lazyZodSchema(() => z.stric
   status: z.literal('retired'),
   /** Definition-only retirement could not observe dependent work on these Machines. */
   uncheckedMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  /** The files are gone, but the Project's own cleanup didn't run: this computer can't open the person's saved setup. */
+  cleanupSkipped: z.optional(z.literal(true)),
 }));
 export type ProjectWorkerCopyRetireInputV1 = z.infer<typeof ProjectWorkerCopyRetireInputV1Schema>;
 export type ProjectWorkerCopyRetireResultV1 = z.infer<typeof ProjectWorkerCopyRetireResultV1Schema>;

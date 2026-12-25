@@ -10,9 +10,9 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema,
     WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
-    isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1, readWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
+    isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1, readWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
 import { verifyWorkspaceSyncHandoffSourceAuthorization, isStampedMachineAdmissionCurrent, readCurrentWorkspaceSyncHandoffWriterTarget,
-    readCurrentWorkspaceSyncCopyRetirementAuthorization,
+    readCurrentWorkspaceSyncCopyAuthorization,
     resolveWorkspaceSyncSourceWriterCleanupDestination,
     verifyWorkspaceSyncProjectSourceAuthorization, readCurrentWorkspaceSyncProjectSourceAuthorization,
     hasCurrentExternalActionSessionSource, readCurrentWorkspaceSyncSeedAuthorization, verifyExternalActionMachineRpcExecution,
@@ -276,8 +276,8 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 installationId: destination.installationId, installationPublicKey: encodeBase64(destination.installationPublicKey, 'base64url') } });
         }
         if (writerRouting) {
-            const signedHandoffRelease = isSignedWorkspaceSyncHandoffReleaseV1(writerRouting, callerInputAuthorization);
-            const cleanup = isWorkspaceSyncSourceWriterCleanupPhaseV1(writerRouting.target.phase) && !signedHandoffRelease;
+            const signedRequesterPhase = isSignedWorkspaceSyncRequesterPhaseV1(writerRouting, callerInputAuthorization);
+            const cleanup = isWorkspaceSyncSourceWriterCleanupPhaseV1(writerRouting.target.phase) && !signedRequesterPhase;
             if (purpose || custodySubjectAccountId || workspaceSyncSourceRouting
                 || writerRouting.source.accountServerId !== await getOrCreateServerIdentityId()
                 || !isWorkspaceSyncSourceWriterTargetMethodV1(writerRouting.target.phase, method.slice(method.indexOf(':') + 1))
@@ -295,8 +295,8 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 workspaceSyncTargetRouting?.targetMachineId,
                 methodMachineId,
             ]);
-            const retirement = callerInputAuthorization && (writerRouting.target.phase === 'inspect' || writerRouting.target.phase === 'remove')
-                ? await readCurrentWorkspaceSyncCopyRetirementAuthorization(callerInputAuthorization, writerRouting, prefetchedMachines) : null;
+            const retirement = cleanup && callerInputAuthorization && (writerRouting.target.phase === 'inspect' || writerRouting.target.phase === 'remove')
+                ? await readCurrentWorkspaceSyncCopyAuthorization(callerInputAuthorization, writerRouting, prefetchedMachines) : null;
             if (cleanup && callerInputAuthorization && !retirement) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
@@ -316,7 +316,6 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 const cleanupAdmitted = await resolveWorkspaceSyncSourceWriterCleanupDestination({
                     routing: writerRouting,
                     method,
-                    retirementActorAccountId: retirement?.binding.accountId ?? null,
                     prefetchedMachines,
                 });
                 if (!cleanupAdmitted) {
@@ -370,7 +369,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 }
                 destinationId = route.parentMachineId;
                 destinationInstallationId = route.parentInstallationId;
-            } else if (signedHandoffRelease
+            } else if (signedRequesterPhase
                 && receiver.id === target.machineId && receiver.installationId === target.installationId) {
                 if (method !== `${target.machineId}:${readWorkspaceSyncTargetMethodV1(writerRouting.target.phase)}`
                     || !isStampedMachineAdmissionCurrent(context, target)) {

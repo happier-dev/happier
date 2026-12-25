@@ -131,6 +131,7 @@ export const projectWorkersEn = {
     remove: 'Remove…',
     removeDetail: 'The copy stops updating. Sessions working in it keep their files.',
     removeUnchecked: ({ machines }: { machines: string }) => `${machines} didn’t answer, so work there wasn’t checked.`,
+    removeCleanupSkipped: 'Its files were removed, but the Project’s own cleanup didn’t run there. Something it started may still be running.',
     removeUncheckedUnnamed: 'The other machine didn’t answer, so work there wasn’t checked.',
     removeInUse: 'This copy is in use. Finish or cancel its work first.',
     removeUnknown: 'The result is unknown. Check the copy before trying again.',

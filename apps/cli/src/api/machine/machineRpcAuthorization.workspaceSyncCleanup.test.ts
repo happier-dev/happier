@@ -3,6 +3,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { deriveWorkspaceSyncRelationshipId, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 
 import { authorizeMachineRpcRequest, type MachineRpcAdmissionBoundary } from './machineRpcAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -126,6 +128,98 @@ describe('retained Workspace Sync SOURCE writer cleanup admission', () => {
       expect(await authorizeMachineRpcRequest({ ...request, workspaceSyncSourceWriterTargetRouting: undefined,
         workspaceSyncTargetRouting, machineAdmission: targetAdmission,
       }, boundary, 'authenticated_home_socket')).toMatchObject({ ok: false });
+    }
+  });
+
+  // The person who linked the folders is admitted at the target computer as themselves, by its encrypted
+  // owner's own share record, whether or not the source computer belongs to the same owner.
+  it.each(['target-owner', 'source-owner'])('admits a linked copy\'s review and retirement as the person who asked (source of %s)', async sourceOwner => {
+    const home = 'home', sourceRoot = '/source', targetRoot = '/target';
+    const source = { actorAccountId: 'borrower', custodianAccountId: sourceOwner, machineId: 'source-writer',
+      installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+    const writer = { ...source, actorAccountId: sourceOwner };
+    const target = { actorAccountId: 'borrower', custodianAccountId: 'target-owner', machineId: 'target-writer',
+      installationId: 'target-installation', role: 'manage' as const, encryptionMode: 'e2ee' as const, metadataVersion: 0 };
+    const selection = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const contentPolicy = { ...selection, policyDigest: computeWorkspaceSyncPolicyDigest(selection) };
+    const relationshipId = deriveWorkspaceSyncRelationshipId('create-request');
+    const relationship = { v: 1 as const, relationshipId, controllerMachineId: source.machineId, alphaWorkspaceRefId: 'source-ref',
+      betaWorkspaceRefId: 'target-ref', mode: 'mirror_exactly' as const, enabled: true, createdAtMs: 1, updatedAtMs: 1, contentPolicy };
+    const preview = { kind: 'preview' as const, workspace: { serverId: home, refId: 'source-ref' }, machineId: source.machineId,
+      targetMachineId: target.machineId, targetWorkspaceRefId: 'target-ref', expectedRelationship: relationship };
+    const retirement = { workspace: preview.workspace, machineId: source.machineId, expectedRelationship: relationship,
+      removeTargetCopy: { workspaceRefId: 'target-ref', rootFingerprint: 'a'.repeat(64) } };
+    const creation = { v: 1, sourceWorkspaceRefId: 'source-ref', targetMachineId: target.machineId, targetPath: targetRoot,
+      mode: 'mirror_exactly', purpose: 'worker_clean_copy', destinationIntent: 'materialize_from_source_workspace', contentPolicy };
+    const sign = (actionId: string, requestId: string,
+      input: Parameters<typeof computeExternalActionRequestEnvelopeDigestV1>[0]['input']) => {
+      const selected = { kind: 'machine' as const, machineId: source.machineId };
+      const envelope = { v: 1 as const, requestId, target: selected, input };
+      return { envelope, root: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `signed-${actionId}`, binding: {
+        accountId: 'borrower', authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId: sourceOwner,
+        serverIdentityId: home, machineId: source.machineId, installationId: source.installationId, admittedMachineRole: 'manage',
+        actionId, requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: selected } }) };
+    };
+    const review = sign('projects.worker.copy.inspect', 'review-request', preview);
+    const retire = sign('projects.worker.copy.retire', 'retire-request', retirement);
+    const create = sign('workspace.sync.relationship.create', 'create-request', creation);
+    type Phase = 'inspect' | 'remove' | 'dependencies' | 'release';
+    const bodies: Record<Phase, Readonly<{ method: string; params: unknown }>> = {
+      inspect: { method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, params: preview },
+      remove: { method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE,
+        params: { actionReceiptId: 'retire-request', actionInput: retirement } },
+      dependencies: { method: RPC_METHODS.DAEMON_PROJECT_WORKER_DEPENDENCIES,
+        params: { serverId: home, machineId: target.machineId, workspaceRefId: 'target-ref', relationshipId } },
+      release: { method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE,
+        params: { v: 1, bootstrapOperationId: relationshipId, targetWorkspaceRefId: 'target-ref', reason: 'relationship_committed' } },
+    };
+    let metadata: Record<string, unknown> = {};
+    const contentRoot = new Uint8Array(32).fill(7);
+    const boundary: MachineRpcAdmissionBoundary = { machineId: target.machineId, resolveInstallationId: () => target.installationId,
+      resolveCustodianAccountId: async () => target.custodianAccountId, resolveHomeServerIdentityId: async () => home,
+      verifyMachineAdmission: async () => true,
+      readOwnerShareCustody: () => ({
+        installed: { token: `header.${Buffer.from(JSON.stringify({ sub: 'target-owner' })).toString('base64url')}.signature` },
+        read: async () => ({ accountId: 'target-owner', contentRoot, readHistory: async () => null,
+          statement: metadata.ownerShareStatement, metadataVersion: 0 }) }) };
+    const ask = (phase: Phase, signed: typeof review, options: Readonly<{ admission?: Omit<typeof target, 'role'> & { role: 'use' | 'manage' } | typeof writer;
+      link?: string; targetRootPath?: string; sourceMachineId?: string }> = {}) => authorizeMachineRpcRequest({
+      method: `${target.machineId}:${bodies[phase].method}`, params: bodies[phase].params,
+      machineAdmission: options.admission ?? target, callerAuthority: 'present_user', callerInputAuthorization: signed.root,
+      workspaceSyncSourceWriterTargetRouting: WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1,
+        sourceWriter: { machineId: source.machineId, installationId: source.installationId },
+        source: { v: 1, phase: 'prepare', operationId: signed.root.binding.requestId, accountServerId: home,
+          sourceMachineId: options.sourceMachineId ?? source.machineId, sourceRootPath: sourceRoot, originalActionEnvelope: signed.envelope,
+          sourceContext: { machineAdmission: { ...source, machineId: options.sourceMachineId ?? source.machineId }, callerAuthority: 'present_user' } },
+        target: { v: 1, phase, operationId: options.link ?? relationshipId, accountServerId: home,
+          targetMachineId: target.machineId, targetRootPath: options.targetRootPath ?? targetRoot } }),
+    }, boundary, 'authenticated_home_socket');
+    const asked = [['inspect', review], ['dependencies', retire], ['remove', retire]] as const;
+    // The Home alone names this person; the owner's own record doesn't.
+    for (const [phase, signed] of asked) {
+      expect(await ask(phase, signed), phase).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+      // The source owner's name never stands in for the person who signed.
+      expect(await ask(phase, signed, { admission: writer }), phase).toMatchObject({ ok: false });
+    }
+    await updateMachineOwnerShareStatementV1({ contentRoot, randomBytes: size => new Uint8Array(size).fill(9),
+      identity: { homeId: home, accountId: 'target-owner', machineId: target.machineId, installationId: target.installationId },
+      port: { read: async () => ({ status: 'ready', metadata, metadataVersion: 0 }),
+        compareAndSwap: async next => { metadata = next.metadata; return { status: 'applied', metadata, metadataVersion: 0 }; } },
+      change: { principal: { kind: 'account', accountId: 'borrower' }, role: 'manage' } });
+    for (const [phase, signed] of asked) {
+      expect(await ask(phase, signed), phase).toMatchObject({ ok: true });
+      expect(await ask(phase, signed, { admission: writer }), phase).toMatchObject({ ok: false });
+      expect(await ask(phase, signed, { link: 'another-link' }), phase).toMatchObject({ ok: false });
+      expect(await ask(phase, signed, { sourceMachineId: 'another-computer' }), phase).toMatchObject({ ok: false });
+    }
+    // Ending one's own link and clearing its copy needs no more than Can use, as before.
+    for (const phase of ['dependencies', 'remove'] as const) {
+      expect(await ask(phase, retire, { admission: { ...target, role: 'use' } }), phase).toMatchObject({ ok: true });
+    }
+    // Each signed request counts for its own step only.
+    for (const [phase, signed] of [['remove', review], ['dependencies', review], ['release', review], ['inspect', create],
+      ['remove', create], ['dependencies', create], ['release', retire]] as const) {
+      expect(await ask(phase, signed), `${phase} ${signed.root.binding.actionId}`).toMatchObject({ ok: false });
     }
   });
 

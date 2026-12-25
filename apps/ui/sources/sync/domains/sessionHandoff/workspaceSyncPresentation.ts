@@ -54,6 +54,7 @@ export type WorkspaceSyncErrorTranslationKey =
     | 'workspaceSync.error.manageRequired'
     | 'workspaceSync.error.projectWorkspaceChanged'
     | 'workspaceSync.error.provenanceConflict'
+    | 'workspaceSync.error.copyNotOwned'
     | 'workspaceSync.error.notWorkerCopy'
     | 'workspaceSync.error.workspaceUnavailable'
     | 'workspaceSync.error.reviewedFolderChanged'
@@ -205,6 +206,9 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
             return 'workspaceSync.error.projectWorkspaceChanged';
         case 'relationship_provenance_conflict':
             return 'workspaceSync.error.provenanceConflict';
+        // The copy's computer no longer admits this person, or the link's record is gone.
+        case 'workspace_copy_not_owned':
+            return 'workspaceSync.error.copyNotOwned';
         case 'workspace_copy_not_worker':
             return 'workspaceSync.error.notWorkerCopy';
         case 'workspace_unavailable':

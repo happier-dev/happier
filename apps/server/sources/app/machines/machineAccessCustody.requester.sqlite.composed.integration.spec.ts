@@ -432,19 +432,23 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         { foreignSource: true, previewOnly: false, scenario: 'previews and retires the retained requester copy through MCP and real Home with a shared SOURCE' },
         { foreignSource: false, previewOnly: true, scenario: 'uses requester custody for preview on an owned SOURCE without a retained capture' },
         { foreignSource: true, previewOnly: true, scenario: 'uses requester custody for preview instead of sending a share holder down a custodian-only route' },
+        { foreignSource: true, previewOnly: false, separateTargetOwner: true, scenario: 'previews and retires the retained requester copy when SOURCE and TARGET belong to two other people' },
+        { foreignSource: true, previewOnly: true, accessChangedOn: 'source', scenario: 'refuses preview once the requester can no longer manage the shared SOURCE' },
+        { foreignSource: true, previewOnly: true, accessChangedOn: 'target', scenario: 'refuses preview once the requester can no longer manage the shared TARGET, whatever the SOURCE owner may do there' },
         { foreignSource: true, previewOnly: false, conflictInspect: true, scenario: 'admits retained Sync conflict Inspect for the Manage share holder through real Home' },
         { foreignSource: false, previewOnly: false, currentRequester: 'remove-files', scenario: 'retires a fresh Manage-grant copy with files using current requester custody after the Worker Session stops' },
         { foreignSource: false, previewOnly: false, currentRequester: 'keep-files', scenario: 'retires a fresh Manage-grant copy keeping files using current requester custody' },
-    ])('$scenario', async ({ foreignSource, previewOnly, conflictInspect, currentRequester }) => {
+    ])('$scenario', async ({ foreignSource, previewOnly, conflictInspect, currentRequester, separateTargetOwner, accessChangedOn }) => {
+        const targetHasOwnCustodian = conflictInspect || separateTargetOwner;
         const removesFiles = !previewOnly && !conflictInspect && currentRequester !== 'keep-files';
         await db.machine.deleteMany({ where: { id: { in: ['machine', 'target-parent'] } } });
         await db.account.deleteMany({ where: { id: { in: ['requester', 'member-a'] } } });
         const requester = await db.account.create({ data: { id: 'member-a', publicKey: null, encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { id: 'requester', publicKey: null, encryptionMode: 'plain' } });
-        const targetCustodian = conflictInspect ? await db.account.create({ data: { encryptionMode: 'plain' } }) : custodian;
+        const targetCustodian = targetHasOwnCustodian ? await db.account.create({ data: { encryptionMode: 'plain' } }) : custodian;
         const requesterToken = await createAccountTokenForTests(requester.id, { kind: 'account', authority: 'present_user' });
         const custodianToken = await createAccountTokenForTests(custodian.id, { kind: 'account', authority: 'present_user' });
-        const targetCustodianToken = conflictInspect
+        const targetCustodianToken = targetHasOwnCustodian
             ? await createAccountTokenForTests(targetCustodian.id, { kind: 'account', authority: 'present_user' }) : custodianToken;
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         machinesRoutes(app);
@@ -464,7 +468,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         onTestFinished(async () => { syncNativeActive.value = false; syncNative.reset(); await app.close(); });
         const forwarded: SocketRpcRequestPayload[] = [];
         let targetMaterializationDirectory: string | undefined;
-        let sourceTransportAdmission: unknown;
+        let sentReview: Readonly<{ packet: SocketRpcRequestPayload; send: (packet: SocketRpcRequestPayload) => Promise<unknown> }> | undefined;
         let retirementReadAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
         let approvedRemovalAttack: ((packet: SocketRpcRequestPayload, send: (packet: SocketRpcRequestPayload) => Promise<unknown>) => Promise<void>) | undefined;
         let approvedCopyAttackForwarded = false;
@@ -524,6 +528,9 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                     approvedRemovalAttack = undefined;
                     await attack(payload, packet => forwardHomeRpc(packet, receive, authenticatedToken));
                 }
+                if (signed?.success && payload.method === `target-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT}`) {
+                    sentReview ??= { packet: payload, send: packet => forwardHomeRpc(packet, receive, authenticatedToken) };
+                }
                 const authorization = params && typeof params === 'object' && 'executionAuthorization' in params
                     ? ExternalActionExecutionAuthorizationV1Schema.safeParse(params.executionAuthorization) : undefined;
                 if (authorization?.success && authorization.data.binding.actionId === 'approval.request.decide') {
@@ -539,14 +546,14 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 } }) });
                 const io = createSocketRoomDiscoveryHarness(async room => room === daemon.id
                     || room === `rpc:${destination.accountId}:${payload.method}` ? [daemon] : []);
-                const actor = authenticatedToken ? authenticatedToken === custodianToken || conflictInspect && authenticatedToken === installedToken
+                const actor = authenticatedToken ? authenticatedToken === custodianToken || targetHasOwnCustodian && authenticatedToken === installedToken
                     ? custodian : requester
-                    : conflictInspect && 'workspaceSyncSeedRouting' in payload ? targetCustodian
+                    : targetHasOwnCustodian && 'workspaceSyncSeedRouting' in payload ? targetCustodian
                         : source.accountId === custodian.id ? custodian : requester;
                 const callerToken = actor === custodian ? custodianToken : actor === targetCustodian ? targetCustodianToken : requesterToken;
                 const caller = Object.assign(createAuthenticatedFakeSocket({ id: 'preview-source', data: {
                     clientType: authenticatedToken ? 'user-scoped' : 'machine-scoped', userId: actor.id,
-                    ...(!authenticatedToken ? conflictInspect && actor === targetCustodian
+                    ...(!authenticatedToken ? targetHasOwnCustodian && actor === targetCustodian
                         ? { machineId: target.id, verifiedMachineInstallationId: target.installationId }
                         : { machineId: source.id, verifiedMachineInstallationId: source.installationId } : {}),
                     authTokenKind: 'account', authAuthority: 'present_user',
@@ -610,8 +617,6 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 }
                 const routing = body && typeof body === 'object' && 'workspaceSyncSourceWriterTargetRouting' in body
                     ? WorkspaceSyncSourceWriterTargetRoutingV1Schema.safeParse(body.workspaceSyncSourceWriterTargetRouting) : null;
-                if (response.statusCode === 200 && path.includes('/machine/') && routing?.success && routing.data.target.phase === 'inspect'
-                    && body && typeof body === 'object' && 'context' in body) sourceTransportAdmission = body.context;
                 homeVerifications.push({ path, status: response.statusCode,
                     ...(signedReadBinding ? { rootAction: signedReadBinding.actionId,
                         approvalDecision: signedReadBinding.approvalDecisionAdmission?.decision } : {}),
@@ -652,7 +657,8 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         } }) });
         expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id, machineId: target.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
-        if (conflictInspect) expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
+        // Looking at conflicts still reads the TARGET in the SOURCE owner's name, which needs their access there.
+        if (targetHasOwnCustodian) expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
             actorAccountId: targetCustodian.id, machineId: target.id,
             principal: { kind: 'account', accountId: custodian.id }, level: 'admin',
         }))).toMatchObject({ kind: 'saved' });
@@ -684,7 +690,11 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 replacementConsequences: parsed.data.targetReplacementApproval?.consequences }
                 : { method: packet.method, invalidBootstrap: true };
         }));
-        expect(created, JSON.stringify({ created, bootstrapRequests })).toMatchObject({ ok: true, result: { created: true } });
+        expect(created, JSON.stringify({ created, bootstrapRequests, home: homeVerifications.filter(entry => entry.status !== 200),
+            sent: forwarded.map(packet => packet.method) })).toMatchObject({ ok: true, result: { created: true } });
+        // Only making the link needs the SOURCE owner at the TARGET; the review and the removal don't.
+        if (separateTargetOwner) await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id,
+            machineId: target.id, principal: { kind: 'account', accountId: custodian.id } }));
         expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
         const graphRow = setup.rows.find(row => row.key.kind === 'relationship-graph');
         if (!graphRow || graphRow.content.t !== 'plain') throw new Error('Missing committed requester relationship');
@@ -881,14 +891,28 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         ]);
         if (previewOnly) {
             expect([...new Set(previewRowReaders)]).toEqual(['requester']);
+            if (!accessChangedOn) return;
+            // The SOURCE owner also owns the TARGET here, so only the requester's own access can refuse.
+            const changed = { actorAccountId: custodian.id, machineId: accessChangedOn === 'source' ? source.id : target.id,
+                principal: { kind: 'account', accountId: requester.id } } as const;
+            const expectRefusedBeforeTarget = async () => {
+                const before = forwarded.length;
+                expect(await executePreviewViaMcp()).toMatchObject({ errorCode: expect.any(String) });
+                expect(forwarded.slice(before).filter(packet => packet.method.startsWith(`${target.id}:`))).toEqual([]);
+                expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+            };
+            expect(await inTx(tx => setMachineAccessGrantInTx(tx, { ...changed, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            await expectRefusedBeforeTarget();
+            await inTx(tx => removeMachineAccessGrantInTx(tx, changed));
+            await expectRefusedBeforeTarget();
             return;
         }
         const workerPreview = forwarded.at(-1);
         if (!workerPreview) throw new Error('Missing retained-copy WORKER receipt');
         const writerRouting = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(workerPreview.workspaceSyncSourceWriterTargetRouting);
-        const senderAdmission = SocketRpcMachineAdmissionContextV1Schema.parse(sourceTransportAdmission);
-        expect(senderAdmission).toMatchObject({ actorAccountId: source.accountId, custodianAccountId: source.accountId,
-            machineId: source.id, installationId: source.installationId, role: 'manage' });
+        // The installed SOURCE speaking for itself, without anybody's signed request.
+        const senderAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: source.accountId,
+            custodianAccountId: source.accountId, machineId: source.id, installationId: source.installationId, role: 'manage', encryptionMode: 'plain' });
         const rowsBeforeAttacks = JSON.stringify(setup.rows);
         const targetRowsBeforeAttacks = JSON.stringify(setup.targetAccountRows);
         // Replay at the genuine installed SOURCE network boundary: Home still
@@ -900,22 +924,42 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             context: buildActionExecutorContextForRpc({ signal: new AbortController().signal, callerAuthority: 'present_user',
                 machineAdmission: senderAdmission, workspaceSyncSourceWriterTargetRouting: routing, serverId: setup.installed.serverId }),
         }));
+        if (foreignSource) {
+            if (!sentReview) throw new Error('Missing the signed review SOURCE sent');
+            const { packet, send } = sentReview;
+            const execution = ExternalActionMachineRpcExecutionV1Schema.parse(packet.externalActionExecution);
+            const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(packet.workspaceSyncSourceWriterTargetRouting);
+            const sendAgain = async (target: Partial<typeof routing.target>, method = packet.method) => {
+                const changed = { ...routing, target: { ...routing.target, ...target } };
+                const requestId = randomUUID();
+                return await send({ ...packet, method, requestId, workspaceSyncSourceWriterTargetRouting: changed, externalActionExecution: { ...execution,
+                    machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: execution.authorization.token,
+                        requesterAccountContext: execution.authorization.requesterAccountContext, effectActionId: execution.effectActionId,
+                        target: execution.target, installationId: execution.installationId, event: SOCKET_RPC_EVENTS.CALL, method, requestId,
+                        params: packet.params, workspaceSyncSourceWriterTargetRouting: changed,
+                        privateKey: setup.installed.installation.privateKey }) } });
+            };
+            expect(await sendAgain({})).toMatchObject({ ok: true });
+            // A review of one link says nothing about another link of the same person, and never removes anything.
+            const beforeOtherUse = forwarded.length;
+            expect(await sendAgain({ operationId: 'other-copy' })).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            expect(await sendAgain({ phase: 'remove' }, `${target.id}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE}`))
+                .toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            expect(forwarded).toHaveLength(beforeOtherUse);
+        }
         const beforeAttacks = forwarded.length;
         await expect(replay(preview, { ...writerRouting, source: { ...writerRouting.source, sourceContext: {
             ...writerRouting.source.sourceContext, machineAdmission: { ...writerRouting.source.sourceContext.machineAdmission,
                 actorAccountId: custodian.id },
-        } } })).rejects.toMatchObject({ rpcErrorCode: 'forbidden', failureCause: { phase: 'rpc.handler' } });
-        expect(forwarded.slice(beforeAttacks).map(packet => packet.method)).toEqual([
-            `${target.id}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT}`,
-        ]);
+        } } })).rejects.toMatchObject(separateTargetOwner ? {} : { rpcErrorCode: 'forbidden', failureCause: { phase: 'rpc.handler' } });
+        // A SOURCE owner without access to the TARGET gets no further than Home.
+        const reachedTarget = separateTargetOwner ? [] : [`${target.id}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT}`];
+        expect(forwarded.slice(beforeAttacks).map(packet => packet.method)).toEqual(reachedTarget);
         await expect(replay({ ...preview, expectedRelationship: { ...preview.expectedRelationship, relationshipId: 'other-copy' } }, {
             ...writerRouting, source: { ...writerRouting.source, operationId: 'other-copy' },
             target: { ...writerRouting.target, operationId: 'other-copy' },
-        })).rejects.toMatchObject({ rpcErrorCode: 'forbidden' });
-        expect(forwarded.slice(beforeAttacks).map(packet => packet.method)).toEqual([
-            `${target.id}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT}`,
-            `${target.id}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT}`,
-        ]);
+        })).rejects.toMatchObject(separateTargetOwner ? {} : { rpcErrorCode: 'forbidden' });
+        expect(forwarded.slice(beforeAttacks).map(packet => packet.method)).toEqual([...reachedTarget, ...reachedTarget]);
         expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
         expect(JSON.stringify(setup.rows)).toBe(rowsBeforeAttacks);
         expect(JSON.stringify(setup.targetAccountRows)).toBe(targetRowsBeforeAttacks);
@@ -927,8 +971,12 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         // here every Project row read/mutation uses Home's real authenticator
         // and disposable SQLite store, including the signed approval replay.
         await seedRows(requesterToken, setup.rows);
-        await seedRows(custodianToken, [...(foreignSource ? setup.custodianRows : []), ...setup.targetAccountRows]);
+        if (separateTargetOwner) {
+            await seedRows(custodianToken, setup.custodianRows);
+            await seedRows(targetCustodianToken, setup.targetAccountRows);
+        } else await seedRows(custodianToken, [...(foreignSource ? setup.custodianRows : []), ...setup.targetAccountRows]);
         const foreignRowsBeforeRetirement: unknown = await readRows(custodianToken);
+        const targetOwnerRowsBeforeRetirement: unknown = await readRows(targetCustodianToken);
         projectRowsAtHome = true;
         const inspected = ProjectWorkerCopyInspectResultV1Schema.parse(result);
         if (!inspected.ok) throw new Error('Missing reviewed retained copy');
@@ -1098,6 +1146,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             expect((await setup.fixture.parent.workspaceSync.controller.list())
                 .filter(status => status.relationshipId === preview.expectedRelationship.relationshipId && status.state === 'watching')).toEqual([]);
             expect(await readRows(custodianToken)).toEqual(foreignRowsBeforeRetirement);
+            expect(await readRows(targetCustodianToken)).toEqual(targetOwnerRowsBeforeRetirement);
             });
         } finally { await cleanupClient.close(); await cleanup.mcp.close(); }
         if (foreignSource) {
@@ -1227,8 +1276,8 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             credentials: await encodeRequesterCredentials(setup.credentials), accountProofKeys: resolveAccountProofKeys(setup.credentials),
             installationPublicKey: decodeBase64(setup.installed.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
         const rowsBeforeRefusal = structuredClone(setup.rows);
-        // Requests carry no Account keys to another person's computer (52ecfa5e810), so it can't open this
-        // person's encrypted Project rows. The link ends before anything reaches the destination.
+        // This request brings none of the link's rows. The computer has no key for this person's Account, so the
+        // link ends before anything reaches the destination.
         const refused = await setup.executeRelationshipAction({ request, envelope: prepared.envelope, authorization });
         expect(refused).toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable' });
         expect(homeCalls).toEqual([]);

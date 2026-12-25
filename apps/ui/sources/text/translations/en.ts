@@ -16252,6 +16252,8 @@ const enWorkspaceSync = {
     dependenciesUnavailable: "The other machine couldn’t be checked for work that uses this copy. Try again, or ask that machine’s owner.",
     provenanceConflict:
       "These folders are already synced for a different purpose. Pick another folder.",
+    copyNotOwned:
+      "Happier couldn’t check this copy’s files for you, so nothing was removed. You can still remove the copy and keep its files, or ask that machine’s owner to delete the folder.",
     notWorkerCopy:
       "This folder wasn’t created as a worker copy, so Happier left it in place. Nothing was removed.",
     workspaceUnavailable:

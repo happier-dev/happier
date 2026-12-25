@@ -27,7 +27,7 @@ export type MachineFreshCopyNotice = Readonly<{
   relationshipId: string;
   /** Captured before retirement; the relationship may disappear before file removal settles. */
   targetRootPath: string;
-  /** `retired`: the copy is gone and some Machines could not be asked (`uncheckedMachineIds`). */
+  /** `retired`: the copy is gone, and either some Machines could not be asked (`uncheckedMachineIds`) or `cleanupSkipped`. */
   kind: 'saving' | 'approval' | 'unknown' | 'in_use' | 'failed' | 'retired';
   text: string;
   /** Why a refused removal kept the copy, from the Sync owner's sentence for its typed cause. */
@@ -35,6 +35,8 @@ export type MachineFreshCopyNotice = Readonly<{
   failure?: ActionExecuteFailure;
   /** Machines the retirement could not ask about dependent work; named by the section, never by id. */
   uncheckedMachineIds?: readonly string[];
+  /** The files were removed without the Project's own cleanup. */
+  cleanupSkipped?: boolean;
   /** Typed work the executor reported as still using this copy (in_use, or alongside an unknown result). */
   dependencies?: readonly ProjectWorkerDependencyV1[];
   /** File removal was attempted and its outcome is unknown; the definition may already be retired. */
@@ -221,10 +223,11 @@ export function useMachineFreshCopies(serverId: string, machineId: string) {
         setRetired(current => ({ key, definitions: new Set([
           ...(current?.key === key ? current.definitions : []), copy.relationship,
         ]) }));
-        // Everyone asked: nothing to add. Otherwise the section says which Machines could not be asked.
-        publishNotice(result.uncheckedMachineIds?.length
+        // Everything done: nothing to add. Otherwise the section says what was left out.
+        publishNotice(result.uncheckedMachineIds?.length || result.cleanupSkipped
           ? { relationshipId: copy.relationship.relationshipId, kind: 'retired', text: t('projectWorkers.copyDefinitionRetired'),
-            uncheckedMachineIds: result.uncheckedMachineIds }
+            ...(result.uncheckedMachineIds ? { uncheckedMachineIds: result.uncheckedMachineIds } : {}),
+            ...(result.cleanupSkipped ? { cleanupSkipped: true } : {}) }
           : null);
       }
     } catch (error) {

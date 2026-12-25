@@ -83,7 +83,7 @@ import {
   WorkspaceSyncSourceWriterTargetRoutingV1Schema,
   type WorkspaceSyncSourceWriterTargetRoutingV1,
   isHandoffTargetNamedByOriginalRequestV1,
-  isSignedWorkspaceSyncHandoffReleaseV1,
+  isSignedWorkspaceSyncRequesterPhaseV1,
   isWorkspaceSyncSourceWriterCleanupPhaseV1,
   readWorkspaceSyncTargetMethodV1 as readWorkspaceSyncTargetMethod,
   isWorkspaceSyncSourceWriterTargetMethodV1,
@@ -106,6 +106,7 @@ import {
 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncCommittedCopyPreviewV1Schema, WorkspaceSyncCommittedCopyTargetV1Schema,
   doesWorkspaceSyncCopyRetirementRootMatchV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
+import { doesSignedWorkspaceSyncCopyRequestMatchRoutingV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSignedCopyRequestV1';
 import { ProjectWorkerDependencyQueryV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
@@ -517,6 +518,12 @@ export function doesWorkspaceSyncSourceWriterTargetRootMatchRouting(
   routing: WorkspaceSyncSourceWriterTargetRoutingV1,
   admission?: SocketRpcMachineAdmissionContextV1,
 ): boolean {
+  if (isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.target.phase) && routing.target.phase !== 'release'
+    && isSignedWorkspaceSyncRequesterPhaseV1(routing, authorization)) {
+    return doesSignedWorkspaceSyncCopyRequestMatchRoutingV1(authorization, routing)
+      && (!admission || admission.machineId === routing.target.targetMachineId
+        && admission.actorAccountId === authorization.binding.accountId);
+  }
   if ((routing.target.phase === 'inspect' || routing.target.phase === 'remove')
     && doesWorkspaceSyncCopyRetirementRootMatchV1(authorization, routing)) {
     return !admission || admission.machineId === routing.sourceWriter.machineId
@@ -529,6 +536,9 @@ export function doesWorkspaceSyncSourceWriterTargetRootMatchRouting(
     const original = envelope?.v === 1 ? inputSchema.safeParse(envelope.input) : undefined;
     return doesWorkspaceSyncSourceRootMatchRouting(authorization, routing.source)
       && routing.target.accountServerId === authorization.binding.serverIdentityId
+      // The closing release names the same operation or the link it made.
+      && (routing.target.phase !== 'release' || routing.target.operationId === routing.source.operationId
+        || routing.target.operationId === deriveWorkspaceSyncRelationshipId(routing.source.operationId))
       // Protected input is opened and matched by the admitted source controller.
       // Home and the target retain its signed envelope without reading content.
       && (envelope?.v === 2 || !!original?.success
@@ -1086,6 +1096,7 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
       return refuseInput();
     const targetMethodMachineId =
       targetReceiver?.destinationMachineId ?? targetReceiver?.machineId;
+    const signedRequesterPhase = isSignedWorkspaceSyncRequesterPhaseV1(writerTarget, originalRoot);
     if (
       (writerTarget &&
         (sourceRouting ||
@@ -1101,18 +1112,13 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
           input.method === undefined ||
           !isWorkspaceSyncSourceWriterTargetMethodV1(writerTarget.target.phase, input.method,
             targetMethodMachineId ?? writerTargetReceiver?.destinationMachineId ?? writerTargetReceiver?.machineId ?? context.machineId) ||
-          (isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase) && writerTarget.target.phase !== 'release' &&
-            (Boolean(targetRouting || sourceExecution)
-              || (originalRoot ? !doesWorkspaceSyncCopyRetirementRootMatchV1(originalRoot, writerTarget)
-                : writerTarget.target.phase === 'remove'))) ||
-          (writerTarget.target.phase === 'release' && originalRoot !== undefined &&
-            (Boolean(targetRouting || sourceExecution)
-              || !isSignedWorkspaceSyncHandoffReleaseV1(writerTarget, originalRoot)
-              || !doesWorkspaceSyncSourceWriterTargetRootMatchRouting(
-                originalRoot,
-                writerTarget,
-              ))) ||
-          (!isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase) &&
+          (isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase) && !signedRequesterPhase &&
+            (writerTarget.target.phase === 'release' ? originalRoot !== undefined
+              : Boolean(targetRouting || sourceExecution)
+                || (originalRoot ? !doesWorkspaceSyncCopyRetirementRootMatchV1(originalRoot, writerTarget)
+                  : writerTarget.target.phase === 'remove'))) ||
+          (signedRequesterPhase && Boolean(targetRouting || sourceExecution)) ||
+          ((!isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase) || signedRequesterPhase) &&
             (!originalRoot ||
               !doesWorkspaceSyncSourceWriterTargetRootMatchRouting(
                 originalRoot,
@@ -1129,7 +1135,7 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
         writerTargetReceiver.installationId !==
           writerTarget.sourceWriter.installationId ||
         ((!isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase)
-            || isSignedWorkspaceSyncHandoffReleaseV1(writerTarget, originalRoot)) &&
+            || signedRequesterPhase) &&
           !sameStrictJsonValue(
             context,
             writerTarget.source.sourceContext.machineAdmission,
@@ -1914,8 +1920,8 @@ async function authorizeMachineRpcRoute(
       'workspaceSyncSourceWriterTargetRouting',
       WorkspaceSyncSourceWriterTargetRoutingV1Schema,
     );
-    const signedHandoffRelease = routing.success
-      && isSignedWorkspaceSyncHandoffReleaseV1(routing.data, request.callerInputAuthorization);
+    const signedRequesterPhase = routing.success
+      && isSignedWorkspaceSyncRequesterPhaseV1(routing.data, request.callerInputAuthorization);
     if (
       !machine ||
       !request.machineAdmission ||
@@ -1927,7 +1933,7 @@ async function authorizeMachineRpcRoute(
         targetContext: routing.data.source.sourceContext,
       }, request.method.slice(machine.machineId.length + 1)) ||
       ((!isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.data.target.phase) ||
-        signedHandoffRelease) &&
+        signedRequesterPhase) &&
         (!request.callerInputAuthorization ||
           !doesWorkspaceSyncSourceWriterTargetRootMatchRouting(
             request.callerInputAuthorization,
@@ -1938,7 +1944,7 @@ async function authorizeMachineRpcRoute(
       return forbidden();
     if (
       isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.data.target.phase) &&
-      !signedHandoffRelease &&
+      !signedRequesterPhase &&
       !request.workspaceSyncTargetRouting &&
       (request.machineAdmission.machineId !==
         routing.data.sourceWriter.machineId ||

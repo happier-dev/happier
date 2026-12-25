@@ -26213,6 +26213,7 @@ const pt = completeWorkspaceSyncTranslation({
         seedFromSharedMachineRefused: "O servidor recusou copiar o espaço de trabalho usando a máquina de outra pessoa.",
         dependenciesUnavailable: "Não foi possível verificar na outra máquina se há trabalho usando esta cópia. Tente novamente ou fale com o dono dessa máquina.",
         provenanceConflict: "Estas pastas já são sincronizadas para outra finalidade. Escolha outra pasta.",
+        copyNotOwned: "O Happier não conseguiu verificar os arquivos desta cópia para você, então nada foi removido. Você ainda pode remover a cópia e manter os arquivos, ou pedir ao dono dessa máquina que exclua a pasta.",
         notWorkerCopy: "Esta pasta não foi criada como cópia de trabalho, então o Happier a manteve no lugar. Nada foi removido.",
         workspaceUnavailable: "Essa pasta não está mais disponível para esta sincronização. Atualize a sincronização e tente novamente.",
         reviewedFolderChanged: "A pasta mudou depois que você a revisou. Revise-a novamente para continuar.",

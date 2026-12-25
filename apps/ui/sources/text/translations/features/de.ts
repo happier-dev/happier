@@ -25744,6 +25744,7 @@ const de = completeWorkspaceSyncTranslation({
         seedFromSharedMachineRefused: "Der Server hat es abgelehnt, den Arbeitsbereich mit dem Rechner einer anderen Person zu kopieren.",
         dependenciesUnavailable: "Auf dem anderen Rechner konnte nicht geprüft werden, ob Arbeit diese Kopie nutzt. Versuche es erneut oder frage den Eigentümer dieses Rechners.",
         provenanceConflict: "Diese Ordner werden bereits für einen anderen Zweck synchronisiert. Wähle einen anderen Ordner.",
+        copyNotOwned: "Happier konnte die Dateien dieser Kopie nicht für dich prüfen, daher wurde nichts entfernt. Du kannst die Kopie weiterhin entfernen und ihre Dateien behalten oder den Eigentümer dieses Rechners bitten, den Ordner zu löschen.",
         notWorkerCopy: "Dieser Ordner wurde nicht als Arbeitskopie erstellt, daher hat Happier ihn belassen. Es wurde nichts entfernt.",
         workspaceUnavailable: "Dieser Ordner ist für diese Synchronisierung nicht mehr verfügbar. Aktualisiere die Synchronisierung und versuche es erneut.",
         reviewedFolderChanged: "Der Ordner hat sich geändert, nachdem du ihn geprüft hast. Prüfe ihn erneut, um fortzufahren.",

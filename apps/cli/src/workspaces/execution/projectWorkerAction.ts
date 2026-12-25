@@ -171,6 +171,7 @@ export function createProjectWorkerAction(options: Readonly<{
       return {
         status: 'retired',
         ...(observation?.uncheckedMachineIds ? { uncheckedMachineIds: [...observation.uncheckedMachineIds] } : {}),
+        ...(observation?.cleanupSkipped ? { cleanupSkipped: true } : {}),
       };
     } catch (error) {
       const projected = normalizeActionExecutorThrownError(error);

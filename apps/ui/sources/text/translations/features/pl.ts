@@ -26256,6 +26256,7 @@ const pl = completeWorkspaceSyncTranslation({
         seedFromSharedMachineRefused: "Serwer odmówił skopiowania obszaru roboczego przy użyciu komputera innej osoby.",
         dependenciesUnavailable: "Nie udało się sprawdzić na drugim komputerze, czy jakaś praca korzysta z tej kopii. Spróbuj ponownie lub zapytaj właściciela tego komputera.",
         provenanceConflict: "Te foldery są już synchronizowane w innym celu. Wybierz inny folder.",
+        copyNotOwned: "Happier nie mógł sprawdzić dla Ciebie plików tej kopii, więc nic nie zostało usunięte. Nadal możesz usunąć kopię i zachować jej pliki albo poprosić właściciela tego komputera o usunięcie folderu.",
         notWorkerCopy: "Ten folder nie został utworzony jako kopia robocza, więc Happier go zostawił. Nic nie zostało usunięte.",
         workspaceUnavailable: "Ten folder nie jest już dostępny dla tej synchronizacji. Odśwież synchronizację i spróbuj ponownie.",
         reviewedFolderChanged: "Folder zmienił się po Twoim przejrzeniu. Przejrzyj go ponownie, aby kontynuować.",

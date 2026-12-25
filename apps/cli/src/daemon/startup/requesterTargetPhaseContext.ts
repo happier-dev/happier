@@ -1,9 +1,16 @@
 import {
+  isSignedWorkspaceSyncRequesterPhaseV1,
   WorkspaceSyncSourceRoutingV1Schema,
   type WorkspaceSyncSourceRoutingV1,
+  type WorkspaceSyncTargetRoutingV1,
 } from '@happier-dev/protocol/socketRpc';
 import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import {
+  buildActionExecutorContextForRpc,
+  projectWorkspaceSyncPhysicalContextFromActionContext,
+} from '@/rpc/handlers/_actionDispatchAdapter';
 import type { WorkspaceSyncSourceStandingAdmission } from '@/daemon/sessionEncryption/requesterSessionCustody';
 
 /**
@@ -59,6 +66,44 @@ export function buildRequesterTargetPhaseContext(
       : {}),
     workspaceSyncSourceRouting: routing,
   };
+}
+
+/**
+ * A person's own signed review or retirement of their linked copy, as it reaches the TARGET: in their name and for
+ * this link only. Undefined for the SOURCE owner's own request, which the installed writer already carries.
+ */
+export function buildSignedCopyTargetPhaseContext(
+  context: RpcHandlerContext | undefined,
+  input: Readonly<{
+    target: Omit<WorkspaceSyncTargetRoutingV1, 'targetContext'>;
+    sourceRootPath: string;
+  }>,
+): RpcHandlerContext | undefined {
+  const signed =
+    context?.callerInputAuthorization ??
+    context?.localActionContext?.externalActionExecutionAuthorization;
+  if (!context || !signed || !isSignedWorkspaceSyncRequesterPhaseV1(input.target, signed)) return undefined;
+  // The signed request travels, never its in-process Account executor or the sign-in sealed for the SOURCE alone.
+  const { requesterAccountContext: _sealedForSource, ...authorization } =
+    ExternalActionExecutionAuthorizationV1Schema.parse(signed);
+  const originalActionEnvelope =
+    context.originalActionEnvelope ?? context.localActionContext?.originalActionEnvelope;
+  return buildRequesterTargetPhaseContext({
+    kind: 'admitted',
+    ingress: { ...context, callerInputAuthorization: authorization },
+    routing: {
+      v: 1,
+      phase: 'prepare',
+      operationId: authorization.binding.requestId,
+      accountServerId: input.target.accountServerId,
+      sourceMachineId: authorization.binding.machineId,
+      sourceRootPath: input.sourceRootPath,
+      ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
+      sourceContext: projectWorkspaceSyncPhysicalContextFromActionContext(
+        buildActionExecutorContextForRpc(context),
+      ),
+    },
+  });
 }
 
 /** What a link's creation retains for its later TARGET calls: a relationship write, or a handoff that carries its original request. */

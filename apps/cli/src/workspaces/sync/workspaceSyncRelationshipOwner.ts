@@ -61,7 +61,7 @@ export type WorkspaceSyncRelationshipOwner<T extends ProjectAccountSnapshotV1 = 
   observeCreation(input: WorkspaceSyncRelationshipCreateRpcRequestV1 & Readonly<{ serverId: string }>): Promise<WorkspaceSyncRelationshipCreationObservationV1>;
   setEnabled(relationshipId: string, enabled: boolean, signal?: AbortSignal): Promise<void>;
   /** Settlement failures carry definitionRetired:true only after the graph mutation is confirmed. */
-  stop(relationshipId: string, signal?: AbortSignal, retirement?: WorkspaceSyncRelationshipRetirement): Promise<void | Readonly<{ uncheckedMachineIds: readonly string[] }>>;
+  stop(relationshipId: string, signal?: AbortSignal, retirement?: WorkspaceSyncRelationshipRetirement): Promise<void | Readonly<{ uncheckedMachineIds?: readonly string[]; cleanupSkipped?: true }>>;
 }>;
 
 export type WorkspaceSyncRelationshipRetirement = Readonly<{
@@ -92,7 +92,7 @@ export type WorkspaceSyncRelationshipOwnerOptions<T extends ProjectAccountSnapsh
   readRelationshipDependencies?(relationship: WorkspaceSyncRelationshipV1, snapshot: ProjectAccountSnapshotV1,
     removal?: NonNullable<WorkspaceSyncRelationshipRetirement['removeTargetCopy']>): Promise<Readonly<{ dependencies: readonly ProjectWorkerDependency[]; uncheckedMachineIds?: readonly string[] }>>;
   removeCommittedRelationshipTarget?(relationship: WorkspaceSyncRelationshipV1, approval: WorkspaceSyncCommittedCopyTargetV1,
-    retirePreparedCopy: () => Promise<void>, signal?: AbortSignal): Promise<void>;
+    retirePreparedCopy: () => Promise<void>, signal?: AbortSignal): Promise<void | Readonly<{ cleanupSkipped?: true }>>;
   createId?: () => string;
   deriveRelationshipId?: (operationId: string) => string;
   nowMs?: () => number;
@@ -420,7 +420,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
         throw ownerError('approval_stale', 'Committed copy removal differs from the reviewed Action');
       }
       await assertNoDependencies(relationship, snapshot, retirement);
-      await options.removeCommittedRelationshipTarget(relationship, approval, async () => {
+      const removed = await options.removeCommittedRelationshipTarget(relationship, approval, async () => {
         try {
           await retire();
         } catch (error) {
@@ -431,7 +431,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
         }
       }, signal);
       if (!definitionRetired) throw ownerError('workspace_copy_removal_unavailable', 'Target did not settle the reviewed retirement');
-      return undefined;
+      return removed;
     } catch (cause) {
       const error = retirementRefusal ?? cause;
       if (!definitionRetired) throw error;

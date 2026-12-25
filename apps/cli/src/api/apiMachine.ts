@@ -142,7 +142,7 @@ import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError } from '@ha
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { MachineInstallationPublicIdentityV1Schema, type MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
-import { isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, WorkspaceSyncSeedCarrierV1Schema,
+import { isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, WorkspaceSyncSeedCarrierV1Schema,
     type WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncCommittedCopyPreviewResultV1Schema, WorkspaceSyncCommittedCopyTargetResultV1Schema, WorkspaceSyncCommittedCopyInspectV1Schema, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
@@ -5664,8 +5664,12 @@ export class ApiMachineClient {
             && input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE && input.physicalEndpoint !== undefined
             && !signedAuthorization && !input.context.externalActionExecutionAuthorization;
         const signedWriterRelease = !forwardWork && !targetRouting
-            && isSignedWorkspaceSyncHandoffReleaseV1(writerTarget, signedAuthorization)
+            && isSignedWorkspaceSyncRequesterPhaseV1(writerTarget, signedAuthorization)
             && input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE;
+        // A person's own review or retirement of a linked copy, admitted at the target as that person.
+        const signedCopyPhase = forwardWork && writerTarget !== undefined && !targetRouting
+            && isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase)
+            && isSignedWorkspaceSyncRequesterPhaseV1(writerTarget, signedAuthorization);
         const retainedWriterCopyPhase = !forwardWork && writerTarget !== undefined
             && isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase) && writerTarget.target.phase !== 'release' && !targetRouting
             && isWorkspaceSyncSourceWriterTargetMethodV1(writerTarget.target.phase, input.method);
@@ -5846,16 +5850,22 @@ export class ApiMachineClient {
                         accountId: custodianAccountId, destinationMachineId: input.machineId } }),
                 privateKey: installation.privateKey, daemonToken: this.token, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
                 ...(input.signal ? { signal: input.signal } : {}) },
-                writerTarget.target.phase === 'preflight' ? failure => { refusal = failure; } : undefined);
+                writerTarget.target.phase === 'preflight' || signedCopyPhase ? failure => { refusal = failure; } : undefined);
             const destination = retainedWriterRelease ? input.physicalEndpoint : verified?.destinationInstallation;
             if (!retainedWriterRelease && !verified) {
                 const denied = refusal?.status === 401 || refusal?.status === 403;
+                // This person has no access to the copy's computer any more. Reading dependent work keeps its own
+                // answer, so that they can still end the link and leave the files.
+                if (denied && signedCopyPhase && writerTarget.target.phase !== 'dependencies') {
+                    throw markRpcRequestDisposition(Object.assign(new Error('The copy’s computer no longer admits this person'),
+                        { code: 'workspace_copy_not_owned' }), 'notSent');
+                }
                 throw unavailable('notSent', { stage: 'home_admission',
                     reason: denied ? 'home_admission_denied' : refusal?.stage ?? 'home_admission_unavailable',
                     status: refusal?.status, transportCode: refusal?.transportCode });
             }
             if (!destination || destination.machineId !== input.machineId
-                || !retainedWriterRelease && !retainedWriterCopyPhase && input.machineId === writerTarget.target.targetMachineId
+                || !retainedWriterRelease && !retainedWriterCopyPhase && !signedCopyPhase && input.machineId === writerTarget.target.targetMachineId
                     && !isWorkspaceSyncRelationshipWriteActionId(signedAuthorization?.binding.actionId)
                     && destination.installationId !== (signedAuthorization?.binding.actionId === 'projects.open'
                         ? signedAuthorization.binding.installationId : signedAuthorization?.binding.handoffAdmission?.targetInstallationId)
@@ -5865,7 +5875,7 @@ export class ApiMachineClient {
             }
             const content = await sealToDestination(destination, writerTarget);
             const teardown = input.retainedCheckoutTeardown;
-            if (teardown && (!signedAuthorization || !retainedWriterCopyPhase || writerTarget.target.phase !== 'remove')) throw unavailable();
+            if (teardown && (!signedAuthorization || !(retainedWriterCopyPhase || signedCopyPhase) || writerTarget.target.phase !== 'remove')) throw unavailable();
             const authorizationForTarget = teardown && signedAuthorization ? sealRetainedCheckoutTeardownV1({
                 authorization: signedAuthorization, routing: writerTarget, request: WorkspaceSyncCommittedCopyTargetV1Schema.parse(input.request),
                 machineId: destination.machineId, installationId: destination.installationId,

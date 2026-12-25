@@ -958,6 +958,27 @@ describe('Machine › Work from your projects through the Machine policy Actions
     expect(screen.findAllByTestId('work.copies.notice:proven-worker-target').length).toBe(0);
   });
 
+  it('says that the Project cleanup did not run after the files are removed', async () => {
+    const { screen } = await setup({ waive: ['projects.worker.copy.retire'] });
+    const { scope, source, target } = await seedWorkerCopy('m1');
+    vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    rpc.machine.mockImplementation(async ({ method }: { method: string }) => {
+      if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT) return { ok: true, preview: {
+        targetMachineId: 'm1', workspaceRefId: 'fresh-target', rootFingerprint: 'a'.repeat(64), sizeBytes: 4 } };
+      if (method !== 'projects.worker.copy.retire') throw new Error(`unexpected_rpc:${method}`);
+      storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+        workspaceRefs: [source, target], relationships: [], organizations: [], revisionsByPhysicalKey: {} });
+      return { status: 'retired', cleanupSkipped: true };
+    });
+    const menu = () => screen.findAll(node => typeof node.props?.onSelect === 'function'
+      && Array.isArray(node.props.items) && node.props.items.some((item: { id: string }) => item.id === 'files'))[0]!;
+    await vi.waitFor(() => expect(menu()).toBeTruthy());
+    await act(async () => { menu().props.onSelect('files'); });
+    const notice = () => screen.findAllByTestId('work.copies.notice:proven-worker-target')
+      .find(node => typeof node.props.title === 'string')?.props;
+    await vi.waitFor(() => expect(notice()?.description).toBe('projectWorkers.removeCleanupSkipped'));
+  });
+
   it('a removal that asked every Machine leaves no notice behind', async () => {
     const { screen } = await setup({ waive: ['projects.worker.copy.retire'] });
     await seedWorkerCopy();

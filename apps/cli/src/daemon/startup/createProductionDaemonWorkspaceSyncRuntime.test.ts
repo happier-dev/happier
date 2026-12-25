@@ -1724,8 +1724,8 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         machineId: fixture.sourceRef.machineId, targetMachineId: fixture.targetRef.machineId,
         targetWorkspaceRefId: created.targetWorkspaceRefId,
         expectedRelationship: getActiveProjectAccountRowsSnapshot()!.relationships[0]! };
-      const inspect = (actorAccountId = 'owner') => rpc.handleRequest({
-        method: `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT}`, params: preview,
+      const inspect = (actorAccountId = 'owner', params = preview) => rpc.handleRequest({
+        method: `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT}`, params,
         machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
           installationId: 'parent-installation', role: 'manage', encryptionMode: 'plain' },
       });
@@ -1734,8 +1734,12 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         workspaceRefId: created.targetWorkspaceRefId, rootFingerprint: await computeWorkspaceSyncRootFingerprint(fixture.targetPath) } });
       // A typed refusal must survive the same front-door consumer that used
       // to collapse this registered producer's error into invalid_action_output.
-      expect(ActionExecuteFailureSchema.parse(await inspect('foreign-account')))
-        .toMatchObject({ ok: false, errorCode: 'forbidden' });
+      expect(ActionExecuteFailureSchema.parse(await inspect('owner', { ...preview,
+        expectedRelationship: { ...preview.expectedRelationship, relationshipId: 'another-link' } })))
+        .toMatchObject({ ok: false, errorCode: 'bootstrap_definition_conflict' });
+      // Somebody whose link this computer doesn't know gets the review's own answer, whether or not the link exists.
+      expect(ProjectWorkerActionOutputSchemasV1['projects.worker.copy.inspect'].parse(await inspect('foreign-account')))
+        .toEqual({ ok: false, errorCode: 'workspace_copy_not_owned' });
     }
     expect(WorkspaceSyncRelationshipCreateResultV1Schema.parse(await create(request))).toMatchObject({
       created: false, relationshipId: created.relationshipId, targetWorkspaceRefId: created.targetWorkspaceRefId,

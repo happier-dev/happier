@@ -368,7 +368,7 @@ function showFreshCopyFailureDetails(notice: MachineFreshCopyNotice) {
 
 const NO_MACHINE_IDS: readonly string[] = Object.freeze([]);
 
-/** A removed copy whose retirement could not ask some Machines: named by the Machine name owner, never by id. */
+/** A removed copy with something left out: its Project cleanup, or Machines that could not be asked, named and never by id. */
 export function FreshCopyRetiredNotice(props: Readonly<{
   testID: string;
   serverId: string;
@@ -383,7 +383,7 @@ export function FreshCopyRetiredNotice(props: Readonly<{
       testID={props.testID}
       tone="warning"
       title={props.notice.text}
-      description={named.length > 0
+      description={props.notice.cleanupSkipped ? t('projectWorkers.removeCleanupSkipped') : named.length > 0
         ? t('projectWorkers.removeUnchecked', { machines: joinList(named) })
         : t('projectWorkers.removeUncheckedUnnamed')}
       onDismiss={props.onDismiss}

@@ -168,6 +168,7 @@ describe('workspaceSyncPresentation', () => {
         ['project_workspace_changed', 'workspaceSync.error.projectWorkspaceChanged'],
         ['relationship_provenance_conflict', 'workspaceSync.error.provenanceConflict'],
         ['workspace_copy_not_worker', 'workspaceSync.error.notWorkerCopy'],
+        ['workspace_copy_not_owned', 'workspaceSync.error.copyNotOwned'],
         ['workspace_unavailable', 'workspaceSync.error.workspaceUnavailable'],
     ] as const)('explains the carried %s refusal in words', (code, key) => {
         const presented = presentWorkspaceSyncFailure(new RpcError('Private owner diagnostic', code));

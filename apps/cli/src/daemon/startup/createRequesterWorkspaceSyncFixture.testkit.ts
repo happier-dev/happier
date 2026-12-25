@@ -52,7 +52,7 @@ import { ACTION_API_SERVER_ORIGIN, SOCKET_RPC_EVENTS } from '@happier-dev/protoc
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineUpdateOperationProtocolCapabilitiesRequestV1Schema,
   MachineUpdateOperationProtocolCapabilitiesResponseV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { isWorkspaceSyncSourceWriterCleanupPhaseV1, WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
+import { isWorkspaceSyncSourceWriterCleanupPhaseV1, SocketRpcContinuationFrameV1Schema, WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/installedFilesystemMachineFixture';
@@ -105,6 +105,7 @@ import { createProjectWorkerAction } from '@/workspaces/execution/projectWorkerA
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { PROJECT_WORKER_COPY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { ActionIdSchema, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, isWorkspaceSyncRelationshipControlActionId, isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -402,7 +403,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   };
   const createHomeAuthorization = (envelope: ExternalActionRequestEnvelope, token = 'member-sync-root', session?:
     Pick<ExternalActionExecutionAuthorizationRequestV1, 'sessionActionOrigin' | 'sessionActionSource'>,
-    actionId: RelationshipWriteActionId | keyof typeof WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS = 'workspace.sync.relationship.create') => {
+    actionId: RelationshipWriteActionId | keyof typeof WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS | typeof PROJECT_WORKER_COPY_INSPECT_ACTION_ID_V1 = 'workspace.sync.relationship.create') => {
     return adoptHomeAuthorization({ v: 1, token, binding: {
       accountId: 'member-a', custodianAccountId: sourceCustodianAccountId, serverIdentityId: installed.homeServerIdentityId,
       machineId: installed.machineId, installationId: installed.installation.installationId,
@@ -424,6 +425,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(payload.workspaceSyncSourceWriterTargetRouting);
     expect(verifyExternalActionMachineRpcRequestV1({ publicKey: installed.installation.publicKey,
       signature: execution.machineSignature, authorizationToken: execution.authorization.token,
+      requesterAccountContext: execution.authorization.requesterAccountContext,
       effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
       method: payload.method, requestId: payload.requestId, params: payload.params,
       workspaceSyncSourceWriterTargetRouting: routing })).toBe(true);
@@ -497,7 +499,20 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       } });
       const response = options.readTargetRpcResponse?.({ method: payload.method, params: payload.params });
       if (response !== undefined) return { ok: true, result: response };
-      const receive = () => receiver.handleRequest(incoming, undefined, 'authenticated_home_socket');
+      // Home relays the operation's own messages between the two computers while the call runs.
+      let delivered = incoming;
+      if (targetContinuationSocket && incoming.continuation === true && typeof incoming.requestId === 'string') {
+        const { requestId } = incoming;
+        delivered = { ...incoming, continuationReturn: { socketId: 'source-socket', requestId, proof: 'home-relay' } };
+        sendContinuationFrame = (peer, value) => {
+          const { returnTo: _returnTo, ...frame } = SocketRpcContinuationFrameV1Schema.parse(value);
+          const delivery = { ...frame, requestId, senderSocketId: `${peer}-socket` };
+          if (peer === 'source') withTargetInstallation(() => targetContinuationSocket.trigger(SOCKET_RPC_EVENTS.CONTINUATION, delivery));
+          else requesterWorkspaceSyncTargetInstallationFiles.exit(() => sourceSocket.trigger(SOCKET_RPC_EVENTS.CONTINUATION, delivery));
+        };
+        sourceSocket.trigger(SOCKET_RPC_EVENTS.CONTINUATION, { requestId, selectedSocketId: 'target-socket' });
+      }
+      const receive = () => receiver.handleRequest(delivered, undefined, 'authenticated_home_socket');
       const result = await (options.remoteTarget ? withTargetInstallation(receive) : receive());
       options.afterTargetRpcResponse?.({ method: payload.method, params: payload.params });
       return { ok: true, result };
@@ -646,7 +661,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       if (otherComputerSignIn) return otherComputerSignIn;
       const artifactPath = new URL(url).pathname;
       const actionId = artifactPath.split('/')[3] ?? '';
-      const hasAction = actionId === 'workspace.sync.relationship.create' || isWorkspaceSyncRelationshipControlActionId(actionId);
+      const hasAction = actionId === 'workspace.sync.relationship.create' || actionId === PROJECT_WORKER_COPY_INSPECT_ACTION_ID_V1
+        || isWorkspaceSyncRelationshipControlActionId(actionId);
       const mint = options.originalActionHomeHttp && hasAction && artifactPath === bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
       if (options.originalActionHomeHttp && hasAction && (mint || artifactPath === EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId)) {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);

@@ -26158,6 +26158,7 @@ const ja = completeWorkspaceSyncTranslation({
         seedFromSharedMachineRefused: "サーバーは、他の人のマシンを使ったワークスペースのコピーを拒否しました。",
         dependenciesUnavailable: "このコピーを使う作業がもう一方のマシンにあるか確認できませんでした。もう一度試すか、そのマシンの所有者に確認してください。",
         provenanceConflict: "これらのフォルダは別の目的ですでに同期されています。別のフォルダを選んでください。",
+        copyNotOwned: "このコピーのファイルを確認できなかったため、何も削除されていません。ファイルを残したままコピーを外すか、そのマシンの所有者にフォルダの削除を依頼できます。",
         notWorkerCopy: "このフォルダは作業用コピーとして作成されたものではないため、Happier はそのまま残しました。何も削除されていません。",
         workspaceUnavailable: "そのフォルダはこの同期で使えなくなりました。同期を更新してから、もう一度お試しください。",
         reviewedFolderChanged: "確認した後にフォルダが変更されました。続けるにはもう一度確認してください。",

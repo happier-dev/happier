@@ -116,6 +116,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     remove: '移除…',
     removeDetail: '此副本將停止更新。在其中工作的工作階段會保留其檔案。',
     removeUnchecked: ({ machines }) => `${machines} 沒有回應，因此未檢查那裡的工作。`,
+    removeCleanupSkipped: '檔案已移除，但專案自帶的清理沒有在那裡執行。它啟動的內容可能仍在執行。',
     removeUncheckedUnnamed: '另一台機器沒有回應，因此未檢查那裡的工作。',
     removeInUse: '此副本正在使用中。請先完成或取消其工作。',
     removeUnknown: '結果未知。請先檢查副本再重試。',

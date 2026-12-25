@@ -20,7 +20,8 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import * as z from 'zod/mini';
 import { isProjectWorkspaceSyncPreparationActionV1, isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isWorkspaceSyncRelationshipWriteActionId, readWorkspaceSyncSeedProofKindV1 } from '@happier-dev/protocol/actions/actionIds';
-import { buildRequesterTargetPhaseContext, projectRequesterStandingAdmission } from './requesterTargetPhaseContext';
+import { buildRequesterTargetPhaseContext, buildSignedCopyTargetPhaseContext, projectRequesterStandingAdmission } from './requesterTargetPhaseContext';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedExternalActionInput } from '@/api/externalActionExecutionAuthorization';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -67,7 +68,7 @@ import { WorkspaceSyncConflictResolveActionInputV1Schema, WorkspaceSyncStatusV1S
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1, resolveCredentialActionAdmissionV1, resolveWorkspaceWriteActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { sameHandoffTargetReplacementApproval } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
-import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, type WorkspaceSyncSourceContextV1 } from '@happier-dev/protocol/socketRpc';
+import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, type WorkspaceSyncSourceContextV1 } from '@happier-dev/protocol/socketRpc';
 import type { MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncTransferRoute, resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { captureRetainedCheckoutTeardown } from '@/workspaces/projectSetup/captureRetainedCheckoutTeardown';
@@ -1878,7 +1879,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           ...(target.targetManaged ? { targetManaged: target.targetManaged } : {}) }) };
   };
   // One requester TARGET caller: a retained capture forwards its admitted SOURCE
-  // context, and cleanup after its prepare uses the installed writer identity.
+  // context, and so does its signed release; other cleanup uses the installed writer identity.
   const createRequesterTargetPhaseCaller = (
     getContext: RpcHandlerContext | (() => RpcHandlerContext),
     sourceWriter?: Readonly<{ machineId: string; installationId: string }>,
@@ -1890,10 +1891,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     let preparedTargetEndpoint: MachineInstallationPublicIdentityV1 | undefined;
     return async descriptor => {
       const ctx = typeof getContext === 'function' ? getContext() : getContext;
-      const signedHandoffRelease = isSignedWorkspaceSyncHandoffReleaseV1(descriptor.routing, ctx.callerInputAuthorization);
+      const signedRelease = isSignedWorkspaceSyncRequesterPhaseV1(descriptor.routing, ctx.callerInputAuthorization);
       if (isWorkspaceSyncSourceWriterCleanupPhaseV1(descriptor.routing.phase)
         && descriptor.routing.targetMachineId !== input.localMachineId
-        && (descriptor.routing.phase !== 'release' || (preparedTargetEndpoint && !signedHandoffRelease))
+        && (descriptor.routing.phase !== 'release' || (preparedTargetEndpoint && !signedRelease))
         && ctx.workspaceSyncSourceRouting) {
         return await input.callWorkspaceTargetPhase!(
           { ...descriptor, ...(preparedTargetEndpoint ? { physicalEndpoint: preparedTargetEndpoint } : {}) },
@@ -2095,27 +2096,38 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     const workspace = resolveWorkspaceRefById(retained.execution.getSnapshot?.()?.workspaceRefs ?? [], target.workspaceRefId, semanticServerId);
     if (!workspace) throw compositionError('workspace_unavailable', 'The retained copy target is unavailable');
     let retainedCheckoutTeardown: RpcHandlerContext['retainedCheckoutTeardown'];
+    let cleanupSkipped = false;
     if (phase === 'remove') {
       const approval = WorkspaceSyncCommittedCopyTargetV1Schema.parse(request);
       const projectRuntime = retirementContext && await input.resolveProjectRuntime?.(retirementContext);
       if (!projectRuntime || !retirementContext) throw compositionError('project_setup_operation_unavailable', 'Requester Project cleanup is unavailable');
-      retainedCheckoutTeardown = { data: await captureRetainedCheckoutTeardown({ runtime: projectRuntime, workspace,
-        sourceRoot: retained.input.sourceRootPath, skipCleanup: approval.actionInput.removeTargetCopy?.skipCleanup === true,
+      const skipCleanup = approval.actionInput.removeTargetCopy?.skipCleanup === true;
+      // An encrypted person's saved Project cleanup can't be opened here, so it doesn't run and the answer says so, unless they chose that.
+      cleanupSkipped = !skipCleanup && retained.execution.deviceRows !== undefined && workspace.projectKey !== undefined;
+      retainedCheckoutTeardown = { data: retained.execution.deviceRows ? null : await captureRetainedCheckoutTeardown({ runtime: projectRuntime,
+        workspace, sourceRoot: retained.input.sourceRootPath, skipCleanup,
         signal: signal ?? retirementContext.signal }) };
     }
-    return { result: await retained.execution.callTargetPhase({ machineId: target.machineId,
+    const routing = { v: 1 as const, phase, accountServerId: semanticServerId,
+      targetMachineId: target.machineId, targetRootPath: workspace.rootPath,
+      ...(target.targetManaged ? { targetManaged: target.targetManaged } : {}) };
+    // The person's own signed retirement reaches the TARGET as that person, like their review.
+    const linkRouting = { ...routing, operationId: relationship.relationshipId };
+    const requester = target.machineId === input.localMachineId ? undefined
+      : buildSignedCopyTargetPhaseContext(retirementContext, { target: linkRouting, sourceRootPath: retained.input.sourceRootPath });
+    const callTargetPhase: NonNullable<WorkspaceSyncPrivateExecution['callTargetPhase']> = requester && input.callWorkspaceTargetPhase
+      ? descriptor => input.callWorkspaceTargetPhase!({ ...descriptor, routing: linkRouting }, requester) : retained.execution.callTargetPhase;
+    return { cleanupSkipped, result: await callTargetPhase({ machineId: target.machineId,
       method: phase === 'dependencies' ? RPC_METHODS.DAEMON_PROJECT_WORKER_DEPENDENCIES
         : RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE,
       // Forward the current approved proof, not its in-process Account executor.
       // Native cleanup keeps the installed SOURCE's separate transport authority.
-      request, ...(retirementContext?.callerInputAuthorization ? {
+      request, ...(phase === 'remove' && retirementContext?.callerInputAuthorization ? {
         callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse(retirementContext.callerInputAuthorization),
       } : {}),
-      ...(retirementContext?.localActionContext ? { operationContext: retirementContext.localActionContext } : {}),
+      ...(phase === 'remove' && retirementContext?.localActionContext ? { operationContext: retirementContext.localActionContext } : {}),
       ...(retainedCheckoutTeardown ? { retainedCheckoutTeardown } : {}),
-      routing: { v: 1, phase, operationId: retained.input.operationId, accountServerId: semanticServerId,
-        targetMachineId: target.machineId, targetRootPath: workspace.rootPath,
-        ...(target.targetManaged ? { targetManaged: target.targetManaged } : {}) }, ...(signal ? { signal } : {}) }) };
+      routing: { ...routing, operationId: retained.input.operationId }, ...(signal ? { signal } : {}) }) };
   };
   const removeCommittedCopy = async (relationship: WorkspaceSyncRelationshipV1, approval: WorkspaceSyncCommittedCopyTargetV1,
     retirePreparedWorkspaceCopy: () => Promise<void>, signal: AbortSignal | undefined, retirementContext?: RpcHandlerContext) => {
@@ -2130,6 +2142,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     readMachineActionRpcResult(retained.result);
     const result = WorkspaceSyncCommittedCopyTargetResultV1Schema.parse(retained.result);
     if (!result.ok) throw Object.assign(compositionError(result.errorCode, 'Workspace copy has dependent work'), { dependencies: result.dependencies });
+    return retained.cleanupSkipped ? { cleanupSkipped: true as const } : undefined;
   };
   const relationshipDependencyReader = (credentials: StoredCredentials, installedContext?: RpcHandlerContext): NonNullable<WorkspaceSyncRelationshipOwnerOptions['readRelationshipDependencies']> =>
     async (relationship, snapshot, removal) => {
@@ -2152,7 +2165,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             const capture = executionRegistry()?.findByRelationshipId(relationship.relationshipId);
             const target = capture ? resolveRelationshipBootstrapTarget(capture.execution.getSnapshot?.() ?? null, relationship, serverId) : null;
             // A retained target loan admits only that physical target, never other Machines in the component.
-            const retained = target?.machineId === machineId ? await callRetainedCopyPhase(relationship, 'dependencies', request) : null;
+            const retained = target?.machineId === machineId ? await callRetainedCopyPhase(relationship, 'dependencies', request, undefined, installedContext) : null;
             // The installed writer reaches its retained TARGET endpoint, including one on another Account's Machine.
             const installedWriter = retained || capture ? null : targetAuthority.readDependenciesAsInstalledWriter(request, installedContext);
             const result = retained ? retained.result : installedWriter ? await installedWriter : await factories.callMachineRpc({ credentials, machineId,
@@ -2162,8 +2175,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           } catch (error) {
             const code = readRpcErrorCode(error) ?? (error instanceof Error && 'code' in error ? error.code : undefined);
             // Unchecked: Home's own availability verdict for that Machine (its reachability owner
-            // decides; a grant refusal such as custodian_only stays a refusal), or no answer at all.
-            if (!removal && (isMachineRequestReachabilityFailureV1(error) || code === 'peer_unavailable'
+            // decides; a grant refusal such as custodian_only stays a refusal), or no answer at all. A computer whose
+            // owner no longer shares it with this person doesn't keep them from ending their own link either.
+            if (!removal && (isMachineRequestReachabilityFailureV1(error) || code === 'peer_unavailable' || code === MACHINE_OWNER_SHARE_REQUIRED
               || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE || code === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE
               || code === MACHINE_RPC_TIMEOUT_ERROR_CODE)) {
               uncheckedMachineIds.add(machineId);
@@ -4038,12 +4052,22 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         if (context?.workspaceSyncSourceWriterTargetRouting?.target.phase === 'inspect') {
           return targetAuthority.previewCommittedCopyHere({ ...request, ...(signal ? { signal } : {}) }, context);
         }
+        const guest = context?.machineAdmission !== undefined && context.machineAdmission.actorAccountId !== installedAccountId;
+        if (guest) await privateRecovery;
         const retained = readRequesterPrivateExecution(request.expectedRelationship.relationshipId, context);
+        // This computer lost the record of a guest's link: there is no copy it could review for them.
+        if (guest && !retained) {
+          return { ok: false, errorCode: 'workspace_copy_not_owned' };
+        }
         const current = { request, context, serverId: semanticServerId,
           ...(retained ? { requesterAccountId: retained.execution.accountRowsCustody.accountId } : {}),
           machineId: input.localMachineId, credentials: input.credentials, isCurrent: input.isCurrent };
         await assertCurrentWorkspaceCopyPreview(current);
-        const snapshot = retained ? await refreshPrivateRows(retained.execution, signal, context) : await refreshInstalledProjectRows(signal);
+        const held = retained ? await refreshPrivateRows(retained.execution, signal, context) : await refreshInstalledProjectRows(signal);
+        // An encrypted person's own device keeps this link in their Account and puts its own times on it.
+        const { relationshipId, createdAtMs, updatedAtMs } = request.expectedRelationship;
+        const snapshot = retained?.execution.deviceRows ? { ...held, relationships: held.relationships.map(value =>
+          value.relationshipId === relationshipId ? { ...value, createdAtMs, updatedAtMs } : value) } : held;
         return await targetAuthority.previewCommittedCopyAtTarget({ ...request, ...(signal ? { signal } : {}) }, context, snapshot);
       }
       await targetAuthority.inspectCommittedCopyHere({ ...request, ...(signal ? { signal } : {}) }, context);

@@ -76,7 +76,7 @@ import {
     WorkspaceSyncSourceWriterTargetRoutingV1Schema,
     WorkspaceSyncSourceExecutionV1Schema,
     WorkspaceSyncSeedRoutingV1Schema,
-    isSignedWorkspaceSyncHandoffReleaseV1,
+    isSignedWorkspaceSyncRequesterPhaseV1,
     isWorkspaceSyncSourceWriterCleanupPhaseV1,
     readWorkspaceSyncTargetMethodV1,
     isWorkspaceSyncSourceWriterTargetMethodV1,
@@ -2407,11 +2407,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     } };
             } else if (workspaceSyncSourceWriterTargetRouting && machinePrefix) {
                 const routing = workspaceSyncSourceWriterTargetRouting;
-                const signedHandoffRelease = isSignedWorkspaceSyncHandoffReleaseV1(
+                const signedRequesterPhase = isSignedWorkspaceSyncRequesterPhaseV1(
                     routing,
                     externalActionExecution?.success === true ? externalActionExecution.data.authorization : undefined,
                 );
-                const cleanup = isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.target.phase) && !signedHandoffRelease;
+                const cleanup = isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.target.phase) && !signedRequesterPhase;
                 const admittedMethod = method;
                 const readCurrent = async () => {
                     const socketData = readSocketData(params.socket);
@@ -2439,7 +2439,6 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             routing,
                             method: admittedMethod,
                             authenticatedAccountId: params.userId,
-                            retirementActorAccountId: verifiedExternalAction?.binding.accountId ?? null,
                             ...(prefetchedWorkspaceSyncMachines ? { prefetchedMachines: prefetchedWorkspaceSyncMachines } : {}),
                         });
                         if (!cleanupAdmitted) return null;

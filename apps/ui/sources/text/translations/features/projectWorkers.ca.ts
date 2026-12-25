@@ -117,6 +117,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     remove: 'Elimina…',
     removeDetail: 'La còpia deixa d’actualitzar-se. Les sessions que hi treballen conserven els seus fitxers.',
     removeUnchecked: ({ machines }) => `${machines} no ha respost, així que no s’hi ha comprovat la feina.`,
+    removeCleanupSkipped: 'Se n’han eliminat els fitxers, però la neteja pròpia del projecte no s’hi ha executat. Potser encara hi funciona alguna cosa que havia iniciat.',
     removeUncheckedUnnamed: 'L’altra màquina no ha respost, així que no s’hi ha comprovat la feina.',
     removeInUse: 'Aquesta còpia s’està fent servir. Acaba o cancel·la primer la seva feina.',
     removeUnknown: 'El resultat és desconegut. Comprova la còpia abans de tornar-ho a provar.',

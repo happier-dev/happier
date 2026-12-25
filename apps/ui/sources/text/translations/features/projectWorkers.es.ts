@@ -117,6 +117,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     remove: 'Quitar…',
     removeDetail: 'La copia deja de actualizarse. Las sesiones que trabajan en ella conservan sus archivos.',
     removeUnchecked: ({ machines }) => `${machines} no respondió, así que no se comprobó el trabajo allí.`,
+    removeCleanupSkipped: 'Se eliminaron sus archivos, pero la limpieza propia del proyecto no se ejecutó allí. Puede que siga en marcha algo que este inició.',
     removeUncheckedUnnamed: 'La otra máquina no respondió, así que no se comprobó el trabajo allí.',
     removeInUse: 'Esta copia está en uso. Termina o cancela su trabajo primero.',
     removeUnknown: 'El resultado es desconocido. Revisa la copia antes de volver a intentarlo.',

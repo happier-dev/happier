@@ -20,10 +20,14 @@ export type WorkspaceSyncCommittedCopyTargetV1 = z.infer<typeof WorkspaceSyncCom
 /** A current SOURCE root authorizes the effect; the retained TARGET loan owns physical scope. */
 export function doesWorkspaceSyncCopyRetirementRootMatchV1(authorization: ExternalActionExecutionAuthorizationV1,
   routing: WorkspaceSyncSourceWriterTargetRoutingV1): boolean {
-  const binding = authorization.binding;
+  return readWorkspaceSyncCopyRetirementReceiptV1(authorization.binding) !== null && isSignedAtRoutedWorkspaceSyncSourceV1(authorization, routing);
+}
+
+/** The signed request belongs to the person, installation and Home this routed source names. */
+export function isSignedAtRoutedWorkspaceSyncSourceV1({ binding }: ExternalActionExecutionAuthorizationV1,
+  routing: WorkspaceSyncSourceWriterTargetRoutingV1): boolean {
   const source = routing.source.sourceContext.machineAdmission;
-  return readWorkspaceSyncCopyRetirementReceiptV1(binding) !== null
-    && binding.serverIdentityId === routing.source.accountServerId && binding.serverIdentityId === routing.target.accountServerId
+  return binding.serverIdentityId === routing.source.accountServerId && binding.serverIdentityId === routing.target.accountServerId
     && binding.accountId === source.actorAccountId && binding.machineId === routing.source.sourceMachineId
     && binding.installationId === source.installationId && binding.custodianAccountId === source.custodianAccountId;
 }

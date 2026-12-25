@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rmdir, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ProjectWorkerCopyInspectResultV1Schema } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -364,9 +365,11 @@ async function createEncryptedGuestSync(options: Partial<Parameters<typeof creat
     installationPrivateKey: decodeBase64(setup.installed.installation.privateKey, 'base64url') });
   let presses = 0;
   return { setup, opening,
-    create: (operationId = setup.request.operationId) => dispatch('workspace.sync.relationship.create', setup.request.actionInput, operationId),
+    // Its own link id: other test files look for the records of the fixture's link in the same temporary folder.
+    create: (operationId = 'encrypted-guest-link') => dispatch('workspace.sync.relationship.create', setup.request.actionInput, operationId),
     control: (verb: 'disable' | 'enable' | 'flush' | 'terminate', relationshipId: string) =>
       dispatch(`workspace.sync.relationship.${verb}`, { relationshipId, controllerMachineId: setup.installed.machineId }, `press-${++presses}`),
+    copy: (verb: 'inspect' | 'retire', input: Record<string, unknown>) => dispatch(`projects.worker.copy.${verb}`, input, `press-${++presses}`),
     /** What the person's own device reads: their Account, with their key. */
     readAccount: () => readProjectAccountRows({ credentials: setup.credentials, serverId: setup.installed.homeServerIdentityId,
       selection: { kinds: ['workspace-ref', 'relationship-graph'] } }),
@@ -462,6 +465,40 @@ describe.skipIf(process.platform !== 'linux')("an encrypted person's Sync on ano
     expect(await guest.readRunning()).toEqual([]);
     expect(await readPrivateLinkRecords(setup.installed.machineId, relationshipId)).toEqual([]);
     // Neither the computer's owner nor the target's owner got any of these rows into their Account.
+    expect(setup.custodianRows).toEqual(setup.custodianBefore);
+    expect(setup.targetAccountRowRequests.filter(path => path.endsWith('/mutate'))).toEqual([]);
+  }, 120_000);
+
+  it.each(['removes', 'keeps', 'without the Project cleanup removes'] as const)('reviews and retires a copy on a third person\'s computer and %s its files', async files => {
+    const guest = await createEncryptedGuestSync({ role: 'manage', targetCustodianAccountId: 'target-owner', gitReplica: undefined,
+      remoteSeed: undefined, isolationOff: undefined, workerCleanCopy: true, withRetainedCopyRemoval: true });
+    const { setup } = guest;
+    // A copy that Sync made itself: the folder isn't there yet.
+    await rmdir(setup.targetPath);
+    const relationshipId = expectLink(await guest.create());
+    const [expectedRelationship] = (await guest.readAccount()).relationships;
+    const link = { workspace: { serverId: setup.installed.homeServerIdentityId, refId: setup.sourceRef.id },
+      machineId: setup.installed.machineId, expectedRelationship };
+    const reviewed = await guest.copy('inspect', { kind: 'preview', ...link, targetMachineId: 'target-parent',
+      targetWorkspaceRefId: setup.targetRef.id });
+    expectAnswer(reviewed).toMatchObject({ ok: true, result: { ok: true, preview: { workspaceRefId: setup.targetRef.id } } });
+    const review = ProjectWorkerCopyInspectResultV1Schema.parse((reviewed as { result: unknown }).result);
+    if (!review.ok) throw new Error('Missing copy review');
+    // The review carries neither a sign-in nor any of the person's rows.
+    expect(openExternalActionRequesterAccountContextV1({ ...guest.opening(), purpose: { kind: 'external_action' } })).toBeNull();
+    const opened = openManagedControllerActionCodecV1({ ...guest.opening(), includeInvocation: true });
+    expect(opened).not.toBeNull();
+    expect(opened).not.toHaveProperty('workspaceSyncRows');
+
+    const retired = await guest.copy('retire', { ...link, ...(files === 'keeps' ? {} : { removeTargetCopy: {
+      workspaceRefId: setup.targetRef.id, rootFingerprint: review.preview.rootFingerprint,
+      ...(files === 'removes' ? {} : { skipCleanup: true }) } }) });
+    expectAnswer(retired).toMatchObject({ ok: true, result: { status: 'retired' } });
+    // X's computer can't open the person's saved Project cleanup, so the answer says that it didn't run, unless they chose that.
+    expect((retired as { result: { cleanupSkipped?: true } }).result.cleanupSkipped).toBe(files === 'removes' ? true : undefined);
+    expect(await stat(setup.targetPath).then(() => 'kept', () => 'gone')).toBe(files === 'keeps' ? 'kept' : 'gone');
+    expect((await guest.readAccount()).relationships).toEqual([]);
+    expect((await guest.readRunning()).map(value => value.relationshipId)).not.toContain(relationshipId);
     expect(setup.custodianRows).toEqual(setup.custodianBefore);
     expect(setup.targetAccountRowRequests.filter(path => path.endsWith('/mutate'))).toEqual([]);
   }, 120_000);

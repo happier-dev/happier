@@ -26228,6 +26228,7 @@ const it = completeWorkspaceSyncTranslation({
         seedFromSharedMachineRefused: "Il server ha rifiutato di copiare l’area di lavoro usando la macchina di un’altra persona.",
         dependenciesUnavailable: "Non è stato possibile controllare sull’altra macchina il lavoro che usa questa copia. Riprova o chiedi al proprietario di quella macchina.",
         provenanceConflict: "Queste cartelle sono già sincronizzate per un altro scopo. Scegli un’altra cartella.",
+        copyNotOwned: "Happier non ha potuto controllare i file di questa copia per te, quindi non è stato rimosso nulla. Puoi comunque rimuovere la copia e conservarne i file, oppure chiedere al proprietario di quella macchina di eliminare la cartella.",
         notWorkerCopy: "Questa cartella non è stata creata come copia di lavoro, quindi Happier l’ha lasciata dov’era. Non è stato rimosso nulla.",
         workspaceUnavailable: "Quella cartella non è più disponibile per questa sincronizzazione. Aggiorna la sincronizzazione, poi riprova.",
         reviewedFolderChanged: "La cartella è cambiata dopo che l’hai controllata. Controllala di nuovo per continuare.",

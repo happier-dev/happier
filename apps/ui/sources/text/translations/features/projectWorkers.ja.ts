@@ -116,6 +116,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     remove: '削除…',
     removeDetail: 'このコピーは更新されなくなります。その中で作業中のセッションのファイルはそのまま残ります。',
     removeUnchecked: ({ machines }) => `${machines} が応答しなかったため、そこでの作業は確認されていません。`,
+    removeCleanupSkipped: 'ファイルは削除されましたが、プロジェクト独自のクリーンアップはそこで実行されませんでした。プロジェクトが起動したものがまだ動いている可能性があります。',
     removeUncheckedUnnamed: 'もう一方のマシンが応答しなかったため、そこでの作業は確認されていません。',
     removeInUse: 'このコピーは使用中です。先にその作業を完了するかキャンセルしてください。',
     removeUnknown: '結果は不明です。再試行する前にコピーを確認してください。',
