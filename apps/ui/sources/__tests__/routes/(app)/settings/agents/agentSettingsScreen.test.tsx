@@ -1846,7 +1846,7 @@ describe('PluginAgentSettingsScreen', () => {
         expect(findAgentHeader(screen)?.props.title).toBe('Acme Review Provider');
     });
 
-    it('refetches daemon projection inputs for the selected machine instead of pinning the first machine', async () => {
+    it('reads every Machine of the Account and keeps each read through a selection change', async () => {
         mockProviderId = 'acme.review.provider';
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: true,
@@ -1857,6 +1857,12 @@ describe('PluginAgentSettingsScreen', () => {
         await act(async () => {});
         await flushHookEffects();
 
+        // The page lists every Machine, so opening it asks each one, not only the first.
+        for (const machineId of ['m1', 'm2']) {
+            expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledWith(machineId, expect.objectContaining({
+                serverId: 'server1',
+            }));
+        }
         machineContributionRegistryProjectionDescribeMock.mockClear();
 
         await act(async () => {
@@ -1867,9 +1873,8 @@ describe('PluginAgentSettingsScreen', () => {
         });
         await flushHookEffects();
 
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledWith('m2', expect.objectContaining({
-            serverId: 'server1',
-        }));
+        expect(machineContributionRegistryProjectionDescribeMock).not.toHaveBeenCalled();
+        expect(findAgentHeader(screen)?.props.title).toBe('Acme Review Provider');
     });
 
     it('renders provider Account settings from daemon-projected runtime and CLI metadata without inventory facts', async () => {
@@ -2247,10 +2252,10 @@ describe('PluginAgentSettingsScreen', () => {
         const permissionChoice = findPermissionModeMenu(screen);
         expect(permissionChoice).toBeTruthy();
         await act(async () => {
-            permissionChoice?.props.onSelect('yolo');
+            permissionChoice?.props.onSelect('read-only');
         });
         await vi.waitFor(() => expect(settingsWriteSpy, JSON.stringify(observedActionResults)).toHaveBeenCalledWith(expect.objectContaining({
-            sessionDefaultPermissionModeByTargetKey: { [buildCanonicalBackendTargetKey('codex')]: 'yolo' },
+            sessionDefaultPermissionModeByTargetKey: { [buildCanonicalBackendTargetKey('codex')]: 'read-only' },
         })));
         expect(findAgentHeader(screen)).toBeTruthy();
         // No selected-target projection is read; the Account-wide Machine inventory

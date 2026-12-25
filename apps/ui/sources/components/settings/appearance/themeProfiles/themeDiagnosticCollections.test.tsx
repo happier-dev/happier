@@ -27,10 +27,13 @@ async function measure(screen: Awaited<ReturnType<typeof renderSettingsView>>, r
     await measureMountedCollections(screen, { width: 390, height: 600 });
 }
 
-function diagnosticTexts(screen: Awaited<ReturnType<typeof renderSettingsView>>, marker: string) {
-    return screen.tree.findAll(node => typeof node.type === 'string' && (Array.isArray(node.props.children)
-        ? node.props.children.some((child: unknown) => typeof child === 'string' && child.includes(marker))
-        : typeof node.props.children === 'string' && node.props.children.includes(marker)));
+/** The rows the list draws, told apart by the numbered name each one shows. Text beside the list doesn't count. */
+function drawnRows(screen: Awaited<ReturnType<typeof renderSettingsView>>, listId: string, name: RegExp) {
+    const list = screen.findHostByTestId(listId);
+    if (!list) throw new Error(`Missing list: ${listId}`);
+    const read = (node: typeof list): string => node.children
+        .map(child => typeof child === 'string' ? child : read(child)).join(' ');
+    return new Set(read(list).match(name) ?? []);
 }
 
 it('windows 200 partial-install face failures through the Store page scroll owner', async () => {
@@ -40,9 +43,9 @@ it('windows 200 partial-install face failures through the Store page scroll owne
         facts={[]} busy={null} installFailures={Array.from({ length: 200 }, (_, index) => ({ faceName: `failed-face-${index}`, code: 'unavailable' }))}
         onTryFace={() => {}} onRevert={() => {}} onInstall={() => {}} onRetryFaces={retry} testID="store-diagnostics" />);
     await measure(screen, 'store-diagnostics');
-    const mounted = diagnosticTexts(screen, 'failed-face-');
-    expect(mounted.length).toBeGreaterThan(0);
-    expect(mounted.length).toBeLessThan(200);
+    const mounted = drawnRows(screen, 'store-diagnostics:installFailures', /failed-face-\d+/g);
+    expect(mounted.size).toBeGreaterThan(0);
+    expect(mounted.size).toBeLessThan(200);
     await screen.pressByTestIdAsync('store-diagnostics:retryFaces');
     expect(retry).toHaveBeenCalledOnce();
 });
@@ -61,9 +64,9 @@ it('windows authored web-only CSS rules and still reveals their source line', as
         coverage: { total: 200, native: 0, webOnly: 200 }, webOnlyRules: rules, onRevealLine: reveal }} />);
     await screen.pressByTestIdAsync('settings-theme-profile-css-which');
     await measure(screen, 'settings-theme-profile-editor');
-    const mounted = diagnosticTexts(screen, '.rule-');
-    expect(mounted.length).toBeGreaterThan(0);
-    expect(mounted.length).toBeLessThan(200);
+    const mounted = drawnRows(screen, 'settings-theme-profile-css-web-only', /\.rule-\d+/g);
+    expect(mounted.size).toBeGreaterThan(0);
+    expect(mounted.size).toBeLessThan(200);
     const first = screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onPress === 'function'
         && String(node.props.accessibilityLabel ?? node.props['aria-label']).includes('.rule-0'))[0];
     expect(first).toBeDefined();
