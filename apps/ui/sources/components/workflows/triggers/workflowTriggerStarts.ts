@@ -446,11 +446,14 @@ export function prepareWorkflowTriggerWhenAddition(params: Readonly<{
     when: TriggerWhenValue;
     seed?: WorkflowTriggerDraftSeedIntent;
     sessionId?: string | null;
+    /** False where the trigger can't start, so it is added off. */
+    enabled?: boolean;
 }>) {
     const clientId = createWorkflowTriggerClientId();
-    const next = commitWorkflowTriggerWhen({ draft: params.draft, row: { kind: 'new', clientId }, when: params.when, enabled: true,
+    const enabled = params.enabled ?? true;
+    const next = commitWorkflowTriggerWhen({ draft: params.draft, row: { kind: 'new', clientId }, when: params.when, enabled,
         sessionId: params.sessionId });
-    return next === null ? { clientId, kind: 'incomplete' as const, row: { clientId, when: params.when, ...params.seed } }
+    return next === null ? { clientId, kind: 'incomplete' as const, row: { clientId, when: params.when, enabled, ...params.seed } }
         : { clientId, kind: 'complete' as const, draft: next };
 }
 

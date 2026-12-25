@@ -9,6 +9,8 @@ import {
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
+import { readWorkflowSessionContentPlacementRefusalV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useHostedWorkflowCustody, type HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
@@ -17,11 +19,13 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { projectPresetArmingPlacement, type PendingDeviceArmingPlacement } from '@/sync/domains/workflows/triggerArmingCustody';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 
+import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 
 type ArmKind = NonNullable<ReturnType<typeof readAutomationArmingKindV1>>;
@@ -84,6 +88,8 @@ function readSavedArmKind(arming: AutomationArmingReadbackV1): ArmKind {
 export type TriggerCustody = Readonly<{
   value: string;
   description: string;
+  /** A step certainly can't run there, so the trigger can't be turned on; the description names the step. */
+  cannotStart?: true;
   action: Readonly<{ id: 'allow' | 'retry'; title: string; loading: boolean; onPress: () => void }> | null;
 }>;
 
@@ -126,6 +132,23 @@ function useTriggerCustody(kind: ArmKind | 'device' | 'hosted-unavailable' | nul
     description: `${t(copy.description)}\n${t(asks && allowedHere ? 'workflows.triggers.custody.optIn.allowed' : 'workflows.triggers.custody.armedState')}`,
     action: null,
   };
+}
+
+type TriggerStartDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults'>;
+const STEP_REFUSAL_KEYS = {
+  placement_requires_session_machine: 'workflows.problem.placementRequiresSessionMachine',
+  placement_cannot_read_private_session_preset: 'workflows.problem.placementCannotReadPrivateSessionPreset',
+  placement_cannot_run_step: 'workflows.problem.placementCannotRunStep',
+} as const satisfies Record<NonNullable<ReturnType<typeof readWorkflowSessionContentPlacementRefusalV1>>['code'], TranslationKeyNoParams>;
+const subscribeToNothing = () => () => {};
+
+/** What the Home's own start would refuse in these steps, as a sentence that names the step; `null` when all can run. */
+function readStepRefusal(definition: TriggerStartDefinition | undefined): string | null {
+  const refusal = definition && readWorkflowSessionContentPlacementRefusalV1([definition], 'restricted');
+  if (!definition || !refusal) return null;
+  const block = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).find(candidate => candidate.id === refusal.blockId);
+  return [...(block ? [t('workflows.triggers.custody.stepCannotRun', { step: workflowBlockCardName(block) })] : []),
+    t(STEP_REFUSAL_KEYS[refusal.code])].join('\n');
 }
 
 /** The row for one exact placement. Home's shared placement check (`readAutomationArmingKindV1`) decides the arm kind. */
@@ -190,6 +213,9 @@ export function useTriggerPresetCustody(props: Readonly<{
   arming?: AutomationArmingReadbackV1;
   /** Every trigger in the set is off, so a save withdraws the arm instead of requesting one. */
   off?: boolean;
+  /** The steps the trigger starts: a draft source while they are being edited, else the saved ones. */
+  definition?: TriggerStartDefinition;
+  definitionSource?: WorkflowEditorReadable<TriggerStartDefinition>;
 }>): TriggerCustody | null {
   const accountLifetime = useWorkflowAccountLifetime(props.accountLifetime);
   const activeScope = useActiveServerAccountScope();
@@ -210,7 +236,12 @@ export function useTriggerPresetCustody(props: Readonly<{
   // Only a Workflow this Home would hold needs the choice, so nothing else reads it.
   const homeServerUrl = profile?.serverUrl ?? '';
   const hostedWorkflowCustody = useHostedWorkflowCustody(kind === 'hosted-workflow' && !props.arming && !props.off ? scope : null, homeServerUrl);
-  return useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined, props.off);
+  const custody = useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined, props.off);
+  // A computer that Happier starts holds no Account key. One started by the person's own computer usually may.
+  const readRefusal = () => kind === 'hosted-workflow' ? readStepRefusal(props.definitionSource?.get() ?? props.definition) : null;
+  const refusal = React.useSyncExternalStore(props.definitionSource?.subscribe ?? subscribeToNothing, readRefusal, readRefusal);
+  return refusal === null ? custody
+    : { value: t(readCustodyCopy('hosted-workflow', homeServerUrl).value), description: refusal, cannotStart: true, action: null };
 }
 
 /** The custody row for a trigger set that runs on a preset. */

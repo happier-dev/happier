@@ -526,15 +526,20 @@ it('preserves the typed placement refusal before saving a hosted trigger with a 
   expect(f.rows.size).toBe(0);
 });
 
-it.each(['create', 'rearm'] as const)('refuses to %s a Restricted Automation whose saved child needs a private Session Preset', async operation => {
-  const child = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: definition.defaults, blocks: [
-    { kind: 'step', id: 'private-start', document: { text: 'Review', references: [], attachments: [] },
-      execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' },
-      input: [], result: { kind: 'text' } },
-  ] });
-  const f = fixture(child);
+it.each([
+  ['create', 'a private Session Preset', 'placement_cannot_read_private_session_preset', { kind: 'step',
+    document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+    execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } }],
+  ['rearm', 'a private Session Preset', 'placement_cannot_read_private_session_preset', { kind: 'step',
+    document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+    execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } }],
+  ['create', 'an Action', 'placement_cannot_run_step', { kind: 'action', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }],
+  ['rearm', 'an Action', 'placement_cannot_run_step', { kind: 'action', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }],
+  ['create', 'another Workflow', 'placement_cannot_run_step', { kind: 'workflow', workflowRef: '11111111-1111-4111-8111-111111111111', input: {} }],
+] as const)('refuses to %s a Restricted Automation with a step that needs %s', async (operation, _needs, code, step) => {
+  const f = fixture();
   const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({
-    version: 1, defaults: {}, blocks: [{ kind: 'workflow', id: 'child', workflowRef: workflow, input: {} }],
+    version: 1, defaults: definition.defaults, blocks: [{ ...step, id: 'cannot-run' }],
   }) };
   const draft = { target, project: { ...project, sessionPlacement: {
     kind: 'preset' as const, homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'hosted-machine-preset',
@@ -551,8 +556,7 @@ it.each(['create', 'rearm'] as const)('refuses to %s a Restricted Automation who
 
   const refusal = await request.catch(error => normalizeWorkflowActionThrownError(error, undefined, true,
     saved ? 'workflow.trigger.update' : 'workflow.trigger.add'));
-  expect(refusal).toMatchObject({ ok: false, errorCode: 'placement_cannot_read_private_session_preset',
-    details: { blockId: 'private-start' } });
+  expect(refusal).toMatchObject({ ok: false, errorCode: code, details: { blockId: 'cannot-run' } });
   expect(prepareArm).not.toHaveBeenCalled();
   expect([...f.rows.entries()]).toEqual(before);
 });

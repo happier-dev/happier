@@ -69,7 +69,8 @@ import type { AutomationActionConsentTrigger } from '../../automations/automatio
 import { AutomationPullRequestTriggerSchema, type AutomationPullRequestTrigger } from '../../automations/pullRequestTrigger.js';
 import { admitAgentStartV1, readAgentMachineReachRefusalV1, type AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
-import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, validateWorkflowSessionContentPlacementV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input, type WorkflowSessionContentPlacementV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, validateWorkflowSessionContentPlacementV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import type { WorkflowSessionContentPlacementV1 } from '../../workflows/workflowSessionContentPlacementV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowDefinitionCreateRequestV1 } from '../../workflows/actionsV1.js';

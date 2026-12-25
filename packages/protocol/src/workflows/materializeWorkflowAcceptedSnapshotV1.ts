@@ -1,4 +1,3 @@
-import { isWorkflowSessionContentReadActionIdV1 } from '../actions/actionIds.js';
 import { isNormalizedStrictPluginJsonObject } from '../plugins/contributions/strictJsonValue.js';
 import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReachesStepV1,
   workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProfiles.js';
@@ -38,11 +37,12 @@ import { WorkflowStepExecutionSelectionSchema, WORKFLOW_AGENT_STEP_ONLY_SELECTIO
   type WorkflowValidationIssue } from './workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetV1 } from './workflowWorkspaceV1.js';
 import { workflowRetryNeedsConsentV1, type WorkflowActionAdmissionContractV1 } from './workflowRetryV1.js';
-import { collectWorkflowConditionValueReferences, readWorkflowValuePathV1, type WorkflowValueReference } from './workflowReferenceV1.js';
+import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
 import { listWorkflowActionFieldReferencesV1, listWorkflowActionTextInputIndexesV1, readWorkflowActionFieldTextEncodingV1,
   renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from './workflowActionTextV1.js';
 import { collectWorkflowLeavesV1 as leavesOf, deriveWorkflowDestinationsV1, readWorkflowLeafTargetSessionIdsV1 } from './workflowDestinationsV1.js';
 import type { WorkflowSessionContentPlacementRefusalV1, WorkflowTargetUnavailableDetailsV1 } from './workflowProgressV1.js';
+import { readWorkflowContextConsumerV1, readWorkflowSessionContentPlacementRefusalV1, type WorkflowSessionContentPlacementV1 } from './workflowSessionContentPlacementV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { mergeSessionStartAutomationsV1, prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1 } from '../sessions/creation/resolveSessionStartV1.js';
 import type { SessionStartConnectedServiceRefusalV1 } from '../sessions/creation/sessionStartConnectedServicesV1.js';
@@ -133,7 +133,6 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   useScheduledRoleAgentDefaults?: boolean;
   admission: WorkflowMaterializationAdmissionV1; effects: WorkflowMaterializationEffectsV1;
 }>;
-export type WorkflowSessionContentPlacementV1 = 'unavailable' | 'restricted';
 
 export type WorkflowMaterializationErrorV1 = AgentStartRefusalV1 | WorkflowTargetUnavailableDetailsV1
   | WorkflowSessionContentPlacementRefusalV1 | (WorkflowStepSelectionRefusalV1 & Readonly<{ blockId: string }>)
@@ -175,46 +174,6 @@ export function collectConditionalStepIds(definition: WorkflowDefinitionV1): Rea
     }
   }
   return conditional;
-}
-
-function readWorkflowContextConsumer(definition: WorkflowDefinitionV1, origin: 'session' | 'session_content' | 'discussion'): string | undefined {
-  const isContext = (reference: WorkflowValueReference) => origin === 'discussion'
-    ? reference.kind === 'discussion_context'
-    : reference.kind === 'session_context' || (origin === 'session' && reference.kind === 'session_context_field');
-  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
-    if (origin === 'session_content' && block.kind === 'action' && isWorkflowSessionContentReadActionIdV1(block.actionId)) return block.id;
-    if ('onlyWhen' in block && block.onlyWhen && collectWorkflowConditionValueReferences(block.onlyWhen).some(isContext)) return block.id;
-    if ((block.kind === 'step' || block.kind === 'wait' || block.kind === 'code') && block.input?.some(isContext)) return block.id;
-    if (block.kind === 'finish' && block.summary && isContext(block.summary)) return block.id;
-    if (block.kind === 'action' || block.kind === 'workflow') {
-      for (const binding of Object.values(block.input)) {
-        if (listWorkflowActionFieldReferencesV1(binding)
-          .some((reference) => reference.kind !== 'origin_session_id' && isContext(reference))) return block.id;
-      }
-    } else if (block.kind === 'if') {
-      if (collectWorkflowConditionValueReferences(block.when).some(isContext)) return block.id;
-    } else if (block.kind === 'loop') {
-      if (block.repetition.kind === 'until' && collectWorkflowConditionValueReferences(block.repetition.stopWhen).some(isContext)) return block.id;
-    }
-  }
-  return undefined;
-}
-
-function readWorkflowSessionContentPlacementRefusal(
-  definitions: Iterable<WorkflowDefinitionV1>,
-  placement: WorkflowSessionContentPlacementV1,
-): WorkflowSessionContentPlacementRefusalV1 | undefined {
-  for (const definition of definitions) {
-    const blockId = readWorkflowContextConsumer(definition, 'session_content');
-    if (blockId !== undefined) return { code: 'placement_requires_session_machine', blockId };
-    if (placement !== 'restricted') continue;
-    // Restricted first runs have no Session Preset catalog reader.
-    for (const leaf of leavesOf(definition)) {
-      if (leaf.kind !== 'step') continue;
-      const { selection } = resolveWorkflowStepSelectionV1({ defaults: definition.defaults, step: leaf.execution, purpose: 'authoring' });
-      if (selection.profileId) return { code: 'placement_cannot_read_private_session_preset', blockId: leaf.id };
-    }
-  }
 }
 
 function unavailable(blockId: string, details?: WorkflowTargetUnavailableDetailsV1): WorkflowMaterializationFailure {
@@ -631,8 +590,10 @@ async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, r
 /** Trigger Save validates the same source graph before persisting a placement without Session access. */
 export async function validateWorkflowSessionContentPlacementV1(input: WorkflowDefinitionForestInput, placement: WorkflowSessionContentPlacementV1):
   Promise<WorkflowMaterializationErrorV1 | undefined> {
+  // A Restricted start reads no child, so its own steps decide.
+  if (placement === 'restricted') return readWorkflowSessionContentPlacementRefusalV1([input.root], placement);
   const forest = await readWorkflowDefinitionForest(input);
-  return forest.ok ? readWorkflowSessionContentPlacementRefusal(forest.definitions.values(), placement) : forest.error;
+  return forest.ok ? readWorkflowSessionContentPlacementRefusalV1(forest.definitions.values(), placement) : forest.error;
 }
 
 /** The one pre-effect pass for direct, saved, inline and trigger admission. */
@@ -712,6 +673,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     : input.context.source.kind === 'catalog' ? input.context.source.ref
       : input.context.source.kind === 'repo' ? input.context.source.workflow
       : input.context.source.kind === 'automation' ? input.context.source.definitionId : undefined;
+  if (!replay && input.sessionContentPlacement === 'restricted') {
+    const refusal = readWorkflowSessionContentPlacementRefusalV1([root], input.sessionContentPlacement);
+    if (refusal) return { ok: false, error: refusal };
+  }
   const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext,
     readChild: replay ? async ref => {
       const key = formatWorkflowDefinitionRefV1(ref);
@@ -721,21 +686,21 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   });
   if (!forest.ok) return forest;
   const { definitions } = forest;
-  if (!replay && input.sessionContentPlacement) {
-    const refusal = readWorkflowSessionContentPlacementRefusal(definitions.values(), input.sessionContentPlacement);
+  if (!replay && input.sessionContentPlacement === 'unavailable') {
+    const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions.values(), input.sessionContentPlacement);
     if (refusal) return { ok: false, error: refusal };
   }
 
   // Session and originless admissions cannot substitute for a Discussion context owner.
   if (purpose === 'run' && !input.context.origin?.discussion) {
     for (const definition of definitions.values()) {
-      if (readWorkflowContextConsumer(definition, 'discussion')) return invalidInput();
+      if (readWorkflowContextConsumerV1(definition, 'discussion')) return invalidInput();
     }
   }
   // Context belongs to the Run's frozen origin even across nested Workflow frames.
   if (purpose === 'run' && !input.context.origin?.originSessionId) {
     for (const definition of definitions.values()) {
-      if (readWorkflowContextConsumer(definition, 'session')) return invalidInput();
+      if (readWorkflowContextConsumerV1(definition, 'session')) return invalidInput();
     }
   }
 

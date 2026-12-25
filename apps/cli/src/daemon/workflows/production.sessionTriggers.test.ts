@@ -309,9 +309,22 @@ describe('scoped workflow claim admission', () => {
   });
 
   it.each([
-    { mode: 'controller', readsSession: false }, { mode: 'hosted', readsSession: false },
-    { mode: 'hosted', readsSession: true },
-  ] as const)('admits only content-free Restricted routing with its scoped key ($mode, readsSession=$readsSession)', async ({ mode, readsSession }) => {
+    { mode: 'controller', step: 'wait' }, { mode: 'hosted', step: 'wait' },
+    { mode: 'hosted', step: 'readsSession' }, { mode: 'hosted', step: 'action' }, { mode: 'hosted', step: 'workflow' },
+    { mode: 'hosted', step: 'savedWorkflow' },
+  ] as const)('admits only content-free Restricted routing with its scoped key ($mode, $step)', async ({ mode, step }) => {
+    const refused = { wait: undefined, savedWorkflow: { reason: 'source_unavailable' },
+      readsSession: { reason: 'placement_requires_session_machine', blockId: 'read-session' },
+      action: { reason: 'placement_cannot_run_step', blockId: 'list-projects' },
+      workflow: { reason: 'placement_cannot_run_step', blockId: 'child' } }[step];
+    const blocks = {
+      wait: [{ kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } }],
+      readsSession: [{ kind: 'action', id: 'read-session', actionId: 'session.status.get',
+        input: { sessionId: { kind: 'origin_session_id' }, live: { kind: 'literal', value: true } } }],
+      action: [{ kind: 'action', id: 'list-projects', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }],
+      workflow: [{ kind: 'workflow', id: 'child', workflowRef: '11111111-1111-4111-8111-111111111111', input: {} }],
+      savedWorkflow: [],
+    }[step];
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
     const runDataKey = new Uint8Array(32).fill(5);
     const occurredAt = 1_800_000_000_000;
@@ -326,11 +339,8 @@ describe('scoped workflow claim admission', () => {
         evidence: { ...evidence, v: 1, kind: 'sessionLifecycle', occurredAt, facts: { attentionKind } } }),
     });
     const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
-      inlineDefinition: { version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks: [
-        readsSession ? { kind: 'action', id: 'read-session', actionId: 'session.status.get',
-          input: { sessionId: { kind: 'origin_session_id' }, live: { kind: 'literal', value: true } } }
-          : { kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } },
-      ] },
+      ...(step === 'savedWorkflow' ? { workflowTarget: { workflowDefinitionId: 'builtin:review-and-converge', owner: null } }
+        : { inlineDefinition: { version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks } }),
       workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
     });
     const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId, installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
@@ -441,7 +451,8 @@ describe('scoped workflow claim admission', () => {
       run: { id: runId, automationId: scope.automationId, attempt: 1, revision: 0, recipeKind: 'workflow-v2' as const,
         leaseExpiresAt: Date.now() + 30_000, triggerId, causeWorkDepth: 0, cause,
         executionInputEnvelope: '{"t":"encrypted","c":"admitted-definition"}', resultDelivery: { kind: 'none' as const } },
-      automation: { id: scope.automationId, name: 'Restricted fixture', enabled: true },
+      automation: { id: scope.automationId, name: 'Restricted fixture', enabled: true,
+        ...(step === 'savedWorkflow' ? { workflowDefinitionId: 'builtin:review-and-converge' } : {}) },
       ...(hostedGrant ? { restrictedRunGrant: hostedGrant } : {}),
     }));
     const start = { serverId: 'server-1', homeId: scope.homeId, accountId, machineId, installationId: scope.installationId,
@@ -483,8 +494,8 @@ describe('scoped workflow claim admission', () => {
       worker.handleServerUpdate(queued);
       worker.handleServerUpdate(queued);
     }
-    await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith(readsSession ? {
-      state: 'failed', reason: 'placement_requires_session_machine', blockId: 'read-session', admission: 'refused',
+    await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith(refused ? {
+      state: 'failed', ...refused, admission: 'refused',
     } : { state: 'waiting_for_review', parkRevision: expect.any(Number) }));
     await worker.stop();
     expect(error).not.toHaveBeenCalled();
@@ -493,12 +504,12 @@ describe('scoped workflow claim admission', () => {
     if (hostedGrant) expect(readGrant).not.toHaveBeenCalled();
     else expect(readGrant).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-1', homeId: scope.homeId,
       accountId, machineId, installationId: scope.installationId, runId, automationRunId: runId });
-    if (readsSession) expect(storage.operations()).toEqual([]);
+    if (refused) expect(storage.operations()).toEqual([]);
     else {
       expect(storage.run()).toMatchObject({ state: 'waiting_for_review' });
       expect(storage.rows().map(({ index }) => index.lifecycle)).toContain('waiting_for_review');
     }
-    if (readsSession) expect(resolveAccountEncryption).not.toHaveBeenCalled();
+    if (refused) expect(resolveAccountEncryption).not.toHaveBeenCalled();
   });
 
   it('takes the Run back after a restart, as soon as the stopped process no longer holds it', async () => {

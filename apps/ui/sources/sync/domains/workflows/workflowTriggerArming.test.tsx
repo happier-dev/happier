@@ -350,6 +350,42 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         }
     });
 
+    it('says before the save which step cannot run in what this Home holds, and turns nothing on there', async () => {
+        const home = await createArmingHome();
+        storeHostedEscrow(home.serverId, true);
+        type Section = React.ComponentProps<typeof WorkflowTriggerSection>;
+        const definition = (blocks: unknown) => createWorkflowDefinitionFixture({ blocks: blocks as never });
+        const draft = (enabled: boolean): Section['draft'] => ({ adds: [{ clientId: 'daily', trigger: { ...schedule, enabled } }], updates: {}, removes: [] });
+        const open = async (steps: Section['definition'], enabled: boolean, change = vi.fn(), whereTarget: Section['whereTarget'] = project) => ({ change,
+            screen: await renderScreen(<WorkflowTriggerSection testIDPrefix="editor" set={null} draft={draft(enabled)} status="ready"
+                onChangeDraft={change} onRetry={vi.fn()} whereTarget={whereTarget} whereSummary={null} inputs={[]} definition={steps} />) });
+        const action = definition([{ kind: 'action', id: 'list', name: 'List my projects', actionId: 'projects.sources.list',
+            input: { serverId: { kind: 'literal', value: 'home' } } }]);
+        const reason = t('workflows.problem.placementCannotRunStep');
+        const toggle = 'editor-trigger:new:daily-toggle';
+        try {
+            const off = await open(action, false);
+            await vi.waitFor(() => expect(off.screen.getTextContent()).toContain(reason));
+            expect(off.screen.getTextContent()).toContain(t('workflows.triggers.custody.stepCannotRun', { step: 'List my projects' }));
+            expect(off.screen.findByTestId(toggle)?.props.disabled).toBe(true);
+            // One that is on stays possible to turn off.
+            const on = await open(action, true);
+            await vi.waitFor(() => expect(on.screen.getTextContent()).toContain(reason));
+            await act(async () => { on.screen.findByTestId(toggle)!.props.onValueChange(false); });
+            expect(on.change).toHaveBeenCalledWith(expect.objectContaining({ adds: [expect.objectContaining({ trigger: expect.objectContaining({ enabled: false }) })] }));
+            // Another computer, or steps that can run there, turn on as before.
+            const elsewhere = await open(action, false, vi.fn(), { machineId: 'm1', directory: '/repo' });
+            const agentStep = await open(createWorkflowDefinitionFixture(), false);
+            await vi.waitFor(() => expect(agentStep.screen.getTextContent()).toContain(t('workflows.triggers.custody.offStateDescription')));
+            for (const { screen } of [elsewhere, agentStep]) {
+                expect(screen.getTextContent()).not.toContain(reason);
+                expect(screen.findByTestId(toggle)?.props.disabled).toBe(false);
+            }
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
     it('asks in the Sentence view only while there is something to choose, under the line that names the computer', async () => {
         const home = await createArmingHome();
         const stored = storeHostedEscrow(home.serverId, false);

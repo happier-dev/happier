@@ -1292,6 +1292,7 @@ export const en = {
         definitionExceedsAuthority: 'An agent can’t save or start a workflow that may do more than the agent itself. Save or start it yourself, or give the agent a wider permission mode.',
         sourceUnavailable: 'This workflow is unavailable, so its triggers cannot run.',
         placementCannotReadPrivateSessionPreset: 'Choose a Machine that can open the private Session preset used in this Workflow.',
+        placementCannotRunStep: "This Workflow has a step that runs an Action or another Workflow. A Machine that starts without your Account's keys can't do that yet. Choose another Machine.",
         placementRequiresSessionMachine: 'Choose the Session’s Machine for steps that read its content.',
         legacyConversionUnsupported: 'This workflow cannot be changed here yet. It keeps running as it is.',
         nativeGoalOwner: 'The agent already keeps going toward goals on its own in this session.',
