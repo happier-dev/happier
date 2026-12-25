@@ -1,3 +1,4 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 /** @vitest-environment jsdom */
 import 'fake-indexeddb/auto';
@@ -143,7 +144,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     const voice = writeVoiceProviderSettingsConfig(scopeDefault
         ? { ...previousVoice, ui: { ...previousVoice.ui, scopeDefault } }
         : previousVoice, entry.providerId,
-        { ...providerSettings.defaultConfig, turnDetection: 'manual' });
+        { ...readRecord(providerSettings.defaultConfig), turnDetection: 'manual' });
     const saved = saveAndUseAccountVoiceCredential({ settings: { ...previousState.settings,
         voiceSettingsV1: { ...voice, providerId: entry.providerId }, voice: { ...voice, providerId: entry.providerId } },
         contribution, credentialSlotId: recipientContract.credentialSlot.id, expectedSettingsVersion: 1,
