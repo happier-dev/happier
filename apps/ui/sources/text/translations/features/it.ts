@@ -19054,7 +19054,7 @@ const it: typeof en = {
     cloudAccessSaveFailed: "Impossibile salvare l’accesso predefinito. Scegli un’opzione per riprovare.",
     cloudAccessFullDefault: "Completo (predefinito)",
     cloudAccessFullDescription: "Può usare tutto il tuo account, come il tuo computer.",
-    cloudAccessRestrictedDescription: "Riceve solo le sessioni che le assegni e i segreti che scegli. Non può approvare nuovi dispositivi o accessi. Non possiede mai la chiave del tuo account e le sue esecuzioni usano autorizzazioni con ambito limitato.",
+    cloudAccessRestrictedDescription: "Riceve solo le sessioni che le assegni e i segreti che scegli. Non può approvare nuovi dispositivi o accessi. Non possiede mai la chiave del tuo account e le sue esecuzioni usano autorizzazioni con ambito limitato. I passaggi Action di un Workflow pianificato non vengono ancora eseguiti lì.",
     localVirtualMachines: "Nessun costo di calcolo del fornitore",
     runningOnly: "Calcolo fatturato solo in esecuzione",
     stoppedBilled: "Calcolo fatturato anche da fermo",

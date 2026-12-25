@@ -19077,7 +19077,7 @@ const pl: typeof en = {
     cloudAccessSaveFailed: "Nie udało się zapisać domyślnego dostępu. Wybierz opcję, aby spróbować ponownie.",
     cloudAccessFullDefault: "Pełny (domyślny)",
     cloudAccessFullDescription: "Może korzystać z całego Twojego konta, tak jak Twój komputer.",
-    cloudAccessRestrictedDescription: "Otrzymuje tylko przydzielone jej sesje i wybrane sekrety. Nie może zatwierdzać nowych urządzeń ani logowań. Nigdy nie przechowuje klucza do Twojego konta, a jej zadania korzystają z uprawnień o ograniczonym zakresie.",
+    cloudAccessRestrictedDescription: "Otrzymuje tylko przydzielone jej sesje i wybrane sekrety. Nie może zatwierdzać nowych urządzeń ani logowań. Nigdy nie przechowuje klucza do Twojego konta, a jej zadania korzystają z uprawnień o ograniczonym zakresie. Kroki Action zaplanowanego Workflow jeszcze na niej nie działają.",
     localVirtualMachines: "Bez opłat dostawcy za moc obliczeniową",
     runningOnly: "Moc obliczeniowa płatna tylko podczas pracy",
     stoppedBilled: "Moc obliczeniowa płatna również po zatrzymaniu",

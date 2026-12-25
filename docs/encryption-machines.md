@@ -1778,9 +1778,8 @@ without an installation key requires re-pairing.
 - An unbound Account app sign-in can read or save `cloudMachineDefaultAccess`
   using `GET` or `PUT /v1/account/cloud-machine-default-access`. The stored
   preference starts at Full and applies to eligible newly enrolled cloud
-  Machines. The Restricted choice in Machine defaults is not available yet
-  (`machines.restrictedChoice` is off). Once it is, and with the PQC writer active,
-  eligible first-person daemon acquisitions read the preference during enrollment. A
+  Machines. With the PQC writer active, eligible first-person daemon acquisitions
+  read the preference during enrollment. A
   Restricted Machine never holds the Account key. Its runs use scoped grants. For Restricted enrollment, the Full controller signs the
   new guest's Ed25519 and X-Wing keys from the pinned bootstrap with its own
   installation key. No recovery key is needed. The signed form

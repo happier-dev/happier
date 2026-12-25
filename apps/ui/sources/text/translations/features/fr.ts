@@ -19082,7 +19082,7 @@ const fr: typeof en = {
     cloudAccessSaveFailed: "L’accès par défaut n’a pas pu être enregistré. Choisissez une option pour réessayer.",
     cloudAccessFullDefault: "Complet (par défaut)",
     cloudAccessFullDescription: "Peut utiliser tout votre compte, comme votre propre ordinateur.",
-    cloudAccessRestrictedDescription: "Reçoit uniquement les sessions que vous lui attribuez et les secrets que vous choisissez. Ne peut pas approuver de nouveaux appareils ni de nouvelles connexions. Elle ne détient jamais la clé de votre compte et ses exécutions utilisent des autorisations à portée limitée.",
+    cloudAccessRestrictedDescription: "Reçoit uniquement les sessions que vous lui attribuez et les secrets que vous choisissez. Ne peut pas approuver de nouveaux appareils ni de nouvelles connexions. Elle ne détient jamais la clé de votre compte et ses exécutions utilisent des autorisations à portée limitée. Les étapes Action d’un Workflow planifié ne s’y exécutent pas encore.",
     localVirtualMachines: "Aucuns frais de calcul du fournisseur",
     runningOnly: "Calcul facturé uniquement en marche",
     stoppedBilled: "Calcul facturé à l’arrêt",

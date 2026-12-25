@@ -18990,7 +18990,7 @@ const ja: typeof en = {
     cloudAccessSaveFailed: "既定のアクセス権を保存できませんでした。項目を選んで再試行してください。",
     cloudAccessFullDefault: "フルアクセス（既定）",
     cloudAccessFullDescription: "自分のコンピューターと同じように、アカウント全体を使用できます。",
-    cloudAccessRestrictedDescription: "割り当てたセッションと選んだシークレットだけを受け取ります。新しいデバイスやサインインは承認できません。アカウントの鍵は保持せず、実行には範囲を限定した権限を使います。",
+    cloudAccessRestrictedDescription: "割り当てたセッションと選んだシークレットだけを受け取ります。新しいデバイスやサインインは承認できません。アカウントの鍵は保持せず、実行には範囲を限定した権限を使います。スケジュールされたWorkflowのActionステップは、ここではまだ実行されません。",
     localVirtualMachines: "プロバイダーのコンピュート料金なし",
     runningOnly: "実行中のみコンピュート課金",
     stoppedBilled: "停止中もコンピュート課金",

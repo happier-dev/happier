@@ -2485,10 +2485,9 @@ describe("external Action execution authorization", () => {
                     { signIn: 'new', kind: 'account', authority: 'present_user' })}` },
                 payload: { principal: { kind: 'team', teamId: fixture.team.id }, restrictSelf: true },
             });
-            // Home offers no new Restricted choice. A restriction saved earlier stays in force.
-            expect.soft(changed.statusCode, changed.body).toBe(200);
-            expect.soft(changed.json()).toEqual({ kind: 'refused', code: 'unsupported_operation' });
-            await db.machineGrantMemberRestriction.create({ data: { machineGrantId: grant.id, teamMembershipId: membership.id } });
+            expect(changed.statusCode, changed.body).toBe(200);
+            expect(changed.json()).toMatchObject({ kind: 'saved' });
+            expect(await db.machineGrantMemberRestriction.count({ where: { machineGrantId: grant.id, teamMembershipId: membership.id } })).toBe(1);
             const restricted = await mint(guest.id, actionId);
             expect(restricted.statusCode, restricted.body).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(restricted.json());

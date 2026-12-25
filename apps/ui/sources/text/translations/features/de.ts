@@ -19048,7 +19048,7 @@ const de: typeof en = {
     cloudAccessSaveFailed: "Der Standardzugriff konnte nicht gespeichert werden. Wähle eine Option, um es erneut zu versuchen.",
     cloudAccessFullDefault: "Vollständig (Standard)",
     cloudAccessFullDescription: "Kann wie dein eigener Computer auf dein gesamtes Konto zugreifen.",
-    cloudAccessRestrictedDescription: "Erhält nur die Sessions, die du auf ihm startest, und die Secrets, die du auswählst. Kann keine neuen Geräte oder Anmeldungen genehmigen. Er hat nie deinen Kontoschlüssel und nutzt für Ausführungen zweckgebundene Berechtigungen.",
+    cloudAccessRestrictedDescription: "Erhält nur die Sessions, die du auf ihm startest, und die Secrets, die du auswählst. Kann keine neuen Geräte oder Anmeldungen genehmigen. Er hat nie deinen Kontoschlüssel und nutzt für Ausführungen zweckgebundene Berechtigungen. Action-Schritte eines geplanten Workflows laufen dort noch nicht.",
     localVirtualMachines: "Keine Compute-Kosten beim Anbieter",
     runningOnly: "Compute wird nur im Betrieb berechnet",
     stoppedBilled: "Compute wird auch im Stopp berechnet",

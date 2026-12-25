@@ -19039,7 +19039,7 @@ const pt: typeof en = {
     cloudAccessSaveFailed: "Não foi possível salvar o acesso padrão. Escolha uma opção para tentar novamente.",
     cloudAccessFullDefault: "Completo (padrão)",
     cloudAccessFullDescription: "Pode usar toda a sua conta, como seu próprio computador.",
-    cloudAccessRestrictedDescription: "Recebe apenas as sessões que você atribui a ela e os segredos que você escolhe. Não pode aprovar novos dispositivos ou logins. Nunca tem a chave da sua conta e suas execuções usam permissões de escopo limitado.",
+    cloudAccessRestrictedDescription: "Recebe apenas as sessões que você atribui a ela e os segredos que você escolhe. Não pode aprovar novos dispositivos ou logins. Nunca tem a chave da sua conta e suas execuções usam permissões de escopo limitado. As etapas de Action de um Workflow agendado ainda não são executadas nela.",
     localVirtualMachines: "Sem cobrança de computação do provedor",
     runningOnly: "Computação cobrada somente em execução",
     stoppedBilled: "Computação cobrada mesmo parada",

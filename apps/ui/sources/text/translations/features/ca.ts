@@ -19045,7 +19045,7 @@ const ca: typeof en = {
     cloudAccessSaveFailed: "No s’ha pogut desar l’accés predeterminat. Tria una opció per tornar-ho a provar.",
     cloudAccessFullDefault: "Complet (predeterminat)",
     cloudAccessFullDescription: "Pot fer servir tot el teu compte, igual que el teu ordinador.",
-    cloudAccessRestrictedDescription: "Només rep les sessions que hi assignis i els secrets que triïs. No pot aprovar dispositius o inicis de sessió nous. No té mai la clau del teu compte i les seves execucions fan servir permisos d’abast limitat.",
+    cloudAccessRestrictedDescription: "Només rep les sessions que hi assignis i els secrets que triïs. No pot aprovar dispositius o inicis de sessió nous. No té mai la clau del teu compte i les seves execucions fan servir permisos d’abast limitat. Els passos d’Action d’un Workflow programat encara no s’hi executen.",
     localVirtualMachines: "Sense cost de còmput del proveïdor",
     runningOnly: "Còmput facturat només en execució",
     stoppedBilled: "Còmput facturat mentre està aturat",

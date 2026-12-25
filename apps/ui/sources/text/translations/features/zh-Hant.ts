@@ -18950,7 +18950,7 @@ const zhHant: typeof en = {
     cloudAccessSaveFailed: "無法儲存預設存取權限。請選擇選項以重試。",
     cloudAccessFullDefault: "完整存取（預設）",
     cloudAccessFullDescription: "可以像你自己的電腦一樣使用整個帳戶。",
-    cloudAccessRestrictedDescription: "只取得你指派給這台機器的工作階段和你選擇的密鑰資訊。它無法核准新裝置或登入，也絕不會持有你的帳戶金鑰，執行時會使用範圍受限的授權。",
+    cloudAccessRestrictedDescription: "只取得你指派給這台機器的工作階段和你選擇的密鑰資訊。它無法核准新裝置或登入，也絕不會持有你的帳戶金鑰，執行時會使用範圍受限的授權。排程 Workflow 的 Action 步驟目前還無法在其上執行。",
     localVirtualMachines: "無供應商運算費用",
     runningOnly: "僅執行時收取運算費用",
     stoppedBilled: "停止時仍收取運算費用",

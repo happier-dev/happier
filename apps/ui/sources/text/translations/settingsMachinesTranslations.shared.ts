@@ -10,7 +10,7 @@ export const en = {
     cloudAccessSaveFailed: "Couldn’t save the default access. Choose an option to try again.",
     cloudAccessFullDefault: "Full (default)",
     cloudAccessFullDescription: "Can use your whole Account, like your own computer.",
-    cloudAccessRestrictedDescription: "Gets only the Sessions you place on it and the secrets you choose. It can't approve new devices or sign-ins. It never holds your Account key, and its runs use scoped grants.",
+    cloudAccessRestrictedDescription: "Gets only the Sessions you place on it and the secrets you choose. It can't approve new devices or sign-ins. It never holds your Account key, and its runs use scoped grants. Action steps of a scheduled Workflow don't run on it yet.",
     localVirtualMachines: "No provider compute charge",
     runningOnly: "Compute billed only while running",
     stoppedBilled: "Compute billed while stopped",

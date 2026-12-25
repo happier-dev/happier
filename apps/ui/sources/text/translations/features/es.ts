@@ -18944,7 +18944,7 @@ const es: typeof en = {
     cloudAccessSaveFailed: "No se pudo guardar el acceso predeterminado. Elige una opción para volver a intentarlo.",
     cloudAccessFullDefault: "Completo (predeterminado)",
     cloudAccessFullDescription: "Puede usar toda tu cuenta, como tu propio equipo.",
-    cloudAccessRestrictedDescription: "Solo recibe las sesiones que le asignas y los secretos que eliges. No puede aprobar dispositivos ni inicios de sesión nuevos. Nunca tiene la clave de tu cuenta y sus ejecuciones usan permisos de alcance limitado.",
+    cloudAccessRestrictedDescription: "Solo recibe las sesiones que le asignas y los secretos que eliges. No puede aprobar dispositivos ni inicios de sesión nuevos. Nunca tiene la clave de tu cuenta y sus ejecuciones usan permisos de alcance limitado. Los pasos de Action de un Workflow programado todavía no se ejecutan en ella.",
     localVirtualMachines: "Sin cargo de cómputo del proveedor",
     runningOnly: "Cómputo facturado solo en ejecución",
     stoppedBilled: "Cómputo facturado estando detenido",

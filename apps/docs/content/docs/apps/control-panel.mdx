@@ -152,12 +152,15 @@ The Coder guest needs a POSIX shell. Template presets can fill in parameters. Re
 ### Cloud machines
 
 Eligible new cloud machines start with **Full** account access in the 0.3
-development build. When Restricted enrollment is available, open **Settings →
+development build. To change that, open **Settings →
 Machines → Machine defaults** and choose **Restricted** under **Account access
 for new cloud Machines**. A Restricted machine never holds your account key.
 Its runs use scoped grants. You can't retry a step of a Workflow there, so a failed step
 or an Agent's usage limit ends the Run. The steps in **Always at end** still run, unless the
 machine crashed or is gone.
+This choice covers the cloud Machines you make for yourself. With **Restricted**,
+a cloud Machine of your Team that somebody else manages asks you before it
+signs in as you. If you say yes, it still gets a **Full** sign-in to your Account.
 To change access for a machine you already have, pair it again.
 
 Hetzner, DigitalOcean Droplets, Fly Machines, and Cua BYOC require a selected cloud account. In the 0.3 development build, you can create a Hetzner server or DigitalOcean Droplet from the browser when your Happier account uses Plain storage and your Home supports hosted SSH setup. Use the native app for SSH setup with an encrypted account.

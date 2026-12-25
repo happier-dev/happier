@@ -91,15 +91,13 @@ by this path. This is cache custody, not another feature-decision owner or an av
 ## Restricted Machine choice (unreleased 0.3)
 
 `machines.restrictedChoice` is a server-represented, fail-closed catalog feature
-that depends on `machines`. Per ORCH-RUNTIME-1213, PQ Round 7 Decision 2
-(2026-12-13 15:33 UTC), it defaults off until that decision's activation criteria
-are met. This is an owner-authorized
-rollout control under Tier-0 #8. No Home advertises it enabled by default in this change.
+that depends on `machines`. Every Home of this version advertises it. A person
+connected to an older Home doesn't get the choice.
 
 The Home-scoped canonical feature decision controls the cloud default selector,
 the sharing grant selector and Restricted for me. New Restricted grants and
 `restrictSelf: true` requests also fail closed at the server API and Action grant
-writer with `unsupported_operation` while the feature is disabled. Existing
+writer with `unsupported_operation` where the feature is disabled. Existing
 Restricted grants, classes, labels and enforcement remain intact. Missing or
 malformed support keeps the choice unavailable on older Homes. An existing
 Restricted for me choice always retains its reason and control to return to Full,

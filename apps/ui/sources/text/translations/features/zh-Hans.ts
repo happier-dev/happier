@@ -18930,7 +18930,7 @@ const zhHans: typeof en = {
     cloudAccessSaveFailed: "无法保存默认访问权限。请选择选项重试。",
     cloudAccessFullDefault: "完全访问（默认）",
     cloudAccessFullDescription: "可以像你自己的电脑一样使用整个账户。",
-    cloudAccessRestrictedDescription: "只获得你安排在这台机器上的会话和你选择的密钥信息。它不能批准新设备或登录，绝不会持有你的账户密钥，其运行使用范围有限的授权。",
+    cloudAccessRestrictedDescription: "只获得你安排在这台机器上的会话和你选择的密钥信息。它不能批准新设备或登录，绝不会持有你的账户密钥，其运行使用范围有限的授权。定时 Workflow 的 Action 步骤暂时还不能在其上运行。",
     localVirtualMachines: "无提供商计算费用",
     runningOnly: "仅运行时收取计算费用",
     stoppedBilled: "停止时仍收取计算费用",

@@ -247,7 +247,7 @@ function AccessClassChoice(props: Readonly<{ testID: string; accessClass: 'full'
         onSelect={id => { if (id === 'full' || id === 'restricted') props.onChange(id); }}
         itemTrigger={{ title: t('machines.sharing.accessClass.grantLabel'),
             detailFormatter: () => accessClassLabel(props.accessClass),
-            itemProps: { testID, disabled: props.disabled } }} />;
+            itemProps: { testID, disabled: props.disabled, subtitleLines: 0 } }} />;
 }
 
 /** A cause someone else must fix is not a failure: reserved to the owner reads as denied, waiting on the owner as unavailable. */

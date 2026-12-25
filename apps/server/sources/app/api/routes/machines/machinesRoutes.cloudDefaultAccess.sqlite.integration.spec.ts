@@ -1,8 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-    ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1,
-    MachineAccessRefusalV1Schema,
-} from "@happier-dev/protocol/machines/machineAccessV1";
+import { ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1 } from "@happier-dev/protocol/machines/machineAccessV1";
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -28,7 +25,7 @@ describe("Account default Access for eligible cloud Machines", () => {
         await harness?.close();
     });
 
-    it("refuses a new Restricted choice while preserving old defaults and the option to return to Full", async () => {
+    it("lets the person choose Restricted for new cloud Machines and return to Full", async () => {
         const account = await db.account.create({ data: {} });
         const other = await db.account.create({ data: {} });
         const owner = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
@@ -47,16 +44,9 @@ describe("Account default Access for eligible cloud Machines", () => {
         expect((await put(terminal, "restricted")).statusCode).toBe(403);
         expect((await put(owner, "unknown")).statusCode).toBe(400);
         const restricted = await put(owner, "restricted");
-        expect(restricted.statusCode, restricted.body).toBe(403);
-        expect(MachineAccessRefusalV1Schema.parse(restricted.json())).toEqual({
-            kind: "refused", code: "unsupported_operation",
-        });
-        expect((await get(owner)).json()).toEqual({ cloudMachineDefaultAccess: "full" });
-
-        await db.account.update({ where: { id: account.id }, data: { cloudMachineDefaultAccess: "restricted" } });
-        const retained = await get(owner);
-        expect(retained.statusCode, retained.body).toBe(200);
-        expect(retained.json()).toEqual({ cloudMachineDefaultAccess: "restricted" });
+        expect(restricted.statusCode, restricted.body).toBe(200);
+        expect((await get(owner)).json()).toEqual({ cloudMachineDefaultAccess: "restricted" });
+        expect((await get(otherOwner)).json()).toEqual({ cloudMachineDefaultAccess: "full" });
 
         const restored = await put(owner, "full");
         expect(restored.statusCode, restored.body).toBe(200);
