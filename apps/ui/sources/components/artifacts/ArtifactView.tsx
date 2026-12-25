@@ -104,7 +104,20 @@ function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): Rea
     const body = useArtifactBody(props.artifactId, props.artifact, { readPolicy: 'addressed', lifetime: props.lifetime });
     const artifact = body.result?.artifact ?? props.artifact;
     const signInTeamId = readArtifactSignInTeamId(body);
-    const activeServerId = useActiveServerAccountScope()?.serverId ?? null;
+    const activeScope = useActiveServerAccountScope();
+    const activeServerId = activeScope?.serverId ?? null;
+    // An opened Review stays on screen while its next revision is read: closing it would cancel what the person just
+    // started there, such as a new round, and drop the tab they are on.
+    const readerScope = props.lifetime?.scope ?? activeScope;
+    const reviewKey = JSON.stringify([readerScope?.serverId, readerScope?.accountId, props.artifactId]);
+    const openedReviewRef = React.useRef<Readonly<{ key: string; artifact: DecryptedArtifact;
+        content: NonNullable<typeof body.result>['openedReviewContent'] }> | null>(null);
+    if (body.state === 'ready' && artifact?.isDecrypted && isReviewArtifact(artifact)) {
+        openedReviewRef.current = { key: reviewKey, artifact, content: body.result?.openedReviewContent };
+    } else if (body.state !== 'loading' || openedReviewRef.current?.key !== reviewKey) {
+        openedReviewRef.current = null;
+    }
+    const openedReview = openedReviewRef.current;
     if (signInTeamId) {
         const card = <TeamSignInRequiredCard testID="artifact:teamSignInRequired" teamId={signInTeamId}
             serverId={props.lifetime?.scope.serverId ?? activeServerId} />;
@@ -119,20 +132,20 @@ function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): Rea
         const href = opened && resolveArtifactOpenRoute(opened, serverId);
         if (href && !isArtifactReaderRoute(href, props.artifactId, serverId)) return <Redirect href={href as Href} />;
     }
+    if (openedReview) {
+        return <ReviewDetailHost artifact={openedReview.artifact} openedContent={openedReview.content} bodyState="ready" onRetry={body.retry}
+            addressedScope={props.lifetime?.scope} focusThreadId={props.focusThreadId} pluginPageSelection={props.pluginPageSelection} onDeleted={props.onDeleted} />;
+    }
     if (artifact && artifact.isDecrypted !== false && isReviewArtifact(artifact)) {
         // The Artifact read owns opening failures; a kind reader starts only after that read settles.
-        if (body.state !== 'ready') {
-            return <>
-                <NavigationChromeTitle title={artifact.title || t('detailsSurface.review.title')} />
-                {body.state === 'loading' ? <ReviewDetailState kind="loading" />
-                    : body.state === 'missing' ? <ReviewDetailState kind="missing" reason={t('reviewWalkthrough.detail.unreadable')} />
-                    : <ArtifactBodyReadFailure
-                    failure={body.failure} onRetry={body.retry} testID="review-detail:failed"
-                    title={t('reviewWalkthrough.detail.failedTitle')} replacesContent />}
-            </>;
-        }
-        return <ReviewDetailHost artifact={artifact} openedContent={body.result?.openedReviewContent} bodyState={body.state} onRetry={body.retry}
-            addressedScope={props.lifetime?.scope} focusThreadId={props.focusThreadId} pluginPageSelection={props.pluginPageSelection} onDeleted={props.onDeleted} />;
+        return <>
+            <NavigationChromeTitle title={artifact.title || t('detailsSurface.review.title')} />
+            {body.state === 'loading' ? <ReviewDetailState kind="loading" />
+                : body.state === 'missing' ? <ReviewDetailState kind="missing" reason={t('reviewWalkthrough.detail.unreadable')} />
+                : <ArtifactBodyReadFailure
+                failure={body.failure} onRetry={body.retry} testID="review-detail:failed"
+                title={t('reviewWalkthrough.detail.failedTitle')} replacesContent />}
+        </>;
     }
     return <ArtifactDocumentView {...props} body={body} />;
 }
