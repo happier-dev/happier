@@ -7071,6 +7071,22 @@ describe('SessionView (direct sessions)', () => {
       .toEqual([expect.objectContaining({ sessionId: 's1', localId: 'blocked-input' })]);
   });
 
+  it.each(['changed', 'current'] as const)('says a running Session needs a restart only when its provider really changed (%s)', async status => {
+    installBlockedProviderBindingFixture('failed');
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: true, latestTurnStatus: 'completed', lastRuntimeIssue: null,
+      pendingCount: 0, pendingBlockedCount: 0, viewer: createSessionViewerFixture() };
+    storageState.sessionPending.s1 = { messages: [], discarded: [] };
+    providerBindingStatusReply = status === 'changed'
+      ? { status, nextBindingSecurityFingerprint: 'binding-security:v1:next' } : { status };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    await waitForHomeGovernance(() => expect(externalRpcRequests.some(request => request.method === 'daemon.providers.binding.status')).toBe(true));
+    await settleDirectSessionView();
+    const line = findProviderBindingLine(screen);
+    if (status === 'current') expect(line).toBeNull();
+    else expect(line).toMatchObject({ text: 'session.providerBinding.changedTitle',
+      action: { label: 'settingsProviders.errors.actions.reviewAndRestart' } });
+  });
+
   it.each(['running', 'stopped'] as const)('gives a message blocked behind an unconfirmed model a way on (%s)', async state => {
     installBlockedProviderBindingFixture('failed');
     const issue = { ...storageState.sessions.s1.lastRuntimeIssue, code: 'session_model_transition_reconciliation_required' };
