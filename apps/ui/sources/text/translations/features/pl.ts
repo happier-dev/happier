@@ -24702,7 +24702,7 @@ const pl: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `Tego wyzwalacza nie można tu włączyć z powodu kroku „${step}”.`,
         olderVersion: "Uruchamia starszą wersję tego przepływu pracy lub przepływu, który on zawiera, albo używa wcześniejszych ustawień jego akcji. Zapisz ten wyzwalacz ponownie, aby używać najnowszych.",
         olderAccounts: "Niektóre konta AI lub własni agenci tego wyzwalacza zmienili się od czasu jego zapisania. Zapisz go ponownie, aby używać ich w obecnej postaci.",
-        failingSteps: ({ steps }: { steps: string }) => `Te kroki nie powiodą się na tamtej maszynie, bo nie może ona otworzyć Twoich sesji z innych maszyn ani ustawień powiadomień: ${steps}.`,
+        failingSteps: ({ steps }: { steps: string }) => `Ta maszyna nie może otworzyć Twoich projektów, ustawień powiadomień ani sesji z innych maszyn, więc te kroki się nie powiodą (${steps}).`,
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} potrzebuje Twojej zgody dla „${account}”. Będzie wtedy móc odczytać to logowanie, użyje go w tych krokach i w Twoich sesjach w chmurze oraz zobaczy, które przepływy pracy go używają. Możesz to wycofać na stronie konta.`,
         accountCannotBeHeld: "Jego konta AI nie można używać, gdy Twoje komputery są offline. Wybierz jedno z własnych kont, które loguje się kluczem, albo własne logowanie agenta.",
         computerSignInEnds: ({ account }: { account: string }) => `${account} to logowanie przez przeglądarkę. Po pewnym czasie wygasa i nie można go odnowić, gdy Twoje urządzenia są wyłączone. Otwórz szablon i użyj zamiast tego tokena API.`,

@@ -24613,7 +24613,7 @@ const es: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `Este disparador no se puede activar aquí por el paso «${step}».`,
         olderVersion: "Ejecuta una versión anterior de este flujo de trabajo o de uno que contiene, o usa los ajustes anteriores de sus acciones. Guarda de nuevo este activador para usar lo más reciente.",
         olderAccounts: "Algunas cuentas de IA o agentes personalizados de este activador han cambiado desde que se guardó. Guárdalo de nuevo para usarlos como están ahora.",
-        failingSteps: ({ steps }: { steps: string }) => `Estos pasos fallarán en esa máquina, porque no puede abrir tus sesiones de otras máquinas ni tus ajustes de notificaciones: ${steps}.`,
+        failingSteps: ({ steps }: { steps: string }) => `Esta máquina no puede abrir tus proyectos, tus ajustes de notificaciones ni tus sesiones de otras máquinas, así que estos pasos fallarán (${steps}).`,
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} necesita tu permiso para «${account}». Podrá leer este inicio de sesión, lo usará para estos pasos y tus sesiones en la nube, y verá qué flujos de trabajo lo usan. Puedes retirarlo en la página de la cuenta.`,
         accountCannotBeHeld: "Su cuenta de IA no se puede usar mientras tus ordenadores están desconectados. Elige una de tus propias cuentas que inicie sesión con una clave, o el propio inicio de sesión del agente.",
         computerSignInEnds: ({ account }: { account: string }) => `${account} es un inicio de sesión del navegador. Caduca al cabo de un tiempo y no se puede renovar mientras tus dispositivos están apagados. Abre el preajuste y usa un token de API en su lugar.`,

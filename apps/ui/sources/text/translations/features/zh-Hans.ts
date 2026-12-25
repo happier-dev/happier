@@ -24550,7 +24550,7 @@ const zhHans: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `由于步骤“${step}”，无法在此处开启此触发器。`,
         olderVersion: "当前运行的是此工作流或其中某个工作流的旧版本，或使用了其操作的旧设置。再次保存此触发器即可使用最新内容。",
         olderAccounts: "自保存此触发器以来，它使用的部分 AI 账户或自定义智能体已发生变化。再次保存即可使用它们的当前状态。",
-        failingSteps: ({ steps }: { steps: string }) => `以下步骤会在那台机器上失败，因为它无法打开你在其他机器上的会话或你的通知设置：${steps}。`,
+        failingSteps: ({ steps }: { steps: string }) => `此机器无法打开你的项目、通知设置或其他机器上的会话，因此这些步骤会失败（${steps}）。`,
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} 需要你允许使用“${account}”。允许后，它可以读取此登录信息，将其用于这些步骤和你的云会话，并能看到哪些工作流使用它。你可以在该账号的页面撤回。`,
         accountCannotBeHeld: "你的电脑离线时，无法使用该步骤的 AI 账号。请选择一个用密钥登录的自有账号，或代理自己的登录。",
         computerSignInEnds: ({ account }: { account: string }) => `${account} 是通过浏览器登录的。登录会在一段时间后过期，你的设备关闭时无法续期。 请打开预设，改用 API 令牌。`,

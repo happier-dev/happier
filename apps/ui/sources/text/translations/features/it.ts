@@ -24674,7 +24674,7 @@ const it: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `Questo trigger non può essere attivato qui a causa del passaggio “${step}”.`,
         olderVersion: "Esegue una versione precedente di questo workflow o di uno al suo interno, oppure usa le impostazioni precedenti delle sue azioni. Salva di nuovo questo trigger per usare le più recenti.",
         olderAccounts: "Alcuni account IA o agenti personalizzati di questo trigger sono cambiati da quando è stato salvato. Salvalo di nuovo per usarli come sono ora.",
-        failingSteps: ({ steps }: { steps: string }) => `Questi passaggi non riusciranno su quella macchina, perché non può aprire le tue sessioni su altre macchine né le tue impostazioni di notifica: ${steps}.`,
+        failingSteps: ({ steps }: { steps: string }) => `Questa macchina non può aprire i tuoi progetti, le impostazioni di notifica o le sessioni su altre macchine, quindi questi passaggi non riusciranno (${steps}).`,
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} ha bisogno del tuo permesso per “${account}”. Potrà leggere questo accesso, lo userà per questi passaggi e le tue sessioni cloud e vedrà quali workflow lo usano. Puoi revocarlo nella pagina dell’account.`,
         accountCannotBeHeld: "Il suo account IA non può essere usato mentre i tuoi computer sono offline. Scegli uno dei tuoi account che accede con una chiave, o l’accesso proprio dell’agente.",
         computerSignInEnds: ({ account }: { account: string }) => `${account} è un accesso dal browser. Scade dopo un po’ e non può essere rinnovato mentre i tuoi dispositivi sono spenti. Apri il preset e usa invece un token API.`,

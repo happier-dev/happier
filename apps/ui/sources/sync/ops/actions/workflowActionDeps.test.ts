@@ -3176,6 +3176,25 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
+    it.each([true, false])('warns at save when a one-time schedule cannot list the requester’s Projects (shared computer: %s)', async (sharedMachine) => {
+        const h = await createHarness('e2ee', { sharedMachine, scopedStart: sharedMachine });
+        machineRpc.mockResolvedValue({ ok: true });
+        try {
+            const workflow = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
+                { kind: 'action', id: 'spec', actionId: 'action.spec.get', input: { id: { kind: 'literal', value: 'projects.list' } } },
+                { kind: 'action', id: 'projects', actionId: 'projects.list', input: {} },
+            ] });
+            const saved = await h.execute('workflow.trigger.add', {
+                target: { kind: 'inline', definition: workflow }, project: { machineId: 'machine-a', directory: '/repo' },
+                trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } },
+            }, h.context);
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+            const { set } = WorkflowTriggerWriteResultV1Schema.parse((saved as { result: unknown }).result);
+            expect(set.context?.armedWorkflow?.failingSteps).toEqual(sharedMachine
+                ? [{ kind: 'action', actionId: 'projects.list' }] : undefined);
+        } finally { h.account.dispose(); }
+    });
+
     it('names an encrypted person’s own Session on another person’s computer for its schedule, and says why that computer refuses one', async () => {
         const previousState = storage.getState();
         const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });

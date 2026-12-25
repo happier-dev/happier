@@ -24659,7 +24659,7 @@ const pt: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `Este gatilho não pode ser ativado aqui por causa do passo “${step}”.`,
         olderVersion: "Executa uma versão anterior deste fluxo de trabalho ou de um que ele contém, ou usa as definições anteriores das suas ações. Guarde novamente este acionador para usar as mais recentes.",
         olderAccounts: "Algumas contas de IA ou agentes personalizados deste acionador mudaram desde que foi guardado. Guarde-o novamente para os usar como estão agora.",
-        failingSteps: ({ steps }: { steps: string }) => `Estes passos falharão naquela máquina, porque ela não consegue abrir as suas sessões noutras máquinas nem as suas definições de notificações: ${steps}.`,
+        failingSteps: ({ steps }: { steps: string }) => `Esta máquina não consegue abrir os seus projetos, as definições de notificações nem as sessões noutras máquinas, por isso estes passos falharão (${steps}).`,
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} precisa da sua permissão para “${account}”. Poderá ler este início de sessão, vai usá-lo nestes passos e nas suas sessões na nuvem, e verá quais fluxos de trabalho o usam. Pode revogar isto na página da conta.`,
         accountCannotBeHeld: "A conta de IA dele não pode ser usada enquanto os seus computadores estão offline. Escolha uma das suas próprias contas que inicie sessão com uma chave, ou o próprio login do agente.",
         computerSignInEnds: ({ account }: { account: string }) => `${account} é um início de sessão pelo navegador. Expira ao fim de algum tempo e não pode ser renovado enquanto os seus dispositivos estão desligados. Abra a predefinição e use antes um token de API.`,

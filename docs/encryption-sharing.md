@@ -1321,11 +1321,11 @@ input value of this start names (`namedSessions`, `readNamedSessionIdsV1`), in t
 way and with the same comparison. If one of those can't be opened when the start is due,
 the other steps still run, and the step that uses it ends with
 `encryption_material_unavailable`. A named Session on another Machine never goes in. The
-save succeeds; the trigger's encrypted content lists each step that needs one, and each step
-that sends to the person's notification channels, whose settings that Machine can't open
-(`failingSteps`, `listStepsFailingWithoutAccountKeysV1`). The App names those steps at the
-schedule. A Session that only an earlier step
-finds has no key there either. The folder in the box says where the Run works; the
+save succeeds. The trigger's encrypted content lists the steps that need those Sessions,
+open the person's private Project records, or send to their notification channels
+(`failingSteps`, `listStepsFailingWithoutAccountKeysV1`). That Machine can't open the
+records those steps need. The App names the steps when the schedule is saved. A Session
+that only an earlier step finds has no key there either. The folder in the box says where the Run works; the
 person's own reference to a Project beside it isn't used there, because that Machine
 can't open it.
 
