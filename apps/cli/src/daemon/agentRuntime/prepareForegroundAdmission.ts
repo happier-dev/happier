@@ -78,7 +78,7 @@ import {
   attachExactRunnerRetainedPluginGenerations,
 } from '@/plugins/store/registry/generationCustodyRetirement';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
-import { picksAgentSignIn, readProviderNamesOfPickedLaunch } from '@/agent/runtime/launchEnvironment';
+import { hasAgentConnectedAccount, picksAgentSignIn, readProviderNamesOfPickedLaunch, withoutReplacedPresetKeys } from '@/agent/runtime/launchEnvironment';
 import { resolveAccountConfiguredAcpLaunchForAgent } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { resolveAdmittedConfiguredAcpLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import {
@@ -1468,6 +1468,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               Object.freeze({});
             let sensitiveEnvironmentVariableNames: readonly string[] =
               Object.freeze([]);
+            let replacedPresetKeyNames: readonly string[] = [];
             // Carry the materializers' admitted secrets through the private foreground claim.
             let transcriptSecretValues: readonly string[] = activeProviderLaunch?.additionalRedactionValues ?? [];
             if (admittedPreset) {
@@ -1527,6 +1528,13 @@ export async function prepareForegroundAgentRuntimeAdmission(
                   ...foregroundSatisfiedProfileSecretRequirementNames,
                 ]),
               ]);
+              if (activeProviderLaunch || hasAgentConnectedAccount(selectedAgent, sessionPurposeBindingSnapshot?.bindings)) {
+                const presetSecretNames = sensitiveEnvironmentVariableNames;
+                savedProfileEnvironment = withoutReplacedPresetKeys([selectedAgent], savedProfileEnvironment, presetSecretNames);
+                sensitiveEnvironmentVariableNames = Object.keys(withoutReplacedPresetKeys([selectedAgent],
+                  Object.fromEntries(presetSecretNames.map(name => [name, ''])), presetSecretNames));
+                replacedPresetKeyNames = presetSecretNames.filter(name => !sensitiveEnvironmentVariableNames.includes(name));
+              }
             }
 
             if (sessionPurposeBindingSnapshot) {
@@ -1800,8 +1808,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               profile: savedProfileEnvironment,
               connectedService: connectedServiceEnvironment,
               provider: providerEnvironment,
-              connectedServiceUnset:
-                connectedServiceUnsetEnvironmentVariableNames,
+              connectedServiceUnset: [...connectedServiceUnsetEnvironmentVariableNames, ...replacedPresetKeyNames],
               providerUnset: providerUnsetEnvironmentVariableNames,
             });
             // The terminal keeps what the person exported there, except beside a sign-in this launch picked.

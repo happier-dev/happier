@@ -774,6 +774,31 @@ describe('foreground admission composed real Provider authorization seam', () =>
     });
   });
 
+  it.each([false, true])('starts Claude on a Provider that leaves the name of its Preset key empty (typed in the terminal: %s)', async typed => {
+    await withForegroundProviderFixture({ agentId: 'claude' }, async (fixture) => {
+      const key = 'ANTHROPIC_API_KEY';
+      fixture.publishProfileRecord(ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
+        definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({ id: 'profile-1', name: 'Profile',
+          envVarRequirements: [{ name: key, kind: 'secret', required: true }, { name: 'PROFILE_SECRET', kind: 'secret', required: true }] }) },
+        promptStack: [], secretBindings: { [key]: fixture.ownProfileSecretReference, PROFILE_SECRET: fixture.ownProfileSecretReference },
+      }), 1);
+      const credentials = await readStoredCredentials();
+      if (!credentials) throw new Error('Physical foreground credentials unavailable');
+      expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+      const admitted = await fixture.prepare({ profileRecordRevision: 1 });
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+      const claimed = await admitted.prepared.claim({ canonicalSessionId: 'canonical-session-replaced-key', httpPort: 40123,
+        foregroundSatisfiedProfileSecretRequirementNames: typed ? [key] : [] });
+      if (!claimed.ok) throw new Error(JSON.stringify(claimed.error));
+      // The terminal refuses a start whose named secrets have no value.
+      expect(claimed.sensitiveEnvironmentVariableNames).toEqual(['PROFILE_SECRET']);
+      expect(claimed.environment).toMatchObject({ PROFILE_SECRET: 'profile-plaintext' });
+      expect(claimed.environment).not.toHaveProperty(key);
+      expect(claimed.unsetEnvironmentVariableNames).toContain(key);
+      await admitted.prepared.cleanup();
+    });
+  });
+
   it.each([
     { start: 'its person picked nothing', preset: null, typed: false, guest: false, starts: true },
     { start: 'its Preset key is typed in the terminal', preset: { envVarRequirements: [{ name: 'GEMINI_API_KEY', kind: 'secret', required: true }] },

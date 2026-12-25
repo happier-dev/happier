@@ -831,6 +831,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
                 envOverlayRaw: profileEnvironmentVariablesRaw,
                 processEnv: sessionEnvironment,
                 resolvedEnvironment: admissionEnvironment,
+                leftOutNames: admissionUnsetEnvironmentVariableNames,
               })),
               HAPPIER_SESSION_PROFILE_ID: selectedProfile.id,
             }

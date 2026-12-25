@@ -146,6 +146,8 @@ export function expandProfileEnvOverlay(params: Readonly<{
   envOverlayRaw: Readonly<Record<string, string>>;
   processEnv: NodeJS.ProcessEnv;
   resolvedEnvironment: Readonly<Record<string, string>>;
+  /** Names this start leaves out on purpose, such as a key that the picked Provider replaces. */
+  leftOutNames?: readonly string[];
 }>): Record<string, string> {
   const sourceEnv: NodeJS.ProcessEnv = {
     ...params.processEnv,
@@ -171,6 +173,7 @@ export function expandProfileEnvOverlay(params: Readonly<{
       .map((requirement) => requirement.name),
   );
   const missingRequired = [...requiredEnvNames].filter((name) => {
+    if (params.leftOutNames?.includes(name)) return false;
     const value = sourceEnv[name];
     return typeof value !== 'string'
       || (requiredSecretEnvNames.has(name) ? value.length === 0 : value.trim().length === 0);
