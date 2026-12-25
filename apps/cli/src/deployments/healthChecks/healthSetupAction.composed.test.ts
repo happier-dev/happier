@@ -5,6 +5,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import type { RpcHandler } from '@/api/rpc/types';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
+import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
@@ -108,6 +109,11 @@ it('loads default alerts through the actual mounted Health Event Action RPC', as
             data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
         if (path === '/v2/account/settings') return { status: 200,
             data: { version: 1, content: { t: 'plain', v: {} } } };
+        if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+        if (path === '/v1/account/entity-rows/notification-channels') return { status: 200, data: { status: 'absent', revision: 0 } };
+        if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
+        const empty = emptyAccountSettingsHistoryCaptureResponse(path);
+        if (empty) return empty;
         throw new Error(`Unexpected Health setup GET ${path}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async url => {
