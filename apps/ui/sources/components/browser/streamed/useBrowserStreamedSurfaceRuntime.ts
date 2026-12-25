@@ -349,7 +349,13 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                 return result.text;
             },
         }, writeClipboard) : undefined, [inputRelay, metadata?.viewerInput?.controlling, writeClipboard]);
-    const retry = React.useCallback(() => setAttempt((current) => current + 1), []);
+    const retryPicture = ingestion.retry;
+    const pictureFailed = streamPlayerState?.phase === 'error';
+    const retry = React.useCallback(() => {
+        setAttempt((current) => current + 1);
+        // The page may be found again unchanged, and an unchanged page never reopens a picture that failed.
+        if (pictureFailed) retryPicture();
+    }, [pictureFailed, retryPicture]);
     const closedAfterRestart = discovery.status === 'ready' && discovery.scope === discoveryScope
         ? discovery.closedAfterRestart : undefined;
     const reopen = useEventCallback(async () => {

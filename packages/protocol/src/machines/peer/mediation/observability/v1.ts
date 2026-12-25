@@ -11,7 +11,9 @@ export const PEER_MEDIATION_OBSERVABILITY_DELTA_SOCKET_EVENT = 'peer:observabili
 export const PEER_MEDIATION_OBSERVABILITY_SUBSCRIBE_SOCKET_EVENT = 'peer:observability:subscribe:v1' as const;
 export const PEER_MEDIATION_OBSERVABILITY_UNSUBSCRIBE_SOCKET_EVENT = 'peer:observability:unsubscribe:v1' as const;
 
-const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+/** The longest identifier an observability event carries. */
+export const PEER_MEDIATION_OBSERVABILITY_ID_MAX_LENGTH = 256;
+const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(PEER_MEDIATION_OBSERVABILITY_ID_MAX_LENGTH)));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
 
 export const PeerMediationObservabilityEventKindV1Schema = lazyZodSchema(() => z.enum([

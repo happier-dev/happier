@@ -4,6 +4,7 @@ import { build } from 'vite';
 import { describe, expect, it } from 'vitest';
 
 import {
+  peerMediationObservabilityFlowId,
   redactPeerMediationObservabilityHeaders,
   redactPeerMediationObservabilityMetadata,
   redactPeerMediationObservabilityUrl,
@@ -64,6 +65,13 @@ describe('peer mediation observability shared redactor (DUP-3 single owner)', ()
     expect(a).toBe('grant_ba7816bf8f01');
     expect(a).toMatch(/^grant_[0-9a-f]{12}$/);
     expect(a).not.toContain('abc');
+  });
+
+  it('records a flow under its own id, or under a stable reference when the id is longer than an event may carry', () => {
+    const carried = 'f'.repeat(256);
+    expect(peerMediationObservabilityFlowId(carried)).toBe(carried);
+    expect(peerMediationObservabilityFlowId(`${carried}a`)).toMatch(/^flow_[0-9a-f]{12}$/);
+    expect(peerMediationObservabilityFlowId(`${carried}a`)).not.toBe(peerMediationObservabilityFlowId(`${carried}b`));
   });
 
   it('keeps the shared redactor browser-portable for Protocol root consumers', async () => {

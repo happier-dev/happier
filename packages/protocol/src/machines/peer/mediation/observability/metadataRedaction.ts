@@ -3,6 +3,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { redactDiagnosticsHeaders } from '../../../../browser/diagnostics/egress/headers.js';
 import { isUnsafeTelemetryDataKey } from '../../../../common/sensitiveKeys.js';
+import { PEER_MEDIATION_OBSERVABILITY_ID_MAX_LENGTH } from './v1.js';
 
 /**
  * Canonical peer-mediation observability metadata redactor.
@@ -101,10 +102,22 @@ export function redactPeerMediationObservabilityMetadata(
   return out;
 }
 
+/**
+ * The id under which an observability event records a flow. Flow and stream ids have no length limit of
+ * their own, so a longer one is recorded by its stable reference: an event never refuses the flow it describes.
+ */
+export function peerMediationObservabilityFlowId(flowId: string): string {
+  return flowId.length > PEER_MEDIATION_OBSERVABILITY_ID_MAX_LENGTH ? `flow_${shortDigest(flowId)}` : flowId;
+}
+
+function shortDigest(raw: string): string {
+  return bytesToHex(sha256(utf8ToBytes(raw))).slice(0, 12);
+}
+
 export function redactedPeerMediationObservabilityReference(
   prefix: string,
   raw: string | undefined,
 ): string | undefined {
   if (!raw) return undefined;
-  return `${prefix}_${bytesToHex(sha256(utf8ToBytes(raw))).slice(0, 12)}`;
+  return `${prefix}_${shortDigest(raw)}`;
 }

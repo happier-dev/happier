@@ -1,3 +1,4 @@
+import { peerMediationObservabilityFlowId } from '@happier-dev/protocol/machines/peer/mediation/observability/metadataRedaction';
 import { PeerMediationObservabilityEventV1Schema, type PeerMediationObservabilityEventKindV1, type PeerMediationObservabilityEventV1, type PeerMediationObservabilityFlowRefV1, type PeerMediationObservabilityScopeV1 } from '@happier-dev/protocol/machines/peer/mediation/observability/v1';
 import { type PeerFlowKindV1 } from '@happier-dev/protocol/machines/peer/mediation/flowKind';
 import { type PeerRouteKindV1 } from '@happier-dev/protocol/machines/peer/mediation/routeKind';
@@ -45,13 +46,14 @@ function flowRef(input: Readonly<{
     previewId?: string;
     substreamId?: string;
 }>): PeerMediationObservabilityFlowRefV1 {
+    const flowId = peerMediationObservabilityFlowId(input.flowId);
     return {
-        flowId: input.flowId,
+        flowId,
         flowKind: input.flowKind,
         ...(input.routeKind ? { routeKind: input.routeKind } : {}),
-        ...(input.flowKind === "tcp_tunnel" ? { tunnelId: input.flowId } : {}),
+        ...(input.flowKind === "tcp_tunnel" ? { tunnelId: flowId } : {}),
         ...(input.substreamId ? { substreamId: input.substreamId } : {}),
-        ...(input.flowKind === "live_stream" ? { streamId: input.flowId } : {}),
+        ...(input.flowKind === "live_stream" ? { streamId: flowId } : {}),
         ...(input.routeGrantId ? { routeGrantId: redactedPeerMediationReference("grant", input.routeGrantId) } : {}),
         ...(input.previewId ? { productRef: { kind: "preview", id: input.previewId, redacted: false } } : {}),
     };

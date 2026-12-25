@@ -12,6 +12,7 @@ import {
     type MachineLiveStreamReceiptV1,
     type MachineLiveStreamRelayEnvelopeV1,
     type MachineLiveStreamStartRequestV1,
+    type PeerMediationObservabilityEventV1,
 } from '@happier-dev/protocol';
 
 import type { MachineLiveStreamCaptureAdapter, MachineLiveStreamCaptureStartInput, MachineLiveStreamCaptureStartResult } from './captureAdapter';
@@ -617,6 +618,28 @@ describe('createMachineLiveStreamRelayTerminator', () => {
                 frame: { sequence: 1 },
             },
         });
+    });
+
+    it('starts a picture whose stream id is longer than a log entry may carry', async () => {
+        const events: PeerMediationObservabilityEventV1[] = [];
+        const streamId = `browser-live:${'v'.repeat(400)}`;
+        const request = startRequest();
+        const terminator = relayMod.createMachineLiveStreamRelayTerminator({
+            machineId: 'machine_source',
+            captureAdapter: { start: async () => ({ ok: true, session: { stop: () => undefined } }) },
+            nowMs: () => 1_000,
+            emitEnvelope: () => undefined,
+            observability: { emit: event => { events.push(event); } },
+        });
+
+        await expect(terminator.start({
+            ...request,
+            streamId,
+            authorization: { ...request.authorization!, payload: { ...request.authorization!.payload, streamId } },
+        })).resolves.toEqual({ ok: true, streamId });
+        expect(events.map(event => event.kind)).toEqual(['flow.started', 'flow.ready']);
+        expect(new Set(events.map(event => event.flow.streamId)).size).toBe(1);
+        expect(events[0]?.flow.streamId).not.toBe(streamId);
     });
 
     it('fails closed when the requested stream family has no registered capture source', async () => {

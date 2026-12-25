@@ -805,6 +805,28 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         } finally { await screen.unmount(); alert.mockRestore(); }
     });
 
+    it('starts the picture again when the person tries again after its start failed', async () => {
+        boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
+            supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];
+        boundary.watchViews = async () => new Promise(() => {});
+        boundary.startRelay = async () => ({ unexpected: true });
+        const starts = () => boundary.requests.filter(request =>
+            (request as { method: string }).method === RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START).length;
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const hook = await renderHook(() => useBrowserStreamedSurfaceRuntime({ view, machineId: 'machine_1', serverId }));
+        try {
+            await flushHookEffects({ cycles: 6, turns: 6 });
+            await waitForStreamAdmission();
+            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent()?.playerState?.phase).toBe('error')); });
+            const failedStarts = starts();
+            boundary.startRelay = null;
+            await act(async () => { hook.getCurrent()?.onRetry?.(); });
+            await act(async () => { await vi.waitFor(() => expect(starts()).toBe(failedStarts + 1)); });
+            await flushHookEffects({ cycles: 4, turns: 4 });
+            expect(hook.getCurrent()?.playerState?.phase).not.toBe('error');
+        } finally { boundary.startRelay = null; boundary.watchViews = null; await hook.unmount(); }
+    });
+
     it('keeps the Machine’s refusal for an existing view’s discovery recovery', async () => {
         const refusal = { ok: false, errorCode: 'RPC_FORBIDDEN', error: 'Forbidden', requestId: 'browser-discovery-denied',
             effectAttempted: false,

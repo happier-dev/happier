@@ -37,6 +37,7 @@ export {
   redactPeerMediationObservabilityHeaders,
   redactPeerMediationObservabilityUrl,
   redactPeerMediationObservabilityMetadata,
+  peerMediationObservabilityFlowId,
   redactedPeerMediationObservabilityReference,
   type PeerMediationObservabilityHeaders,
   type PeerMediationObservabilityRedactionOptions,

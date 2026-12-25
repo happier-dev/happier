@@ -140,6 +140,18 @@ describe("server peer mediation observability", () => {
         });
     });
 
+    it("records a stream whose id is longer than a log entry may carry", async () => {
+        const events = await loadEventsModule();
+        const record = (streamId: string) => events.createPeerMediationFlowEvent({
+            accountId: "account_1", machineId: "machine_1", flowKind: "live_stream", flowId: streamId, kind: "stream.frame", nowMs: 1000,
+        }).flow.streamId;
+        const longId = `browser-live:${"v".repeat(400)}`;
+
+        expect(record("stream_1")).toBe("stream_1");
+        expect(record(longId)).toBe(record(longId));
+        expect(record(longId)).not.toBe(record(`${longId}2`));
+    });
+
     it("keeps per-scope snapshots bounded with monotonic sequences", async () => {
         const events = await loadEventsModule();
         const storeMod = await loadStoreModule();
