@@ -97,7 +97,8 @@ function createMachineAccessActionSpecs() {
     inputSchema: MachineAccessGrantSetInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
     approvalPresentation: retainedReview(MachineAccessGrantSetInputV1Schema),
     inputHints: { description: 'Give the selected person, Team or Group access to this Machine. Manage access includes administration and sharing.', fields: [...targetFields, { path: 'principal', title: 'Person, Team or group', widget: 'json', required: true },
-      { path: 'level', title: 'Access', widget: 'select', required: true, options: [{ value: 'view', label: 'Can use' }, { value: 'admin', label: 'Can manage' }] }] },
+      { path: 'level', title: 'Access', widget: 'select', required: true, options: [{ value: 'view', label: 'Can use' }, { value: 'admin', label: 'Can manage' }] },
+      { path: 'accessClass', title: 'Account access', widget: 'select', options: [{ value: 'restricted', label: 'Restricted', labelKey: 'machines.sharing.accessClass.restricted' }, { value: 'full', label: 'Full', labelKey: 'machines.sharing.accessClass.full' }] }] },
   },
   {
     id: 'machines.access.grant.remove', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: 'Remove machine access',
