@@ -1540,7 +1540,9 @@ read. In current 0.3 development, it opens original envelopes with the Discussio
 codec and consumes the server's current classification, without loading each thread or
 copying live messages into notice Artifacts. Open Doc proposals that this person may decide
 remain in Needs you after mark-read and leave that view when their C5 disposition settles.
-Mentions and informational comments retain the private read cursor. Discussion changes and,
+Mentions and informational comments retain the private read cursor. The Inbox shows a
+Discussion's news on its Discussion row only; its Session row does not repeat it. Advancing
+that cursor also refreshes the reader's own row of the anchored Session. Discussion changes and,
 while attention is demanded, Doc Artifact changes refresh that same projection; an older
 in-flight page cannot restore a proposal after a newer owner refresh. Cached, unmounted
 threads are not hydrated merely because the Inbox is open. Account retirement and explicit

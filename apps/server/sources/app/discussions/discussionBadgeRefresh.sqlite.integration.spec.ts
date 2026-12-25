@@ -162,6 +162,9 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
         // fanout arrives afterwards and is misread as the cursor advance's.
         await settledBadgePushes();
         badgePushes.length = 0;
+        const sessionChange = async (accountId: string) => await db.accountChange.findUnique({
+            where: { accountId_kind_entityId: { accountId, kind: 'session', entityId: session.id } }, select: { cursor: true } });
+        const before = { follower: await sessionChange(follower.id), owner: await sessionChange(owner.id) };
         expect((await setDiscussionReadCursor({
             actorAccountId: follower.id,
             discussionId: created.value.discussion.id,
@@ -176,6 +179,11 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
             where: { accountId_kind_entityId: { accountId: follower.id, kind: 'discussion', entityId: created.value.discussion.id } },
             select: { hint: true },
         });
+        // The Session row says "mentioned" from its Discussions, so its reader's devices read that row again.
+        const after = await sessionChange(follower.id);
+        if (kind === 'anchored') expect(after?.cursor).toBeGreaterThan(before.follower?.cursor ?? 0);
+        else expect(after).toEqual(before.follower);
+        expect(await sessionChange(owner.id)).toEqual(before.owner);
         // A private cursor never erases the pending first-message invalidation.
         expect(change.hint).toEqual({ v: 1, discussions: true, changes: { resource: true, readState: true } });
     });

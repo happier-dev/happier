@@ -4,6 +4,7 @@ import { prismaRuntime as Prisma, getDbProviderFromEnv } from '@/storage/prisma'
 import { inTx, type Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { acquireDiscussionMutationAccountsInTx, resolveDiscussionContextInTx } from './access';
+import { markAccountChangesForSessionAccounts } from '@/app/session/changeTracking/markAccountChangesForSessionAccounts';
 import { markDiscussionPrivateReaderChangedInTx, scheduleDiscussionReaderBadgeRefreshInTx } from './changes';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 
@@ -55,6 +56,12 @@ export async function setDiscussionReadCursor(input: Readonly<{
             if (updated.count > 0) {
                 await markDiscussionPrivateReaderChangedInTx({ tx, discussionId: discussion.id, accountId: input.actorAccountId });
                 scheduleDiscussionReaderBadgeRefreshInTx({ tx, accountId: input.actorAccountId });
+                // The Session row shows its Discussions' news to a person who tracks it, so their devices read that row again.
+                const sessionId = discussion.anchorSessionId;
+                const viewed = sessionId === null ? null : await tx.accountSessionReadState.findUnique({
+                    where: { accountId_sessionId: { accountId: input.actorAccountId, sessionId } }, select: { lastViewedSessionSeq: true } });
+                if (sessionId !== null && viewed) await markAccountChangesForSessionAccounts({ tx, sessionId, accountIds: [input.actorAccountId],
+                    hint: { lastViewedSessionSeq: viewed.lastViewedSessionSeq, teamSharedResourcesAffect: false } });
                 return discussionSuccess({ discussionId: discussion.id, lastReadSeq: input.lastReadSeq, didChange: true });
             }
         }

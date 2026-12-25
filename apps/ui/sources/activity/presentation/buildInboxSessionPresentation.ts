@@ -72,8 +72,10 @@ export function classifyInboxSessionCandidate(
     questionType?: NonNullable<PendingPermissionRequest['questionV1']>['type'],
 ): InboxSessionCandidateClassification {
     const delivery = candidate.session.viewer?.follow.onceDelivery;
+    // A Discussion's news has its own Inbox row, with its own read state; its Session does not repeat it.
+    const reasons = candidate.personalAttention.reasons.filter(reason => reason !== 'mentioned' && reason !== 'unread_discussion');
     return resolveSessionInboxAttentionV1({
-        personalAttention: { ...candidate.personalAttention, needsAttention: candidate.hasAttention },
+        personalAttention: { reasons, needsAttention: candidate.hasAttention && reasons.length > 0 },
         hasBlockedPendingDelivery: candidate.reasons.hasBlockedPendingDelivery,
         questionType,
         working: candidate.awareness.operational.reasons.includes('working')

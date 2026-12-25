@@ -262,7 +262,10 @@ describe('buildInboxSessionPresentation', () => {
         // Manual attention remains an Updates row and is not cleared by session read.
         expect(classifyInboxSessionCandidate(manual)).toEqual({ section: 'needs_attention', type: 'update' });
         expect(classifyInboxSessionCandidate(permissionAndUnread)).toEqual({ section: 'needs_attention', type: 'approval' });
-        expect(classifyInboxSessionCandidate(mentioned)).toEqual({ section: 'needs_attention', type: 'mention' });
+        // The Discussion has its own Inbox row; its Session must not count the same message again.
+        expect(classifyInboxSessionCandidate(mentioned)).toEqual({ section: null, type: null });
+        expect(classifyInboxSessionCandidate(candidate('both', ['permission_required', 'mentioned'])))
+            .toEqual({ section: 'needs_attention', type: 'approval' });
         expect(classifyInboxSessionCandidate(readyAfterRead)).toEqual({ section: 'ready', type: 'update' });
 
         const presentation = buildInboxSessionPresentation({
@@ -281,12 +284,10 @@ describe('buildInboxSessionPresentation', () => {
         expect(presentation.sessionsNeedingAttention.map((entry) => entry.candidate.sessionId)).toEqual(expect.arrayContaining([
             'failed',
             'permission',
-            'discussion',
-            'mentioned',
             'reminder',
             'manual',
         ]));
-        expect(presentation.sessionsNeedingAttention).toHaveLength(6);
+        expect(presentation.sessionsNeedingAttention).toHaveLength(4);
         const rows = buildInboxItems({ sessionPresentation: presentation,
             workGroups: buildInboxWorkGroups({ sessionEntries: presentation.sessionsNeedingAttention,
                 workflowRuns: [], automationRuns: [], automationServerId: null, openApprovals: [], stalledSessions: [],
@@ -294,8 +295,8 @@ describe('buildInboxSessionPresentation', () => {
             workflowServerId: null, accountServerId: 'server-a', notices: [],
         });
         expect(Object.fromEntries(rows.map(row => [row.source.id, [row.type, row.view]]))).toMatchObject({
-            failed: ['update', 'updates'], permission: ['approval', 'needs_you'], discussion: ['update', 'updates'],
-            mentioned: ['mention', 'mentions'], reminder: ['update', 'updates'], manual: ['update', 'updates'], ready: ['update', 'updates'],
+            failed: ['update', 'updates'], permission: ['approval', 'needs_you'],
+            reminder: ['update', 'updates'], manual: ['update', 'updates'], ready: ['update', 'updates'],
         });
         expect(presentation.readySessions.map((entry) => entry.sessionId)).toEqual(['ready']);
         // Discussion unread and mentions are Discussion-owned: a session-scoped
