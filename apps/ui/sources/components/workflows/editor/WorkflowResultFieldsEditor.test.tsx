@@ -256,7 +256,7 @@ describe('WorkflowResultFieldsEditor', () => {
     ).toBe(advanced);
   });
 
-  it('asks before renaming a field later steps read, then renames it everywhere in one change', async () => {
+  it('renames a field later steps read everywhere in one change, without a question', async () => {
     const result = buildWorkflowResultFieldsContract([
       { name: 'fixed', type: 'boolean', required: true },
     ]);
@@ -303,7 +303,7 @@ describe('WorkflowResultFieldsEditor', () => {
         'onBlur',
       ).props.onBlur();
     });
-    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
     expect(
       (findWorkflowBlock(live.draft(), 'reopen') as WorkflowStep).input[0],
     ).toMatchObject({ path: ['passed'] });

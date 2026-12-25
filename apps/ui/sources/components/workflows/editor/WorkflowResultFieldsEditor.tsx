@@ -48,7 +48,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -635,22 +635,6 @@ function WorkflowStandardResultFieldsEditor(
               toggle(name, true);
               return;
             }
-            const current = readDraft();
-            const readers = fields.reduce(
-              (count, field) => count + listWorkflowResultFieldConsumers(current, block.id, field.name).length,
-              0,
-            );
-            if (
-              readers > 0 &&
-              !(await Modal.confirm(
-                rf('useTextTitle'),
-                rf('useTextBody', { count: readers }),
-                {
-                  confirmText: rf('useText'),
-                },
-              ))
-            )
-              return;
             setResult({ kind: 'text' });
           }}
           testIDPrefix={`${testIDPrefix}-result-kind`}
@@ -684,21 +668,7 @@ function WorkflowStandardResultFieldsEditor(
               ),
             )
           }
-          onRename={async (name) => {
-            const current = readDraft();
-            const readers = listWorkflowResultFieldConsumers(current, block.id, field.name);
-            if (
-              readers.length > 0 &&
-              !(await Modal.confirm(
-                rf('renameTitle', { from: field.name, to: name }),
-                rf('renameBody', {
-                  names: readers.map((reader) => consumerLabel(current, reader)).join(', '),
-                  to: name,
-                }),
-                { confirmText: rf('renameEverywhere') },
-              ))
-            )
-              return;
+          onRename={(name) => {
             // One draft command renames the field and repairs every reader (Action parity: rename_result_field).
             onChange(
               renameWorkflowResultField(readDraft(), block.id, field.name, name),
@@ -712,17 +682,7 @@ function WorkflowStandardResultFieldsEditor(
                 ),
             );
           }}
-          onRemove={async () => {
-            const readers = listWorkflowResultFieldConsumers(readDraft(), block.id, field.name);
-            if (
-              readers.length > 0 &&
-              !(await Modal.confirm(
-                rf('removeTitle', { field: field.name }),
-                rf('removeBody', { count: readers.length }),
-                { confirmText: rf('remove'), destructive: true },
-              ))
-            )
-              return;
+          onRemove={() => {
             writeFields(
               fields.filter((candidate) => candidate.name !== field.name),
             );
