@@ -9,6 +9,7 @@ import {
     CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import {
     computeWorkspaceSyncPolicyDigest} from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readWorkspaceSyncErrorCode } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -119,6 +120,7 @@ const controllerRow = () => createPlainMachineRowFixture({ id: 'machine-controll
 describe('workspace sync UI operations', () => {
     let actionServerId: string;
     let accountActionsSettings: unknown;
+    const receivedInvocations: unknown[] = [];
     const artifacts = createArtifactStoreBoundary({
         ownerAccountId: () => 'workspace-sync-account',
         encryptionMode: 'plain',
@@ -129,6 +131,7 @@ describe('workspace sync UI operations', () => {
 
     beforeEach(async () => {
         accountActionsSettings = undefined;
+        receivedInvocations.length = 0;
         getStorage().setState(initialStorageState, true);
         resetServerFeaturesClientForTests();
         invalidateAccountEncryptionModeCache();
@@ -145,7 +148,8 @@ describe('workspace sync UI operations', () => {
         const relay = await createServedMachineActionRelay({
             homes: [{ serverId: actionServerId, serverUrl: 'https://workspace-sync-action.test', serverIdentityId: 'srv_workspace-sync', accountId: 'workspace-sync-account' }],
             machineIds: ['machine-controller'], actionIds: ['projects.worker.copy.inspect', 'workspace.sync.conflict.inspect', 'workspace.sync.conflict.resolve'],
-            execute: (actionId, input, { machineId }) => {
+            execute: (actionId, input, { machineId, invocation }) => {
+                receivedInvocations.push(invocation);
                 const answer = (method: string, payload: unknown) => machineRpcWithServerScope({ machineId,
                     serverUrl: 'https://workspace-sync-action.test', method, payload });
                 if (actionId === 'workspace.sync.conflict.resolve') return answer(actionId, input);
@@ -464,6 +468,59 @@ describe('workspace sync UI operations', () => {
         if (resolution) await expect(settled).resolves.toEqual(resolution);
         else expect(readWorkspaceSyncErrorCode(await settled.catch((error: unknown) => error))).toBe('conflict_changed');
         expect(machineRpcWithServerScope.mock.calls.map(([call]) => [call.method, call.payload])).toEqual([['workspace.sync.conflict.resolve', request]]);
+    });
+
+    it.each([
+        ['a shared computer', 'workspace.sync.conflict.resolve'],
+        ['an own computer', RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE],
+    ] as const)('settles a conflict on %s that a tool on another computer asked for, when the person approves it', async (_controller, method) => {
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const shared = method === 'workspace.sync.conflict.resolve';
+        const machine = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationPublicKey, ...(shared ? { access: {
+            custodian: { accountId: 'owner-account', displayName: 'Owner' }, role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } } : {}) });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [actionServerId]: [machine] } });
+        machineRpcWithServerScope.mockResolvedValueOnce({ endpoints: [{ workspaceRefId: 'workspace-beta', status: 'applied' }] });
+        const request = {
+            strategy: 'use_source' as const, controllerMachineId: 'machine-controller', hubWorkspaceRefId: 'workspace-alpha', path: 'README.md',
+            source: { workspaceRefId: 'workspace-alpha', expected: { kind: 'file' as const, digest: 'a'.repeat(40), executable: false, size: 12 } },
+            targets: [{ workspaceRefId: 'workspace-beta', expected: { kind: 'missing' as const } }], relationshipIds: ['relationship-1'],
+        };
+        // The tool's own computer only asked; it does not have to be on for the answer.
+        const asked = await createDefaultActionExecutor().execute('workspace.sync.conflict.resolve', request, { surface: 'mcp', authority: 'account_automation',
+            actionCaller: { kind: 'host' }, serverId: actionServerId, defaultSessionMachineId: 'machine-of-the-tool', actionRequestId: 'tool-request' });
+        const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : asked);
+        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+
+        const decided = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { surface: 'ui', authority: 'present_user', serverId: actionServerId });
+
+        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed',
+            execution: { ok: true, result: { endpoints: [{ workspaceRefId: 'workspace-beta', status: 'applied' }] } } } });
+        expect(machineRpcWithServerScope.mock.calls.map(([call]) => [call.machineId, call.method])).toEqual([['machine-controller', method]]);
+        // The approval is the person's own word, so the shared computer does not ask them again.
+        expect(receivedInvocations).toMatchObject(shared ? [{ surface: 'ui', authority: 'present_user' }] : []);
+    });
+
+    it.each([
+        { answer: 'asks', theirAnswer: { kind: 'approval_request_created', artifactId: 'ask-on-the-shared-computer', actionId: 'workspace.sync.conflict.resolve' } },
+        { answer: 'has started', theirAnswer: { status: 'accepted', operationId: 'operation-there', machineId: 'machine-controller' } },
+    ])('sends what an Agent settles on its own as the Agent, and passes on that the shared computer $answer', async ({ theirAnswer }) => {
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        // The person allowed Agents to settle conflicts; for this conflict nobody was asked.
+        accountActionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workspace.sync.conflict.resolve': ['agent'] } });
+        getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse(accountActionsSettings) });
+        const machine = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationPublicKey, access: {
+            custodian: { accountId: 'owner-account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [actionServerId]: [machine] } });
+        machineRpcWithServerScope.mockResolvedValueOnce(theirAnswer);
+        const result = await createDefaultActionExecutor().execute('workspace.sync.conflict.resolve', {
+            strategy: 'use_source', controllerMachineId: 'machine-controller', hubWorkspaceRefId: 'workspace-alpha', path: 'README.md',
+            source: { workspaceRefId: 'workspace-alpha', expected: { kind: 'file', digest: 'a'.repeat(40), executable: false, size: 12 } },
+            targets: [{ workspaceRefId: 'workspace-beta', expected: { kind: 'missing' } }], relationshipIds: ['relationship-1'],
+        }, { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' }, serverId: actionServerId, actionRequestId: 'agent-request' });
+
+        expect(receivedInvocations).toMatchObject([{ surface: 'agent', authority: 'account_automation' }]);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: theirAnswer });
     });
 
     it('inspects the complete endpoint set before previewing only a selected version', async () => {

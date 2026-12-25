@@ -467,7 +467,9 @@ export async function createServedMachineActionRelay(params: Readonly<{
     actionIds: readonly ActionId[];
     /** Own-Machine Actions the incumbent transport relays without a private requester carrier (for example `browser.view.open`). */
     requesterInvocation?: 'none';
-    execute: (actionId: ActionId, input: unknown, target: Readonly<{ serverId: string; machineId: string; accountId: string }>) => unknown;
+    execute: (actionId: ActionId, input: unknown, target: Readonly<{ serverId: string; machineId: string; accountId: string;
+        /** Who asked, as the receiving computer opens it. */
+        invocation?: ExternalActionRequesterInvocationV1 }>) => unknown;
 }>) {
     const boundaries = new Map<string, ExternalActionAccountHttpBoundary>();
     await Promise.all(params.homes.flatMap(home => params.machineIds.flatMap(machineId => params.actionIds.map(async actionId => {
@@ -475,8 +477,9 @@ export async function createServedMachineActionRelay(params: Readonly<{
             serverUrl: home.serverUrl, serverIdentityId: home.serverIdentityId, accountId: home.accountId, machineId, actionId,
             tokenEpoch: home.tokenEpoch ?? 0, ...(home.encryption ? { encryption: home.encryption } : {}),
             // The receiving daemon reports its RPC failure as the Action's execution failure.
-            execute: async (input: unknown) => {
-                try { return await params.execute(actionId, input, { serverId: home.serverId, machineId, accountId: home.accountId }); }
+            execute: async (input: unknown, opened?: Readonly<{ invocation?: ExternalActionRequesterInvocationV1 }>) => {
+                try { return await params.execute(actionId, input, { serverId: home.serverId, machineId, accountId: home.accountId,
+                    ...(opened?.invocation ? { invocation: opened.invocation } : {}) }); }
                 catch (error) { return { [relayedFailure]: { errorCode: readRpcErrorCode(error) ?? 'action_failed',
                     error: error instanceof Error ? error.message : 'action_failed',
                     ...(error instanceof Error && 'failureCause' in error ? { failureCause: error.failureCause } : {}),

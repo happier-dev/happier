@@ -1724,6 +1724,15 @@ export function isWorkspaceSyncConflictResolveActionIdV1(value: unknown): value 
   return value === WORKSPACE_SYNC_CONFLICT_RESOLVE_ACTION_ID_V1;
 }
 
+/**
+ * An Ask made at a terminal, by a tool or in the App that stays with the person's Account: the App that approves it sends
+ * a new request to the computer the input names. The computer that asked does not have to be on.
+ */
+export function isOriginalAccountAskActionIdV1(actionId: string): boolean {
+  return isLocalServiceStopActionIdV1(actionId) || isWorkspaceSyncRelationshipControlActionId(actionId)
+    || isWorkspaceSyncConflictResolveActionIdV1(actionId);
+}
+
 /** Seed proof shape only. The Home and SOURCE still verify the admitted operands. */
 export function readWorkspaceSyncSeedProofKindV1(actionId: string | undefined): 'writer_target' | 'project_source' | undefined {
   // A settled conflict also needs the chosen version; its request, or its approval, admits that copy at the target.

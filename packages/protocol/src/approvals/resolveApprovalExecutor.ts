@@ -12,7 +12,7 @@ import { isMachinePresetFiniteOperationActionIdV1 } from '../machines/managed/ma
 import { isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isOriginalAccountAskActionIdV1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isDesignWorkArtifactUploadV1 } from '../artifacts/artifactActionsV1.js';
@@ -122,7 +122,7 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   // Stop consumes its exact native handle. The original Account keeps its Ask;
   // the deciding app delivers a new signed Stop instead of moving the Artifact
   // or disclosing Account credentials to the Service's Machine.
-  if ((isLocalServiceStopActionIdV1(actionId) || isWorkspaceSyncRelationshipControlActionId(actionId))
+  if (isOriginalAccountAskActionIdV1(actionId)
     && origin.caller.kind === 'host'
     && !origin.machineId && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId
     && (origin.surface === 'cli' || origin.surface === 'mcp' || origin.surface === 'ui')) {

@@ -460,6 +460,7 @@ import {
   disableWorkspaceSyncRelationship,
   enableWorkspaceSyncRelationship,
   flushWorkspaceSyncRelationship,
+  settleWorkspaceSyncConflict,
   terminatePersistedWorkspaceSyncRelationship,
 } from '@/sync/ops/workspaceSync';
 import { sessionRpcWithServerAccountScope, sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
@@ -5110,7 +5111,9 @@ function deferActionPort<T>(create: () => T): () => T {
           else if (!opened.ok) throw new Error(opened.errorCode);
         }
       })(args)) } : {}),
-    ...(opts?.workspaceSyncConflictResolve ? { workspaceSyncConflictResolve: opts.workspaceSyncConflictResolve } : {}),
+    // Also what a tool or terminal asked for: the approving App settles it, as it does its own.
+    workspaceSyncConflictResolve: opts?.workspaceSyncConflictResolve ?? (async request =>
+      await settleWorkspaceSyncConflict({ ...request, ...(accountContext ? { accountId: accountContext.accountId } : {}) })),
     ...(accountContext ? { managedMachineReferences: createUiManagedMachineReferenceReader(accountContext),
       machineRebootReferences: async ({ input, cursor, signal }) => {
         accountContext.assertCurrent();

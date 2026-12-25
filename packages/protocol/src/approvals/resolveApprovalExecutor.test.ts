@@ -180,6 +180,18 @@ describe('resolveApprovalExecutor', () => {
       .toEqual({ kind: 'daemon', machineId: 'machine' });
   });
 
+  it.each(['cli', 'mcp', 'ui'] as const)('keeps a proposed conflict answer from %s with the person, not with the computer that asked', surface => {
+    const actionId = 'workspace.sync.conflict.resolve';
+    const input = { strategy: 'use_source', controllerMachineId: 'controller', hubWorkspaceRefId: 'alpha', path: 'README.md',
+      source: { workspaceRefId: 'alpha', expected: { kind: 'missing' } }, targets: [{ workspaceRefId: 'beta', expected: { kind: 'missing' } }],
+      relationshipIds: ['link'] };
+    const origin = buildApprovalExecutionOriginV1({ actionId, input, targetSessionId: null, context: { surface,
+      authority: 'account_automation', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'stable-home',
+      runtimeAccountId: 'account', actionRequestId: 'request', defaultSessionMachineId: 'asking-computer' } });
+    const asked = ApprovalRequestV2Schema.parse({ ...requestFor(actionId, input, surface), executionOriginV1: origin });
+    expect(resolveApprovalExecutor(asked)).toEqual({ kind: 'app', placement: 'machine' });
+  });
+
   it('replays a person\'s UI Ask on the app when no originating Machine exists', () => {
     const request = requestFor('session.stop', { sessionId: 'session' }, 'ui');
     const { machineId: _machineId, ...origin } = request.executionOriginV1;

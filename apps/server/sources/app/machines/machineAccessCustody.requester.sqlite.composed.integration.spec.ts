@@ -507,6 +507,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             kind: 'account', authority: 'present_user', signIn: { existing: creationSignIn },
         }) : requesterToken;
         const targetSessionDirectories = new Set<string>();
+        let requesterActionSettings: Readonly<Record<string, unknown>> | undefined;
         const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo: syncSocketIo,
             installedCredentials: { token: installedToken, encryption: encryptedOwner === 'source' ? { type: 'legacy', secret: tweetnacl.randomBytes(32) } : null },
             sourceResourceMode: encryptedOwner === 'source' ? 'e2ee' : 'plain', targetResourceMode: encryptedOwner === 'target' ? 'e2ee' : 'plain',
@@ -517,6 +518,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             readTargetSessionDirectories: () => targetSessionDirectories,
             readHomeGet: async (url, config) => {
                 const path = new URL(url).pathname;
+                if (path === '/v2/account/settings' && requesterActionSettings) return { status: 200, data: { version: 100, content: { t: 'plain', v: { actionsSettingsV1: requesterActionSettings } } } };
                 if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
                     return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
                 }
@@ -753,12 +755,13 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             onTestFinished(() => { vi.stubGlobal('fetch', outsideFetch); });
         };
         if (conflictInspect) {
-            const inspectConflict = (preview?: Readonly<{ workspaceRefId: string; expected: WorkspaceSyncEntryExpectationV1 }>) =>
+            const inspectConflict = (preview?: Readonly<{ workspaceRefId: string; expected: WorkspaceSyncEntryExpectationV1 }>,
+                asked: Readonly<{ surface: 'ui' | 'mcp'; authority: 'present_user' | 'account_automation' }> = { surface: 'ui', authority: 'present_user' }) =>
                 dispatchOriginalAccountAction({ actionId: 'workspace.sync.conflict.inspect', requestId: randomUUID(),
                     input: { controllerMachineId: source.id, workspaceRefId: setup.sourceRef.id, path: 'payload.txt', ...(preview ? { preview } : {}) },
                     target: { kind: 'machine', machineId: source.id }, credentials: requesterCredentials,
                     serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId,
-                    authority: 'present_user', invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } });
+                    authority: asked.authority, invocation: { ...asked, caller: { kind: 'host' } } });
             const readConflict = async (preview?: Parameters<typeof inspectConflict>[0]) => {
                 const execution = await inspectConflict(preview);
                 if (!execution.ok) throw new Error(JSON.stringify(execution));
@@ -770,6 +773,9 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             const inspected = await readConflict();
             expect(inspected).toMatchObject({ path: 'payload.txt', coverage: { complete: true } });
             expect(inspected.versions).toHaveLength(2);
+            // An MCP client of the same person, signed in as the App is, sees the same two versions.
+            const askedByTool = await inspectConflict(undefined, { surface: 'mcp', authority: 'account_automation' });
+            expect(askedByTool, JSON.stringify(askedByTool)).toMatchObject({ ok: true, result: { versions: inspected.versions } });
             const targetVersion = inspected.versions.find(version => version.endpointWorkspaceRefIds.includes(setup.targetRef.id));
             expect(targetVersion?.entry).toMatchObject({ kind: 'file' });
             const preview = await readConflict({ workspaceRefId: setup.targetRef.id, expected: targetVersion!.entry });
@@ -843,6 +849,17 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             expect(await filesystem.readFile(join(setup.sourceRef.rootPath, asideName[0]!), 'utf8')).toBe('their other version');
             expect(await filesystem.readFile(join(setup.sourceRef.rootPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
             expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
+            if (!encryptedRequester) {
+                // Switched off for tools, the shared computer refuses by name; allowed for them, it starts without asking.
+                requesterActionSettings = { v: 1, actions: { 'workspace.sync.conflict.resolve': { enabled: true, disabledSurfaces: ['mcp'], disabledPlacements: [], approvalRequiredSurfaces: [] } } };
+                expect(await settle(setup.sourceRef.id, setup.targetRef.id, { proposed: true })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+                requesterActionSettings = { v: 1, approvalWaivedSurfaces: { 'workspace.sync.conflict.resolve': ['mcp'] } };
+                await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'before the tool settles');
+                expect(await settle(setup.sourceRef.id, setup.targetRef.id, { proposed: true })).toMatchObject({ ok: true, result: { status: 'accepted', machineId: source.id } });
+                await vi.waitFor(async () => expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep'), { timeout: 15_000 });
+                await vi.waitFor(async () => expect((await readConflict()).versions).toHaveLength(1), { timeout: 15_000 });
+                requesterActionSettings = undefined;
+            }
             // Another content policy replaces the link; it needs what the link itself needed.
             await setup.prepareActionIngress();
             const replacementPolicy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: ['private/**'] };

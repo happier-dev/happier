@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, createActionExecuteFailureError, type ActionApprovalRequestCreatedResult, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { hasPresentUserActionConsentV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ReadWorkspaceSyncFileResultV1Schema, ReadWorkspaceSyncFileV1Schema, WorkspaceSyncConflictPageRequestV1Schema, WorkspaceSyncConflictPageV1Schema, WorkspaceSyncRelationshipIdV1Schema, WorkspaceSyncLegacyStateInspectionV1Schema, WorkspaceSyncStatusV1Schema, WorkspaceSyncConflictResolveActionInputV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictInspectRpcRequestV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, type WorkspaceSyncConflictResolutionV1, type WorkspaceSyncConflictResolutionResultV1, type WorkspaceSyncConflictInspectRpcRequestV1, type WorkspaceSyncConflictInspectRpcResultV1, type ReadWorkspaceSyncFileResultV1, type ReadWorkspaceSyncFileV1, type WorkspaceSyncConflictPageV1, type WorkspaceSyncStatusV1, type WorkspaceSyncLegacyStateInspectionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -289,14 +290,38 @@ async function settleOnSharedController(input: WorkspaceSyncConflictResolutionV1
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(serverId, signal);
     try {
+        // The person's own press, or a proposal they approved, goes out as their own request; anything else as whoever asked.
+        // This Action's request id is the approval's, so the reviewed request is named by its own id.
+        const decided = hasPresentUserActionConsentV1('workspace.sync.conflict.resolve', input,
+            { ...context, actionRequestId: context.presentUserApproval?.requestId ?? context.actionRequestId });
         const result = await createUiAccountAction({ account })({ actionId: 'workspace.sync.conflict.resolve', input, ...(signal ? { signal } : {}),
-            context: { ...context, externalActionTarget: { kind: 'machine', machineId: input.controllerMachineId } } });
+            context: { ...context, ...(decided ? { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const : {}), externalActionTarget: { kind: 'machine', machineId: input.controllerMachineId } } });
         const failure = ActionExecuteFailureSchema.safeParse(result);
         if (failure.success) throw createActionExecuteFailureError(failure.data);
         return { result };
     } finally {
         account.dispose();
     }
+}
+
+/**
+ * The delivery of a settlement to the computer that keeps the link, own or shared. When no person decided, a shared one
+ * asks first, or starts at once if this person allowed that; its answer is passed on.
+ */
+export async function settleWorkspaceSyncConflict({ actionReceiptId, input, context, signal, accountId }: Readonly<{
+    actionReceiptId: string; input: WorkspaceSyncConflictResolutionV1; context?: ActionExecutorContext; signal?: AbortSignal; accountId?: string;
+}>): Promise<WorkspaceSyncConflictResolutionResultV1 | ActionApprovalRequestCreatedResult | ActionOperationAcceptedResult> {
+    const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE;
+    const shared = await settleOnSharedController(input, context, signal);
+    const raw = shared ? shared.result : await callWorkspaceSync({ controllerMachineId: input.controllerMachineId, serverId: context?.serverId,
+        ...(accountId ? { accountId } : {}), ...(signal ? { signal } : {}) }, method, { actionReceiptId, actionInput: input });
+    const canonical = WorkspaceSyncConflictResolutionResultV1Schema.safeParse(raw);
+    if (canonical.success) return canonical.data;
+    if (!shared) return unsupported(method);
+    const asked = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
+    if (asked.success) return asked.data;
+    const started = ActionOperationAcceptedResultSchema.safeParse(raw);
+    return started.success ? started.data : unsupported(method);
 }
 
 /**
@@ -318,13 +343,8 @@ export async function resolveWorkspaceSyncConflict(
         workspaceSyncConflictResolve: async ({ actionReceiptId, input: approvedInput, context, signal }) => {
             input.onPhase?.('applying');
             try {
-                const shared = await settleOnSharedController(approvedInput, context, signal);
-                const raw = shared ? shared.result : await callWorkspaceSync({ ...input, ...(signal ? { signal } : {}) }, method, {
-                    actionReceiptId,
-                    actionInput: approvedInput,
-                });
-                const canonical = WorkspaceSyncConflictResolutionResultV1Schema.safeParse(raw);
-                return canonical.success ? canonical.data : unsupported(method);
+                return await settleWorkspaceSyncConflict({ actionReceiptId, input: approvedInput, context, signal: signal ?? input.signal,
+                    ...(input.accountId ? { accountId: input.accountId } : {}) });
             } catch (error) {
                 subordinateRpcFailure = error;
                 throw error;

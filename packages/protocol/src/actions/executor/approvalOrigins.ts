@@ -1,6 +1,6 @@
 import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
-import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isLocalServiceStopActionIdV1, isSessionMessageApprovalActionV1, isWorkspaceSyncRelationshipControlActionId, type ActionId } from '../actionIds.js';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isOriginalAccountAskActionIdV1, isSessionMessageApprovalActionV1, type ActionId } from '../actionIds.js';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '../sessionAgentTransitionActionIdsV1.js';
 import { deriveWorkflowSessionInputLocalIdV2 } from '../../sessions/messages/sessionInputAdmission.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
@@ -348,8 +348,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   // An original Account Stop has a native destination, but its Ask has no
   // originating daemon custody. Signed invocations retain their Machine even
   // when public Artifact reads omit the private authorization.
-  const originalAccountStop = (isLocalServiceStopActionIdV1(params.actionId)
-    || isWorkspaceSyncRelationshipControlActionId(params.actionId))
+  const originalAccountAsk = isOriginalAccountAskActionIdV1(params.actionId)
     && !externalAuthorization && !externalCredential && caller.kind === 'host'
     && (surface === 'cli' || surface === 'mcp' || surface === 'ui');
   // The CLI's local identity supplies context, not a daemon invocation for a Home read.
@@ -361,7 +360,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   // explicitly selected target. An ambient default is not that admission.
   const originalAccountPresetOperation = isMachinePresetFiniteOperationActionIdV1(params.actionId)
     && placement === 'account' && !externalTarget && !externalAuthorization;
-  const machineId = originalAccountStop || originalHomeSessionRead || originalAccountPresetOperation ? '' : settingsTarget?.kind === 'daemon'
+  const machineId = originalAccountAsk || originalHomeSessionRead || originalAccountPresetOperation ? '' : settingsTarget?.kind === 'daemon'
     ? settingsTarget.machineId
     : settingsTarget?.kind === 'account' && !externalAuthorization && caller.kind === 'host'
       && externalTarget?.kind !== 'machine'
@@ -382,7 +381,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
       ? normalizeId(params.context.actionCaller.materialization?.machineId) : '');
   // Capture the host's admitted execution Machine now. Other Machine provenance
   // alone does not select a target, and a contextual Session does not replace it.
-  const executionTarget = originalAccountStop ? undefined : externalTarget
+  const executionTarget = originalAccountAsk ? undefined : externalTarget
     ?? (machineId && normalizeId(params.context.defaultSessionMachineId)
       ? { kind: 'machine' as const, machineId } : undefined);
   // Approval replay restores only a Workflow leaf's depth; a Session-origin

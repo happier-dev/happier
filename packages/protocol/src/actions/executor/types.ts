@@ -2532,7 +2532,7 @@ export type ActionExecutorDeps = Readonly<{
     input: WorkspaceSyncConflictResolveActionInputV1;
     context?: ActionExecutorContext;
     signal?: AbortSignal;
-  }>) => Promise<WorkspaceSyncConflictResolutionResultV1>;
+  }>) => Promise<WorkspaceSyncConflictResolutionResultV1 | ActionApprovalRequestCreatedResult | ActionOperationAcceptedResult>;
   /**
    * Direct Project linking. The executor supplies the admitted operation
    * identity and any approved destination proof; the source controller daemon

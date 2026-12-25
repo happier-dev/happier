@@ -27,6 +27,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/o
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol';
 import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
 import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
+import { readWorkspaceSyncCopyRetirementReceiptV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isAttachedRunObservationSessionRpc, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcSessionWriteClassificationV1, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/automations/event';
@@ -2818,7 +2819,14 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ...(workspaceSyncContext ? {
                     callerAuthority: sessionActionOrigin ? 'account_automation' as const : workspaceSyncContext.callerAuthority,
                 } : verifiedExternalAction
-                    ? { callerAuthority: requestAuthentication.authority } : {}),
+                    // A look at a copy or a conflict, and settling one, pass on what the source's caller arrived with, such as a tool;
+                    // that lowers the signed request, never raises it. A retirement is signed as the person's own approval.
+                    ? { callerAuthority: externalActionExecution?.success
+                        && isSignedWorkspaceSyncRequesterPhaseV1(workspaceSyncSourceWriterTargetRouting, externalActionExecution.data.authorization)
+                        && readWorkspaceSyncCopyRetirementReceiptV1(externalActionExecution.data.authorization.binding) === null
+                        ? narrowCredentialAuthority(requestAuthentication.authority,
+                            workspaceSyncSourceWriterTargetRouting?.source.sourceContext?.callerAuthority)
+                        : requestAuthentication.authority } : {}),
                 ...(liveApprovalOrigin ? { callerAuthority: 'present_user' as const } : {}),
                 ...(appClientContinuation ? { callerAuthority: requestAuthentication.authority, allowCallerTarget: true } : {}),
                 ...(sessionBrowserAuthorization || authorization?.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_MCP_APP
