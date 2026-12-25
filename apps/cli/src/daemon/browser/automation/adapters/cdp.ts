@@ -154,6 +154,11 @@ function controlErrorToAutomationError(
       return 'policy_denied';
     case 'unsupported_command':
       return 'unsupported_action';
+    case 'user_revoked':
+    case 'debugger_detached':
+    case 'cdp_method_blocked':
+    case 'url_scheme_blocked':
+      return result.error.code;
     default:
       return 'runtime_unavailable';
   }

@@ -163,6 +163,13 @@ describe('browser automation CDP adapter', () => {
     expect(result.interruptionCompletion).toBe('uncertain');
   });
 
+  it.each(['user_revoked', 'debugger_detached', 'cdp_method_blocked', 'url_scheme_blocked'] as const)('names %s when it ends a navigation', async code => {
+    const adapter = createBrowserAutomationCdpAdapter({ transport: transport({ dispatchControlCommand: async () => ({
+      v: 1, commandId: 'cmd', status: 'failed', adapterKind: 'userBrowserExtension', error: { code, message: code } }) }) });
+    await expect(adapter.execute(request({ actionKind: 'navigate', payload: { url: 'https://browser.example.test/next' } })))
+      .resolves.toMatchObject({ status: 'failed', errorCode: code });
+  });
+
   it('returns unsupported_action for a mutating action with no CDP translation when no input transport exists', async () => {
     const adapter = createBrowserAutomationCdpAdapter({ transport: transport() });
 
