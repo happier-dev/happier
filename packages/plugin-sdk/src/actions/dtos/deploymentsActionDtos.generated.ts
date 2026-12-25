@@ -226,14 +226,14 @@ export type DeploymentsActionInputById = {
             permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
             modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
             connectedServices?: ActionDtoShape_e29cc244f1469c58;
-            roleId?: string | undefined;
             sessionPlacement?: ActionDtoShape_b91c767c0ea89c89;
+            sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
             capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
-            unlistedTools?: 'ask' | 'deny' | undefined;
+            roleId?: string | undefined;
             crewId?: string | undefined;
+            unlistedTools?: 'ask' | 'deny' | undefined;
             codingPromptBehaviorOverrides?: ActionDtoShape_80f39f2dad3a2e04;
             promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
-            sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
             placementOrigin?: ActionDtoShape_7422862546408acd;
             organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
             projectContext?: ActionDtoShape_332d7bf5230aed05;

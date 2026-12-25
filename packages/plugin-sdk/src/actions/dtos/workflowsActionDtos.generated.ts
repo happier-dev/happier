@@ -75,10 +75,10 @@ type WorkflowsActionExecution2 = undefined | {
         modelSelection?: ActionDtoShape_4ad63c68ada73c49;
         connectedServices?: ActionDtoShape_5087de9a360703a2;
         sessionConfigOptionOverrides?: ActionDtoShape_f59084a0bbacc6a6;
+        runtimeDescriptorV1?: ActionDtoShape_3d421b8f01ed9ca7;
         capabilitySelection?: ActionDtoShape_940fc17e6cfa5b93;
         unlistedTools?: 'ask' | 'deny' | undefined;
         codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
-        runtimeDescriptorV1?: ActionDtoShape_3d421b8f01ed9ca7;
         projectContext?: ActionDtoShape_332d7bf5230aed05;
         agentTarget?: ActionDtoShape_45376f43771440d8;
         secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
@@ -572,10 +572,10 @@ export type WorkflowsActionInputById = {
         actionApproval?: 'ask' | 'automatic' | undefined;
         display?: ActionDtoShape_54a00f4925a8002f;
         approvalProfileId?: null | string | undefined;
+        inputs?: Record<string, unknown> | undefined;
         privateProvisionArm?: ActionDtoShape_1f0542d576754806;
         privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
-        inputs?: Record<string, unknown> | undefined;
         visibleTeamId?: null | string | undefined;
         roleOverrides?: ActionDtoShape_5cf43b27b6fb7e98;
         deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
@@ -689,10 +689,10 @@ export type WorkflowsActionInputById = {
             onComplete?: ActionDtoShape_14ebf96cff2efd0c;
             display?: ActionDtoShape_54a00f4925a8002f;
             approvalProfileId?: null | string | undefined;
+            inputs?: Record<string, unknown> | undefined;
             privateProvisionArm?: ActionDtoShape_1f0542d576754806;
             privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
             executionTarget?: ActionDtoShape_00862a2afd61ff5b;
-            inputs?: Record<string, unknown> | undefined;
             visibleTeamId?: null | string | undefined;
             roleOverrides?: ActionDtoShape_5cf43b27b6fb7e98;
             deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;

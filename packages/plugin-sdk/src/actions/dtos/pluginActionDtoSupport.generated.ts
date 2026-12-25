@@ -131,18 +131,18 @@ export type SessionServerStartSpawnDraftV1 = {
     permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
     modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
     connectedServices?: ActionDtoShape_79cba83f81f119b1;
+    sessionPlacement?: ActionDtoShape_b91c767c0ea89c89;
+    sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
+    capabilitySelection?: ActionDtoShape_2f4d08f4b1dd834b;
     roleId?: string | undefined;
+    crewId?: string | undefined;
+    unlistedTools?: 'ask' | 'deny' | undefined;
     executionTarget: {
         serverId: string;
         machineId: string;
     };
-    sessionPlacement?: ActionDtoShape_b91c767c0ea89c89;
-    capabilitySelection?: ActionDtoShape_2f4d08f4b1dd834b;
-    unlistedTools?: 'ask' | 'deny' | undefined;
-    crewId?: string | undefined;
     codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     promptStack?: ActionDtoShape_455403265fc74056;
-    sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
     placementOrigin?: ActionDtoShape_7422862546408acd;
     organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
     projectContext?: ActionDtoShape_332d7bf5230aed05;
