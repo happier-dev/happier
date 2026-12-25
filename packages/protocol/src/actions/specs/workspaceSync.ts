@@ -138,6 +138,8 @@ function createWorkspaceSyncActionSpecs() {
   {
     ...relationshipCreate,
     id: 'workspace.sync.relationship.replace', changesAccount: true,
+    // It has no computer method of its own to take the access from, so it names what creating the link needs.
+    originalExecution: { ...relationshipCreate.originalExecution, machineAdmission: 'requester_manage' },
     titleKey: "workspaceSync.replace.title",
     title: 'Replace workspace sync link',
     description: 'Stop the selected link and start a new synchronization history with the reviewed mode and content policy. Both folders stay in place.',

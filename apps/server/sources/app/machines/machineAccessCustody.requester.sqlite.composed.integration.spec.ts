@@ -773,6 +773,26 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             expect(await settle(setup.targetRef.id, setup.sourceRef.id)).toMatchObject({ ok: true,
                 result: { endpoints: [{ workspaceRefId: setup.sourceRef.id, status: 'applied' }] } });
             expect(await filesystem.readFile(join(setup.sourceRef.rootPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
+            // Another content policy replaces the link; it needs what the link itself needed.
+            await setup.prepareActionIngress();
+            const replacementPolicy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: ['private/**'] };
+            const replacement = { ...request.actionInput, destinationIntent: 'use_existing' as const,
+                replaceRelationshipId: graph.relationships[0].relationshipId,
+                contentPolicy: { ...replacementPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(replacementPolicy) } };
+            const replaceRequestId = randomUUID();
+            const replaced = await dispatchOriginalAccountAction({ actionId: 'workspace.sync.relationship.replace', requestId: replaceRequestId,
+                input: replacement, target: linkTarget, credentials: requesterCredentials,
+                serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId, authority: 'present_user',
+                invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, presentUserConfirmation: {
+                    actionId: 'workspace.sync.relationship.replace', requestId: replaceRequestId, accountId: requester.id,
+                    serverId: setup.installed.homeServerIdentityId, target: linkTarget,
+                    inputDigest: computeActionInputApprovalDigestV1('workspace.sync.relationship.replace', replacement) } } });
+            expect(replaced, JSON.stringify(homeVerifications.filter(entry => entry.status !== 200).slice(-4))).toMatchObject({ ok: true, result: { created: true } });
+            const replacedGraph = await readProjectAccountRows({ credentials: requesterCredentials, serverId: setup.installed.homeServerIdentityId,
+                serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
+            expect(replacedGraph.relationships).toMatchObject([{ contentPolicy: { extraIgnorePatterns: ['private/**'] } }]);
+            expect(replacedGraph.relationships[0]!.relationshipId).not.toBe(graph.relationships[0].relationshipId);
+            expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
             // Without access to the TARGET the person still sees the SOURCE side, and that the other one is missing.
             await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id, machineId: target.id,
                 principal: { kind: 'account', accountId: requester.id } }));
