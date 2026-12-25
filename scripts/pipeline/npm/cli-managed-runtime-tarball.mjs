@@ -19,6 +19,7 @@ function inspectCliManagedRuntimeTarball(tarballPath) {
   try {
     entries = String(execFileSync('tar', ['-tzf', tarballPath], {
       encoding: 'utf8',
+      maxBuffer: Infinity,
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 30_000,
     }))
@@ -180,6 +181,7 @@ function assertCompleteTarball(tarballPath, { entries, entryCount, metadata }, r
     try {
       archiveBytes = execFileSync('tar', ['-xOf', tarballPath, archivePath], {
         encoding: 'buffer',
+        maxBuffer: Infinity,
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 30_000,
       });

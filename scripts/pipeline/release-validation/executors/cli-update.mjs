@@ -78,6 +78,7 @@ function assertCliPackHasRuntimeEntrypoints({ tarballPath, exec }) {
   const tarballName = basename(absoluteTarballPath);
   const raw = exec('tar', ['-tzf', tarballName], {
     encoding: 'utf8',
+    maxBuffer: Infinity,
     stdio: ['ignore', 'pipe', 'pipe'],
     cwd: tarballDir,
   });

@@ -44,6 +44,7 @@ function packWithNpm(packageRoot) {
     cwd: packageRoot,
     env,
     encoding: 'utf8',
+    maxBuffer: Infinity,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,
   })).trim();
@@ -60,6 +61,7 @@ async function createCliPackFixture({
   includeUnpacked = false,
   extraArchiveName = '',
   extraChecksumName = '',
+  realSize = false,
 } = {}) {
   const packageRoot = await mkdtemp(join(tmpdir(), 'happier-cli-runtime-tarball-'));
   const archivesDir = join(packageRoot, 'tools', 'archives');
@@ -91,13 +93,18 @@ async function createCliPackFixture({
 
     for (const runtimeAsset of getCliRuntimeAssetArchiveManifest()) {
       if (runtimeAsset.archiveName === omitArchiveName) continue;
-      const bytes = Buffer.from(`fixture ${runtimeAsset.archiveName}\n`, 'utf8');
+      const bytes = Buffer.from(`fixture ${runtimeAsset.archiveName}\n`.padEnd(realSize ? 2 * 1024 * 1024 : 0), 'utf8');
       await writeFile(join(archivesDir, runtimeAsset.archiveName), bytes);
       if (runtimeAsset.archiveName !== omitChecksumName) {
         checksums.push(
           `${crypto.createHash('sha256').update(bytes).digest('hex')}  ${runtimeAsset.archiveName}`,
         );
       }
+    }
+    if (realSize) {
+      const dir = join(packageRoot, 'dist', 'x'.repeat(200));
+      await mkdir(dir, { recursive: true });
+      await Promise.all(Array.from({ length: 5_000 }, (_, index) => writeFile(join(dir, `${index}.mjs`), '')));
     }
     if (!omitChecksumManifest) {
       if (extraChecksumName) {
@@ -213,6 +220,16 @@ test('CLI publication validates the real npm packlist of every runtime archive a
     );
     assert.doesNotThrow(() => assertCliManagedRuntimeTarballCoherence(fixture.tarballPath));
     assert.doesNotThrow(() => assertCliManagedRuntimeTarballPublication(fixture.tarballPath));
+  } finally {
+    await rm(fixture.packageRoot, { recursive: true, force: true });
+  }
+});
+
+// The real pack lists 107,038 files (11 MB of names) and carries archives of many megabytes.
+test('CLI publication reads a pack whose file list and archives are longer than one megabyte', async () => {
+  const fixture = await createCliPackFixture({ realSize: true });
+  try {
+    assertCliManagedRuntimeTarballPublication(fixture.tarballPath);
   } finally {
     await rm(fixture.packageRoot, { recursive: true, force: true });
   }
