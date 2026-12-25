@@ -329,6 +329,13 @@ deleting such a secret doesn't withdraw it from a Session that has started:
 stopping that Session ends its use until a Resume, and archiving it deletes the
 grant. A Pool in the start is replaced by the account it uses now.
 
+`startValues.prompts` holds the text of the requester's own prompts: those every coding Session of
+theirs starts with, and the ones given to this Session. Their device reads them before the start;
+later changes count from the next start. No field means there are none. `incomplete` says that one
+is gone or the list couldn't be read, and only then the Session shows that prompts are missing. A prompt
+that exists but can't be read stops the start, as on the requester's own Machine. The Machine keeps the
+text with the other start values, and the Session gets it also when the start carried no sign-in.
+
 `startValues.skills` names the skills chosen for the Session and, marked `rule`, those the
 requester's own rules add. Their device applies the rules, as their own Machine would. The files of
 skills from the requester's own library travel from there in the Session's `startSkills` grant.

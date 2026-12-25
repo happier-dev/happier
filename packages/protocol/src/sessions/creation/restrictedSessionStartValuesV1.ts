@@ -15,6 +15,9 @@ import { AiLaunchProfileV1Schema, isLaunchProfileV2, type AiLaunchProfile } from
 import { listSecretReferenceOverlayV1BindingNames, readLaunchValuesPresetIdV1, readSecretReferenceOverlayV1Reference,
   type AdmittedPresetSecretBindingsV1, type SavedSecretReferenceV1, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environmentVariables.js';
+import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
+import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
+import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
 import { listValueRefSecretIdsV1, resolveValueRefPlaintextV1 } from '../../valueRefs/valueRefV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import type { QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
@@ -76,6 +79,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
     digest: z.optional(z.string().check(z.minLength(1))), rule: z.optional(z.literal(true)) })).check(z.minLength(1))),
   /** The rules may add more than `skills` names: the person's device could not judge every one of them. */
   skillsIncomplete: z.optional(z.literal(true)),
+  /** The person's own prompts. Absent when they have none. */
+  prompts: z.optional(RestrictedStartPromptsV1Schema),
   connectedAccountModel: z.optional(z.strictObject({ descriptor: ProviderModelDescriptorV1Schema,
     credentialKind: z.optional(ConnectedServiceCredentialKindSchema) })),
 }));
@@ -179,6 +184,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     connectedServices?: ConnectedServiceBindingsV2 | null | undefined;
     capabilitySelection?: SessionCapabilitySelectionV1 | null | undefined;
     directory?: SessionDirectoryIntentV1 | undefined;
+    promptStack?: readonly PromptStackEntryV1[] | undefined;
+    memoryEnabled?: boolean | undefined;
   }>;
   /** The references this start was admitted with. They name the Preset when it is a Crew row's. */
   admittedPreset?: AdmittedPresetSecretBindingsV1 | undefined;
@@ -204,7 +211,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   /** One Skill of this person's own library as it is stored. */
   readSkillArtifact(skillId: string): Promise<StoredSkillV1 | null>;
   readSkillRules(): Promise<RestrictedStartSkillRulesV1 | null>;
-}>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
+} & RestrictedStartPromptPortsV1>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
   const { spawnInput } = input;
   const bindings: Record<string, SavedSecretReferenceV1> = {};
   /** The Agent's values that hold a secret without being one saved secret. Their plaintext is read below, at once. */
@@ -378,16 +385,25 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
       return { skillId, name: skillId, ...origin };
     }
   }));
+  let prompts: RestrictedStartPromptsV1 | undefined;
+  try {
+    prompts = await prepareRestrictedStartPromptsV1({ readAccountPrompts: input.readAccountPrompts, renderPrompts: input.renderPrompts,
+      promptStack: spawnInput.promptStack, memoryEnabled: spawnInput.memoryEnabled });
+  } catch (error) {
+    if (!(error instanceof PromptStackPreparationError)) throw error;
+    return refuse(error.code, "One of your prompts can't be read now, so the Session wasn't started.", { reason: error.reason });
+  }
   const startSkills = skills.flatMap(item => 'skill' in item && item.skill ? [item.skill] : []);
 
   return { ok: true,
     ...(startSkills.length > 0 ? { startSkills } : {}),
     ...(connectedServices ? { connectedServices } : {}),
     ...(secretEnvironmentNames.length > 0 ? { secretEnvironment } : {}),
-    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
+    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 || prompts ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
       ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}),
       ...(connectedAccountModel ? { connectedAccountModel } : {}),
       ...(secretEnvironmentNames.length > 0 ? { secretEnvironmentNames } : {}),
+      ...(prompts ? { prompts } : {}),
       ...(skills.length > 0 ? { skills: skills.map(({ skillId, name, rule, ...item }) => ({ skillId, name, ...('digest' in item ? { digest: item.digest } : {}), ...(rule ? { rule } : {}) })),
         ...(skillsIncomplete ? { skillsIncomplete } : {}) } : {}) }) } : {}),
     ...(Object.keys(bindings).length > 0 ? { secretReferenceOverlay: { v: 1, bindings } } : {}) };

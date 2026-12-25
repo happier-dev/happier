@@ -149,6 +149,33 @@ it("gives an E2EE guest's Session and its Run the skills that came with their st
     const { skillId, name, digest } = items.find(item => item.skillId === 'library')!;
     expect(await read({ kind: 'selected_skill_body', request: { skillId: 'library' }, item: { skillId, name, digest } })).toMatchObject({
       ok: true, result: { facts: { outcome: { ok: true, result: { skillId: 'library', skillMd: expect.stringContaining('Private steps') } } } } });
+it("gives an E2EE guest's Session and its Run the prompts that came with their start, and reports nothing missing when none came", async () => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
+    requesterEncryption: 'e2ee', coldProviderCatalog: true });
+  const requester = fixture.requester;
+  if (!requester) throw new Error('Expected the issued requester');
+  const scoped = { attribution: requester.bootstrap.attribution, homeServerIdentityId: 'home' };
+  const demands = [{ kind: 'session_prompt_sources', includeProject: false }, { kind: 'session_prompt_sources', includeProject: true },
+    { kind: 'prompt_library_sources' }];
+  const nothing = { inheritedBlocks: [], sessionBlocks: [], incomplete: false };
+  const brought = { inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'] };
+  try {
+    expect(requester.bootstrap.settingsWithheld).toBe(true);
+    for (const [startValues, sources] of [[undefined, nothing], [{ prompts: brought }, { ...brought, incomplete: false }],
+      [{ prompts: { ...brought, incomplete: true as const } }, { ...brought, incomplete: true }]] as const) {
+      fixture.tracked.scopedSessionRequester = { ...scoped, ...(startValues ? { startValues: { prompts: {
+        ...startValues.prompts, inheritedBlocks: [...startValues.prompts.inheritedBlocks], sessionBlocks: [...startValues.prompts.sessionBlocks] } } } : {}) };
+      for (const demand of demands) {
+        expect.soft(await fixture.dispatch({ kind: 'admitted_facts.read', demand }), JSON.stringify(demand))
+          .toMatchObject({ ok: true, result: { facts: { kind: demand.kind, sources: { status: 'ready', ...sources } } } });
+      }
+      // The start of a Restricted guest brings no sign-in, but their device sealed the same prompts into it.
+      const signIn = fixture.tracked.requesterSessionRuntimeContext;
+      delete fixture.tracked.requesterSessionRuntimeContext;
+      expect.soft(await fixture.dispatch({ kind: 'admitted_facts.read', demand: demands[0] }), 'without a sign-in')
+        .toMatchObject({ ok: true, result: { facts: { kind: 'session_prompt_sources', project: null, sources: { status: 'ready', ...sources } } } });
+      fixture.tracked.requesterSessionRuntimeContext = signIn;
+    }
   } finally { await fixture.cleanup(); }
 });
 

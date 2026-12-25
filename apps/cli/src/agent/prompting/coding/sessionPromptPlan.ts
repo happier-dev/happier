@@ -225,7 +225,9 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       && toolDelivery !== 'unsupported' && isSessionHappierToolsEnabled(sessionMetadata);
     const requesterPlacement = readHostedSessionScope()?.protectedRequesterLaunch?.projection;
     const protectedPlacement = requesterPlacement?.sessionId === scope.sessionId ? requesterPlacement : undefined;
-    const admittedPromptSources = protectedProjectRead
+    // A Session without its person's sign-in reads their prompts from the start that brought them.
+    const readsAdmittedPromptSources = protectedProjectRead || isSessionAccountWithheld();
+    const admittedPromptSources = readsAdmittedPromptSources
       ? params.daemonBridge?.readAdmittedFacts?.({
           kind: 'session_prompt_sources', includeProject: admittedProjectKey !== null,
         }, signal)
@@ -259,7 +261,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
         }, () => null)
       : undefined;
     // The daemon renders the Account, Profile and Session attachments with its requester's own key.
-    const admittedLibrarySources = protectedProjectRead
+    const admittedLibrarySources = readsAdmittedPromptSources
       ? (async () => {
           try {
             const facts = await admittedPromptSources;

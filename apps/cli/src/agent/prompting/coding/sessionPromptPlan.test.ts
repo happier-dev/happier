@@ -1,3 +1,4 @@
+import { WITHHELD_SESSION_ACCOUNT, WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -150,6 +151,25 @@ describe('session prompt-plan producer', () => {
     await expect(resolve()).rejects.toMatchObject({ code: 'preparation_pending', retryable: true });
     readProject.mockResolvedValueOnce(refusal('project_prompt_entry_unavailable', false));
     await expect(resolve()).rejects.toMatchObject({ code: 'project_prompt_entry_unavailable', retryable: false });
+  });
+
+  it('gives the Agent the prompts its start brought when the Session has no sign-in of its person', async ({ onTestFinished }) => {
+    vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', WITHHELD_SESSION_ACCOUNT);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const enqueue = vi.fn(async () => ({ persisted: true as const, delivered: false as const }));
+    const readSources = vi.fn<NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']>>(async () => ({
+      kind: 'session_prompt_sources', project: null,
+      sources: { status: 'ready', inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'], incomplete: false } }));
+    const plan = await createSessionPromptPlanResolver({
+      opts: { credentials: WITHHELD_SESSION_CREDENTIALS },
+      session: { ...createApiSessionClientFixture(), sessionId: 'no-sign-in',
+        getMetadataSnapshot: () => createTestMetadata({}), enqueueSessionEventCommitted: enqueue },
+      agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project', memoryRecallGuidanceEnabled: false,
+      accountWithheld: true, readNativeSessionId: () => 'native', daemonBridge: { ...daemonBridge, readAdmittedFacts: readSources },
+    })();
+    expect(plan).toContain('Answer briefly.');
+    expect(plan).toContain('Fix the login.');
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
   it('preserves daemon refusal for a protected Session’s Prompt Library attachments', async ({ onTestFinished }) => {

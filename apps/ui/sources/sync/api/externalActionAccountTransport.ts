@@ -78,6 +78,7 @@ import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareRestrictedSessionStartV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -927,6 +928,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const { readUiStartSkillRules } = await import('@/sync/ops/actions/readUiStartSkillRules');
                 return await readUiStartSkillRules(account, spawnMachineId, params.signal);
             },
+            ...createUiStartPromptPorts(account, params.signal),
             readPoolAccount: async group => (await getQualifiedConnectedAccountGroupV4(account.credentials, { group,
                 request: account.request, signal: params.signal, retry: 'none' })).group.activeConnectedAccountId ?? null,
         });

@@ -5,6 +5,8 @@ import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceB
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import type { SkillRuleV1 } from '../../reach/reachRuleV1.js';
+import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
+import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
 import { prepareRestrictedSessionStartV1, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
@@ -22,6 +24,8 @@ function prepare(input: Readonly<{
   agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null; poolAccount?: string; signInDefault?: ConnectedServiceBindingsV2;
   skillRules?: Awaited<ReturnType<Parameters<typeof prepareRestrictedSessionStartV1>[0]['readSkillRules']>>;
   skillArtifacts?: Readonly<Record<string, Readonly<{ header: unknown; body?: unknown }>>>;
+  /** Null: the list can't be read. */
+  accountPrompts?: readonly PromptStackEntryV1[] | null; promptTexts?: Readonly<Record<string, string>>; promptReadFails?: boolean;
   spawnInput?: Partial<Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']>;
 }>) {
   const reads = { readAgentDefinition: vi.fn(async () => input.agent ?? null), readLaunchProfile: vi.fn(async () => input.profile ?? null),
@@ -33,18 +37,45 @@ function prepare(input: Readonly<{
     readAgentSignInDefault: vi.fn(async (): Promise<ConnectedServiceBindingsV2 | null> => input.signInDefault ?? null),
     readPoolAccount: vi.fn(async () => input.poolAccount ?? null),
     readSkillRules: vi.fn(async () => input.skillRules ?? null),
-    readSkillArtifact: vi.fn(async (skillId: string) => input.skillArtifacts?.[skillId] ?? null) };
+    readSkillArtifact: vi.fn(async (skillId: string) => input.skillArtifacts?.[skillId] ?? null),
+    readAccountPrompts: vi.fn(async () => {
+      if (input.accountPrompts === null) throw new Error('offline');
+      return input.accountPrompts ?? [];
+    }),
+    renderPrompts: vi.fn((layers: Parameters<Parameters<typeof prepareRestrictedSessionStartV1>[0]['renderPrompts']>[0]) =>
+      resolvePromptStackSystemAppendBlocksV1({ ...layers, scope: { serverId: 'home', accountId: 'guest' }, readArtifact: async ref => {
+        if (input.promptReadFails) throw new Error('offline');
+        const markdown = input.promptTexts?.[ref.artifactId];
+        return markdown === undefined ? null : { id: ref.artifactId, revision: { headerVersion: 1, bodyVersion: 1, seq: 1 },
+          header: { v: 1, kind: 'prompt_doc.v2', title: ref.artifactId }, body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }) };
+      } })) };
   return { reads, result: prepareRestrictedSessionStartV1({ ...reads, spawnInput: {
     ...(input.agent !== undefined ? { agentTarget } : {}), ...(input.profile !== undefined ? { profileId: 'profile-1' } : {}), ...input.spawnInput } }) };
 }
 
 describe('start values for another person\'s Machine', () => {
-  it('reads only the rules for Skills and adds nothing when the start selected neither an Agent entry nor a profile', async () => {
+  it('reads only the rules for Skills and the list of prompts, and adds nothing when the start selected neither an Agent entry nor a profile', async () => {
     const { reads, result } = prepare({});
     await expect(result).resolves.toEqual({ ok: true });
-    const { readSkillRules, ...catalogReads } = reads;
+    const { readSkillRules, readAccountPrompts, ...catalogReads } = reads;
     expect(readSkillRules).toHaveBeenCalledOnce();
+    expect(readAccountPrompts).toHaveBeenCalledOnce();
     for (const read of Object.values(catalogReads)) expect(read).not.toHaveBeenCalled();
+  });
+
+  const prompt = (id: string, artifactId: string, required = false): PromptStackEntryV1 =>
+    ({ id, ref: { kind: 'doc', artifactId }, enabled: true, placement: 'system_append', ...(required ? { required } : {}) });
+  it("brings the person's own prompts and this Session's instructions as text", async () => {
+    await expect(prepare({ accountPrompts: [prompt('always', 'style'), prompt('old', 'deleted')], promptTexts: { style: 'Answer briefly.', task: 'Fix the login.' },
+      spawnInput: { promptStack: [prompt('session.instructions', 'task', true)] } }).result).resolves.toEqual({ ok: true,
+      startValues: { prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: ['Fix the login.'], incomplete: true } } });
+  });
+
+  it('says so when the list of prompts could not be read, and starts nothing when a chosen prompt could not', async () => {
+    await expect(prepare({ accountPrompts: null }).result).resolves.toEqual({ ok: true,
+      startValues: { prompts: { inheritedBlocks: [], sessionBlocks: [], incomplete: true } } });
+    await expect(prepare({ accountPrompts: [prompt('always', 'style')], promptReadFails: true }).result).resolves.toMatchObject({
+      ok: false, errorCode: 'preparation_pending', effectAttempted: false });
   });
 
   it('sends the selected entry and profile body, and turns their default secrets into grants', async () => {
@@ -94,7 +125,7 @@ describe('start values for another person\'s Machine', () => {
     const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { profileId: 'lead-profile' },
       admittedPreset: { presetId: 'profile-1', requirements: [], bindings: {} },
       readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map(),
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null });
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) });
     expect(readLaunchProfile).toHaveBeenCalledExactlyOnceWith('profile-1');
     expect(prepared).toMatchObject({ ok: true, startValues: { launchProfile: { id: 'profile-1' } } });
   });
@@ -111,7 +142,7 @@ describe('start values for another person\'s Machine', () => {
         AGENT_TOKEN: { t: 'savedSecret', secretId: agentOnly },
       }),
       readSavedSecretRevisions,
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null,
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }),
     });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
       effectAttempted: false, details: { name: 'AGENT_TOKEN', reason: 'unavailable' } });
@@ -267,7 +298,8 @@ describe('start values for another person\'s Machine', () => {
       Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
     const ports = { readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map<string, number>(),
       readSavedSecretValues: async () => new Map<string, string>(), readPoolAccount: async () => null,
-      readAgentSignInDefault: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null };
+      readAgentSignInDefault: async () => null,
+      readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) };
 
     const reads = (accountId: string, credentialKind: 'token' | null = 'token') => ({
       readConnectedAccountModels: async (_ref: unknown, services: unknown) => ({ status: 'success' as const,

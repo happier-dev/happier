@@ -123,6 +123,19 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
           return project.kind === 'resolved' ? project.projectKey : project.kind === 'none' ? null : undefined;
         } };
     },
+    readAccountPrompts: async () => {
+      const operationContext = await readOperation();
+      const { prepareSessionPromptStackInputs } = await import('@/agent/prompting/coding/sessionPromptStack');
+      const { accountEntries } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareSessionPromptStackInputs({
+        credentials, metadata: null, machineId: input.machineId ?? '', projectEntries: [], operationContext, signal }));
+      return accountEntries ?? [];
+    },
+    renderPrompts: async layers => {
+      const operationContext = await readOperation();
+      const { resolveCliPromptStackSystemAppendBlocks } = await import('@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks');
+      return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+        resolveCliPromptStackSystemAppendBlocks({ ...layers, credentials, operationContext, signal }));
+    },
     readPoolAccount: async group => {
       const { readQualifiedConnectedAccountGroupV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
       const pool = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountGroupV4({

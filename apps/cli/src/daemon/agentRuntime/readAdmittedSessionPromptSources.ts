@@ -14,6 +14,7 @@ import { resolveCliPromptStackSystemAppendBlocks, withCliPromptLibraryArtifactRe
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import type { RestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 
 const StoredDisabledEntriesSchema = createStoredReadSchema(SessionDisabledInheritedEntryIdsV1Schema);
@@ -107,9 +108,15 @@ async function renderSources(input: Context, metadata: Record<string, unknown>,
   }
 }
 
+/** The prompts the requester's start brought: all there is when this Machine can't open their Account. */
+export function readBroughtPromptSources({ inheritedBlocks = [], sessionBlocks = [], incomplete = false }: Partial<RestrictedStartPromptsV1> = {}): Sources {
+  return { status: 'ready', inheritedBlocks, sessionBlocks, incomplete };
+}
+
 /** Read the placed Session once with its own Account, then render the requested prompt layers. */
 export async function readAdmittedSessionPromptSources(input: Context & Readonly<{
   demand: Demand;
+  startPrompts?: RestrictedStartPromptsV1;
   isCurrent(): Promise<boolean>;
 }>): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const { demand, sessionId, bootstrap, signal } = input;
@@ -134,8 +141,9 @@ export async function readAdmittedSessionPromptSources(input: Context & Readonly
   };
   const wantsProject = demand.kind === 'session_project_prompt' || demand.kind === 'session_prompt_sources' && demand.includeProject;
   const wantsSources = demand.kind !== 'session_project_prompt' && !bootstrap.settingsWithheld;
-  if (!wantsProject && !wantsSources) return unavailable;
+  const brought = bootstrap.settingsWithheld ? readBroughtPromptSources(input.startPrompts) : null;
   const current = async () => await bootstrap.isCurrent(signal) && await input.isCurrent();
+  if (!wantsProject && !wantsSources) return await current() ? respond(null, brought) : unavailable;
   let rawSession;
   try {
     rawSession = await fetchSessionById({
@@ -145,7 +153,7 @@ export async function readAdmittedSessionPromptSources(input: Context & Readonly
     signal?.throwIfAborted();
     if (!await current()) return unavailable;
     return respond(wantsProject ? classifyProjectFailure(error, 'project_association_unavailable') : null,
-      wantsSources ? classifySourcesFailure(error) : null);
+      wantsSources ? classifySourcesFailure(error) : brought);
   }
   if (!rawSession || rawSession.id !== sessionId || readSessionAccessProjectionRoleV1(rawSession) !== 'owner'
     || !await current()) return unavailable;
@@ -160,5 +168,5 @@ export async function readAdmittedSessionPromptSources(input: Context & Readonly
   if (!await current()) return unavailable;
   if (project.status === 'rejected') throw project.reason;
   if (sources.status === 'rejected') throw sources.reason;
-  return respond(project.value, sources.value);
+  return respond(project.value, sources.value ?? brought);
 }

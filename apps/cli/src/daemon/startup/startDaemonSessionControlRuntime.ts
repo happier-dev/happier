@@ -14379,12 +14379,17 @@ export async function startDaemonSessionControlRuntime(
             }
             const requester = trackedSession?.requesterSessionRuntimeContext;
             // A scoped Session runs for a person with no runtime on this Machine: of the person's facts its runner reads
-            // only the custom Agent launch this daemon admitted from their signed start.
+            // only the custom Agent launch this daemon admitted from their signed start, and the prompts that start brought.
             if (!requester && trackedSession?.scopedSessionRequester && operation.kind === 'admitted_facts.read'
-              && operation.demand.kind === 'configured_acp_launch') {
+              && (operation.demand.kind === 'configured_acp_launch' || operation.demand.kind === 'session_prompt_sources')) {
               if (request.context.executionRunSnapshotId || trackedSession.happySessionId !== sessionId) return unavailable;
-              return await readAdmittedConfiguredAcpLaunch(async () => !context.signal?.aborted
-                && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent());
+              const isCurrent = async () => !context.signal?.aborted
+                && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent();
+              if (operation.demand.kind === 'configured_acp_launch') return await readAdmittedConfiguredAcpLaunch(isCurrent);
+              const { readBroughtPromptSources } = await import('../agentRuntime/readAdmittedSessionPromptSources');
+              const sources = readBroughtPromptSources(trackedSession.scopedSessionRequester.startValues?.prompts);
+              return await isCurrent() ? { ok: true, result: { kind: 'admitted_facts', facts: {
+                kind: 'session_prompt_sources', project: null, sources } } } : unavailable;
             }
             const bootstrap = requester?.bootstrap;
             if (!trackedSession || request.context.executionRunSnapshotId || !bootstrap?.homeServerIdentityId
@@ -14486,6 +14491,7 @@ export async function startDaemonSessionControlRuntime(
               const { readAdmittedSessionPromptSources } = await import('../agentRuntime/readAdmittedSessionPromptSources');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionPromptSources({
                 demand, sessionId, machineId: params.machineId, bootstrap, signal: context.signal, isCurrent,
+                startPrompts: trackedSession?.scopedSessionRequester?.startValues?.prompts,
               }));
             }
             if (demand.kind === 'session_voice_prompt') {

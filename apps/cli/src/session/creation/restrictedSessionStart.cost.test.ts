@@ -7,7 +7,11 @@ import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { SavedSecretResourceMaterialsResponseV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
+import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { prepareRestrictedSessionStart } from './restrictedSessionStart';
 
 afterEach(() => vi.restoreAllMocks());
@@ -46,6 +50,19 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
       content: { v: 1, name: resourceId, kind: 'token', value: `synthetic-value:${resourceId}` } }),
   })) });
+  // A prompt this person's coding Sessions always start with.
+  const promptRow = { id: 'style', ownerAccountId: 'requester', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Style' }),
+    body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Answer briefly.', createdAtMs: 1, updatedAtMs: 1 }) }) };
+  const promptRows = PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: key === 'coding'
+    ? { key, value: { v: 1, scope: { kind: key }, entries: [{ id: 'always', ref: { kind: 'doc', artifactId: promptRow.id }, enabled: true, placement: 'system_append' }] } }
+    : emptyPromptLibraryRecordV1(key) } }));
+  vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
+    const url = new URL(String(input));
+    if (url.origin === serverHttpBaseUrl && url.pathname === '/v1/artifacts/read') return artifactReadResponse(body, id => id === promptRow.id ? promptRow : null);
+    throw new Error(`Unexpected requester Home request: ${url.pathname}`);
+  });
   const materialRequests: string[][] = [];
   let removedResourceId: string | null = null;
   let failResourceId: string | null = null;
@@ -65,6 +82,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     if (url.pathname === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`) return { status: 200, data: { status: 'absent' } };
     if (url.pathname === `${PROFILE_ROWS_ROUTE_V1}/reference-guard`) return { status: 200, data: { status: 'ready', revision: 5 } };
     if (url.pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url.toString(), []) };
+    if (url.pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: promptRows } };
     if (url.pathname === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: transferControl };
     if (url.pathname === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: rows };
     if (url.pathname === '/v1/account/saved-secrets/resources/materials') {
@@ -93,9 +111,10 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   await expect(prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, isCurrent: async () => true, spawnInput: {
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'review' },
     connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool-1' } } },
-  } })).resolves.toEqual({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} }, secretEnvironmentNames: ['AGENT_HEADER'] },
+  } })).resolves.toEqual(expect.objectContaining({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} },
+    secretEnvironmentNames: ['AGENT_HEADER'], prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: [] } },
     secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` },
-    connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'account-now' } } } });
+    connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'account-now' } } } }));
   expect(materialRequests).toEqual([[selections[0]!.resourceId]]);
   materialRequests.length = 0;
   removedResourceId = last.resourceId;
