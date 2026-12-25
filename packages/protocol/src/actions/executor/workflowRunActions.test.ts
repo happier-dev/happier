@@ -5806,7 +5806,10 @@ definition:
     { surface: 'ui', authority: 'present_user', originSessionId: 'origin-1', explicit: false, delivery: false },
     { surface: 'ui', authority: 'present_user', originSessionId: 'origin-1', explicit: true, delivery: true },
     { surface: 'agent', authority: 'account_automation', originSessionId: undefined, explicit: false, delivery: false },
-  ] as const)('normalizes direct origin delivery once for $surface/$authority/$explicit/$originSessionId and rejoin', async (scenario) => {
+    // A Workflow's step starts as an Agent too, but the Session's own Agent didn't ask for it.
+    { surface: 'agent', authority: 'account_automation', originSessionId: 'origin-1', explicit: false, delivery: false, step: true },
+    { surface: 'agent', authority: 'account_automation', originSessionId: 'origin-1', explicit: true, delivery: true, step: true },
+  ] as const)('normalizes direct origin delivery once for $surface/$authority/$explicit/$originSessionId/step $step and rejoin', async (scenario) => {
     let committed: ReturnType<typeof runSnapshot> | undefined;
     let writes = 0;
     let deliveryRequest: unknown;
@@ -5835,6 +5838,8 @@ definition:
       input: { runId, source: { kind: 'inline' as const, definition },
         ...(scenario.explicit ? { onComplete: { kind: 'originating_session' as const } } : {}) },
       context: { surface: scenario.surface, authority: scenario.authority, callerPermissionMode: 'safe-yolo',
+        ...('step' in scenario ? { actionCaller: { kind: 'workflowRun' as const, runId: 'parent-run', authorization: {
+          principal: { kind: 'host' as const }, admittedPermissionCeiling: 'safe-yolo' as const } } } : {}),
         ...(scenario.originSessionId ? { defaultSessionId: scenario.originSessionId } : {}),
         externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } };
     await expect(owner.execute(args)).resolves.toMatchObject({ admission: 'created' });
@@ -5843,7 +5848,7 @@ definition:
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } });
     if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
     // These requests have the canonical host caller even on the agent transport.
-    expect(opened.content).toMatchObject({ startedBy: 'user' });
+    expect(opened.content).toMatchObject({ startedBy: 'step' in scenario ? 'agent' : 'user' });
     const acceptedDelivery = 'resultDelivery' in opened.content ? opened.content.resultDelivery : undefined;
     expect(acceptedDelivery).toEqual(scenario.delivery
       ? { kind: 'originating_session', originSessionId: scenario.originSessionId, reportPolicy: { preset: 'quiet' } } : undefined);

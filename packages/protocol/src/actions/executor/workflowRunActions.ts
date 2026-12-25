@@ -1566,7 +1566,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (originSessionId && replaySource && !replayDiscussion && args.context.defaultSessionId && args.context.defaultSessionId !== originSessionId) throw workflowError('invalid_input');
     const resultDelivery = executionAdmission ? undefined : input.onComplete ?? (replaySource?.accepted.resultDelivery
       ? { kind: replaySource.accepted.resultDelivery.kind } : undefined) ?? (args.context.surface === 'agent'
-      && args.context.authority !== 'present_user' && originSessionId
+      && args.context.authority !== 'present_user' && args.context.actionCaller?.kind !== 'workflowRun' && originSessionId
       ? { kind: 'originating_session' as const }
       : undefined);
     if (resultDelivery?.kind === 'originating_session' && !originSessionId

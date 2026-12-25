@@ -1634,6 +1634,9 @@ Session reads the latest committed Run state and result as worker context, not
 as a new user message. A finished Run does not stay unfinished while waiting for
 the Session to consume its result.
 
+A Run started by a step of another workflow, such as the Run inside an automatic
+review, doesn't report to the Session unless that step sets `onComplete`.
+
 A scoped Workflow also uses its bound Session as the Workflow origin. In
 development source, returning results to that Session is opt-in on the trigger;
 keeping an origin for steps or context does not enable result return by itself.
