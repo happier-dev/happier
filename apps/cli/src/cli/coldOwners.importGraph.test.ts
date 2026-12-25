@@ -1,11 +1,9 @@
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
-import { projectPath } from '@/projectPath';
+import { eagerSourceModules, readSourceModuleInputs, type SourceModuleInputs } from '@/testkit/sourceModuleGraph';
 
-const cliRoot = projectPath();
-const { build } = createRequire(join(cliRoot, 'package.json'))('esbuild') as typeof import('esbuild');
+const hostEntry = 'src/agent/runtime/session/loop/runHostSessionRuntime.ts';
+const claudeEntry = '../../packages/plugins/claude/src/agent/runtime/nativeRuntime.ts';
 
 // V8 precise coverage of the shipped daemon and session host over boot, idle,
 // spawn, turns and Stop (P03-CODE-COVERAGE) found these owners loaded at start
@@ -27,38 +25,21 @@ const CLAUDE_RUNTIME_COLD = [
 ] as const;
 // The daemon's cold owners are pinned on the single CLI graph in `daemonStartGraph.test.ts`.
 
-async function readEagerGraph(entryPoints: readonly string[], owners: readonly string[]): Promise<readonly string[]> {
-  const { metafile } = await build({
-    absWorkingDir: cliRoot, entryPoints: [...entryPoints], outdir: 'unused-cold-owner-graph',
-    platform: 'node', format: 'esm', bundle: true, write: false, metafile: true,
-    conditions: ['happier-source'], external: ['onnxruntime-node', '*.node'], logLevel: 'silent',
-  });
-  const inputs = metafile!.inputs;
-  const eager = new Set<string>();
-  const pending = [...entryPoints];
-  while (pending.length > 0) {
-    const path = pending.pop()!;
-    if (eager.has(path)) continue;
-    eager.add(path);
-    for (const dependency of inputs[path]?.imports ?? []) {
-      if (!dependency.external && dependency.kind !== 'dynamic-import') pending.push(dependency.path);
-    }
-  }
-  // The owners stay bundled; only their eager edges are gone.
-  for (const owner of owners) {
-    expect(Object.keys(inputs).some((path) => path.replaceAll('\\', '/').endsWith(owner)), `${owner} is still bundled`).toBe(true);
-  }
-  return [...eager].map((path) => path.replaceAll('\\', '/'));
-}
-
 describe('owners that the session host and the Claude plugin runtime never run at start', () => {
-  it('stay out of the session host start graph', async () => {
-    const eager = await readEagerGraph(['src/agent/runtime/session/loop/runHostSessionRuntime.ts'], HOST_COLD);
-    expect(HOST_COLD.filter((owner) => eager.some((path) => path.endsWith(owner)))).toEqual([]);
+  let inputs: SourceModuleInputs;
+
+  beforeAll(async () => {
+    inputs = await readSourceModuleInputs([hostEntry, claudeEntry]);
   }, 240_000);
 
-  it('stay out of the Claude plugin runtime start graph', async () => {
-    const eager = await readEagerGraph(['../../packages/plugins/claude/src/agent/runtime/nativeRuntime.ts'], CLAUDE_RUNTIME_COLD);
-    expect(CLAUDE_RUNTIME_COLD.filter((owner) => eager.some((path) => path.endsWith(owner)))).toEqual([]);
-  }, 240_000);
+  it.each([
+    { name: 'session host', entry: hostEntry, owners: HOST_COLD },
+    { name: 'Claude plugin runtime', entry: claudeEntry, owners: CLAUDE_RUNTIME_COLD },
+  ])('stays out of the $name start graph', ({ entry, owners }) => {
+    const eager = [...eagerSourceModules(inputs, [entry])];
+    for (const owner of owners) {
+      expect(Object.keys(inputs).some(path => path.replaceAll('\\', '/').endsWith(owner)), `${owner} is still bundled`).toBe(true);
+    }
+    expect(owners.filter(owner => eager.some(path => path.replaceAll('\\', '/').endsWith(owner)))).toEqual([]);
+  });
 });
