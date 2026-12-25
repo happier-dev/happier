@@ -539,6 +539,9 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                 const sync = getSyncSingleton();
                 const visible = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true });
                 if (visible.kind !== 'available') throw new Error(`Session could not be opened: ${JSON.stringify(visible)}`);
+                // As the page does: only a Session on the screen gets its whole conversation read.
+                const { markSessionSurfaceHidden, markSessionSurfaceVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+                markSessionSurfaceVisible(sessionId, serverId);
                 sync.onSessionVisible(sessionId);
                 // As the page does: it follows the Session from the moment it runs.
                 const { isRunningOutsideHome } = await import('@/sync/ops/runningSessionFollow');
@@ -554,7 +557,7 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                 const stopFollowing = storage.subscribe(follow);
                 follow();
                 return {
-                    close: () => { stopFollowing(); looking?.abort(); },
+                    close: () => { stopFollowing(); looking?.abort(); markSessionSurfaceHidden(sessionId, serverId); },
                     issue: () => storage.getState().getSessionTranscriptLoadIssue(sessionId),
                     text: () => JSON.stringify(storage.getState().sessionMessages[sessionId]?.messagesMap ?? {}),
                     /** What the page says about the Agent's work, and whether it offers Stop. */
