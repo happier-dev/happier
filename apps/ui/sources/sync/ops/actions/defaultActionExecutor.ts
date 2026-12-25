@@ -1771,7 +1771,8 @@ function deferActionPort<T>(create: () => T): () => T {
     const resumed = target && await resumeAccountSession({ account, session, machineTarget: target,
       signal: context.signal, context, waitForReady: true });
     if (!resumed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-    return resumed.type === 'error' ? { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage } : null;
+    return resumed.type === 'error' ? { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage,
+      ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) } : null;
   };
   const startStoppedSession: typeof startSession = async (account, stopped, context) =>
     stopped.session.active === false ? await startSession(account, stopped, context) : null;

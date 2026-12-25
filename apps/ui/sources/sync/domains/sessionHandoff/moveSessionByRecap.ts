@@ -8,7 +8,8 @@ import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/crea
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { CopiedSessionStart, MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
-import type { Metadata, Session } from '@/sync/domains/state/storageTypes';
+import type { Metadata } from '@happier-dev/session-core/state';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import type { Settings } from '@/sync/domains/settings/settings';

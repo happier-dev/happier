@@ -28,15 +28,15 @@ it('expands only a bound result on the captured Home and leaves an expired row e
         output: { exitCode: 0, content: [{ type: 'text', text: '' }] } } },
     meta: { happierToolOutputV1: createSessionToolOutputBindingV1(session.id, localId, part) } };
     const row = { id: 'result-row', seq: 2, localId, content: { t: 'plain', v: shell }, createdAt: 100 };
-    let mode: 'available' | 'expired' | 'mismatched' | 'blocked' = 'available';
+    let mode: 'available' | 'expired' | 'mismatched' | 'missing' = 'available';
     const queries: URLSearchParams[] = [];
     homes.answer(serverId, `/v1/sessions/${session.id}/messages`, { select: (_input, request) => {
         queries.push(new URL(request.url).searchParams);
-        const messages = mode === 'blocked' ? [] : mode === 'expired'
+        const messages = mode === 'missing' ? [] : mode === 'expired'
             ? [{ ...row, toolOutputAvailability: { status: 'expired', days: 7 } }]
             : [{ ...row, localId: mode === 'mismatched' ? 'other-local' : localId,
                 toolOutputAvailability: { status: 'available' }, toolOutputPart: part }];
-        return { body: { messages, hasMore: false, publicationBlocked: mode === 'blocked' } };
+        return { body: { messages, hasMore: false } };
     } });
     const target = { scope: { serverId, accountId: 'viewer' }, sessionId: session.id, messageId: row.id,
         toolUseId, signal: new AbortController().signal };
@@ -47,7 +47,7 @@ it('expands only a bound result on the captured Home and leaves an expired row e
     await expect(readSessionToolOutput(target)).resolves.toEqual({ status: 'corrupt' });
     mode = 'expired';
     await expect(readSessionToolOutput(target)).resolves.toEqual({ status: 'expired', days: 7 });
-    mode = 'blocked';
+    mode = 'missing';
     await expect(readSessionToolOutput(target)).resolves.toEqual({ status: 'unavailable' });
     expect(queries.map(query => Object.fromEntries(query))).toEqual(Array(4).fill({
         scope: 'all', messageId: row.id, includeToolOutput: 'true',

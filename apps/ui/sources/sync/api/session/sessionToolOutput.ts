@@ -92,7 +92,7 @@ export async function readSessionToolOutput(
                 } });
             guard.check();
             const row = page.messages.length === 1 ? page.messages[0] : undefined;
-            if (row?.id !== messageId || page.publicationBlocked || page.hasMore !== false ||
+            if (row?.id !== messageId || page.hasMore !== false ||
                 page.nextBeforeSeq != null || page.nextAfterSeq != null) return unavailable;
             if (session.encryptionMode === 'plain') {
                 if (row.content.t !== 'plain') return { status: 'corrupt' };

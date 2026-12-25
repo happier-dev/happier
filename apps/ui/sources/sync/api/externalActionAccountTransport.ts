@@ -1,4 +1,4 @@
-import type { Metadata } from '@/sync/domains/state/storageTypes';
+import type { Metadata } from '@happier-dev/session-core/state';
 import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
 import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { settingsParse } from '@/sync/domains/settings/settings';

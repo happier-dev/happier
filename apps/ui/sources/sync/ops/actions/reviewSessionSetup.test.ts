@@ -1,4 +1,6 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionAgentStartSelectionV1Schema } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 import { describe, expect, it } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createReviewSessionSetupReader } from './reviewSessionSetup';
@@ -9,7 +11,7 @@ const applied = { status: 'applied', backendTarget: { kind: 'agent', identity: {
   connectedServices: null };
 
 /** Home's Session row and the Session's own computer are the boundaries. */
-function createReader(input: Readonly<{ accessLevel?: 'view' | 'edit'; answer?: () => unknown; stopped?: 'starts' | 'cannot_start'; roles?: Readonly<Record<string, string | null>>;
+function createReader(input: Readonly<{ accessLevel?: 'view' | 'edit'; answer?: () => unknown; stopped?: 'starts' | 'cannot_start'; failureCause?: ActionFailureCauseV1; roles?: Readonly<Record<string, string | null>>;
   frozenRole?: string; changedRole?: string }> = {}) {
   const asked: string[] = [];
   let running = !input.stopped;
@@ -22,7 +24,7 @@ function createReader(input: Readonly<{ accessLevel?: 'view' | 'edit'; answer?: 
         overrides: input.changedRole ? { [input.changedRole]: { roleId: input.changedRole, engine: { agentTargetKey: CODEX, modelId: 'chosen-here' } } } : {} } } }, ...(input.accessLevel ? { accessLevel: input.accessLevel } : {}) }) }),
     startStoppedSession: async ({ session }) => {
       if (session.active !== false) return null;
-      if (input.stopped === 'cannot_start') return { ok: false, errorCode: 'machine_offline', error: 'The computer is offline' };
+      if (input.stopped === 'cannot_start') return { ok: false, errorCode: 'machine_offline', error: 'The computer is offline', ...(input.failureCause ? { failureCause: input.failureCause } : {}) };
       running = true;
       return null;
     },
@@ -64,8 +66,11 @@ describe('the setup a Review started in the App takes from its Session', () => {
     }
   });
   it('carries why a stopped Session could not start', async () => {
-    await expect(createReader({ stopped: 'cannot_start' }).read([CODEX])).resolves.toEqual({ agentTargetKey: CODEX, roleIds: [],
-      selection: { status: 'unavailable', failureCause: { errorCode: 'machine_offline' } } });
+    const unnamed = await createReader({ stopped: 'cannot_start' }).read([CODEX]);
+    expect(unnamed).toMatchObject({ agentTargetKey: CODEX, roleIds: [], selection: { status: 'unavailable', failureCause: { errorCode: 'machine_offline' } } });
+    expect(SessionAgentStartSelectionV1Schema.parse(unnamed?.selection)).toEqual(unnamed?.selection);
+    const failureCause = { phase: 'providers.runtime_start', errorClass: 'HttpStatusError', errorCode: 're_link_required', httpStatus: 503 } as const;
+    await expect(createReader({ stopped: 'cannot_start', failureCause }).read([CODEX])).resolves.toMatchObject({ selection: { status: 'unavailable', failureCause } });
   });
   it.each([
     ['cannot be reached', () => { throw new Error('offline'); }],

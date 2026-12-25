@@ -1,3 +1,4 @@
+import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { roleNamesOwnEngineV1, type ResolveRoleSelectionV1Input } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -15,7 +16,7 @@ type SessionControlTarget = Awaited<ReturnType<typeof readMachineControlTargetFo
 export function createReviewSessionSetupReader(ports: Readonly<{
   readTarget: (sessionId: string, signal?: AbortSignal) => Promise<SessionControlTarget>;
   /** The Session's ordinary start for work that needs its computer; null when it runs. */
-  startStoppedSession: (stopped: SessionControlTarget, context: ActionExecutorContext) => Promise<Readonly<{ errorCode: string }> | null>;
+  startStoppedSession: (stopped: SessionControlTarget, context: ActionExecutorContext) => Promise<ActionExecuteFailure | null>;
   /** The Role layers a Review's Workflow resolves for this person. */
   readRoleSelection: (roleIds: readonly string[], signal?: AbortSignal) => Promise<Omit<ResolveRoleSelectionV1Input, 'roleId' | 'defaultEngine'>>;
   callSession: (request: Readonly<{ sessionId: string; method: string; payload: unknown; signal?: AbortSignal; timeoutMs: null }>) => Promise<unknown>;
@@ -36,7 +37,7 @@ export function createReviewSessionSetupReader(ports: Readonly<{
       });
     if (!agentTargetKey || !roleIds) return null;
     const refused = await ports.startStoppedSession(opened, context);
-    if (refused) return { agentTargetKey, roleIds, selection: { status: 'unavailable', failureCause: { errorCode: refused.errorCode } } };
+    if (refused) return { agentTargetKey, roleIds, selection: { status: 'unavailable', failureCause: projectActionFailureCauseV1(refused, 'session.resume') } };
     const turnId = randomUUID();
     const response = await ports.callSession({ sessionId, method: SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1,
       payload: { turnId }, signal, timeoutMs: null }).catch(() => { signal?.throwIfAborted(); return null; });

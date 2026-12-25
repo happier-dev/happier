@@ -110,7 +110,7 @@ export function createSessionMessageDelivery(params: Readonly<{
   assertExpectedAccount: (account: Pick<LazyActionAccountContext, 'accountId'>, context?: ActionExecutorContext) => void;
   /** Starts a stopped Session and waits until it answers; what it returns says why it didn't. */
   startStoppedSession: (account: LazyActionAccountContext, stopped: Awaited<ReturnType<typeof readMachineControlTargetForSessionAuthority>>,
-    context: ActionExecutorContext) => Promise<Readonly<{ ok: false; errorCode: string; error: string }> | null>;
+    context: ActionExecutorContext) => Promise<ActionExecuteFailure | null>;
 }>): SessionMessageDelivery {
   const accountContext = params.account;
   const composerSubmission = params.composerSubmission;
