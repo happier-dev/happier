@@ -1052,7 +1052,7 @@ export default {
         ],
         [
           'Where can I see what my Home costs to run?',
-          'On a Home with paid plans enabled, the owner can open Economics in the Home console to review revenue and costs, including fixed costs and metered usage. Use Plans to manage what the Home offers.',
+          'On a Home with paid plans enabled, the owner can open Economics in the Home console to review revenue and costs, including fixed costs and metered usage, and to see how many subscriptions started, ended and still pay each month. Use Plans to manage what the Home offers.',
         ],
         [
           'Which sign-in providers work?',

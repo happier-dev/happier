@@ -236,6 +236,31 @@ describe('HomeAdministrationEconomicsScreen', () => {
     expect(table).toContain('homeGovernance.economics.addOnBasis');
   });
 
+  it('shows who started, ended and still pays by plan, and never reads an unrecorded month as zero', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    const paying = [
+      { subject: 'account', planId: 'plus', started: 31, ended: 12, paying: 507 },
+      { subject: 'team', planId: 'team', started: 3, ended: 1, paying: 48 },
+    ];
+    harness.answer(home, ANALYSIS_PATH, { select: (input) => ({ body: { ...ANALYSIS.byPlan as object, subscriptions: {
+      recordedSince: '2027-06', months: (input as { fromDay: string }).fromDay === '2027-06-01' ? [{ month: '2027-06', plans: paying }] : [],
+    } } }) });
+    const screen = await renderEconomics(home);
+    await press(screen, 'home-economics-tab:byPlan');
+    await waitForHomeGovernance(() => { expect(ids(screen)).toContain('home-economics-subscriptions-table'); });
+    const table = textUnder(screen.findByTestId('home-economics-subscriptions-table'));
+    for (const cell of ['Plus', '31', '12', '507', 'homeGovernance.teams', '48', 'homeGovernance.economics.colPayingNow']) {
+      expect(table).toContain(cell);
+    }
+
+    const monthFilter = screen.tree.root.findAll((node) => node.props.filter?.testID === 'home-economics-month')[0]!.props.filter;
+    await act(async () => monthFilter.onChange('2027-05'));
+    await waitForHomeGovernance(() => { expect(ids(screen)).toContain('home-economics-subscriptions-empty'); });
+    expect(ids(screen)).not.toContain('home-economics-subscriptions-table');
+    expect(textUnder(screen.findByTestId('home-economics-subscriptions'))).toContain('homeGovernance.economics.subscriptionsNotRecordedTitle');
+  });
+
   it('uses the loaded rates on a warm tab return and keeps them visible during a conflict retry', async () => {
     const home = await addHome();
     const ratesPath = '/v1/home/economics/rates/read';

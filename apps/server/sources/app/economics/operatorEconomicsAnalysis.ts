@@ -22,6 +22,7 @@ import {
     readOperatorEconomicsAccountsWithPositiveRevenueInTx,
     readOperatorEconomicsPeriodInTx,
 } from './operatorEconomicsRead';
+import { readSubscriptionMonthsInTx } from './operatorEconomicsSubscriptions';
 
 type Subjects = ReturnType<typeof projectOperatorEconomicsSubjects>;
 type Subject = NonNullable<ReturnType<Subjects['get']>>;
@@ -239,7 +240,8 @@ export async function readOperatorEconomicsAnalysisInTx(
     const subjects = projectOperatorEconomicsSubjects(period);
     switch (view) {
         case 'byPlan':
-            return { view, groups: await groupByPlan(tx, subjects, env) };
+            return { view, groups: await groupByPlan(tx, subjects, env),
+                subscriptions: await readSubscriptionMonthsInTx(tx, fromDay, toDay) };
         case 'cohorts':
             return { view, groups: await groupByCohort(tx, subjects, fromDay, toDay) };
         case 'accounts': {

@@ -302,8 +302,8 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Read Home Economics analysis',
-    description: 'Read one period analysis as a Home owner: payer count, recorded plan, signup cohort, Account losses or alerts.',
-    inputHints: { description: 'See the Home’s paying Accounts, signups, Account losses or alerts for the selected period.', fields: [], },
+    description: 'Read one period analysis as a Home owner: payer count, recorded plan with the subscriptions that started, ended and still pay each month, signup cohort, Account losses or alerts.',
+    inputHints: { description: 'See the Home’s paying Accounts, started and ended subscriptions, signups, Account losses or alerts for the selected period.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'economics', 'analysis', 'read'], path: '/v1/home/economics/analysis',
     inputSchema: HomeEconomicsAnalysisInputV1Schema, outputSchema: HomeEconomicsAnalysisV1Schema,

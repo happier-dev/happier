@@ -42,7 +42,7 @@ import {
   type HomeEconomicsMonth,
 } from './homeEconomicsStatement';
 import { HomeEconomicsAccountPeriod, HomeEconomicsAccounts, useHomeEconomicsAccountName } from './HomeEconomicsAccounts';
-import { HomeEconomicsAlerts, HomeEconomicsGroups } from './HomeEconomicsAnalysisViews';
+import { HomeEconomicsAlerts, HomeEconomicsGroups, HomeEconomicsSubscriptions } from './HomeEconomicsAnalysisViews';
 import { HomeEconomicsPeriodNotice, HomeEconomicsReadNotice } from './HomeEconomicsReadNotice';
 import { HomeEconomicsFixedCosts, showFixedCostSheet, useHomeEconomicsFixedCosts } from './HomeEconomicsFixedCosts';
 import { HomeEconomicsRates, useHomeEconomicsRates } from './HomeEconomicsRates';
@@ -310,6 +310,7 @@ const EconomicsBody = React.memo(function EconomicsBody(
       ) : null}
       {place.tab === 'byPlan' || place.tab === 'cohorts' ? <HomeEconomicsGroups month={month} view={place.tab}
         analysis={place.tab === 'byPlan' ? byPlan : cohorts} /> : null}
+      {place.tab === 'byPlan' ? <HomeEconomicsSubscriptions month={month} analysis={byPlan} /> : null}
       {place.tab === 'accounts' ? <HomeEconomicsAccounts context={context} month={month} analysis={accounts}
         onOpenAccount={(id) => navigate({ accountId: id })} /> : null}
       {place.tab === 'costs' ? (

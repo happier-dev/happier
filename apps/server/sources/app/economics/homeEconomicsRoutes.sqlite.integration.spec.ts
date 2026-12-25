@@ -381,6 +381,61 @@ describe('owner Economics period read on SQLite', () => {
         } finally { await app.close(); }
     });
 
+    it('counts who started, ended and still pays per month and plan, Teams apart and changes as neither', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+        const app = createAuthenticatedTestApp();
+        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
+        const request = (operation: string, fromDay: string, toDay: string, actorId = owner.id) => app.inject({
+            method: 'POST', url: `/v1/home/economics/${operation}`, headers: { 'x-test-user-id': actorId },
+            payload: { fromDay, toDay, view: 'byPlan' },
+        });
+        const read = async (fromDay: string, toDay: string) => {
+            const response = await request('analysis', fromDay, toDay);
+            expect(response.statusCode, response.body).toBe(200);
+            const analysis = HomeEconomicsAnalysisV1Schema.parse(response.json());
+            return analysis.view === 'byPlan' ? analysis.subscriptions : undefined;
+        };
+        try {
+            expect(await read('2026-08-01', '2026-09-01')).toEqual({ recordedSince: null, months: [] });
+            const account = { subjectKind: 'account', planId: 'plus', recordedMonth: '2026-08' };
+            await db.planSubscriberPeriod.createMany({ data: [
+                // The provider gave no start for the first; the second paid since before the records began.
+                { ...account, subjectId: 'before' },
+                { ...account, subjectId: 'older', startedMonth: '2026-03', endedMonth: '2026-10' },
+                // Started and ended in one month, and nobody is left to name.
+                { ...account, startedMonth: '2026-09', endedMonth: '2026-09', recordedMonth: '2026-09' },
+                // Moved from Plus to Pro.
+                { ...account, subjectId: 'moved', startedMonth: '2026-08', endedMonth: '2026-10', endedByChange: true },
+                { ...account, subjectId: 'moved', planId: 'pro', startedMonth: '2026-10', startedByChange: true, recordedMonth: '2026-10' },
+                { subjectKind: 'team', subjectId: 'a-team', planId: 'team', startedMonth: '2026-10', recordedMonth: '2026-10' },
+            ] });
+            const august = { month: '2026-08', plans: [{ subject: 'account', planId: 'plus', started: 1, ended: 0, paying: 3 }] };
+            const september = { month: '2026-09', plans: [{ subject: 'account', planId: 'plus', started: 1, ended: 1, paying: 3 }] };
+            const october = { month: '2026-10', plans: [
+                { subject: 'account', planId: 'plus', started: 0, ended: 1, paying: 1 },
+                { subject: 'account', planId: 'pro', started: 0, ended: 0, paying: 1 },
+                { subject: 'team', planId: 'team', started: 1, ended: 0, paying: 1 },
+            ] };
+            expect(await read('2026-05-01', '2026-11-01')).toEqual({ recordedSince: '2026-08', months: [august, september, october] });
+            expect(await read('2026-07-01', '2026-08-01')).toEqual({ recordedSince: '2026-08', months: [] });
+            expect(await read('2090-01-01', '2090-03-01')).toEqual({ recordedSince: '2026-08', months: [] });
+
+            const member = await db.account.create({ data: { publicKey: randomUUID() } });
+            expect((await request('analysis', '2026-10-01', '2026-11-01', member.id)).statusCode).toBe(403);
+            const csv = await request('csv', '2026-07-01', '2026-11-01');
+            const lines: string[] = csv.json().csv.trimEnd().split('\n');
+            expect(lines[0]).toMatch(/,subscriptionMonth,subscriber,subscriptionsStarted,subscriptionsEnded,subscriptionsPaying$/);
+            expect(new Set(lines.map(line => line.split(',').length)).size).toBe(1);
+            expect(lines.filter(line => line.includes(',2026-')).map(line => line.replace(/,{2,}/, ' '))).toEqual([
+                'plus 2026-08,account,1,0,3', 'plus 2026-09,account,1,1,3',
+                'plus 2026-10,account,0,1,1', 'pro 2026-10,account,0,0,1', 'team 2026-10,team,1,0,1',
+            ]);
+        } finally {
+            await db.planSubscriberPeriod.deleteMany();
+            await app.close();
+        }
+    });
+
     it('exports measured zero separately from missing and partially measured costs', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
         const partial = await db.account.create({ data: { publicKey: randomUUID() } });

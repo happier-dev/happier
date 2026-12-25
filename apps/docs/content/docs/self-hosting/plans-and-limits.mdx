@@ -149,6 +149,12 @@ In 0.3 development, the Home caps new Managed Server and Server Monitor enrollme
 
 For a positive quantity change, a server restart or a lost response can leave the Home unable to tell whether Polar received the request. The Home keeps the lower admission limit and waits for provider confirmation. If the quantity stays pending, use the Home log entry `Always-On add-on change awaits Polar confirmation` to identify the original subscription and requested quantity. Verify that exact subscription in Polar. The Home clears the pending change when Polar reports the target quantity or confirms that the original subscription has ended. If cancellation is authorized, cancel the original subscription in Polar and let the next verified billing reconciliation clear the change. Cancellation ends that subscription's capacity.
 
+## Subscriptions that start and end
+
+In 0.3 development, a Home owner can see in Home Administration → Economics → **By plan** how many subscriptions started and ended in a month and how many still pay, for each plan and for Teams. A Team counts once, whatever its seats. Changing plans is neither a start nor an end. A canceled subscription counts as ended when its paid time is over, and a refund only when it ends the plan. While a payment is being retried, the subscription still counts.
+
+Counting starts when the Home gets this version, from payments that Polar or the app stores confirmed. Earlier months say "Not recorded". The first month may be incomplete. The Home keeps the month, the plan and whether it was an Account or a Team. When somebody erases their Account, the numbers stay without them. **Export CSV** on the same tab includes the numbers.
+
 ## Wallet passes
 
 The 0.3 development server can export Apple Wallet and Google Wallet passes for signed-in Supporters and Contributors when `HAPPIER_FEATURE_SUPPORTER__ENABLED` is enabled. Each card has its own number. The Supporter wall counts active financial grants.

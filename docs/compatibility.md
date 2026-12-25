@@ -557,6 +557,10 @@ period-only input. Deploy matching Home and App revisions to use group
 metrics and group CSV. The Account signup date index is additive across the
 three database providers.
 
+The By plan answer also carries optional monthly subscription counts. A current app
+hides that section for a Home that doesn't send them. Earlier strict development
+readers require a matching 0.3 Home and reader.
+
 ## Home Economics paying Account count (unreleased 0.3)
 
 The signed Economics overview read counts the Accounts with positive revenue in

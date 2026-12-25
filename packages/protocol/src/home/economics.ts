@@ -77,6 +77,19 @@ const byPlanGroup = z.strictObject({
     ...economicsGroupFields,
     attribution: z.optional(z.enum(['paymentPlan', 'currentPlan', 'addOn'])),
 });
+const month = z.string().check(z.regex(/^\d{4}-(0[1-9]|1[0-2])$/));
+/** Payers per month from the first recorded one, `recordedSince`. A Team is one payer. Changing plans is neither a start nor an end. */
+const subscriptionMonths = z.strictObject({
+    recordedSince: z.nullable(month),
+    months: z.array(z.strictObject({
+        month,
+        plans: z.array(z.strictObject({
+            subject: z.enum(['account', 'team']), planId: z.string(), started: count, ended: count,
+            /** At the end of the month, or now while it is open. */
+            paying: count,
+        })),
+    })),
+});
 const cohortGroup = z.strictObject({
     ...economicsGroupFields,
     signupAccounts: z.optional(count),
@@ -97,7 +110,7 @@ const rankedAccount = z.strictObject({
 /** Observed period facts. Costs and comparable Account losses are denominated in USD. */
 export const HomeEconomicsAnalysisV1Schema = z.discriminatedUnion('view', [
     z.strictObject({ view: z.literal('overview'), accountsWithPositiveRevenue: count }),
-    z.strictObject({ view: z.literal('byPlan'), groups: z.array(byPlanGroup) }),
+    z.strictObject({ view: z.literal('byPlan'), groups: z.array(byPlanGroup), subscriptions: z.optional(subscriptionMonths) }),
     z.strictObject({ view: z.literal('cohorts'), groups: z.array(cohortGroup) }),
     z.strictObject({ view: z.literal('accounts'), accounts: z.array(rankedAccount), incomparableAccounts: count }),
     z.strictObject({ view: z.literal('alerts'), accountsAboveRevenue: count, payingAccountsAboveRevenue: count,
@@ -115,17 +128,16 @@ export type HomeEconomicsCsvInputV1 = z.infer<typeof HomeEconomicsCsvInputV1Sche
 
 export const HomeEconomicsCsvV1Schema = z.strictObject({ fileName: z.string(), csv: z.string() });
 
-const costMonth = z.string().check(z.regex(/^\d{4}-(0[1-9]|1[0-2])$/));
 // OperatorFixedCostEntry uses provider String and Int columns.
 const costText = z.string().check(z.trim(), z.minLength(1), z.maxLength(191));
 const fixedCostEntry = z.strictObject({
     id: costText,
-    monthKey: costMonth,
+    monthKey: month,
     category: costText,
     amountCents: z.int32().check(z.minimum(0)),
     currency: z.string().check(z.regex(/^[a-z]{3}$/)),
 });
-export const HomeEconomicsFixedCostsReadInputV1Schema = z.strictObject({ monthKey: costMonth });
+export const HomeEconomicsFixedCostsReadInputV1Schema = z.strictObject({ monthKey: month });
 export const HomeEconomicsFixedCostsV1Schema = z.strictObject({ entries: z.array(fixedCostEntry) });
 export const HomeEconomicsFixedCostsApplyInputV1Schema = z.discriminatedUnion('operation', [
     z.strictObject({ operation: z.literal('set'), entry: fixedCostEntry }),

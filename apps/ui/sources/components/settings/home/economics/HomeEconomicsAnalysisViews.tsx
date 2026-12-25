@@ -30,6 +30,14 @@ type Group = PlanGroup & CohortGroup;
 const DASH = '—';
 const NO_GROUPS: readonly Group[] = Object.freeze([]);
 
+function formatEconomicsMonth(key: string, locale: string): string {
+  return formatWithCachedDateTimeFormatter(
+    Date.parse(`${key}-01T00:00:00Z`),
+    locale,
+    { month: 'long', year: 'numeric', timeZone: 'UTC' },
+  );
+}
+
 /** One group's net revenue: one currency in its own money, several said as such, none an em dash. */
 function groupRevenue(group: Group, locale: string): string {
   if (group.revenue.length === 0) return DASH;
@@ -90,11 +98,7 @@ export function HomeEconomicsGroups(
     }
     return key === null
       ? t('homeGovernance.economics.cohortUnknown')
-      : formatWithCachedDateTimeFormatter(
-          Date.parse(`${key}-01T00:00:00Z`),
-          locale,
-          { month: 'long', year: 'numeric', timeZone: 'UTC' },
-        );
+      : formatEconomicsMonth(key, locale);
   };
   const columns = React.useMemo<HappierDataColumn[]>(
     () => [
@@ -166,6 +170,55 @@ export function HomeEconomicsGroups(
             ...(byPlan ? [group.observedAccounts, group.accountsWithPositiveRevenue] : cohortCells(group, locale)),
             groupRevenue(group, locale),
             groupCost(group, locale),
+          ])}
+        />
+      </View>
+    </ItemGroup>
+  );
+}
+
+/** Who started, ended and still pays in the month, in the By plan tab's own read. */
+export function HomeEconomicsSubscriptions(
+  props: Readonly<{ month: HomeEconomicsMonth; analysis: HomeEconomicsAnalysisRead<'byPlan'> }>,
+) {
+  const { analysis, month } = props;
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  // A Home from before the records leaves them out.
+  const subscriptions = analysis.read?.kind === 'ready' ? analysis.read.period.subscriptions : undefined;
+  if (!subscriptions) return null;
+  const { recordedSince } = subscriptions;
+  const plans = subscriptions.months.find((entry) => entry.month === month.key)?.plans;
+  const since = recordedSince && formatEconomicsMonth(recordedSince, getPreferredLanguage());
+  const title = t('homeGovernance.economics.subscriptionsTitle', { month: month.label });
+  if (!since || !plans?.length) {
+    return (
+      <ItemGroup testID="home-economics-subscriptions">
+        <SurfaceStateCard kind="empty" iconName="arrows-clockwise" testID="home-economics-subscriptions-empty"
+          title={plans ? t('homeGovernance.economics.subscriptionsEmptyTitle', { month: month.label })
+            : t('homeGovernance.economics.subscriptionsNotRecordedTitle', { month: month.label })}
+          reason={since ? t('homeGovernance.economics.subscriptionsNotRecordedBody', { month: since })
+            : t('homeGovernance.economics.subscriptionsNoneYet')} />
+      </ItemGroup>
+    );
+  }
+  return (
+    <ItemGroup testID="home-economics-subscriptions" title={title}
+      description={t('homeGovernance.economics.subscriptionsBody', { month: since })}>
+      <View testID="home-economics-subscriptions-table">
+        <HappierDataTable
+          theme={pluginTheme}
+          label={title}
+          columns={[
+            { label: t('homeGovernance.economics.colPlan') },
+            { label: t('homeGovernance.economics.colStarted'), priority: 'primary' },
+            { label: t('homeGovernance.economics.colEnded'), priority: 'primary' },
+            { label: t(month.current ? 'homeGovernance.economics.colPayingNow' : 'homeGovernance.economics.colPayingAtEnd'),
+              priority: 'primary' },
+          ]}
+          rowIds={plans.map(({ subject, planId }) => `${subject}:${planId}`)}
+          rows={plans.map(({ subject, planId, started, ended, paying }) => [
+            subject === 'team' ? t('homeGovernance.teams') : homeBillingPlanTitle(planId, null), started, ended, paying,
           ])}
         />
       </View>

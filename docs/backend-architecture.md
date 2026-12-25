@@ -658,6 +658,11 @@ where retained access and renewal facts are insufficient. CSV for either tab
 uses the same group projection. The owner-wide default export still provides
 account-level period facts and fixed costs.
 
+By Plan also returns the subscriptions of each recorded month in the period: started,
+ended and paying at the month's end (now, while it is open) per plan, with Teams apart.
+`recordedSince` names the first recorded month. Earlier months aren't in the answer or
+in the CSV, and the App says that they aren't recorded.
+
 Home Economics admission requires an active Home owner and the server's
 paid-plans decision.
 

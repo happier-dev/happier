@@ -45,16 +45,18 @@ export function buildOperatorEconomicsGroupCsv(analysis: Extract<HomeEconomicsAn
     const totals = ['currency', 'grossCents', 'feeCents', 'netCents', 'feeEstimated', 'recordedCostCents', 'costsPartial'];
     const rows: CsvRow[] = [analysis.view === 'cohorts'
         ? ['cohortMonth', 'signupAccounts', 'convertedAccounts', 'churnedAccounts', ...totals]
-        : ['planOrAddOn', 'attribution', 'observedAccounts', 'accountsWithPositiveRevenue', ...totals]];
+        : ['planOrAddOn', 'attribution', 'observedAccounts', 'accountsWithPositiveRevenue', ...totals,
+            'subscriptionMonth', 'subscriber', 'subscriptionsStarted', 'subscriptionsEnded', 'subscriptionsPaying']];
+    const noSubscriptions = analysis.view === 'byPlan' ? ['', '', '', '', ''] : [];
     function append(prefix: CsvRow, repeated: CsvRow, group: typeof analysis.groups[number]) {
         const recordedCosts = [group.recordedCostCents ?? '', String(group.costsPartial)];
         if (group.revenue.length === 0) {
-            rows.push([...prefix, '', '', '', '', '', ...recordedCosts]);
+            rows.push([...prefix, '', '', '', '', '', ...recordedCosts, ...noSubscriptions]);
             return;
         }
         for (const [index, revenue] of group.revenue.entries()) {
             rows.push([...(index === 0 ? prefix : repeated), revenue.currency, revenue.grossCents, revenue.feeCents,
-                revenue.netCents, String(revenue.feeEstimated), ...(index === 0 ? recordedCosts : ['', ''])]);
+                revenue.netCents, String(revenue.feeEstimated), ...(index === 0 ? recordedCosts : ['', '']), ...noSubscriptions]);
         }
     }
     if (analysis.view === 'cohorts') {
@@ -67,6 +69,12 @@ export function buildOperatorEconomicsGroupCsv(analysis: Extract<HomeEconomicsAn
         for (const group of analysis.groups) {
             const identity = [group.key ?? '', group.attribution ?? ''];
             append([...identity, group.observedAccounts, group.accountsWithPositiveRevenue], [...identity, '', ''], group);
+        }
+        // Months before the first record have no row, so nobody reads them as zero.
+        for (const { month, plans } of analysis.subscriptions?.months ?? []) {
+            for (const { planId, subject, started, ended, paying } of plans) {
+                rows.push([planId, '', '', '', '', '', '', '', '', '', '', month, subject, started, ended, paying]);
+            }
         }
     }
     return buildUsageCsvDocument(rows);
