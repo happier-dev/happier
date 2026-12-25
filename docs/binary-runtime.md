@@ -2929,6 +2929,8 @@ CLI host's package-local lookup tree before falling back to the checkout root.
 Native payloads retain their explicit support closure, while external installed
 plugins bundle dependencies through the existing plugin authoring owner.
 
+The npm package goes through the same selection as the installer payload (`projectRuntimePackageContents`): one copy of the build in `package-dist`, without the checkout's `dist`; bundled Plugins without their source and declarations, except files their manifest names as resources; and shared dependencies once.
+
 For public npm publication, the CLI's pkgroll build inlines its bundled internal workspaces into `package-dist`, except `PLUGIN_HOST_SHARED_RUNTIME_PACKAGES` (`apps/cli/scripts/pluginHostSharedRuntimePackages.mjs`: `@happier-dev/plugin-sdk` and `@happier-dev/protocol`). First-party plugin daemon bundles leave the same packages external, and the bundled-plugin generator reads the same list. Host and plugins therefore resolve one module instance of each from the shipped `node_modules` closure. An inlined host copy is a second instance: it duplicates the Protocol schema graph actually admitted by that runtime and gives host and plugin code different schema identities. Owner-level schema deferral reduces unused construction; it does not make duplicate identities safe.
 
 Because these imports stay external, a `package-dist` whose workspace publication lacks an export it imports fails when the daemon links the module, not when pkgroll runs. The canonical build publishes the workspace closure before pkgroll and refuses a mixed closure (`build.mjs`).

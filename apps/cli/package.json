@@ -247,6 +247,7 @@
     "libsodium-wrappers-sumo",
     "proper-lockfile",
     "typescript",
+    "zod",
     "tweetnacl",
     "ws"
   ],

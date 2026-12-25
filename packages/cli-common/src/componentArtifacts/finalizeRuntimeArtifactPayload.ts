@@ -1,4 +1,4 @@
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, existsSync } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -21,6 +21,7 @@ import { projectDuplicateRuntimePackages } from './projectDuplicateRuntimePackag
 import type { BinaryTarget } from './targets.js';
 import { PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS } from '../workspaces/index.js';
 import { resolveInstalledRuntimePackage } from '../../workspaceRuntimeDependencies.mjs';
+import { BUNDLED_PLUGIN_MANIFEST_RELATIVE_PATH, readBundledPluginPackageResourceRelativePaths } from '../../bundledPluginResources.mjs';
 
 async function readDirectories(directory: string) {
   return (await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
@@ -252,6 +253,42 @@ async function projectRuntimeMetadata(
       || (options.removeCommonJs && entry.name.endsWith('.cjs')))) {
       await rm(path);
     }
+  }
+}
+
+/** The CLI runs a plugin's built files. Its source serves only a checkout, except files its manifest names as resources. */
+async function projectBundledPluginPackage(packageRoot: string): Promise<void> {
+  const resources = new Set(readBundledPluginPackageResourceRelativePaths(packageRoot).map((path) => resolve(packageRoot, path)));
+  for (const entry of await readdir(packageRoot, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !/\.[cm]?tsx?$/.test(entry.name)) continue;
+    const path = join(entry.parentPath, entry.name);
+    if (!resources.has(path)) await rm(path);
+  }
+  const manifestPath = join(packageRoot, BUNDLED_PLUGIN_MANIFEST_RELATIVE_PATH);
+  if (!existsSync(manifestPath)) return; // A library shared by plugins has none.
+  await writeFile(manifestPath, JSON.stringify(JSON.parse(await readFile(manifestPath, 'utf8'))), 'utf8');
+}
+
+/** The one choice of what an installed CLI carries, for our installer and for the npm package. */
+export async function projectRuntimePackageContents(
+  payloadDir: string,
+  options: Readonly<{ pruneDependencyDeclarations?: boolean }> = {},
+): Promise<void> {
+  await projectDuplicateRuntimePackages(payloadDir);
+  await projectRuntimeMetadata(join(payloadDir, 'package-dist'), {
+    removeCommonJs: true,
+    removeDeclarations: true,
+  });
+  // Declarations remain available to SDK/plugin authors and executable
+  // source maps remain available to Bun and Node diagnostics. Only declaration
+  // navigation maps and incremental compiler state are runtime-inert.
+  await projectRuntimeMetadata(join(payloadDir, 'node_modules'), {
+    removeCommonJs: false,
+    removeDeclarations: options.pruneDependencyDeclarations === true,
+  });
+  const internalPackages = join(payloadDir, 'node_modules', '@happier-dev');
+  for (const { name } of await readDirectories(internalPackages)) {
+    if (name.startsWith('plugins-')) await projectBundledPluginPackage(join(internalPackages, name));
   }
 }
 
@@ -615,20 +652,9 @@ export async function finalizeRuntimeArtifactPayload(
     throw new Error('[component-artifacts] runtime payload finalization left linked entries behind');
   }
   if (target) {
-    await projectDuplicateRuntimePackages(payloadDir);
+    await projectRuntimePackageContents(payloadDir, options);
     await projectNativePackages(join(payloadDir, 'node_modules'), target, join(payloadDir, 'node_modules'));
     await projectCliRuntimeTools(payloadDir, target);
     await projectPublicSdkGovernanceFiles(payloadDir);
-    await projectRuntimeMetadata(join(payloadDir, 'package-dist'), {
-      removeCommonJs: true,
-      removeDeclarations: true,
-    });
-    // Declarations remain available to SDK/plugin authors and executable
-    // source maps remain available to Bun and Node diagnostics. Only declaration
-    // navigation maps and incremental compiler state are runtime-inert.
-    await projectRuntimeMetadata(join(payloadDir, 'node_modules'), {
-      removeCommonJs: false,
-      removeDeclarations: options.pruneDependencyDeclarations === true,
-    });
   }
 }

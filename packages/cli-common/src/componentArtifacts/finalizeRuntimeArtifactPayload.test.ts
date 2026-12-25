@@ -10,7 +10,7 @@ import * as tar from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { materializePrepublicationWorkspacePackageRoots } from '../workspaces/index.js';
-import { finalizeRuntimeArtifactPayload } from './finalizeRuntimeArtifactPayload.js';
+import { finalizeRuntimeArtifactPayload, projectRuntimePackageContents } from './finalizeRuntimeArtifactPayload.js';
 import { CLI_BINARY_TARGETS } from './targets.js';
 
 const execFileAsync = promisify(execFile);
@@ -53,6 +53,28 @@ async function createTempDir(): Promise<string> {
 }
 
 describe('finalizeRuntimeArtifactPayload', () => {
+    it('leaves out what an installed CLI never reads from its bundled plugins', async () => {
+        const root = await createTempDir();
+        const put = async (path: string, text = 'x') => {
+            await mkdir(join(root, path, '..'), { recursive: true });
+            await writeFile(join(root, path), text);
+        };
+        const plugin = 'node_modules/@happier-dev/plugins-example';
+        const manifest = { id: 'example', contributes: { resources: [{ id: 'ca', path: 'src/i18n/ca.json' }, { id: 'template', path: 'src/template.ts' }] } };
+        await put(`${plugin}/.happier-plugin/plugin.json`, JSON.stringify(manifest, null, 2));
+        const kept = [`${plugin}/dist/index.js`, `${plugin}/src/i18n/ca.json`, `${plugin}/src/template.ts`, 'package-dist/index.mjs',
+            'node_modules/@happier-dev/protocol/dist/index.d.ts'];
+        const removed = [`${plugin}/dist/index.d.ts`, `${plugin}/src/ui/page.tsx`, `${plugin}/node_modules/dep/index.d.ts`,
+            'package-dist/index.cjs', 'package-dist/index.d.mts'];
+        for (const path of [...kept, ...removed]) await put(path);
+
+        await projectRuntimePackageContents(root);
+
+        for (const path of kept) await expect(stat(join(root, path)), path).resolves.toBeDefined();
+        for (const path of removed) await expect(stat(join(root, path)), path).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await readFile(join(root, plugin, '.happier-plugin/plugin.json'), 'utf8')).toBe(JSON.stringify(manifest));
+    });
+
     afterEach(async () => {
         fsFailurePlan.failCopy = false;
         fsFailurePlan.failStagedRename = false;

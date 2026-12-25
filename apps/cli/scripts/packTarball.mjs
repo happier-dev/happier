@@ -22,6 +22,7 @@ import {
   bundleWorkspaceDeps as runCanonicalBundleWorkspaceDeps,
   loadCliCommonWorkspacesModule,
 } from './bundleWorkspaceDeps.mjs';
+import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
 import { readCliDistBuildManifest } from './finalizeDist.mjs';
 import { withOptionalCliSharedDepsBuildLock } from './optionalWorkspaceBundleLock.mjs';
 import { resolveCliPackageRoot, syncPackageDist } from './syncPackageDist.mjs';
@@ -566,6 +567,27 @@ function removeBuildOnlyFiles(snapshotRoot) {
   }
 }
 
+/** The package carries one copy of the build. `dist` is the checkout's own; every installed reader knows `package-dist`. */
+export async function projectNpmPackageContents(snapshotRoot) {
+  const { projectCliRuntimeEntrypoints, projectRuntimePackageContents } = await import('@happier-dev/cli-common/componentArtifacts');
+  removeBuildOnlyFiles(snapshotRoot);
+  rmSync(resolve(snapshotRoot, 'dist'), { recursive: true, force: true });
+  const manifestPath = resolve(snapshotRoot, 'package.json');
+  const { types: _types, ...manifest } = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  fs.writeFileSync(manifestPath, `${JSON.stringify({
+    ...manifest,
+    ...projectCliRuntimeEntrypoints(manifest),
+    ...(manifest.files ? { files: manifest.files.filter((entry) => entry !== 'dist' && !entry.startsWith('dist/')) } : {}),
+  }, null, 2)}\n`, 'utf8');
+  await projectRuntimePackageContents(snapshotRoot);
+  const buildManifestPath = resolve(snapshotRoot, 'package-dist', cliDistBuildManifest.CLI_DIST_BUILD_MANIFEST);
+  if (!fs.existsSync(buildManifestPath)) return;
+  cliDistBuildManifest.writeCliDistBuildManifest(
+    resolve(snapshotRoot, 'package-dist', 'index.mjs'),
+    JSON.parse(readFileSync(buildManifestPath, 'utf8')),
+  );
+}
+
 async function bundleNonWorkspaceBundledDependencies({
   packageRoot,
   snapshotRoot,
@@ -1003,7 +1025,7 @@ export async function packTarball(options = {}) {
     setCanonicalEnvValue(env, NPM_CACHE_ENV_KEY, npmCacheDir);
     fs.mkdirSync(npmCacheDir, { recursive: true });
 
-    removeBuildOnlyFiles(snapshotRoot);
+    await projectNpmPackageContents(snapshotRoot);
     // `npm pack --json` includes the complete file inventory in stdout. The CLI artifact contains
     // tens of thousands of intentional bundled files, so spawnSync can hit its fixed capture limit
     // after npm has successfully written the tarball. Silent mode reports only the exact filename.

@@ -27,7 +27,7 @@ resolve_happier_prefix_from_npm_global_package() {
     exit 1
   fi
 
-  local expected_entrypoint="$npm_global_root/@happier-dev/cli/dist/index.mjs"
+  local expected_entrypoint="$npm_global_root/@happier-dev/cli/package-dist/index.mjs"
   if [[ ! -f "$expected_entrypoint" ]]; then
     echo "[cli] expected packaged CLI entrypoint at: $expected_entrypoint" >&2
     echo "[cli] npm --version: $(npm --version 2>/dev/null || echo unknown)" >&2

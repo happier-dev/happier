@@ -84,7 +84,7 @@ function assertCliPackHasRuntimeEntrypoints({ tarballPath, exec }) {
   });
   const listing = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw ?? '');
   const entries = new Set(listing.split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean));
-  const requiredEntries = ['package/dist/index.mjs', 'package/package-dist/index.mjs'];
+  const requiredEntries = ['package/package-dist/index.mjs'];
   const missing = requiredEntries.filter((entry) => !entries.has(entry));
   if (missing.length > 0) {
     throw new Error(`cli-update local-build pack is missing required runtime entries: ${missing.join(', ')} (${tarballPath})`);

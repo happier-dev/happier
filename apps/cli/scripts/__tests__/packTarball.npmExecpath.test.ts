@@ -8,7 +8,9 @@ import {
   bundleWorkspacePackageWithRuntimeDependencies,
 } from '../../../../packages/cli-common/src/workspaces/index';
 import { createTempDirSync } from '../../src/testkit/fs/tempDir';
-import { packTarball as packTarballImpl, resolveCliPackManagedRuntimeStaging } from '../packTarball.mjs';
+import { readCliDistBuildManifest } from '../finalizeDist.mjs';
+import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
+import { packTarball as packTarballImpl, projectNpmPackageContents, resolveCliPackManagedRuntimeStaging } from '../packTarball.mjs';
 
 const loadCliCommonWorkspacesModuleFromSource = async () => ({
   bundleInstalledPackageWithRuntimeDependencies:
@@ -1319,6 +1321,31 @@ describe('packTarball (npmExecpath)', () => {
     });
     await expect(result).resolves.toMatchObject({ tarballName: 'artifact.tgz' });
     expect(spawn).toHaveBeenCalledOnce();
+  });
+
+  it('carries one copy of the build and names it in the package', async () => {
+    const root = createTempDirSync('happier-cli-pack-one-build-');
+    const put = (path: string, text: string) => {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text, 'utf8');
+    };
+    put('package.json', JSON.stringify({ name: '@happier-dev/cli', files: ['dist', 'dist/**', 'package-dist'], main: './dist/index.cjs',
+      types: './dist/index.d.cts', exports: { './lib': { require: { types: './dist/lib.d.cts', default: './dist/lib.cjs' },
+        import: { types: './dist/lib.d.mts', default: './dist/lib.mjs' } } } }));
+    for (const tree of ['dist', 'package-dist']) {
+      put(`${tree}/index.mjs`, "export * from './lib.mjs';\n");
+      put(`${tree}/lib.mjs`, 'export const answer = 1;\n');
+      put(`${tree}/lib.cjs`, 'exports.answer = 1;\n');
+      cliDistBuildManifest.writeCliDistBuildManifest(join(root, tree, 'index.mjs'), { builtAt: '2026-12-25T00:00:00.000Z' });
+    }
+
+    await projectNpmPackageContents(root);
+
+    expect(fs.existsSync(join(root, 'dist'))).toBe(false);
+    expect(readCliDistBuildManifest(join(root, 'package-dist', 'index.mjs'))).toMatchObject({ ok: true, manifest: { builtAt: '2026-12-25T00:00:00.000Z' } });
+    expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))).toEqual({
+      name: '@happier-dev/cli', type: 'module', files: ['package-dist'], main: './package-dist/index.mjs', module: './package-dist/index.mjs', imports: {}, exports: { './lib': './package-dist/lib.mjs' },
+    });
   });
 
   it('packs a private native inventory expanded by the workspace copier', async () => {

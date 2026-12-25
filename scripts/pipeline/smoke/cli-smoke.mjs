@@ -271,7 +271,7 @@ async function verifyInstalledProviderArtifact({ prefixDir, binPath, dryRun }) {
     assertProviderManifest(providerManifestModule.PLUGIN_MANIFEST, provider);
   }
 
-  const registryChunk = findSingleGeneratedRegistryChunk(path.join(cliPackageRoot, 'dist'));
+  const registryChunk = findSingleGeneratedRegistryChunk(path.join(cliPackageRoot, 'package-dist'));
   const registryModule = await import(pathToFileURL(registryChunk).href);
   const getResolvedContributionRegistry = Object.values(registryModule).find((value) => (
     typeof value === 'function' && value.name === 'getResolvedContributionRegistry'

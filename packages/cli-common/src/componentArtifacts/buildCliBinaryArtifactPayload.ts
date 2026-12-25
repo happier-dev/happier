@@ -607,6 +607,31 @@ type CliBinaryArtifactCodeOptions = {
   runCommand?: RunCommand;
 };
 
+/** How an installed CLI names its entry points: always the one build in `package-dist`. */
+export function projectCliRuntimeEntrypoints(manifest: Readonly<{ exports?: object; imports?: object }>) {
+  return {
+    type: 'module',
+    main: './package-dist/index.mjs',
+    module: './package-dist/index.mjs',
+    exports: Object.fromEntries(
+      Object.keys(manifest.exports ?? {}).map((key) => [
+        key,
+        `./package-dist/${key === '.' ? 'index' : key.slice(2)}.mjs`,
+      ]),
+    ),
+    imports: Object.fromEntries(
+      Object.entries(manifest.imports ?? {}).map(([key, value]) => [
+        key,
+        `./package-dist/${String(
+          (value as Record<string, unknown>)[SOURCE_CONDITION],
+        )
+          .slice('./src/'.length)
+          .replace(/\.[^.]+$/, '')}.mjs`,
+      ]),
+    ),
+  };
+}
+
 export async function buildCliBinaryArtifactCodePayload({
   target = resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS }),
   compileBinary = compileNodeSingleExecutable,
@@ -818,27 +843,9 @@ export async function stageCliBinaryArtifactCodePayload({
       join(payloadDir, 'package.json'),
       JSON.stringify({
         ...manifest,
-        type: 'module',
+        ...projectCliRuntimeEntrypoints(manifest),
         bundledDependencies: pluginMetadata.map((item) =>
           String(item.package.name),
-        ),
-        main: './package-dist/index.mjs',
-        module: './package-dist/index.mjs',
-        exports: Object.fromEntries(
-          Object.keys(manifest.exports ?? {}).map((key) => [
-            key,
-            `./package-dist/${key === '.' ? 'index' : key.slice(2)}.mjs`,
-          ]),
-        ),
-        imports: Object.fromEntries(
-          Object.entries(manifest.imports ?? {}).map(([key, value]) => [
-            key,
-            `./package-dist/${String(
-              (value as Record<string, unknown>)[SOURCE_CONDITION],
-            )
-              .slice('./src/'.length)
-              .replace(/\.[^.]+$/, '')}.mjs`,
-          ]),
         ),
       }),
     );
