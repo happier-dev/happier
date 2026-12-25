@@ -100,7 +100,7 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       expect(run?.kind === 'run' && run.failure?.cause).toContain(
         t(
           errorCode === 'native_install_failed'
-            ? 'newSession.failedToStart'
+            ? 'approvals.failureUnworded'
             : 'managedMachines.creation.homeNotGuestReachable',
         ),
       );
@@ -110,7 +110,7 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
 
   it.each([
     ['preset_limit_reached', 'machinePresets.limitWaits'],
-    ['some_unknown_code', 'newSession.failedToStart'],
+    ['some_unknown_code', 'approvals.failureUnworded'],
   ] as const)(
     'says what stopped an acquire refused before any operation exists (%s)',
     (code, expected) => {

@@ -7,6 +7,7 @@ import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCata
 import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { describeManagedLifecycleState } from '@/components/settings/machines/managed/managedLifecyclePresentation';
 import { describeManagedCreationFailureCode, describeManagedInstallationFailure } from './managedCreationPresentation';
+import { describeManagedActionFailureDiagnostic } from './managedNativeFailurePresentation';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
@@ -224,6 +225,7 @@ export function presentManagedCreationRun(
   }));
   const currentIndex = runSteps.findIndex(step => step.state === 'running' || step.state === 'failed');
   const code = progress.kind === 'failed' ? progress.code : described.operation?.error?.errorCode;
+  const diagnostic = code && describeManagedActionFailureDiagnostic(code, described.operation?.error?.details);
   const setupFailed = described.failed && described.setup !== undefined;
   // None is a failure of the start: its state could not be read, the person stopped it, or its Delete failed.
   const settled = progress.kind !== 'failed' ? null
@@ -233,7 +235,7 @@ export function presentManagedCreationRun(
           cause: described.failureMessage ?? t('managedMachines.creation.stoppedCause') }
         : null;
   const cause = settled ? settled.cause : setupFailed ? t('managedMachines.creation.setupFailedCause')
-    : described.failureMessage ?? (described.failed ? t('newSession.failedToStart') : null);
+    : described.failureMessage ?? (described.failed ? t(code ? 'approvals.failureUnworded' : 'newSession.failedToStart') : null);
   return {
     title: settled ? settled.title : setupFailed ? t('managedMachines.creation.setupFailedTitle', { name: machineName })
       : described.failed ? t('managedMachines.creation.startFailed', { name: machineName })
@@ -242,7 +244,7 @@ export function presentManagedCreationRun(
       : t('managedMachines.creation.starting', { name: machineName }),
     steps,
     activeStepStartedAtMs: runSteps.find(step => step.state === 'running')?.startedAt ?? null,
-    failure: described.failed && cause ? { cause, ...(code && !(progress.kind === 'failed' && progress.stoppedByPerson) ? { details: code } : {}) } : null,
+    failure: described.failed && cause ? { cause, ...(diagnostic && !(progress.kind === 'failed' && progress.stoppedByPerson) ? { details: diagnostic } : {}) } : null,
     line: settled ? settled.title : described.failed ? t('managedMachines.creation.startFailedQueued')
       : described.stopping ? t('runs.stop.stoppingLabel')
       : currentIndex >= 0 ? t('managedMachines.creation.startingStep', { name: machineName, current: currentIndex + 1, total: steps.length })

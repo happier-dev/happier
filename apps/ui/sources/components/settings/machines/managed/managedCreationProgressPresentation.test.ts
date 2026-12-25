@@ -211,6 +211,21 @@ describe('A creation as its transcript run and composer line (machine-pick-1204 
     expect(run?.failure?.details).toBe('target_unavailable');
   });
 
+  it('says a typed refusal that arrives as the text of a general failure', () => {
+    const run = presentManagedCreationRun('Guest', { kind: 'failed', code: 'action_failed', operation: { ...operation,
+      actionId: 'machines.managed.acquire', state: 'failed', error: { errorCode: 'action_failed', error: 'controller_retired' } } });
+    expect(run?.failure?.cause).toBe(t('session.startFailure.cause.controller_retired'));
+  });
+
+  it('says where the cause is when the provider\'s own command failed, and shows what it answered', () => {
+    const run = presentManagedCreationRun('Guest', { kind: 'failed', code: 'native_intent_unconfirmed', operation: { ...operation,
+      actionId: 'machines.managed.acquire', state: 'failed', error: { errorCode: 'native_intent_unconfirmed', error: 'native_intent_unconfirmed',
+        details: { kind: 'managedNative', nativeCause: { localCause: 'native_command_failed', command: 'run', exitCode: 125,
+          stderr: 'port is already allocated' } } } } });
+    expect(run?.failure?.cause).toBe(t('approvals.failureUnworded'));
+    expect(run?.failure?.details).toContain('port is already allocated');
+  });
+
   it('keeps the failure at Install Happier when it is read from its operation after a reload', () => {
     const run = presentManagedCreationRun('docker-1', { kind: 'failed', code: 'installation_failed', managedId: 'paid',
       operation: { ...operation, actionId: 'machines.managed.acquire', state: 'failed', domainRef: { kind: 'managedMachine', id: 'paid',

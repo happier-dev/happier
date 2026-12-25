@@ -95,8 +95,9 @@ export function describeManagedInstallationFailure(
         && progress.phase === 'ssh.auth.wait') return t('managedMachines.creation.enrollmentUnavailable');
     if (errorCode === 'auth_request_expired') return t('machineSignIn.expired');
     // The raw installer message stays behind Details.
+    const code = observedCode ?? operationCode;
     return resolveActionExecutionFailureMessage({ ok: false, errorCode, details, failureCause: receipt?.failureCause },
-        describeManagedCreationFailureCode({ code: observedCode ?? operationCode, details }) ?? '') || null;
+        (code && describeManagedAcquisitionRefusal(code)) ?? describeManagedCreationFailureCode({ code, details }) ?? '') || null;
 }
 
 /** Setup is observed on the admitted row; Join alone cannot complete this stage. */
