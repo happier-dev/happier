@@ -1,4 +1,6 @@
 import axios from 'axios';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createServer, type Server } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -34,7 +36,7 @@ const token = `header.${Buffer.from(JSON.stringify({ sub: 'source-account' })).t
 const source = { id: 'source/a', revision: 2, name: 'App', repository: {
   provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
   repository: { nameWithOwner: 'happier-dev/happier', cloneUrl: 'https://github.com/happier-dev/happier.git', visibility: 'public' as const }, protocol: 'https' as const,
-}, audience: [], createdByAccountId: 'source-account' };
+}, owner: { kind: 'account' as const, accountId: 'source-account' }, audience: [], createdByAccountId: 'source-account' };
 function deps() {
   return createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'source-session',
     mode: 'plain', ctx: null, serverId: 'source-home', serverHttpBaseUrl: 'https://source-home.test' });
@@ -232,6 +234,7 @@ describe('Source Actions through the CLI Account front door', () => {
     let retireAfterRead = false;
     const read = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       expect(config?.headers).toMatchObject({ Authorization: `Bearer ${bobToken}` });
+      if (url === 'https://source-home.test/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (url === 'https://source-home.test/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       expect(url).toBe(`https://source-home.test/v1/artifacts/${artifactId}`);
       if (retireAfterRead) current = false;
@@ -315,7 +318,8 @@ describe('Source Actions through the CLI Account front door', () => {
     expect(await owner.projectSourcesUpdate!({ ...input, expectedRevision: 2, patch: { attachment: {
       kind: 'attach', attachment: { purpose: 'dashboard', ref: { kind: 'doc', artifactId: 'dashboard', serverId: 'source-home' } },
     } } }, { ...context, externalActionExecutionAuthorization: { ...authorization,
-      binding: { ...authorization.binding, actionId: 'projects.sources.update' } } })).toEqual({ ok: false, error: 'artifact_unavailable' });
+      binding: { ...authorization.binding, actionId: 'projects.sources.update' } } })).toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable',
+      details: { reason: 'signed_root_projection' } });
     expect(request).not.toHaveBeenCalled();
     expect(artifactRead).not.toHaveBeenCalled();
   });
@@ -337,7 +341,7 @@ describe('Source Actions through the CLI Account front door', () => {
   it('reads keyless metadata on the captured Home and preserves conflict rows from non-success HTTP', async () => {
     const request = vi.spyOn(axios, 'request').mockResolvedValueOnce({ status: 200, data: { ok: true, sources: [source], coverage: { complete: false, nextCursor: 'next' } } })
       .mockResolvedValueOnce({ status: 409, data: { ok: false, error: 'source_conflict', current: source } });
-    const owner = createActionExecutor(deps());
+    const owner = createActionExecutor({ ...deps(), actionAutomations: createEmptyActionAutomationPort('source-account') });
     expect(await owner.execute('projects.sources.list', { serverId: 'source-home', query: 'app', limit: 5 }, { surface: 'cli', bypassApprovals: true }))
       .toMatchObject({ ok: true, result: { sources: [source], coverage: { complete: false, nextCursor: 'next' } } });
     expect(request.mock.calls[0]?.[0]).toMatchObject({ method: 'GET', url: 'https://source-home.test/v1/projects/sources?serverId=source-home&query=app&limit=5', headers: { Authorization: `Bearer ${token}` } });
@@ -421,19 +425,23 @@ describe('Source Actions through the CLI Account front door', () => {
           const probeAuthorization: Array<string | undefined> = [];
           let kind = 'widget-area-layout.v1';
           let status = 200;
-          const peer = createServer((request, response) => {
+          const peer = createServer(async (request, response) => {
+            let body = '';
+            for await (const chunk of request) body += chunk;
             // The real loopback HTTP listener can receive anonymous origin
             // probes. Keep protected Artifact requests separate from those
             // non-disclosing 403s rather than counting incidental probes.
             if (request.url === '/') probeAuthorization.push(request.headers.authorization);
             else requests.push(request.url ?? '/');
-            const allowed = request.headers.authorization === `Bearer ${actorToken}` && request.url === `/v1/artifacts/${artifactId}`;
-            response.writeHead(allowed ? status : 403, { 'Content-Type': 'application/json' });
-            response.end(JSON.stringify(allowed && status === 200 ? {
-              id: artifactId, ownerAccountId: 'artifact-owner', access: 'view', encryptionMode: 'plain',
+            // The containing Home is read by id, another Home through the selected-bodies read.
+            const single = request.url === `/v1/artifacts/${artifactId}`;
+            const allowed = request.headers.authorization === `Bearer ${actorToken}` && (single || request.url === '/v1/artifacts/read');
+            const artifact = { id: artifactId, ownerAccountId: 'artifact-owner', access: 'view' as const, encryptionMode: 'plain' as const,
               header: encodePlainArtifactStoredContent({ kind }), body: encodePlainArtifactStoredContent({ body: '{}' }),
-              dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-            } : { error: 'forbidden' }));
+              dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+            response.writeHead(allowed ? status : 403, { 'Content-Type': 'application/json' });
+            response.end(JSON.stringify(!allowed || status !== 200 ? { error: 'forbidden' } : single ? artifact
+              : artifactReadResponse(JSON.parse(body), id => id === artifactId ? artifact : null).data));
           });
           peers.push(peer);
           await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
@@ -462,7 +470,7 @@ describe('Source Actions through the CLI Account front door', () => {
           patch: { attachment: { kind: 'attach' as const, attachment: { purpose: 'dashboard' as const,
             ref: { kind: 'doc' as const, artifactId, serverId: foreign.id } } } } };
         expect(await owner.projectSourcesUpdate!(input, {})).toMatchObject({ ok: true, canManage: true });
-        expect(foreign.requests).toEqual([`/v1/artifacts/${artifactId}`]);
+        expect(foreign.requests).toEqual(['/v1/artifacts/read']);
         expect(local.requests).toEqual([]);
         expect(write.mock.calls[0]?.[0]).toMatchObject({ method: 'PATCH', url: `${local.url}/v1/projects/sources/source%2Fa`,
           headers: { Authorization: `Bearer ${token}` }, data: input });
@@ -491,10 +499,12 @@ describe('Source Actions through the CLI Account front door', () => {
         foreign.setKind('widget-area-layout.v1');
         expect(await owner.projectSourcesUpdate!(input, { externalActionCredential: credential,
           externalActionExecutionAuthorization: authorization, externalActionTarget: target }))
-          .toEqual({ ok: false, error: 'artifact_unavailable' });
+          .toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable',
+            details: { reason: 'signed_root_projection' } });
         expect(await owner.projectSourcesUpdate!(input, {
           externalActionExecutionAuthorization: authorization, externalActionTarget: target }))
-          .toEqual({ ok: false, error: 'artifact_unavailable' });
+          .toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable',
+            details: { reason: 'signed_root_projection' } });
         expect(foreign.requests).toHaveLength(3);
         for (const authorization of [...local.probeAuthorization, ...foreign.probeAuthorization]) expect(authorization).toBeUndefined();
         expect(write).not.toHaveBeenCalled();
@@ -519,7 +529,8 @@ describe('Source Actions through the CLI Account front door', () => {
       header: encodePlainArtifactStoredContent({ kind }), body: encodePlainArtifactStoredContent({ body: '{}' }),
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
     read.mockResolvedValueOnce({ status: 403, data: { error: 'forbidden' } });
-    expect(await owner.projectSourcesUpdate!(input, {})).toEqual({ ok: false, error: 'artifact_unavailable' });
+    expect(await owner.projectSourcesUpdate!(input, {})).toMatchObject({ ok: false, errorCode: 'artifact_read_unavailable',
+      failureCause: { httpStatus: 403 } });
     read.mockResolvedValueOnce({ status: 200, data: artifact('prompt_doc.v2') });
     expect(await owner.projectSourcesUpdate!(input, {})).toEqual({ ok: false, error: 'artifact_wrong_kind' });
     expect(write).not.toHaveBeenCalled();
