@@ -2544,9 +2544,10 @@ jobs:
           exit $failed
 
       - name: Build the native programs the unit tests start
-        run: >-
-          node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module
-          -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
+        # Also the ones placed in a container of either processor type, which need two more Rust targets.
+        run: |
+          node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform session-targets
+          node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: true })'
 
       - name: Restore the Iroh addons
         id: iroh-addons
