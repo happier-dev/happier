@@ -20,6 +20,8 @@ import { readSessionInputAuthority } from "@happier-dev/protocol/sessions/messag
 
 import { registerAccountApiTokenManagementRoutes } from "@/app/api/routes/auth/registerAccountApiTokenManagementRoutes";
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { listPendingMessages } from "./pendingMessageService";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { machineUpdateHandler } from "@/app/api/socket/machineUpdateHandler";
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from "@/app/api/socket/machineSocketInstallationProof";
@@ -194,13 +196,13 @@ describe("whose request a message is, by the sign-in it came with", () => {
         machineUpdateHandler(session.ownerId, socket as unknown as Socket, { operationSocketBatchLimits: { ok: true,
             limits: { maxItems: 200, maxSerializedBytes: 524_288 } }, resolveCurrentSessionMachine: async () => machine.id });
         const target = { kind: "session" as const, sessionId: session.id };
-        const pass = async (signed: boolean, localId: string = randomUUID()) => {
+        const pass = async (signed: typeof principal | null, localId: string = randomUUID()) => {
             const request = SessionPendingEnqueueByMachineRequestV1Schema.parse({ v: 1, sessionId: session.id, targetMachineId: machine.id, localId,
                 content: { t: "plain", v: { role: "user", content: { type: "text", text: "hi" } } }, requestedAction: { v: 1, kind: "enqueue" } });
             const requestId = randomUUID();
             const effect = { target, effectActionId: "session.message.send" as const, installationId: machine.installationId! };
-            const authorization = signed ? await auth.mintExternalActionExecutionAuthorization({ accountId: session.ownerId, principalId: principal.principalId,
-                credentialId: principal.credentialId, grant: principal.grant, serverIdentityId: await getOrCreateServerIdentityId(), machineId: machine.id,
+            const authorization = signed ? await auth.mintExternalActionExecutionAuthorization({ accountId: session.ownerId, principalId: signed.principalId,
+                credentialId: signed.credentialId, grant: signed.grant, serverIdentityId: await getOrCreateServerIdentityId(), machineId: machine.id,
                 actionId: "session.message.send", requestId, target,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: { message: "hi" } }) }) : null;
             let response: unknown;
@@ -212,11 +214,20 @@ describe("whose request a message is, by the sign-in it came with", () => {
             return (await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } })).inputAdmissionReceipt;
         };
         // What the computer sends there itself is its own Agent's work, which names whom it is for.
-        expect(await pass(false)).not.toHaveProperty("sentByEmbedVisitor");
+        expect(await pass(null)).not.toHaveProperty("sentByEmbedVisitor");
         // The message the visitor began the chat with is theirs, also when it arrives after others.
-        expect(await pass(false, buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: session.tag })))
+        expect(await pass(null, buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: session.tag })))
             .toMatchObject({ issuer: "authenticatedMachine", sentByEmbedVisitor: true });
-        expect(await pass(true)).toMatchObject({ issuer: "authenticatedMachine", sentByEmbedVisitor: true });
+        expect(await pass(principal, "from-the-visitor")).toMatchObject({ issuer: "authenticatedMachine", sentByEmbedVisitor: true });
+        const limited = await auth.verifyPat((await session.token(session.sends)).token);
+        if (!limited.ok) throw new Error("The limited token is not current");
+        await pass(limited, "from-a-limited-token");
+        // Neither waiting message names the owner as its writer, although both came through the owner's Account.
+        const listed = await listPendingMessages({ actorUserId: session.ownerId, sessionId: session.id,
+            authentication: createPresentUserSessionAccessAuthentication(session.ownerId) });
+        if (!listed.ok) throw new Error(listed.error);
+        const waiting = listed.pending.filter((row) => row.localId.startsWith("from-"));
+        expect(waiting.map((row) => [row.localId, row.accountActor])).toEqual([["from-the-visitor", null], ["from-a-limited-token", null]]);
         await session.home.close();
     });
 

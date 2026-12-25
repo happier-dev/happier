@@ -170,7 +170,9 @@ export async function projectAuthenticatedAccountActorsById(
 function readSessionMessageActorAccountId(row: SessionMessageAccountActorSourceRow): string | null {
     if (parseSessionMessageRole(row.messageRole) !== 'user') return null;
     const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
-    const accountId = receipt?.issuer === 'authenticatedAccount' ? receipt.actorAccountId : null;
+    // A computer's receipt names a person only when Home verified who sent the message through it.
+    const accountId = receipt?.issuer === 'authenticatedAccount' ? receipt.actorAccountId
+        : receipt?.verifiedPresentUser ? receipt.actorAccountId ?? null : null;
     if (accountId === null) return null;
     if (row.authorAccountId != null && row.authorAccountId !== accountId) {
         warn({
@@ -223,12 +225,11 @@ export async function resolveSessionMessageAccountActor(
     const accountId = readSessionMessageActorAccountId(row);
     if (accountId === null) return null;
     const profile = row.authorAccountProfile;
-    if (profile !== undefined) {
-        const supporterEnabled = profile?.id === accountId && profile.supporterRing === true
-            && await isServerFeatureEnabledForHome("supporter");
-        return projectAccountActor(accountId, profile?.id === accountId ? projectAccountDisplayProfileV1(profile, supporterEnabled) : null);
+    if (profile?.id === accountId) {
+        const supporterEnabled = profile.supporterRing === true && await isServerFeatureEnabledForHome("supporter");
+        return projectAccountActor(accountId, projectAccountDisplayProfileV1(profile, supporterEnabled));
     }
-    // Older rows can still need a profile lookup. The read-only snapshot keeps
+    // Older rows, and rows a computer passed on, can still need a profile lookup. The read-only snapshot keeps
     // a later SQLite writer from holding that lookup ahead of delivery.
     const [actor] = await inTx((tx) => projectAuthenticatedAccountActorsById(tx, [accountId]), { readOnly: true });
     return actor ?? null;

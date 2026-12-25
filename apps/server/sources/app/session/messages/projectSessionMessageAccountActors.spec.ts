@@ -7,9 +7,13 @@ vi.mock("@/storage/blob/files", () => ({
 const warn = vi.fn();
 vi.mock("@/utils/logging/log", () => ({ warn: (...args: unknown[]) => warn(...args) }));
 
+const inTx = vi.fn<(read: (tx: unknown) => Promise<unknown>) => Promise<unknown>>();
+vi.mock("@/storage/inTx", () => ({ inTx: (read: (tx: unknown) => Promise<unknown>) => inTx(read) }));
+
 const {
     projectAuthenticatedAccountActorsById,
     projectSessionMessageAccountActors,
+    resolveSessionMessageAccountActor,
 } = await import("./projectSessionMessageAccountActors");
 
 function accountReceipt(
@@ -135,6 +139,18 @@ describe("projectSessionMessageAccountActors", () => {
             // `onDelete: SetNull` legitimately nulls the projection while the receipt survives.
             authorAccountId: null,
         }])).resolves.toEqual([{ v: 1, accountId: "acc_gone", profile: null }]);
+    });
+
+    it("names the person Home verified behind a message their computer passed on, also in the live update", async () => {
+        const { reader } = createAccountReader([ALICE]);
+        const row = { messageRole: "user", authorAccountId: null, inputAdmissionReceipt: {
+            ...MACHINE_RECEIPT, verifiedPresentUser: true, actorAccountId: "acc_alice", sessionRelationship: "owner",
+            admittedTarget: { homeId: "home", accountId: "acc_alice", sessionId: "session", machineId: "machine", installationId: "installation" } } };
+        const [actor] = await projectSessionMessageAccountActors(reader, [row]);
+        expect(actor).toMatchObject({ accountId: "acc_alice", profile: { name: "Alice Chen" } });
+        // The writer looked up no profile for a row whose author column stays empty: that isn't a deleted Account.
+        inTx.mockImplementationOnce(async (read) => await read({ ...reader, homeSettings: {} }));
+        await expect(resolveSessionMessageAccountActor({ ...row, authorAccountProfile: null })).resolves.toEqual(actor);
     });
 
     it("emits explicit null for machine, legacy, malformed, and non-user rows", async () => {

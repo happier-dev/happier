@@ -57,7 +57,7 @@ import { hasCanonicalFollowProviderInputAcceptanceInTx } from '@/app/session/fol
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { serializePendingMaterializedMessage } from './serializePendingMaterializedMessage';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
-import { enqueuePendingMessageByAuthenticatedMachine, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from './pendingMessageService';
+import { enqueuePendingMessageByAuthenticatedMachine, listPendingMessages, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from './pendingMessageService';
 import { materializeNextPendingMessage } from './materializeNextPendingMessage';
 
 async function countReceiverMuteReads<T>(read: () => Promise<T>) {
@@ -1075,6 +1075,12 @@ describe('requester Session input through the custodian Machine socket', () => {
             .toEqual({ status: 'accepted', localId: 'signed-for-the-computer' });
         expect((await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: 'signed-for-the-computer' } },
             select: { inputAdmissionReceipt: true } })).inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
+        // The waiting messages name the person who signed, never the owner of the computer that passed them on.
+        const listed = await listPendingMessages({ actorUserId: requester.id, sessionId: session.id,
+            authentication: createPresentUserSessionAccessAuthentication(requester.id) });
+        if (!listed.ok) throw new Error(listed.error);
+        expect(Object.fromEntries(listed.pending.map(row => [row.localId, row.accountActor?.accountId ?? null])))
+            .toEqual({ 'signed-hosted-input': requester.id, 'signed-for-the-computer': null });
         // A third Account's Action carried by the custodian still names a person who does not own this Session.
         const stranger = await db.account.create({ data: { publicKey: `stranger-${randomUUID()}`, encryptionMode: 'plain' } });
         expect(await enqueue('stranger-input', stranger.id).catch(() => ({ status: 'rejected' }))).toMatchObject({ status: 'rejected' });
@@ -1170,6 +1176,10 @@ describe('requester Session input through the custodian Machine socket', () => {
                 expect(await readReceipt(localId), credential).toMatchObject({
                     verifiedPresentUser: true, actorAccountId: f.account.id, sessionRelationship: 'owner',
                 });
+                const listed = await listPendingMessages({ actorUserId: f.account.id, sessionId,
+                    authentication: createPresentUserSessionAccessAuthentication(f.account.id) });
+                if (!listed.ok) throw new Error(listed.error);
+                expect(listed.pending.find(row => row.localId === localId)?.accountActor?.accountId, credential).toBe(f.account.id);
             }
         } finally { await f.app.close(); }
     });
