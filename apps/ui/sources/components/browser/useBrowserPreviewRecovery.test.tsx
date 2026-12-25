@@ -215,6 +215,27 @@ describe('useBrowserPreviewRecovery', () => {
     } finally { await hook.unmount(); }
   });
 
+  it('says over an open preview that its computer is out of reach', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const home = await addBrowserHome('https://open-preview-offline.example.test');
+    const scope = { sourceServerId: home.id, sourceAccountId: 'viewer-account' };
+    const now = Date.now();
+    storage.getState().applyMachines([createMachineFixture({ id: target.machineId, presenceProtocolVersion: 1, activeAt: now, updatedAt: now })], true, scope);
+    const publish = async (active: boolean, activeAt: number) => act(async () => {
+      storage.getState().applyMachineActivityUpdates([{ id: target.machineId, active, activeAt }], scope);
+    });
+    await publish(true, now);
+    const base = await createShellState();
+    const screen = await renderScreen(<BrowserShell state={base} browserSessionId="browser_session_1" platform="web"
+      machine={{ serverId: home.id, machineId: target.machineId }} onCommand={vi.fn()} testID="shell" />);
+    const said = () => screen.findAllHostsByTestId('shell-machine-reachability').length > 0;
+    try {
+      expect(said()).toBe(false);
+      await publish(false, now + 1);
+      expect(said()).toBe(true);
+    } finally { await screen.unmount(); }
+  });
+
   it('settles an unknown Open again when matching Running inventory arrives without another Machine RPC', async () => {
     const { useBrowserPreviewRecovery } = await import('./useBrowserPreviewRecovery');
     const { LocalServiceLaunchTargetV1Schema } = await import('@happier-dev/protocol/local/services/launcher/v1');

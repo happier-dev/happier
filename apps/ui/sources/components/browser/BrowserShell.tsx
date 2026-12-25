@@ -104,7 +104,7 @@ import { BrowserToolbar } from './BrowserToolbar';
 import type { BrowserViewportEmulationV1 } from '@happier-dev/protocol/browser/input/v1';
 import { BrowserViewportPicker, browserViewportChoices, selectedBrowserViewportChoiceId } from './BrowserViewportPicker';
 import { BrowserViewHost } from './BrowserViewHost';
-import { useCheckoutReachability, type CheckoutMachineScope } from '@/components/workspaces/reachability/checkoutReachability';
+import { CheckoutReachabilityLineView, useCheckoutReachability, type CheckoutMachineScope } from '@/components/workspaces/reachability/checkoutReachability';
 import { isDaemonAuthoritativeBrowserView, isManagedBrowserView } from '@/sync/domains/browser/control/commands';
 import type { BrowserOpenExternalAvailability } from '@/sync/domains/browser/actions/openExternal';
 import type { BrowserStreamedPageRect, BrowserStreamedSurfaceRuntime } from './adapters/BrowserStreamedTarget';
@@ -1121,6 +1121,11 @@ export function BrowserShell(props: Readonly<{
                 />
             ) : null}
             {props.panels}
+            {/* An open preview keeps its last page when its computer goes; nothing else here would say why it stopped answering. */}
+            {activeLocalPreviewMachineId !== null && activeLocalPreviewMachineId === props.machine?.machineId
+                && activeView?.loadingState !== 'failed' && !machineReachability.announced ? (
+                <CheckoutReachabilityLineView reachability={machineReachability} testID={`${testID}-machine-reachability`} />
+            ) : null}
             <BrowserStatusBar
                 testID={`${testID}-status`}
                 view={activeView}
