@@ -58,19 +58,29 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
     const revealedCellRef = React.useRef<Readonly<{ key: string | null; y: number }> | null>(null);
     // Only a move from one row to another travels. The row a list opens on, and a row kept in sight while the viewport
     // changes size, are placed: an animated reveal there holds the rows off their places until it ends.
-    const revealFocusedItem = React.useCallback((motion: 'travel' | 'place', onlyIfMoved = false) => {
+    const revealFocusedItem = React.useCallback((motion: 'travel' | 'place', onlyIfMoved = false, blocksRedrawn = false) => {
         const animated = motion === 'travel' && !args.reducedMotion;
         const index = focusedItemIndexRef.current;
         if (index < 0) return;
-        const cell = Platform.OS === 'web' && focusedCellDomIdRef.current !== null
-            ? document.getElementById(focusedCellDomIdRef.current)
-            : null;
-        if (cell) {
-            cell.scrollIntoView({ block: 'nearest' });
-            return;
-        }
+        const revealMountedCell = () => {
+            const cell = Platform.OS === 'web' && focusedCellDomIdRef.current !== null
+                ? document.getElementById(focusedCellDomIdRef.current)
+                : null;
+            cell?.scrollIntoView({ block: 'nearest' });
+            return cell !== null;
+        };
+        // A list that just moved its rows into blocks still shows the card at its old place.
+        if (!blocksRedrawn && revealMountedCell()) return;
         const ref = args.listRef.current;
         if (!ref || typeof ref.scrollToIndex !== 'function') return;
+        if (Platform.OS === 'web' && focusedCellDomIdRef.current !== null) {
+            // The block brings its cards: once the list stands on it, the card itself is revealed.
+            const key = focusedKeyRef.current;
+            void Promise.resolve(ref.scrollToIndex({ index, viewPosition: 0, animated })).then(() => {
+                if (focusedKeyRef.current === key) revealMountedCell();
+            });
+            return;
+        }
         if (Platform.OS !== 'web' && focusedCellDomIdRef.current !== null) {
             // Legend subtracts viewOffset from the row's position. A negative offset reaches
             // the actual cell within a tall block; before layout, the block top mounts its cells.
@@ -111,19 +121,22 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
         }
     }, [revealFocusedItem]);
 
-    const revealedKeyRef = React.useRef<string | null>(null);
+    const revealedRef = React.useRef<Readonly<{ key: string; inBlock: boolean }> | null>(null);
+    const focusedInBlock = (args.focusedCellDomId ?? null) !== null;
     React.useEffect(() => {
         if (args.focusedKey === null || args.focusedItemIndex < 0) {
             // Nothing focused here (or the row is not in this list): the next focus reveals.
-            revealedKeyRef.current = null;
+            revealedRef.current = null;
             return;
         }
-        if (revealedKeyRef.current === args.focusedKey) return;
-        const motion = revealedKeyRef.current === null ? 'place' : 'travel';
-        revealedKeyRef.current = args.focusedKey;
+        const revealed = revealedRef.current;
+        // A list draws one column until it knows its width: the row that moves into a column block then stands elsewhere.
+        if (revealed?.key === args.focusedKey && revealed.inBlock === focusedInBlock) return;
+        const redrawn = revealed?.key === args.focusedKey;
+        revealedRef.current = { key: args.focusedKey, inBlock: focusedInBlock };
         revealedCellLayoutsRef.current = cellLayoutsRef.current;
-        revealFocusedItem(motion);
-    }, [args.focusedKey, args.focusedItemIndex, revealFocusedItem]);
+        revealFocusedItem(revealed === null || redrawn ? 'place' : 'travel', false, redrawn);
+    }, [args.focusedKey, args.focusedItemIndex, focusedInBlock, revealFocusedItem]);
 
     const previousViewportSizeRef = React.useRef<ViewportSize | null>(null);
     const onViewportLayout = React.useCallback<NonNullable<VirtualizedListProps<unknown>['onLayout']>>(
