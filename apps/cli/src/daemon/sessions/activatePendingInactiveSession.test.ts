@@ -851,7 +851,7 @@ describe('activatePendingInactiveSession', () => {
     expect(fetchAccountEncryptionCurrentness).not.toHaveBeenCalled();
   });
 
-  it('rejects Pending activation for an externally linked session instead of spawning it', async () => {
+  it('keeps a message queued for a conversation only opened from outside instead of starting it', async () => {
     // A linked Session's hosted runtime is owned by External Sessions takeover:
     // durable Pending custody must not activate it behind takeover's back.
     const linked = createSession(false);
@@ -877,10 +877,13 @@ describe('activatePendingInactiveSession', () => {
       requestId: 'pending-after-ui-death',
       pendingVersion: 9,
       spawnSessionForInternalResume,
-    })).resolves.toMatchObject({ status: 'rejected', reason: 'takeover-required' });
+    })).resolves.toEqual({ status: 'not-needed', reason: 'held' });
 
     expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
-    expect(reportPendingSessionActivationFailure).toHaveBeenCalledOnce();
+    // It stays queued and asks for no start: the Session takes it once it runs after the takeover.
+    expect(updatePendingQueueV2RequestedAction).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1',
+      localId: 'pending-after-ui-death', resumeWhenAvailable: false }));
+    expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
 
     // The same link on a Session a Happier runner ran: its waiting message starts it.
     vi.mocked(fetchSessionByIdCompat).mockResolvedValue({ ...linked,
@@ -897,7 +900,7 @@ describe('activatePendingInactiveSession', () => {
     expect(spawnSessionForInternalResume).toHaveBeenCalledOnce();
   });
 
-  it('rejects Pending activation when the external link exists but is unresolved', async () => {
+  it('keeps a message queued when the external link exists but is unresolved', async () => {
     const unresolved = createSession(false);
     unresolved.metadata = JSON.stringify({
       ...JSON.parse(unresolved.metadata),
@@ -914,14 +917,13 @@ describe('activatePendingInactiveSession', () => {
       requestId: 'pending-after-ui-death',
       pendingVersion: 9,
       spawnSessionForInternalResume,
-    })).resolves.toMatchObject({ status: 'rejected', reason: 'takeover-required' });
+    })).resolves.toEqual({ status: 'not-needed', reason: 'held' });
 
     expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
-    expect(reportPendingSessionActivationFailure).toHaveBeenCalledWith({
-      token: 'token-only', sessionId: 'session-1', requestId: 'pending-after-ui-death',
-      requestedAt: 10, failureCode: 'runtime_start_failed',
-      failureDetails: { reason: 'takeover-required' },
-    });
+    // It stays queued and asks for no start: the Session takes it once it runs after the takeover.
+    expect(updatePendingQueueV2RequestedAction).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1',
+      localId: 'pending-after-ui-death', resumeWhenAvailable: false }));
+    expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
   });
 
   it('rejects a Pending activation owned by a different exact machine', async () => {

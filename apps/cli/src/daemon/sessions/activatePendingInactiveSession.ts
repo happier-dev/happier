@@ -57,7 +57,6 @@ type PendingInactiveSessionActivationResult =
       reason:
         | 'ineligible'
         | 'identity-unavailable'
-        | 'takeover-required'
         | 'session-directory-missing'
         | 'spawn-rejected';
     }>;
@@ -319,23 +318,25 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     if (await params.isSessionStartedHere?.(params.sessionId)) return { status: 'not-needed', reason: 'already-running' };
     return await rejectTerminal('identity-unavailable', undefined, undefined, 'encryption_material_unavailable');
   };
-  if (!metadata) return ownEncrypted ? await rejectUnproved() : await rejectTerminal('identity-unavailable');
-  // Pending delivery must not spawn a runtime for a conversation begun outside
-  // Happier — External Sessions takeover owns that activation. An unresolved
-  // link fails closed the same way.
-  if (isExternalSessionTakeoverRequiredV1(metadata)) {
-    return await rejectTerminal('takeover-required');
-  }
-  const ownerAccountId = finalAuthorization.admittedTarget?.accountId ?? readAccountIdFromToken(params.credentials.token);
-  const guestAccountId = pendingCandidate.authorAccountId !== ownerAccountId ? pendingCandidate.authorAccountId : null;
-  // The owner's message or press ends a Stop, a guest's message doesn't: it stays queued and asks for no start any more.
-  if (guestAccountId && !pendingCandidate.startAskedByOwner && !mayGuestMessageStartSession(metadata, finalAuthorization)) {
+  /** The message stays queued and asks for no start any more. */
+  const holdWithoutStart = async (): Promise<PendingInactiveSessionActivationResult> => {
     if (await params.isSessionStartedHere?.(params.sessionId)) return { status: 'not-needed', reason: 'already-running' };
     if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
     await updatePendingQueueV2RequestedAction({ token: params.credentials.token, sessionId: params.sessionId, localId: params.requestId,
       requestedAction: pendingCandidate.requestedAction, resumeWhenAvailable: false,
       resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${params.credentials.token}` }) });
     return { status: 'not-needed', reason: 'held' };
+  };
+  if (!metadata) return ownEncrypted ? await rejectUnproved() : await rejectTerminal('identity-unavailable');
+  // Pending delivery must not spawn a runtime for a conversation begun outside
+  // Happier — External Sessions takeover owns that activation, and the Session
+  // takes the message once it runs. An unresolved link waits the same way.
+  if (isExternalSessionTakeoverRequiredV1(metadata)) return await holdWithoutStart();
+  const ownerAccountId = finalAuthorization.admittedTarget?.accountId ?? readAccountIdFromToken(params.credentials.token);
+  const guestAccountId = pendingCandidate.authorAccountId !== ownerAccountId ? pendingCandidate.authorAccountId : null;
+  // The owner's message or press ends a Stop, a guest's message doesn't: it stays queued and asks for no start any more.
+  if (guestAccountId && !pendingCandidate.startAskedByOwner && !mayGuestMessageStartSession(metadata, finalAuthorization)) {
+    return await holdWithoutStart();
   }
   let admittedPendingSessionAttach: SpawnSessionOptions['admittedPendingSessionAttach'];
   let nativeResume: OwnSessionLocalConversation | undefined;
