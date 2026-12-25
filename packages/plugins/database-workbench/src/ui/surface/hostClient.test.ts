@@ -133,6 +133,37 @@ it('opens the connection again for the next read once its computer is back', asy
   } finally { client.dispose(); await fixture.dispose(); }
 });
 
+it('opens one new connection when the restarted computer no longer knows the page\'s own', async () => {
+  const descriptor = createDatabaseDescriptorV1Fixture();
+  const target = descriptor.target;
+  const content = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
+  let known = 'watch-1';
+  let opened = 0;
+  const fixture = await createHostFixture('forgotten-connection', {
+    async executeAction({ input: operand }) {
+      const { subscriptionId } = DatabaseOperationInputV1Schema.parse(operand);
+      if (subscriptionId !== known) throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+      return { ok: true, operation: 'schemas.list', schemas: [], completeness: { complete: true } };
+    },
+  });
+  const client = createHostWorkbenchClient({
+    ...fixture.context.hostApi,
+    async watchResource() {
+      known = `watch-${++opened}`;
+      return { subscriptionId: known, dispose() {}, initialSnapshot: { contentType: 'application/json',
+        digest: `sha256:${computeSha256HexDigest(content)}`, bytes: new TextEncoder().encode(content) } };
+    },
+  }, { pageLocation: false });
+  const signal = new AbortController().signal;
+  const list = () => client.operation({ operation: 'schemas.list', target, page: { rows: 20 } }, signal);
+  try {
+    await list();
+    known = 'nothing: the computer restarted';
+    await expect(Promise.all([list(), list()])).resolves.toMatchObject([{ ok: true }, { ok: true }]);
+    expect(opened).toBe(2);
+  } finally { client.dispose(); await fixture.dispose(); }
+});
+
 it('releases a pending connection demand on runtimes without DOMException', async () => {
   const fixture = await createHostFixture('released-demand');
   const disposeWatch = vi.fn(async () => {});

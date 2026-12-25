@@ -293,7 +293,16 @@ export function createHostWorkbenchClient(
     ...createHostTargetCatalogueClient(hostApi),
     machineDisplayName: (request, options) => hostApi.readMachineDisplayName(request, options),
     async operation(input, signal) {
-      return executeOperation(input, signal, await readDemandSubscriptionId(input.target, signal));
+      const subscriptionId = await readDemandSubscriptionId(input.target, signal);
+      try {
+        return await executeOperation(input, signal, subscriptionId);
+      } catch (error) {
+        if (subscriptionId === undefined || !isPluginError(error) || error.code !== 'plugin_resource_demand_unavailable') throw error;
+        // A restarted computer refuses the old connection before it runs anything. Reads that fail together share the new one.
+        const targetKey = workbenchTargetKey(input.target);
+        if (demands.get(targetKey)?.subscriptionId() === subscriptionId) releaseReadDemand(targetKey);
+        return await executeOperation(input, signal, await readDemandSubscriptionId(input.target, signal));
+      }
     },
     async access(target, signal) {
       const result: unknown = await hostApi.executeAction(
