@@ -594,7 +594,7 @@ const rrNotice = (S) => S.round === 1 && !S.retried
   ? { warn: true, html: `${RI.warn}<span>4 of 5 reviewers finished. CodeRabbit hit its rate limit. <button type="button" class="rp-link" data-rr-retry>Retry CodeRabbit</button></span>` }
   : S.round === 1
     ? { warn: false, html: `${RI.tick}<span>CodeRabbit finished on retry. The other reviewers kept their results.</span>` }
-    : { warn: false, html: `${RI.history}<span>Round 2 read <code style="font:400 12px/1 var(--mono)">a5c09e2</code>. Findings are matched exactly against round 1: new, still there or not found. You decide what is fixed.</span>` };
+    : { warn: false, html: `${RI.history}<span>Round 2 read <code style="font:400 12px/1 var(--mono)">a5c09e2</code>. Findings are matched against round 1: new, still there or not found. You decide what is fixed.</span>` };
 const RR_STEP_STATES = [{ round: 1 }, { round: 1, retried: true }, ...[false, true].flatMap((maya) => [null, ...RR_VERDICTS].map((verdict) => ({ round: 2, maya, verdict })))];
 
 // The steps sheet: the Round switch over the round's steps. Its ghosts carry the same switch without the live hooks.

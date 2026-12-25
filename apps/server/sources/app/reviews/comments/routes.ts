@@ -133,10 +133,13 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     workflowOriginSessionId?: string | null;
 }>> {
     const requested = params.canonicalRequest?.mutation;
-    // A Run without a Session speaks for its reviewer in two cases: it saves its findings, or answers about one in its Review.
+    // A Run without a Session speaks for its reviewer in three cases: it saves its findings, answers about one in its Review,
+    // or reopens one marked fixed that it found again.
     const answersInReview = requested?.actionId === "reviews.comments.reply" && Boolean(requested.input.reviewId);
+    const reopensInReview = requested?.actionId === "reviews.comments.transition" && Boolean(requested.input.reviewId)
+        && requested.input.expectedState === "resolved" && requested.input.toState === "open";
     if (params.headerPrincipal.actor.kind === "user"
-        || (params.headerPrincipal.actor.kind === "executionRun" && !answersInReview
+        || (params.headerPrincipal.actor.kind === "executionRun" && !answersInReview && !reopensInReview
             && params.headerPrincipal.currentIntent?.kind !== "review_findings_materialization")) {
         throw new ReviewCommentOperationError(
             "review_comment_permission_denied",

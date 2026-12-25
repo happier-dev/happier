@@ -4,7 +4,8 @@ import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '../s
 import { RpcError } from '../rpc/errors.js';
 import { isPersonOnlyReviewRoundV1, readReviewRoundRangeV1, type ReviewArtifactV1, type ReviewRecordPortV1, type ReviewRecordStartResultV1,
   type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1, type ReviewSourceKindV1 } from './reviewArtifactV1.js';
-import type { ReviewPrepareRoundInputV1, ReviewPreparedRoundV1 } from './reviewRoundActionsV1.js';
+import type { ReviewEarlierFindingV1, ReviewPrepareRoundInputV1, ReviewPreparedRoundV1 } from './reviewRoundActionsV1.js';
+import { ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1 } from './comments/actions.js';
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
 import { reviewReviewerIdentitiesForStartV1, reviewReviewerIdsForStartV1, type ReviewBase, type ReviewStartInput } from './reviewStart.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -244,6 +245,18 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
   return folder ?? (input.scope === 'repository' ? 'Whole repository' : 'Changes');
 }
 
+/** A list that can't be read never stops the round: its findings are then matched by their exact words only. */
+async function readEarlierFindings(reviewId: string,
+  listComments: (input: ReviewCommentListActionRequestV1) => Promise<unknown>): Promise<ReviewEarlierFindingV1[]> {
+  try {
+    const { items } = ReviewCommentListResponseV1Schema.parse(await listComments(
+      ReviewCommentListActionRequestV1Schema.parse({ reviewId, includeHistory: true, allPages: true })));
+    return items.flatMap(({ id, finding, findingIdentity, parentCommentId, tombstone }) => finding && findingIdentity && !parentCommentId && !tombstone
+      ? [{ id, title: finding.title, ...(finding.filePath ? { filePath: finding.filePath } : {}),
+        ...(finding.startLine ? { startLine: finding.startLine } : {}) }] : []);
+  } catch { return []; }
+}
+
 /** One initial admission and round/comparison preparation owner for every reviewer path. */
 export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1, deps: Readonly<{
   reviewRecords: Pick<ReviewRecordPortV1, 'start'> & Partial<Pick<ReviewRecordPortV1, 'read'>>;
@@ -251,6 +264,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   readPullRequestHead?: ReadRoundPullRequestHead;
   readHistory?: ReadRoundHistory;
   captureRange?: CaptureRoundRange;
+  listComments?: (input: ReviewCommentListActionRequestV1) => Promise<unknown>;
   /** The names a later round shows; without it the round keeps the names admitted before. */
   readReviewerIdentities?: (input: ReviewStartInput) => Promise<ReturnType<typeof reviewReviewerIdentitiesForStartV1>>;
   cwd?: string;
@@ -343,10 +357,12 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     startedAt: deps.startedAt, newRound: true, signal: deps.signal,
   }) : { reviewRound: input.reviewRound, updateHandle: undefined, retryFromRuns: undefined };
   const reviewRound = started.reviewRound;
+  const earlierFindings = isNewRound && deps.listComments ? await readEarlierFindings(reviewRound.reviewId, deps.listComments) : [];
   const skipped = retried ? roster.filter(id => !retried.includes(id)) : [];
   return { reviewRound, ...((isInitialAdmission || (isNewRound && deps.sourceKind === 'direct'))
     ? { updateHandle: started.updateHandle } : {}),
     ...(scmReviewScope ? { scmReviewScope } : {}), newRoundCostConsent: isNewRound ? readRecord(input.previousRoundContext).costConsent === true : null,
+    ...(earlierFindings.length ? { earlierFindings } : {}),
     ...(skipped.length ? { skippedReviewers: Object.fromEntries(skipped.map(id => [id, true as const])) } : {}),
     retryFromRuns: Object.fromEntries(roster.map(id => [id, started.retryFromRuns?.[id] ?? null])),
     ...(comparison ? { comparisonId: comparison.id, comparison } : {}),

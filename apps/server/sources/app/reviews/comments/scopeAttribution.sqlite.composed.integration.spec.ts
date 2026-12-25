@@ -39,6 +39,7 @@ import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serv
 import { createAccountServerActionDeps } from '../../../../../cli/src/api/accountServerActionDeps';
 import type { ExecutionRunState } from '../../../../../cli/src/agent/runtime/bridges/executionRun/executionRunTypes';
 import { captureScmComparison, deleteCapturedScmComparison } from '../../../../../cli/src/scm/comparisons/captureScmComparison';
+import { describePreparedReviewForPrompt } from '../../../../../cli/src/daemon/workflows/preparedReviewPrompt';
 import { runWithScmAccountScope } from '../../../../../cli/src/scm/accountScope';
 import { executeScmActionOperation } from '../../../../../cli/src/scm/actions/executeScmActionOperation';
 import { createScmBackendRegistry } from '../../../../../cli/src/scm/registry';
@@ -139,6 +140,8 @@ const { ArtifactView } = await import('../../../../../ui/sources/components/arti
 const { ReviewActivityFeed } = await import('../../../../../ui/sources/components/reviews/detail/ReviewActivityFeed');
 await import('../../../../../ui/sources/components/reviews/finding/ReviewFindingBody');
 const { ReviewDetailHost } = await import('../../../../../ui/sources/components/reviews/detail/ReviewDetailHost');
+const { projectReviewFindingActivity } = await import('../../../../../ui/sources/components/reviews/detail/reviewActivity');
+const { reviewFindingDecisionLabel } = await import('../../../../../ui/sources/components/sessions/reviews/findings/ReviewFindingRow');
 const { PluginAvailabilityActionHttpPathsV1 } = await import('@happier-dev/protocol/plugins/availability');
 const { PluginUiProviderInternal } = await import('../../../../../../packages/plugin-ui/src/components/PluginUiProvider');
 const { createTriageSourceV1Fixture } = await import('@happier-dev/triage-protocol/testing/v1');
@@ -374,7 +377,9 @@ it('reopens the Review and GitHub preview with B5 finding history and range qual
                     const finding = { id: 'existing', title: 'The current value is unsafe', severity: 'high', category: 'security', summary: 'Fall back to a safe value.', filePath: 'first.ts', startLine: 1 };
                     const recurring = { ...finding, id: 'recurring', title: 'The retry can still be skipped',
                         summary: 'Retain the retry when the connection drops.', filePath: 'second.ts' };
-                    const materialize = async (binding: typeof first.reviewRound, findings: Array<typeof finding>, score: number) => {
+                    const repairedFinding = { ...finding, id: 'repaired', title: 'The lock is never released', summary: 'Release it when the owner stops.' };
+                    const unchanged = { ...finding, id: 'unchanged', title: 'The timeout is ignored', summary: 'Read it before waiting.' };
+                    const materialize = async (binding: typeof first.reviewRound, findings: Array<typeof finding & { earlierFindingId?: string }>, score: number) => {
                         const runId = randomUUID();
                         const run: ExecutionRunState = { runId, callId: runId, sidechainId: runId, sessionId: null, depth: 0,
                             intent: 'review', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Review the PR.',
@@ -390,9 +395,11 @@ it('reopens the Review and GitHub preview with B5 finding history and range qual
                         await comments.settleRound({ ...run, status: 'succeeded', finishedAtMs: Date.now(), structuredMeta: result.structuredMeta });
                         return result.materialization!.comments;
                     };
-                    const initial = await materialize(first.reviewRound, [finding, recurring], 4);
+                    const initial = await materialize(first.reviewRound, [finding, recurring, repairedFinding, unchanged], 4);
                     const original = initial.find(({ findingId }) => findingId === finding.id)!.comment;
                     const firstRecurring = initial.find(({ findingId }) => findingId === recurring.id)!.comment;
+                    const repaired = initial.find(({ findingId }) => findingId === repairedFinding.id)!.comment;
+                    const untouched = initial.find(({ findingId }) => findingId === unchanged.id)!.comment;
                     const decided = ReviewCommentTransitionResponseV1Schema.parse(await execute('reviews.comments.transition',
                         buildReviewTriageTransitionRequestV1({ comment: original, decision: 'reject', clientMutationId: randomUUID() }))).comment;
                     const headB = await commit('second.ts', 'const content = true;\nexport { content };\n');
@@ -485,6 +492,80 @@ it('reopens the Review and GitHub preview with B5 finding history and range qual
                         comparisonCapture: { cwd, source }, previousRoundContext: {} }, { ...preparation, startedAt: Date.now() });
                     await materialize(full.reviewRound, [recurring], 5);
                     await reopen({ head: headC, ordinal: 3 });
+
+                    // A reviewer never words the same problem twice. It names the earlier finding it was shown instead.
+                    // The person fixed one of them, an Agent the other: only the Agent's fix is a claim a round can refute.
+                    const agent = { kind: 'agent' as const, agentId: 'claude', sessionId: randomUUID() };
+                    await db.session.create({ data: { id: agent.sessionId, accountId: account.id, tag: agent.sessionId, metadata: '{}', encryptionMode: 'plain' } });
+                    for (const [commentId, options] of [[firstRecurring.id, undefined], [repaired.id, { principal: { actor: agent } }]] as const) {
+                        for (const toState of ['open', 'resolved']) {
+                            const { state, serverRevision } = ReviewCommentGetResponseV1Schema.parse(
+                                await execute('reviews.comments.get', { reviewId, commentId })).comment;
+                            await execute('reviews.comments.transition', { reviewId, commentId, workspace: { machineId, path: cwd },
+                                toState, expectedState: state, expectedServerRevision: serverRevision, reason: 'Fixed in the folder.', clientMutationId: randomUUID() }, options);
+                        }
+                    }
+                    // Only a Run that reported the finding in this Review may open it again.
+                    const fixed = ReviewCommentGetResponseV1Schema.parse(
+                        await execute('reviews.comments.get', { reviewId, commentId: firstRecurring.id })).comment;
+                    await expect(execute('reviews.comments.transition', { reviewId, commentId: fixed.id, workspace: { machineId, path: cwd }, toState: 'open',
+                        expectedState: 'resolved', expectedServerRevision: fixed.serverRevision, reason: 'Not mine.', clientMutationId: randomUUID() },
+                    { principal: { actor: { kind: 'executionRun', agentId: 'codex', runId: randomUUID() } } })).rejects.toMatchObject({ code: 'review_comment_permission_denied' });
+                    const listComments = (input: import('@happier-dev/protocol/reviews/comments/actions').ReviewCommentListActionRequestV1) => execute('reviews.comments.list', input);
+                    const reworded = await prepareReviewRoundV1({ reviewInput, reviewRound: full.reviewRound, comparisonCapture: { cwd, source },
+                        previousRoundContext: {} }, { ...preparation, listComments, startedAt: Date.now() });
+                    const shown = describePreparedReviewForPrompt(reworded)!;
+                    const earlierId = (title: string) => {
+                        const line = shown.split('\n').find(row => row.includes(title));
+                        return line?.match(/^- ([^:]+):/)?.[1];
+                    };
+                    const again = await materialize(reworded.reviewRound, [
+                        { ...recurring, id: 'a', title: 'A dropped connection loses the retry', summary: 'Said in other words.', severity: 'blocker', startLine: 2, earlierFindingId: earlierId(recurring.title) },
+                        { ...finding, id: 'b', title: 'Unsafe current value', summary: 'Said differently.', earlierFindingId: earlierId(finding.title) },
+                        // A second problem can't take the same earlier finding, another file isn't the same place, and an unknown id is nobody's.
+                        { ...recurring, id: 'c', title: 'A second problem', earlierFindingId: earlierId(recurring.title) },
+                        { ...finding, id: 'd', title: 'The same mistake elsewhere', filePath: 'third.ts', earlierFindingId: earlierId(finding.title) },
+                        { ...finding, id: 'e', title: 'Something else', earlierFindingId: 'made-up' },
+                        // Its own exact words say which finding it is, whatever it names.
+                        { ...unchanged, id: 'f', earlierFindingId: earlierId(repairedFinding.title) },
+                        { ...repairedFinding, id: 'g', title: 'The lock outlives its owner', summary: 'Found once more.', earlierFindingId: earlierId(repairedFinding.title) },
+                    ], 2);
+                    const saved = Object.fromEntries(again.map(({ findingId, comment }) => [findingId, comment.id]));
+                    expect([saved.a, saved.b, saved.f, saved.g]).toEqual([firstRecurring.id, original.id, untouched.id, repaired.id]);
+                    expect(new Set([...Object.values(saved)]).size).toBe(7);
+                    const fixture = await mountReviewHome({ origin, token, accountId: account.id });
+                    try {
+                        const page = await fixture.render(React.createElement(ReviewDetailHost, { reviewId, serverId: fixture.scope.serverId, focusThreadId: firstRecurring.id }));
+                        const textOf = (id: string) => page.findAllHostsByTestId(id).flatMap(node => node.findAll(child => typeof child.type === 'string'))
+                            .flatMap(child => child.children).filter((child): child is string => typeof child === 'string').join(' | ');
+                        const row = (id: string) => textOf(`review-finding:${id}`);
+                        const fixed = t('reviewWalkthrough.detail.fixed'), otherWords = t('reviewWalkthrough.detail.stillThereReworded');
+                        try {
+                            await vi.waitFor(() => {
+                                // A fix an Agent recorded was wrong: open work again.
+                                expect(row(repaired.id)).toContain(otherWords);
+                                expect(row(repaired.id)).not.toContain(fixed);
+                                // What the person marked fixed stays so, says it was found again and shows what the reviewer wrote this time.
+                                expect(row(firstRecurring.id)).toContain(otherWords);
+                                expect(row(firstRecurring.id)).toContain(fixed);
+                                expect(row(firstRecurring.id)).toContain('A dropped connection loses the retry');
+                                expect(row(firstRecurring.id)).toContain('Said in other words.');
+                                // The person's Ignore holds in the next round.
+                                expect(row(original.id)).toContain(otherWords);
+                                expect(row(original.id)).toContain(reviewFindingDecisionLabel('reject'));
+                                // The same words again add nothing to read.
+                                expect(row(untouched.id)).toContain(t('reviewWalkthrough.detail.stillThere'));
+                                expect(row(untouched.id)).not.toContain(otherWords);
+                                expect(row(saved.c!)).toContain(t('reviewWalkthrough.detail.newInRound', { round: 4 }));
+                            });
+                            await page.pressByTestIdAsync(`review-finding-reopen:${firstRecurring.id}`);
+                            await vi.waitFor(() => { expect(row(firstRecurring.id)).not.toContain(fixed); });
+                        } finally { await page.unmount(); }
+                        const stored = await Promise.all([repaired.id, firstRecurring.id].map(async commentId => ReviewCommentGetResponseV1Schema.parse(
+                            await execute('reviews.comments.get', { reviewId, commentId, includeHistory: true })).comment));
+                        expect(stored.map(comment => projectReviewFindingActivity(comment).map(({ kind, actor }) => [kind, actor?.kind ?? null]))).toEqual([
+                            [['reopened', null], ['fixed', 'agent']], [['reopened', 'account'], ['fixed', 'account']]]);
+                    } finally { await fixture.dispose(); standardCleanup(); resetReviewRunCommentsForTests(); }
                 });
             }, { authentication: 'real' });
         } finally {

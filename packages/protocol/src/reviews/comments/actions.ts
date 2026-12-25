@@ -168,6 +168,7 @@ export type ReviewCommentListRequestV1 = z.infer<typeof ReviewCommentListRequest
 export const ReviewCommentListActionRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ReviewCommentListRequestV1Schema, {
   allPages: z.optional(z.literal(true)),
 })));
+export type ReviewCommentListActionRequestV1 = z.infer<typeof ReviewCommentListActionRequestV1Schema>;
 
 export const ReviewCommentGetRequestV1Schema = lazyZodSchema(() => z.strictObject({
   reviewId: ReviewCommentScopeV1Schema.shape.reviewId,

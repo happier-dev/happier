@@ -33,14 +33,17 @@ export const ReviewFindingSchema = lazyZodSchema(() => z.looseObject({
   comment: z.optional(ReviewFindingCommentReferenceV1Schema),
   attributionConfidence: z.optional(z.string().check(z.minLength(1))),
   scopeAttribution: z.optional(ReviewFindingScopeAttributionSchema),
+  /** Reviewers word one problem anew each time, so a later round's reviewer names the finding it saw instead. */
+  earlierFindingId: z.optional(z.string().check(z.describe(
+    'Only when the review lists earlier findings: the id of the listed finding that is this same problem. Omit it for a different problem, even a similar one.'))),
 }));
 
 export type ReviewFinding = z.infer<typeof ReviewFindingSchema>;
 export type ReviewFindingId = string;
 
-/** Durable finding content excludes the mutable reference back to its owning comment. */
+/** Durable finding content excludes the mutable reference back to its owning comment and the reviewer's pointer to it. */
 export const ReviewFindingContentSchema = lazyZodSchema(() => z.object({
-  ...z.omit(ReviewFindingSchema, { comment: true }).shape,
+  ...z.omit(ReviewFindingSchema, { comment: true, earlierFindingId: true }).shape,
   publicationPlacement: z.optional(z.literal(REVIEW_FINDING_SUMMARY_PLACEMENT_V1)),
 }));
 export type ReviewFindingContent = z.infer<typeof ReviewFindingContentSchema>;

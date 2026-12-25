@@ -47,6 +47,10 @@ it('lists who did what to the Review, newest first: decisions, fixes, verdicts, 
         transitionedAt: 50000,
         transitionedBy: { kind: 'user' as const, userId: 'bob' },
       },
+      // The next round found it again, then a person opened it once more.
+      ...[{ kind: 'executionRun' as const, agentId: 'claude', runId: 'run-2' }, { kind: 'user' as const, userId: 'alice' }]
+        .map((transitionedBy, index) => ({ transitionId: `reopened-${index}`, fromState: 'resolved' as const, toState: 'open' as const,
+          transitionedAt: 51000 + index, transitionedBy })),
     ],
   };
   const events = projectReviewActivity({
@@ -66,6 +70,8 @@ it('lists who did what to the Review, newest first: decisions, fixes, verdicts, 
     events.map((event) => [event.at, event.actor?.kind ?? null, event.kind]),
   ).toEqual([
     [60000, 'account', 'verdict'],
+    [51001, 'account', 'reopened'],
+    [51000, null, 'reopened'],
     [50000, 'account', 'fixed'],
     [30000, 'account', 'decided'],
     [10000, null, 'roundFinished'],

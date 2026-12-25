@@ -163,6 +163,8 @@ function eventSentence(event: ReviewActivityEvent) {
       });
     case 'fixed':
       return t('reviewWalkthrough.detail.eventFixed', { title: event.title });
+    case 'reopened':
+      return t(event.actor ? 'reviewWalkthrough.detail.eventReopened' : 'reviewWalkthrough.detail.eventFoundAgain', { title: event.title });
     case 'verdict':
       return t(VERDICT_WORDS[event.verdict]);
     case 'reviewerFinished':

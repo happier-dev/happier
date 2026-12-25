@@ -435,6 +435,25 @@ export async function replyToReviewComment(params: ReviewRunCommentsTarget & Rea
     recordReviewCommentWrites([response.parent, response.comment], params.scope);
 }
 
+/** Opens a comment marked fixed again, with the decision it had, after the writes already on their way to it. */
+export async function reopenReviewComment(params: ReviewRunCommentsTarget & Readonly<{
+    commentId: string;
+    execute?: ReviewCommentUiActionExecutor;
+}>): Promise<void> {
+    await writeChains.get(commentWriteKey(params.scope, params.commentId))?.write;
+    const comment = readReviewRunComments(params).comments.find(item => item.id === params.commentId);
+    if (!comment) throw new Error('review_comment_reference_unavailable');
+    const response = await resolveReviewCommentExecutor(params.scope, params.execute)('reviews.comments.transition', {
+        commentId: comment.id,
+        ...(comment.reviewId ? { reviewId: comment.reviewId } : {}),
+        ...(comment.projectId ? { projectId: comment.projectId } : {}),
+        ...(comment.workspace ? { workspace: comment.workspace } : {}),
+        toState: 'open', expectedState: 'resolved', expectedServerRevision: comment.serverRevision,
+        clientMutationId: `review-reopen:${randomUUID()}`,
+    }) as ReviewCommentTransitionResponseV1;
+    recordReviewCommentWrites([response.comment], params.scope);
+}
+
 export type ReviewFindingBulkDecisionResult = Readonly<{ updated: readonly string[]; failed: readonly string[]; failure?: ActionExecuteFailure }>;
 
 /** Selected roots share the same per-comment write chains and confirmed windows as a single decision. */

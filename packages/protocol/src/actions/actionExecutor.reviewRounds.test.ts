@@ -5,6 +5,9 @@ import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '../rev
 import { prepareReviewRoundV1 } from '../reviews/prepareReviewRoundV1.js';
 import { ReviewPrepareRoundInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
+import { ReviewCommentActionInputSchemasV1 } from '../reviews/comments/actions.js';
+import { matchesReviewCommentListFilters } from '../reviews/comments/queries.js';
+import { ReviewCommentV1Schema } from '../reviews/comments/v1.js';
 import { WorkflowRunStartRequestV1Schema } from '../workflows/actionsV1.js';
 import { evaluateWorkflowCondition, resolveWorkflowActionFieldBinding, resolveWorkflowValueReference } from '../../../../apps/cli/src/daemon/workflows/input.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
@@ -770,5 +773,32 @@ describe('Review round preparation', () => {
       target: { kind: 'machine', machineId: 'original-machine' },
       input: { cwd: '/workspace', source: { kind: 'workingTree' }, comparisonId: currentComparisonId },
     } });
+  });
+
+  it('gives a later round the findings of its Review, and starts it without them when they can’t be read', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const { reviewRound } = await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1'], startedAt: 1, initialState: 'completed' });
+    const ignored = ReviewCommentV1Schema.parse({ v: 1, id: 'ignored', threadId: 'ignored', accountId: 'account', reviewId: 'review',
+      finding: { id: 'finding', title: 'The retry is skipped', summary: 'Keep the retry.', severity: 'high', category: 'correctness', filePath: 'retry.ts', startLine: 4 },
+      findingIdentity: 'a'.repeat(64), body: 'Keep the retry.', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, transitions: [],
+      anchor: { kind: 'file', filePath: 'retry.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, author: { kind: 'user', userId: 'person' },
+      state: 'dismissed', reviewTriageStatus: 'reject', serverRevision: 2, createdAt: 1, updatedAt: 1 });
+    const { finding: _finding, findingIdentity: _identity, ...plain } = ignored;
+    const answer = { ...plain, id: 'answer', parentCommentId: 'ignored', state: 'open' as const };
+    const prepare = (reviewCommentAction: ActionExecutorDeps['reviewCommentAction']) =>
+      createActionExecutor({ reviewRecords: () => records, reviewCommentAction }).execute('review.prepare_round', { reviewRound,
+        reviewInput: { reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Find bugs.', scope: 'repository' },
+        previousRoundContext: { runId: 'previous-workflow' } }, { surface: 'ui' });
+    // The Home leaves decided findings out unless they are asked for.
+    const listed = await prepare(async ({ input }) => {
+      const request = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
+      return { items: [ignored, answer].filter(comment => matchesReviewCommentListFilters(comment, request)), cursor: null };
+    });
+    expect(listed).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 2 },
+      earlierFindings: [{ id: 'ignored', title: 'The retry is skipped', filePath: 'retry.ts', startLine: 4 }] } });
+    const unread = await prepare(async () => { throw new Error('offline'); });
+    expect(unread).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 3 } } });
+    expect(unread).not.toHaveProperty('result.earlierFindings');
   });
 });

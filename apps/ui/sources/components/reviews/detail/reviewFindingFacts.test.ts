@@ -18,6 +18,9 @@ describe('Review finding facts', () => {
       .toEqual(['reviewWalkthrough.detail.stillThere', 'reviewWalkthrough.detail.preExisting']);
     expect(reviewFindingFacts({ appearance: 'looks_addressed', scopeAttribution: 'unknown', roundOrdinal: 3 }))
       .toEqual(['reviewWalkthrough.detail.notFoundInRound(round=3)']);
+    // Other words than before are worth reading, so the row says so.
+    expect(reviewFindingFacts({ appearance: 'still_there', reworded: true, scopeAttribution: undefined, roundOrdinal: 2 }))
+      .toEqual(['reviewWalkthrough.detail.stillThereReworded']);
     // Unknown stays unknown: no word is drawn for it.
     expect(reviewFindingFacts({ appearance: 'unknown', scopeAttribution: 'in_selected_changes', roundOrdinal: 2 })).toEqual([]);
   });

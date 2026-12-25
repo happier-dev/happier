@@ -93,6 +93,34 @@ it.each(['finding', 'overview'] as const)('shows the typed decision refusal safe
   } finally { await screen.unmount(); }
 });
 
+it('offers to open a finding again on its page when a round found what the person had marked fixed', async () => {
+  const reviewId = 'fixed-found-again';
+  const base = buildReviewCommentFixture({ id: 'fixed-root', threadId: 'fixed-root', reviewId, accountId: 'alice', state: 'resolved',
+    reviewTriageStatus: 'accept', roundOrdinal: 1, findingIdentity: 'e'.repeat(64),
+    finding: { id: 'fixed-finding', title: 'Totals subtract', summary: 'Adds nothing', severity: 'high', category: 'correctness' } });
+  const root = { ...base, appearances: [1, 2].map(roundOrdinal => ({ roundOrdinal, runId: `run-${roundOrdinal}`, reviewerId: 'first' })) };
+  const sent: string[] = [];
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/reviews/comments') return Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null });
+    if (path.startsWith('/v1/reviews/comments/')) sent.push(String(init?.body));
+    return Response.json({}, { status: 404 });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Fixed', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Fixed' },
+    body: JSON.stringify({ v: 1, rounds: [1, 2].map(ordinal => ({ ordinal, state: 'completed', startedAt: ordinal, finishedAt: ordinal + 1,
+      reviewerIds: ['first'], runs: [] })) }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} focusThreadId={root.id} />);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:decision:reopen')).not.toBeNull());
+    expect(screen.findHostByTestId('review-detail:decision:accept')).toBeNull();
+    await screen.pressByTestIdAsync('review-detail:decision:reopen');
+    await vi.waitFor(() => expect(sent.join()).toContain('"toState":"open"'));
+  } finally { await screen.unmount(); }
+});
+
 it.each(['undecided', 'accept'] as const)('opens a finding with both saved suggestions and the person’s %s decision', async decision => {
   const reviewId = `pushed-finding-review-${decision}`;
   const first = buildReviewCommentFixture({

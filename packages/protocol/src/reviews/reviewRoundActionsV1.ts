@@ -7,6 +7,7 @@ import { ReviewRoundBindingV1Schema } from './reviewArtifactV1.js';
 import { ReviewScmScopeV1Schema } from './scope.js';
 import { ReviewReviewerChangeV1Schema, ReviewStartInputSchema } from './reviewStart.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
+import { ReviewFindingSchema } from './ReviewFinding.js';
 import { ExecutionRunStartResponseSchema, type ExecutionRunPublicState } from '../execution/runs/responseSchemas.js';
 import { WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
 import { ExecutionRunActionResponseSchema } from '../execution/runs/index.js';
@@ -29,6 +30,13 @@ export const ReviewPrepareRoundInputV1Schema: z.ZodMiniObject<{
 }));
 export type ReviewPrepareRoundInputV1 = z.infer<typeof ReviewPrepareRoundInputV1Schema>;
 
+/** One finding of an earlier round: the id its Review keeps it under, and enough to recognize it. */
+export const ReviewEarlierFindingV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)),
+  ...z.pick(ReviewFindingSchema, { title: true, filePath: true, startLine: true }).shape,
+}));
+export type ReviewEarlierFindingV1 = z.infer<typeof ReviewEarlierFindingV1Schema>;
+
 /** Actual admitted binding and captured evidence, shared by every leaf in this pass. */
 export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
     reviewRound: typeof ReviewRoundBindingV1Schema;
@@ -37,6 +45,7 @@ export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
     comparisonId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     comparison: z.ZodMiniOptional<typeof ScmComparisonSchema>;
     scmReviewScope: z.ZodMiniOptional<typeof ReviewScmScopeV1Schema>;
+    earlierFindings: z.ZodMiniOptional<z.ZodMiniArray<typeof ReviewEarlierFindingV1Schema>>;
     skippedReviewers: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, z.ZodMiniLiteral<true>>>;
     retryFromRuns: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, z.ZodMiniNullable<z.ZodMiniString<string>>>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
@@ -46,6 +55,8 @@ export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
   comparisonId: z.optional(z.string().check(z.minLength(1))),
   comparison: z.optional(ScmComparisonSchema),
   scmReviewScope: z.optional(ReviewScmScopeV1Schema),
+  /** What this Review's earlier rounds reported, for a reviewer to name when it finds the same problem again. */
+  earlierFindings: z.optional(z.array(ReviewEarlierFindingV1Schema)),
   /** Roster slots a single-reviewer retry leaves out of this round; their leaves do not run. */
   skippedReviewers: z.optional(z.record(z.string().check(z.minLength(1)), z.literal(true))),
   retryFromRuns: z.optional(z.record(z.string().check(z.minLength(1)), z.nullable(z.string().check(z.minLength(1))))),

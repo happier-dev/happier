@@ -271,6 +271,12 @@ whose session is still there continues it. One that ended, or whose session
 can't be opened again, starts fresh, and its row says so before you start.
 A round of a pull request reads what is pushed to it. Before you start, the
 dialog says when the folder has commits or changes that aren't pushed yet.
+The reviewers see the earlier findings and name the one they found again, so it
+stays one finding however they word it, and one you ignored stays ignored. When
+a reviewer words it differently, the finding says so and keeps the new words in
+its conversation. A fix an agent recorded is open again when the finding is
+found again. One you marked fixed yourself stays fixed, says **Still there** and
+offers **Reopen**.
 An earlier round's run that was still waiting for you is stopped and leaves
 **Needs you** and the Inbox; the Review keeps it under **Runs**.
 Open a finding to ask its reviewer about it, also after the round has finished

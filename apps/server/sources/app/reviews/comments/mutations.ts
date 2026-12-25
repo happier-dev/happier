@@ -82,6 +82,7 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
             switch (mutation.actionId) {
                 case "reviews.comments.transition": case "reviews.comments.bulkTransition":
                     assertReviewCommentTransitionActorAllowed({ ...principal, comment: current, fromState: current.state, toState: mutation.input.toState });
+                    assertReviewCommentReplyActorAllowed({ ...principal, comment: current });
                     if (principal.actor.kind !== "user" && current.state === "delegated" && (mutation.input.toState === "resolved" || mutation.input.toState === "pending_review") && !mutation.input.evidenceCount) throw new ReviewCommentOperationError("review_comment_invalid_transition", "Delegated completion requires typed evidence");
                     break;
                 case "reviews.comments.reply":

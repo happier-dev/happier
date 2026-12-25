@@ -9,7 +9,8 @@ import { ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
 import type { ScmComparisonCaptureInput } from '@happier-dev/protocol/scm/diffSummary';
 import { projectReviewQuestionSummaryV1, ReviewPublicationEvidenceSchema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
-import { createReviewFindingIdentityV1, createReviewFindingMessageHashV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
+import { createReviewFindingIdentityV1, createReviewFindingMessageHashV1, normalizeReviewFindingPathV1,
+  reviewFindingFoundAgainEvidenceV1, reviewFindingFoundAgainReasonV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewTriageOverlaySchema } from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
 import { parseReviewFollowUpV1 } from '@happier-dev/protocol/messages/structured/reviewFollowUpV1';
@@ -20,6 +21,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { logger } from '@/ui/logger';
 
 import { createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCommentPrincipalSigningContext, type ReviewCommentActionExecutor, type ReviewCommentCreateBatchItem } from '@/agent/reviews/comments/executor';
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -117,6 +119,16 @@ function findingAnchor(finding: ReviewFinding, runId: string): ReviewCommentAnch
     : { kind: 'line', filePath: finding.filePath, line: finding.startLine };
 }
 
+function findingExplanation(finding: ReviewFinding): string {
+  return [finding.summary === finding.title ? undefined : finding.summary, finding.whyItMatters, finding.evidence, finding.suggestion].filter(Boolean).join('\n\n');
+}
+
+/** The finding its own words name: the same place, title and explanation as before, or a new one. */
+function exactFindingIdentity(finding: ReviewFinding) {
+  return createReviewFindingIdentityV1({ path: finding.filePath, title: finding.title,
+    fingerprint: { normalizedMessageHash: createReviewFindingMessageHashV1(finding.summary) } });
+}
+
 function storedTriageStatus(comment: ReviewCommentV1): ReviewTriageStatus | null {
   if (comment.reviewTriageStatus) return comment.reviewTriageStatus;
   return null;
@@ -183,6 +195,65 @@ export function createReviewRunCommentService(deps: Readonly<{
         clientMutationId: `review-answer:${run.runId}:${parent.id}` }, { principal: { actor } });
     }));
   };
+  /**
+   * The findings a reviewer says it found again, by the comment that holds each one. Its own exact words win over a name.
+   * Only this Review's own findings in the same file count, each for one reported finding; everything else is new.
+   */
+  const readFoundAgain = async (execute: ReviewCommentActionExecutor, reviewId: string,
+    findings: readonly ReviewFinding[]): Promise<ReadonlyMap<ReviewFinding, string>> => {
+    const identities = new Map<ReviewFinding, string>();
+    if (!findings.some(finding => finding.earlierFindingId)) return identities;
+    // A list that can't be read never costs the findings.
+    const listed = await execute('reviews.comments.list', { reviewId, includeHistory: true, allPages: true })
+      .then(value => ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(value).items, () => []);
+    const exact = new Map(findings.map(finding => [finding, exactFindingIdentity(finding)]));
+    const reported = new Set(exact.values());
+    const known = new Set(listed.flatMap(({ findingIdentity }) => findingIdentity && reported.has(findingIdentity) ? [findingIdentity] : []));
+    const earlier = new Map(listed.map(comment => [comment.id, comment]));
+    for (const finding of findings) {
+      const comment = finding.earlierFindingId ? earlier.get(finding.earlierFindingId) : undefined;
+      if (!comment?.findingIdentity || comment.parentCommentId || comment.tombstone || known.has(comment.findingIdentity)
+        || known.has(exact.get(finding)!)
+        || normalizeReviewFindingPathV1(comment.finding?.filePath) !== normalizeReviewFindingPathV1(finding.filePath)) continue;
+      identities.set(finding, comment.findingIdentity);
+      earlier.delete(comment.id);
+    }
+    return identities;
+  };
+  /**
+   * What a round adds to a finding it found again: the reviewer's own words when they differ, so a wrongly named finding
+   * can't hide another problem, and open work again when an Agent had recorded the fix. A person's own Fixed stays.
+   */
+  const keepFoundAgain = async (execute: ReviewCommentActionExecutor, roundOrdinal: number, reporter: Readonly<{ agentId: string; runId: string }>, mutation: string,
+    principal: ReviewCommentCreateBatchItem['principal'], saved: ReviewCommentV1, reworded: ReviewFinding | undefined): Promise<ReviewCommentV1> => {
+    const { id, reviewId, projectId, workspace } = saved;
+    const scope = { ...(reviewId ? { reviewId } : {}), ...(projectId ? { projectId } : {}), ...(workspace ? { workspace } : {}) };
+    const options = { principal: { actor: principal!.actor, ...(principal?.workflowScope ? { workflowScope: principal.workflowScope } : {}) } };
+    let comment = saved;
+    if (reworded) {
+      const place = reworded.filePath ? `\`${reworded.filePath}${reworded.startLine ? `:${reworded.startLine}` : ''}\`` : '';
+      comment = ReviewCommentActionOutputSchemasV1['reviews.comments.reply'].parse(await execute('reviews.comments.reply', {
+        ...scope, parentCommentId: id, expectedParentServerRevision: comment.serverRevision,
+        body: [`**${reworded.title}**`, [`${reviewFindingFoundAgainReasonV1(roundOrdinal)}, ${reworded.severity}`, place].filter(Boolean).join(', '),
+          findingExplanation(reworded)].join('\n\n'),
+        evidence: [reviewFindingFoundAgainEvidenceV1(roundOrdinal)], clientMutationId: `review-found-again-words:${mutation}:${id}`,
+        // The Run that reported the finding speaks about it, as it does when it is asked.
+      }, { principal: { actor: { kind: 'executionRun', ...reporter } } })).parent;
+    }
+    const fixedBy = comment.state === 'resolved'
+      ? comment.transitions.filter(({ toState }) => toState === 'resolved').at(-1)?.transitionedBy : undefined;
+    if (!fixedBy || fixedBy.kind === 'user') return comment;
+    try {
+      return resultComment(await execute('reviews.comments.transition', { ...scope, commentId: id, toState: 'open', expectedState: 'resolved',
+        expectedServerRevision: comment.serverRevision, reason: reviewFindingFoundAgainReasonV1(roundOrdinal),
+        clientMutationId: `review-found-again:${mutation}:${id}` }, options));
+    } catch (error) {
+      // Another reviewer of the round may have opened it first; the finding itself is saved either way.
+      logger.warn('[EXECUTION RUN] A finding found again could not be opened again', { commentId: id,
+        code: normalizeActionExecutorThrownError(error, 'review.comments.materialize').errorCode });
+      return comment;
+    }
+  };
   return {
     async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
       readPullRequestComparisonPage: ReadPullRequestComparisonPage;
@@ -223,6 +294,7 @@ export function createReviewRunCommentService(deps: Readonly<{
           readHistory: async input => ScmLogListResponseSchema.parse(await executeScmActionOperation({
             actionId: 'scm.log.list', input, workingDirectory: cwd, signal: captureOptions?.signal,
           })),
+          listComments: input => readPorts(run).execute('reviews.comments.list', input),
         });
         const { updateHandle, ...launch } = prepared;
         const machineId = deps.scope.workspace?.machineId;
@@ -303,7 +375,7 @@ export function createReviewRunCommentService(deps: Readonly<{
       const runReview = ReviewRoundBindingV1Schema.safeParse(record(intentInput)?.reviewRound);
       const review = params.review ?? (runReview.success ? runReview.data : undefined);
       const comments: Array<ReviewRunMaterialization['comments'][number]> = [];
-      const pending: Array<ReviewCommentCreateBatchItem & { findingId: string }> = [];
+      const pending: Array<ReviewCommentCreateBatchItem & { findingId: string; reworded?: ReviewFinding }> = [];
       const failures: Array<ReviewRunMaterialization['failures'][number]> = [];
       const input = record(intentInput);
       const savedImport = readSavedReviewDocument(input) !== undefined;
@@ -319,6 +391,7 @@ export function createReviewRunCommentService(deps: Readonly<{
           // A missing link never costs the finding.
           ? await readRangePullRequestUrl(params.run, review.reviewId, params.readCapturedComparisonPage).catch(() => undefined) : undefined;
       const resolveSnapshot = createReviewCommentSnapshotResolver();
+      const foundAgain = review ? await readFoundAgain(execute, review.reviewId, params.findings) : undefined;
       const prepared = await Promise.all(params.findings.map(async finding => {
         try {
           if (!reviewerId) throw createActionExecuteFailureError({ ok: false, error: 'Review reviewer provenance is unavailable', errorCode: 'review_comment_invalid_request' });
@@ -344,7 +417,8 @@ export function createReviewRunCommentService(deps: Readonly<{
             normalizedMessageHash: createReviewFindingMessageHashV1(finding.summary), engineId,
             ...(finding.startLine ? { lineRange: { startLine: finding.startLine, endLine: finding.endLine ?? finding.startLine } } : {}),
           };
-          const findingIdentity = createReviewFindingIdentityV1({ path: finding.filePath, title: finding.title, fingerprint });
+          const foundAgainIdentity = foundAgain?.get(finding);
+          const findingIdentity = foundAgainIdentity ?? exactFindingIdentity(finding);
           const mutationSource = review
             ? JSON.stringify([review.reviewId, review.roundOrdinal, producingRunId, reviewerId,
               scope.workspace?.machineId ?? null, producingSessionId ?? null,
@@ -363,12 +437,12 @@ export function createReviewRunCommentService(deps: Readonly<{
               runId: producingRunId, reviewerId,
               ...(scope.workspace ? { machineId: scope.workspace.machineId } : {}),
               ...(producingSessionId ? { sessionId: producingSessionId } : {}) } } : {}),
-            anchor, snapshot, body: [finding.title, finding.summary === finding.title ? undefined : finding.summary, finding.whyItMatters, finding.evidence, finding.suggestion].filter(Boolean).join('\n\n'),
+            anchor, snapshot, body: [finding.title, findingExplanation(finding)].filter(Boolean).join('\n\n'),
             authorIntent: record(intentInput)?.reviewCommentAuthorIntent === 'open' ? 'open' : 'propose', fingerprint,
             linkedRefs: [...(pullRequestUrl ? [{ kind: 'pullRequest' as const, url: pullRequestUrl }] : []), ...(params.run ? [{ kind: 'executionRun' as const, id: producingRunId }] : []), ...(producingSessionId ? [{ kind: 'session' as const, id: producingSessionId }] : [])],
             clientMutationId: `review-finding:${createHash('sha256').update(mutationSource).digest('hex')}`,
           };
-          return { pending: { findingId: finding.id, input,
+          return { pending: { findingId: finding.id, ...(foundAgainIdentity ? { reworded: finding } : {}), input,
             principal: {
               ...(params.workflowScope ? { workflowScope: params.workflowScope } : {}),
               actor: workflowRunId
@@ -383,7 +457,7 @@ export function createReviewRunCommentService(deps: Readonly<{
                 effectBodySha256Base64Url: createHash('sha256').update(stringifyReviewCommentPrincipalCanonicalJsonV1(input)).digest('base64url'),
               },
             },
-          } satisfies ReviewCommentCreateBatchItem & { findingId: string } };
+          } satisfies ReviewCommentCreateBatchItem & { findingId: string; reworded?: ReviewFinding } };
         } catch (error) {
           const failure = normalizeActionExecutorThrownError(error, 'review.comments.materialize');
           return { failure: { findingId: finding.id, ...failure, error: redactTranscriptSecrets(failure.error) } };
@@ -397,6 +471,9 @@ export function createReviewRunCommentService(deps: Readonly<{
         try {
           if (!execute.createBatch) throw createActionExecuteFailureError({ ok: false, error: 'Review Comment batch transport is unavailable', errorCode: 'review_comment_request_failed' });
           const results = await execute.createBatch(pending);
+          const kept = await Promise.allSettled(results.map(async (result, index) => result.ok && review
+            ? keepFoundAgain(execute, review.roundOrdinal, { agentId: engineId, runId: producingRunId }, `${producingRunId}:${producingCallId}`, pending[index]!.principal,
+              result.comment, pending[index]!.reworded) : null));
           for (const [index, result] of results.entries()) {
             const finding = pending[index]!;
             if (!result.ok) {
@@ -404,7 +481,13 @@ export function createReviewRunCommentService(deps: Readonly<{
               failures.push({ findingId: finding.findingId, ...failure });
               continue;
             }
-            const comment = result.comment;
+            const again = kept[index]!;
+            if (again.status === 'rejected') {
+              // The finding is saved, the reviewer's new words are not: say so instead of losing them silently.
+              const failure = normalizeActionExecutorThrownError(again.reason, 'review.comments.materialize');
+              failures.push({ findingId: finding.findingId, ...failure, error: redactTranscriptSecrets(failure.error) });
+            }
+            const comment = (again.status === 'fulfilled' ? again.value : null) ?? result.comment;
             const { id, state, serverRevision, reviewId, projectId, workspace, sessionId, runId } = comment;
             comments.push({ findingId: finding.findingId, comment: { id, state, serverRevision, ...(reviewId ? { reviewId } : {}), ...(projectId ? { projectId } : {}), ...(workspace ? { workspace } : {}), ...(sessionId ? { sessionId } : {}), ...(runId ? { runId } : {}) } });
           }

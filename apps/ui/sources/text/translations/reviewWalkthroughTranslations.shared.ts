@@ -173,6 +173,7 @@ export type ReviewWalkthroughTranslations = {
         findingPosition: (params: Readonly<{ index: number; total: number }>) => string;
         newInRound: (params: Readonly<{ round: number }>) => string;
         stillThere: string;
+        stillThereReworded: string;
         notFoundInRound: (params: Readonly<{ round: number }>) => string;
         notRecheckedInRound: (params: Readonly<{ round: number }>) => string;
         preExisting: string;
@@ -310,6 +311,8 @@ export type ReviewWalkthroughTranslations = {
         reviewerCoverageUnavailable: string;
         eventDecided: (params: Readonly<{ decision: string; title: string }>) => string;
         eventFixed: (params: Readonly<{ title: string }>) => string;
+        eventReopened: (params: Readonly<{ title: string }>) => string;
+        eventFoundAgain: (params: Readonly<{ title: string }>) => string;
         eventApproved: string;
         eventRequestedChanges: string;
         eventCommented: string;
@@ -519,6 +522,7 @@ export const en: ReviewWalkthroughTranslations = {
         findingPosition: ({ index, total }) => `${index} of ${total}`,
         newInRound: ({ round }) => `New in round ${round}`,
         stillThere: 'Still there',
+        stillThereReworded: 'Still there, described differently',
         notFoundInRound: ({ round }) => `Not found in round ${round}`,
         notRecheckedInRound: ({ round }) => `Not rechecked in round ${round}`,
         preExisting: 'Was there before these changes',
@@ -655,6 +659,8 @@ export const en: ReviewWalkthroughTranslations = {
         reviewerCoverageUnavailable: 'Couldn’t read which reviewers finished',
         eventDecided: ({ decision, title }) => `chose ${decision} for “${title}”`,
         eventFixed: ({ title }) => `marked “${title}” fixed`,
+        eventReopened: ({ title }) => `reopened “${title}”`,
+        eventFoundAgain: ({ title }) => `“${title}” was found again and is open again`,
         eventApproved: 'approved the changes',
         eventRequestedChanges: 'requested changes',
         eventCommented: 'commented',

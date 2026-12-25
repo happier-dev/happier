@@ -9,6 +9,7 @@ import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput } from '..
 import { readReviewRunActionPayload } from '../executionRuns.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import type { ReviewRoundComparisonCaptureV1 } from '../../../reviews/reviewArtifactV1.js';
+import type { ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
 import { SessionStatusResultSchema, type SessionStatusResult } from '../../../sessions/control/contract.js';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automations/automationStoredContentEnvelopeV1.js';
 import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
@@ -164,6 +165,12 @@ async function includeReviewChanges(inv: RoundActionInvocation, comparison: ScmC
   }) } };
 }
 
+async function listReviewComments(inv: RoundActionInvocation, input: ReviewCommentListActionRequestV1): Promise<unknown> {
+  const response = await inv.executeHostChild('reviews.comments.list', input, inv.ctx);
+  if (!response.ok) throw createActionExecuteFailureError(response);
+  return response.result;
+}
+
 async function readRoundHistory(inv: RoundActionInvocation, input: ScmLogListRequest,
   context = inv.ctx): Promise<ScmLogListResponse> {
   const response = await inv.executeHostChild('scm.log.list', input, context);
@@ -193,6 +200,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       captureRange: request => captureReviewRange(inv, request, inv.ctx),
       readPullRequestHead: request => readReviewPullRequestHead(inv, request, inv.ctx),
       readHistory: request => readRoundHistory(inv, request, historyContext),
+      listComments: request => listReviewComments(inv, request),
     });
     return { ok: true, result: prepared.comparison ? { ...prepared, comparison: await includeReviewChanges(inv, prepared.comparison,
       prepared.scmReviewScope?.selectedPaths ?? [], input) } : prepared };

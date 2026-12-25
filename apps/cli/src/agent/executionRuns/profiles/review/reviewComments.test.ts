@@ -59,6 +59,7 @@ import { buildExecutionRunProfileCatalog } from '../intentRegistry';
 import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { runWithRealGitScmRuntime } from '../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -151,11 +152,11 @@ function transport(batch = false, mode: 'plain' | 'e2ee' = 'plain') {
   return batch ? execute : individualHttpFixture(execute);
 }
 
-async function prepareReviewArtifact() {
+async function prepareReviewArtifact(reviewId = 'review-1') {
   const boundary = createPlainAccountArtifactHttpBoundary();
   const artifacts = createAccountArtifactStore({ credentials: boundary.credentials, getAccountEncryptionMode: async () => 'plain' });
   const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(artifacts));
-  await records.start({ reviewId: 'review-1', title: 'Review', subjectKind: 'comparison', sourceKind: 'direct',
+  await records.start({ reviewId, title: 'Review', subjectKind: 'comparison', sourceKind: 'direct',
     reviewerIds: ['claude', 'reviewer-model-selection-2'], startedAt: 1 });
   vi.mocked(axios.post).mockClear();
 }
@@ -408,6 +409,30 @@ describe('canonical review Run comments', () => {
     expect(vi.mocked(axios.post).mock.calls.map(([, body]) => (body as { snapshot: unknown }).snapshot))
       .toMatchObject([{ source: 'diffSide', selectedLines: ['captured first'] }, { source: 'diffSide', selectedLines: ['captured second'] }]);
   }));
+
+  it('keeps a finding found again in other words when its reply or its reopening is refused, and says which words were lost', async () => {
+    const saved = (id: string): ReviewCommentV1 => ({ ...commentForCreate({ workspace, runId: 'older-run', findingId: id, findingIdentity: id.repeat(64),
+      finding: { id, title: `Earlier ${id}`, summary: 'As first written.', severity: 'high', category: 'correctness', filePath: 'a.ts', startLine: 1 },
+      anchor: { kind: 'finding', runId: 'older-run', findingId: id }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'As first written.',
+      clientMutationId: id }, 'resolved'), reviewId: 'review-1', transitions: [{ transitionId: `fixed-${id}`, fromState: 'open', toState: 'resolved',
+        transitionedAt: 1, transitionedBy: { kind: 'agent', agentId: 'claude', sessionId: 'fixer' } }] });
+    const earlier = [saved('a'), saved('b')];
+    const refuse = (errorCode: string) => { throw createActionExecuteFailureError({ ok: false, errorCode, error: 'Refused' }); };
+    // The Review Comment transport is the boundary: it answers what the server would.
+    const execute: ReviewCommentActionExecutor = Object.assign(async (actionId: string, input: unknown) => {
+      const { parentCommentId } = input as { parentCommentId?: string };
+      if (actionId === 'reviews.comments.list') return { items: earlier, cursor: null };
+      if (actionId !== 'reviews.comments.reply') return refuse('review_comment_conflict');
+      if (parentCommentId === earlier[0]!.id) return refuse('review_comment_permission_denied');
+      return { parent: earlier[1]!, comment: { ...earlier[1]!, id: 'reply', parentCommentId } };
+    }, { createBatch: async (items: readonly { input: unknown }[]) => items.map(({ input }) => ({ ok: true as const, replayed: false,
+      comment: earlier.find(comment => comment.findingIdentity === (input as { findingIdentity: string }).findingIdentity)! })) });
+    const result = await createReviewRunCommentService({ cwd: root, scope: { workspace }, execute }).materialize({
+      run: { ...run(), intentInput: { reviewReviewerId: 'claude' } }, reviewedFingerprint: null, review: { reviewId: 'review-1', roundOrdinal: 2 },
+      findings: earlier.map(({ id }, index) => ({ ...findings[0]!, id: `again-${index}`, title: `Reworded ${index}`, earlierFindingId: id })) });
+    expect(result.comments.map(({ comment }) => comment.id)).toEqual(earlier.map(({ id }) => id));
+    expect(result).toMatchObject({ status: 'partial', failures: [{ findingId: 'again-0', errorCode: 'review_comment_permission_denied' }] });
+  });
 
   it.each([
     { mode: 'plain' as const, attached: false }, { mode: 'e2ee' as const, attached: false },
@@ -716,6 +741,15 @@ describe('canonical review Run comments', () => {
     const { reviewRound: reviewRound } = await records.start({ reviewId: 'stable-review', title: 'Review', subjectKind: 'comparison',
       sourceKind: 'direct', reviewerIds: ['step-1-reviewer-1'], comparisonId: first.comparison.id, startedAt: 1 });
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'second round();\n');
+    // The Review already holds a finding; only the server's answer is substituted.
+    await prepareReviewArtifact('stable-review');
+    const artifactGet = vi.mocked(axios.get).getMockImplementation()!;
+    const saved = { ...commentForCreate({ workspace, runId: 'older-run', findingId: 'retry', findingIdentity: 'a'.repeat(64),
+      finding: { id: 'retry', title: 'The retry is skipped', summary: 'Keep it.', severity: 'high', category: 'correctness', filePath: 'a.ts', startLine: 4 },
+      anchor: { kind: 'finding', runId: 'older-run', findingId: 'retry' }, snapshot: { kind: 'none', capturedAt: 1 },
+      body: 'The retry is skipped', clientMutationId: 'saved' }), reviewId: 'stable-review' };
+    vi.mocked(axios.get).mockImplementation(async (url, config) => String(url).endsWith('/v1/reviews/comments')
+      ? { status: 200, data: { items: [plainStoredComment(saved)], cursor: null } } : artifactGet(url, config));
     const comments = createReviewRunCommentService({ cwd: fixture.rootPath,
       scope: { workspace: { machineId: 'machine-1', path: fixture.rootPath } }, execute: transport(), reviewRecords: records });
     const projectSourceRef = { serverId: 'home', sourceId: 'review-project-source' };
@@ -812,6 +846,8 @@ describe('canonical review Run comments', () => {
     const prompt = ReviewProfile.buildPrompt({ ...initial, intentInput: started[0]?.intentInput });
     expect(prompt).toContain('"reviewId":"stable-review"');
     expect(prompt).toContain('"roundOrdinal":1');
+    // The next reviewer is shown the Review's own findings, with the ids to name them by.
+    expect(prompt).toContain('- comment-retry: The retry is skipped (a.ts:4)');
     if (mode === 'fresh') expect(prompt).toContain('"reviewFindings":null');
     else {
       expect(prompt).toContain('"runId":"review-run"');

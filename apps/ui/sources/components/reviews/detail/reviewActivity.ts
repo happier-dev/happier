@@ -35,6 +35,8 @@ export type ReviewActivityEvent = Readonly<{
         decision: ReviewFindingDecisionV1;
       }>
     | Readonly<{ kind: 'fixed'; title: string }>
+    /** Without an actor, a round's reviewer found it again. */
+    | Readonly<{ kind: 'reopened'; title: string }>
     | Readonly<{ kind: 'verdict'; verdict: ReviewVerdictKindV1 }>
     | Readonly<{ kind: 'reviewerFinished'; outcome: Exclude<ReviewRoundReviewerOutcome, 'running'>; reason: string | null }>
     | Readonly<{
@@ -57,10 +59,13 @@ function appendFindingActivity(events: ReviewActivityEvent[], comment: ReviewCom
   if (!title) return;
   for (const transition of comment.transitions) {
     const actor = actorOf(transition.transitionedBy);
-    if (!actor) continue;
+    const reopened = transition.fromState === 'resolved' && transition.toState === 'open';
+    if (!actor && !reopened) continue;
     const base = { id: `transition:${transition.transitionId}`, at: transition.transitionedAt, actor };
     if (transition.toState === 'resolved') {
       events.push({ ...base, kind: 'fixed', title });
+    } else if (reopened) {
+      events.push({ ...base, kind: 'reopened', title });
     } else {
       const decision = readReviewFindingDecisionV1(transition.reviewTriageStatus, transition.toState);
       if (decision !== 'undecided') events.push({ ...base, kind: 'decided', title, decision });

@@ -121,6 +121,8 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     decisionHistory?: React.ReactNode;
     suggestions?: readonly Readonly<{ key: string; source: string; reason: string }>[];
     onDecide: (findingId: string, decision: ReviewFindingDecision) => void;
+    /** A fixed finding that was found again: opens it again, in the place its decision control had. */
+    onReopen?: (rowId: string) => void;
     /** `null` hides Ask about this (a read-only transcript). */
     followUp: ReviewFollowUpAvailability | null;
     threadEntries: readonly ReviewFindingThreadEntryView[];
@@ -147,7 +149,15 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     const ask = React.useCallback((message: string) => onAsk(rowId, message), [onAsk, rowId]);
     const decide = React.useCallback((next: ReviewFindingDecision) => onDecide(rowId, next), [onDecide, rowId]);
 
-    const decisionControl = props.decision !== null && props.decisionEditable !== false ? (
+    const { onReopen } = props;
+    const decisionControl = onReopen ? (
+        // The opened row's control takes the place of its state word, so it says both.
+        <View style={styles.pageControls}>
+            <Text style={styles.note}>{props.resolution}</Text>
+            <TextLinkButton testID={`review-finding-reopen:${rowId}`} label={t('files.reviewComments.durable.reopen')}
+                size="meta" onPress={() => onReopen(rowId)} />
+        </View>
+    ) : props.decision !== null && props.decisionEditable !== false ? (
         <View style={props.density === 'card' ? styles.decisionAside : styles.decisionOpened}>
             <ReviewFindingDecisionControl
                 testIDPrefix={`review-finding-triage:${rowId}`}
@@ -314,7 +324,7 @@ function ReviewFindingPageRow(props: Readonly<React.ComponentProps<typeof Review
             ) : null}
             facts={props.facts}
             decision={props.decision === null ? null : { value: props.decision, label: props.resolution ?? reviewFindingDecisionLabel(props.decision) }}
-            decisionEditable={props.decisionEditable}
+            decisionEditable={props.decisionEditable !== false || props.onReopen !== undefined}
             decisionControl={props.decisionControl}
             decisionGlyph={<Icon name={reviewFindingDecisionGlyph(props.decision)} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
             {...(props.selection ? { selection: { ...props.selection, testID: `review-findings:select:${rowId}`,

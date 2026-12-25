@@ -3,6 +3,8 @@ import { ReviewPreparedRoundV1Schema } from '@happier-dev/protocol/reviews/revie
 import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import { renderDiscussionContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 
+import { describeEarlierReviewFindings } from '../../agent/reviews/prompt/earlierReviewFindings';
+
 type ReviewFile = ScmComparison['inventory']['files'][number];
 
 const promptBytes = (text: string) => Buffer.byteLength(
@@ -20,7 +22,7 @@ function describeFile(file: ReviewFile): string {
 export function describePreparedReviewForPrompt(value: unknown, reservedBytes = 0): string | null {
   const prepared = ReviewPreparedRoundV1Schema.safeParse(value);
   if (!prepared.success || !prepared.data.comparison) return null;
-  const { comparison, reviewRound, scmReviewScope } = prepared.data;
+  const { comparison, reviewRound, scmReviewScope, earlierFindings = [] } = prepared.data;
   const { before, after } = comparison.endpoints;
   const files = comparison.inventory.files;
   const selected = scmReviewScope?.selectedPaths ?? [];
@@ -40,6 +42,7 @@ export function describePreparedReviewForPrompt(value: unknown, reservedBytes = 
     ...selected.filter(path => !indexed.has(path)).map(path => `- ${path}`),
     ...(context.length ? ['', 'Other changed files, for context only:', ...context.map(describeFile)] : []),
     ...(comparison.inventory.reasons.length ? ['', ...comparison.inventory.reasons] : []),
+    ...(earlierFindings.length ? ['', ...describeEarlierReviewFindings(earlierFindings)] : []),
   ].join('\n');
   let remaining = MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES - reservedBytes - promptBytes(head);
   const changes: string[] = [];

@@ -46,7 +46,7 @@ function parseModelFinding(value: unknown) {
   }
   const parsed = ReviewFindingSchema.safeParse(decodeReviewModelValue(finding, ReviewFindingSchema));
   return parsed.success ? { ...parsed, data: redactTranscriptSecretsExcept(parsed.data,
-    ['id', 'severity', 'category', 'filePath', 'startLine', 'endLine', 'confidence']) } : parsed;
+    ['id', 'severity', 'category', 'filePath', 'startLine', 'endLine', 'confidence', 'earlierFindingId']) } : parsed;
 }
 
 /** Questions and assumptions are prose that names findings by id. */

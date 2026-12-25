@@ -1,8 +1,11 @@
 import { REVIEW_SCM_SCOPE_INPUT_KEY, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewScmScopeV1Schema } from '@happier-dev/protocol/reviews/scope';
+import { ReviewEarlierFindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 
 import { ReviewFollowUpIntentInputSchema } from '../followUp/reviewFollowUpIntentInput';
 import { buildNativeReviewOutputSchema } from '../normalize/nativeReviewOutputSchema';
+import { describeEarlierReviewFindings } from './earlierReviewFindings';
 
 export const REVIEW_CURRENT_FINDINGS_GUIDANCE = '- Return the complete current findings set, including unresolved findings reported in previous rounds that still apply. Do not omit a current finding merely because it was reported before.';
 
@@ -146,10 +149,12 @@ export function buildStandardReviewPrompt(params: Readonly<{ instructions: strin
     && input.previousRoundContext !== undefined
     ? `Previous review round and findings (historical context; inspect the current scope again):\n${JSON.stringify(input.previousRoundContext)}`
     : null;
+  const earlier = z.array(ReviewEarlierFindingV1Schema).safeParse('earlierFindings' in input ? input.earlierFindings : undefined);
   return [
     params.instructions,
     scopeBlock,
     previousRound,
+    earlier.success ? describeEarlierReviewFindings(earlier.data).join('\n') : null,
     buildReviewGuidanceBlock(),
   ].filter((line) => typeof line === 'string' && line.length > 0).join('\n\n');
 }

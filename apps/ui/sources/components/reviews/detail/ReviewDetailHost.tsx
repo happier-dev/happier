@@ -244,6 +244,10 @@ function reviewFindingFixedWords(fixCommit: string | null): string {
 }
 
 type DetailFindingRow = ReturnType<typeof useReviewFindingsModel>['rows'][number];
+/** What was marked fixed stays so when a round finds it again; the row then offers to open it. */
+function isFixedButFoundAgain(row: Pick<DetailFindingRow, 'fixed' | 'appearance'>): boolean {
+  return row.fixed && row.appearance === 'still_there';
+}
 type FindingRowProps = React.ComponentProps<typeof ReviewFindingRow>;
 type FindingHistory = NonNullable<FindingRowProps['seenBefore']>;
 type FindingConversation = ReturnType<typeof useReviewFindingsModel>['openedConversation'];
@@ -328,6 +332,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   pendingQuestion: string | null;
   selection: ReviewFindingsRowSelection | undefined;
   onDecide: FindingRowProps['onDecide'];
+  onReopen: FindingRowProps['onReopen'];
   onAsk: FindingRowProps['onAsk'];
   onCreateTask: FindingRowProps['onCreateTask'];
   onToggleExpanded: FindingRowProps['onToggleExpanded'];
@@ -342,9 +347,9 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   const context = React.useMemo(() => props.serverId
     ? { reviewId: props.reviewId, commentId: row.rowId, serverId: props.serverId } : undefined,
   [props.reviewId, props.serverId, row.rowId]);
-  const facts = React.useMemo(() => [...reviewFindingFacts({ appearance: row.appearance,
+  const facts = React.useMemo(() => [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded,
     roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution }), ...props.historyFacts],
-  [row.appearance, props.roundOrdinal, props.scopeAttribution, props.historyFacts]);
+  [row.appearance, row.reworded, props.roundOrdinal, props.scopeAttribution, props.historyFacts]);
   return <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
     reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
     original={row.original} density="page" divided={props.divided} decision={row.decision}
@@ -355,6 +360,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
       dispositions: props.dispositions, dispositionNotes: props.dispositionNotes,
     }, props.suggestionReviewers) : undefined}
     resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit) : null} onDecide={props.onDecide}
+    onReopen={isFixedButFoundAgain(row) ? props.onReopen : undefined}
     followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
     expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext ?? conversation?.askContext ?? null}
     onAsk={props.onAsk} onCreateTask={props.onCreateTask} facts={facts} selection={props.selection} />;
@@ -659,6 +665,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     comments.decide(target.comment.id, decision), [comments.decide]);
   const keepQuestion = React.useCallback((target: ReviewFindingDecisionTarget, body: string) =>
     comments.reply(target.comment.id, body), [comments.reply]);
+  const reopen = React.useCallback((target: ReviewFindingDecisionTarget) => comments.reopen(target.comment.id), [comments.reopen]);
   const openedFinding = React.useMemo(() => openFinding === null ? undefined
     : comments.comments.find(comment => comment.id === openFinding), [comments.comments, openFinding]);
   const openedReviewers = useFindingReviewers({ finding: openedFinding, round: storedRound, roster, accountLifetime: binding,
@@ -749,7 +756,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const findings = useReviewFindingsModel({ members: questionRuns.members, record: findingRound, openedReviewers,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
     serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
-    onDecideComment: decide, onReplyComment: keepQuestion, onRefreshComments: comments.refresh, onBulkDecideComments: comments.decideMany });
+    onDecideComment: decide, onReplyComment: keepQuestion, onRefreshComments: comments.refresh, onReopenComment: reopen, onBulkDecideComments: comments.decideMany });
   const findingsFailurePresentation = findings.failure ? presentActionExecutionFailure(findings.failure) : null;
   const findingsErrorNotice = findings.error ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
     reason={findings.error} diagnosticCode={findings.failure?.errorCode}
@@ -907,12 +914,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const reviewId = record?.reviewId ?? artifact.id;
   const serverIdForRow = scope?.serverId ?? null;
   const viewerAccountId = scope?.accountId ?? null;
-  const { onAsk, onCreateTask, onDecide, pendingQuestionByRowId } = findings;
+  const { onAsk, onCreateTask, onDecide, onReopen, pendingQuestionByRowId } = findings;
   const renderFindingRow = React.useCallback((rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => {
     const row = findingById.get(rowId);
     const comment = commentById.get(rowId);
     return row ? <ReviewDetailFindingRow row={row} reviewId={reviewId} serverId={serverIdForRow}
-      divided={divided} expansion={expansion} onDecide={onDecide} pendingQuestion={pendingQuestionByRowId[row.rowId] ?? null}
+      divided={divided} expansion={expansion} onDecide={onDecide} onReopen={canEdit ? onReopen : undefined} pendingQuestion={pendingQuestionByRowId[row.rowId] ?? null}
       onToggleExpanded={toggleFinding} onAsk={onAsk} onCreateTask={canEdit ? onCreateTask : undefined}
       roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
       comment={comment} viewerAccountId={viewerAccountId} names={names}
@@ -920,7 +927,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       suggestionReviewers={suggestionReviewers}
       historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
       selection={selection} /> : null;
-  }, [canEdit, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide,
+  }, [canEdit, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide, onReopen,
     pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, toggleFinding, viewerAccountId]);
 
   if (!record) {
@@ -991,7 +998,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A finding's standing words: its round status and captured scope, then (a Hunt's) its standing across runs.
   const findingFacts = (row: (typeof findings.rows)[number]) => {
     const comment = commentById.get(row.rowId);
-    return [...reviewFindingFacts({ appearance: row.appearance, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution }),
+    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution }),
       ...(comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? [] : [])];
   };
   if (pushedFindingId) {
@@ -1001,7 +1008,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const location = formatReviewFindingLocation(row.finding);
     const facts = findingFacts(row);
     const comment = commentById.get(row.rowId);
-    const decisionBar = row.decision !== null && row.decisionEditable !== false;
+    const reopenBar = canEdit && isFixedButFoundAgain(row);
+    const decisionBar = reopenBar || (row.decision !== null && row.decisionEditable !== false);
     // The pushed finding is its own page (lab `detail-finding-390`): its title is the page title under its severity
     // and place in the Review, its facts line names where and who, and its decision waits in the bottom bar. The
     // clarification field is on this page, so its scroller follows the software keyboard (plan 04 C merged B).
@@ -1014,7 +1022,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
             testID="review-detail:finding-page:header"
             kicker={joinHappierFacts(reviewSeverityLabel(row.finding.severity),
               t('reviewWalkthrough.detail.findingPosition', { index: index + 1, total: findings.rows.length }))}
-            // A fixed finding says so on its own page, as its row does (it has no decision left to make).
+            // A fixed finding says so on its own page, as its row does.
             meta={[...(row.fixed ? [{ key: 'fixed', icon: 'check-circle' as const, text: reviewFindingFixedWords(row.fixCommit) }] : []),
               ...(location ? [{ key: 'location', text: location, mono: true }] : []),
               ...(row.attribution ? [{ key: 'attribution', text: row.attribution.label }] : []),
@@ -1041,7 +1049,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           // Three equal answers: one that doesn't fit whole waits in ⋯, never cut.
           overflowBehavior="more"
           accessibilityLabel={row.finding.title}
-          actions={[...REVIEW_FINDING_DECISIONS.map(decision => ({ id: decision, label: reviewFindingDecisionLabel(decision),
+          actions={reopenBar ? [{ id: 'reopen', label: t('files.reviewComments.durable.reopen'), emphasis: 'secondary',
+            renderIcon: (color: string, size: number) => <Icon name="arrow-counter-clockwise" size={size} color={color} />,
+            testID: 'review-detail:decision:reopen', onPress: () => findings.onReopen(row.rowId) }] : [...REVIEW_FINDING_DECISIONS.map(decision => ({ id: decision, label: reviewFindingDecisionLabel(decision),
             emphasis: 'secondary' as const, selected: row.decision === decision, testID: `review-detail:decision:${decision}`,
             renderIcon: (color: string, size: number) => <Icon name={reviewFindingDecisionGlyph(decision)} size={size} color={color} />,
             disabled: !row.decidable, onPress: () => findings.onDecide(row.rowId, decision) })),

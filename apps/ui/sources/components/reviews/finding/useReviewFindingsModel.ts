@@ -12,7 +12,7 @@ import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestio
 import { isReviewFindingFixedV1, readReviewFindingFixCommitV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
-import { projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1,
+import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1,
     type ReviewFindingRoundContextV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -164,6 +164,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     onReplyComment?: (target: ReviewFindingDecisionTarget, body: string) => Promise<void>;
     /** Reads the finding's replies again, so an answer that was saved shows before its Run counts as ended without one. */
     onRefreshComments?: () => Promise<void>;
+    /** Opens a finding marked fixed again. */
+    onReopenComment?: (target: ReviewFindingDecisionTarget) => Promise<void>;
     onBulkDecideComments?: (commentIds: readonly string[], decision: ReviewTriageStatus) => Promise<ReviewFindingBulkDecisionResult>;
 }>) {
     const { members, record, openedReviewers, reviewerCount, scope, accountLifetime, serverId, sessionId, draftRunId, canAct, pending, onDecideComment, onReplyComment } = params;
@@ -253,8 +255,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 if (!row) continue;
                 const entries = entriesByRowId.get(row.rowId) ?? [];
                 const { author } = comment;
-                const reviewerId = author.kind === 'executionRun'
-                    ? row.comment.appearances?.find(appearance => appearance.runId === author.runId)?.reviewerId : undefined;
+                // Several reviewers of one Workflow can share its Run; then none of them is named.
+                const reviewerIds = new Set(author.kind === 'executionRun' ? row.comment.appearances?.flatMap(appearance =>
+                    appearance.runId === author.runId ? [appearance.reviewerId] : []) : undefined);
+                const reviewerId = reviewerIds.size === 1 ? [...reviewerIds][0] : undefined;
                 entries.push({ kind: 'comment', threadId: comment.threadId, generatedAtMs: comment.createdAt, comment,
                     ...(reviewerId ? { reviewerLabel: reviewRoundReviewerName(record.round, reviewerId, record.roster) } : {}) });
                 entriesByRowId.set(row.rowId, entries);
@@ -335,6 +339,14 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             );
         }
     }, [onDecideComment, recordFailure, rootById, rowById]);
+
+    const { onReopenComment } = params;
+    const reopen = React.useCallback((rowId: string) => {
+        const root = rootById.get(rowId);
+        if (!root || !canActRef.current || !onReopenComment) return;
+        setError(null);
+        fireAndForget(onReopenComment({ comment: root }).catch(error => { recordFailure(error); }), { tag: 'useReviewFindingsModel.reopen' });
+    }, [onReopenComment, recordFailure, rootById]);
 
     const bulkDecide = React.useCallback(async (rowIds: readonly string[], decision: ReviewTriageStatus): Promise<ReviewFindingBulkDecisionResult> => {
         const ids = [...new Set(rowIds)];
@@ -588,6 +600,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
             askContext: askContextOf(rowMembers, row.rowId),
             appearance: projectReviewFindingRoundStatusV1(row.comment, record.round),
+            reworded: (threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD).some(entry => entry.kind === 'comment'
+                && isReviewFindingFoundAgainReplyV1(entry.comment, record.round.roundOrdinal)),
         };
     }) : rows.map(row => {
         const rowMembers = row.sources.map(source => memberByRunId.get(source.member.runId)!);
@@ -616,6 +630,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 waitingLabel: waitingLabelOf(rowMembers),
             } satisfies ReviewFindingAskContext : null,
             appearance: noAppearance,
+            reworded: false,
         };
     });
     }, [accountLifetime, askContextOf, canAct, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, sealedRows, serverId, threadEntriesByRowId]);
@@ -670,6 +685,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         pendingQuestionByRowId,
         onDecide: decide,
         onDecideMany: bulkDecide,
+        onReopen: reopen,
         onAsk: askAboutRow,
         createTask,
         onCreateTask: createTaskForRow,

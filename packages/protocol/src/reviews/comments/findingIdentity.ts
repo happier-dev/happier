@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { computeCanonicalDomainSeparatedHexDigest } from '../../crypto/canonicalDigest.js';
-import type { ReviewCommentFingerprintV1, ReviewCommentV1 } from './v1.js';
+import type { ReviewCommentEvidenceV1, ReviewCommentFingerprintV1, ReviewCommentV1 } from './v1.js';
 import { readReviewRoundRangeV1, type ReviewArtifactBodyV1, type ReviewRoundBindingV1 } from '../reviewArtifactV1.js';
 
 export type ReviewFindingRoundContextV1 = Readonly<ReviewRoundBindingV1 &
@@ -22,6 +22,21 @@ export function projectReviewFindingRoundStatusV1(
   if (readReviewRoundRangeV1(round)) return 'not_rechecked';
   if (round.state !== 'completed' || round.reviewerIds.length === 0) return 'unknown';
   return earlier.some(appearance => round.reviewerIds.includes(appearance.reviewerId)) ? 'looks_addressed' : 'not_rechecked';
+}
+
+/** Why a round opened a finding again, and what marks its reviewer's new words among the finding's replies. */
+export function reviewFindingFoundAgainReasonV1(roundOrdinal: number): string {
+  return `Found again in round ${roundOrdinal}`;
+}
+
+export function reviewFindingFoundAgainEvidenceV1(roundOrdinal: number): ReviewCommentEvidenceV1 {
+  return { kind: 'reasoning', message: reviewFindingFoundAgainReasonV1(roundOrdinal) };
+}
+
+/** Whether a reply is what a reviewer wrote when this round found the finding again in other words. */
+export function isReviewFindingFoundAgainReplyV1(reply: Pick<ReviewCommentV1, 'author' | 'evidence'>, roundOrdinal: number): boolean {
+  const message = reviewFindingFoundAgainReasonV1(roundOrdinal);
+  return reply.author.kind !== 'user' && Boolean(reply.evidence?.some(item => item.kind === 'reasoning' && item.message === message));
 }
 
 export type ReviewCommentFindingScopeV1 = readonly ['review', string, string] | readonly [
@@ -63,15 +78,18 @@ export function createReviewFindingMessageHashV1(message: string): string {
   return computeCanonicalDomainSeparatedHexDigest('happier.reviewFindingMessage.v1', [normalizeReviewFindingTextV1(message)]);
 }
 
+export function normalizeReviewFindingPathV1(path: string | undefined): string {
+  return (path ?? '').normalize('NFC').replace(/\\/gu, '/').replace(/^(?:\.\/)+/u, '');
+}
+
 /** One semantic finding across review rounds and engines, independent of line/file changes. */
 export function createReviewFindingIdentityV1(input: Readonly<{
   path?: string;
   title: string;
   fingerprint: ReviewCommentFingerprintV1;
 }>): ReviewFindingIdentityV1 {
-  const path = (input.path ?? '').normalize('NFC').replace(/\\/gu, '/').replace(/^(?:\.\/)+/u, '');
   return computeCanonicalDomainSeparatedHexDigest('happier.reviewFindingIdentity.v1', [
-    path,
+    normalizeReviewFindingPathV1(input.path),
     input.fingerprint.ruleId ?? normalizeReviewFindingTextV1(input.title),
     input.fingerprint.normalizedMessageHash,
   ]);
