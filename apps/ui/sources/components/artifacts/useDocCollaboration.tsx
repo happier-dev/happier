@@ -26,7 +26,7 @@ import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussion
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { sumDocPassageOpenCommentCountsV1 } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
-import { buildDocPassageMargin, readDocPassageThreadQuote } from './docPassageMargin';
+import { buildDocGuestThreads, buildDocPassageMargin, orderDocPassageThreads, readDocPassageThreadQuote } from './docPassageMargin';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useDocPassageThreads } from './useDocPassageThreads';
@@ -114,6 +114,8 @@ export function useDocCollaboration(
   const read = useDocPassageThreads({
     serverId: scope?.serverId ?? '',
     artifactId: candidate?.id ?? '',
+    // Only who manages the Doc's public links has their guests' comments.
+    guestReviews: candidate?.access === 'owner' || candidate?.canManageGrants === true,
   });
   const client = useArtifactActionsClient(scope);
   const audience = useArtifactAudience(prose ? {
@@ -169,7 +171,16 @@ export function useDocCollaboration(
         revision: { headerVersion: prose.headerVersion, bodyVersion: prose.bodyVersion } }), openCommentCount: membership.count } };
   }, [membership, prose, scope]);
 
-  const model = React.useMemo(
+  const guestThreads = React.useMemo(
+    () => prose ? buildDocGuestThreads({ source: prose.body as string, reviews: read.guests.reviews }) : [],
+    [prose, read.guests.reviews],
+  );
+  // Guests' comments count with everyone else's, so the number is known once both are read.
+  const guestStatus = read.guests.status === 'ready' && read.guests.reviews.length > 0 && !prose ? 'loading' : read.guests.status;
+  const comments: typeof membership = membership.status !== 'ready' ? membership
+    : guestStatus !== 'ready' ? { status: guestStatus, count: null }
+    : { status: 'ready', count: (membership.count ?? 0) + guestThreads.length };
+  const ownModel = React.useMemo(
     () =>
       prose && read.status === 'ready' && prose.bodyVersion !== undefined
         ? buildDocPassageMargin({
@@ -181,7 +192,12 @@ export function useDocCollaboration(
             threads: read.threads,
           })
         : null,
-    [prose, read],
+    [prose, read.status, read.threads],
+  );
+  const model = React.useMemo(
+    () => ownModel && guestThreads.length > 0
+      ? { ...ownModel, threads: orderDocPassageThreads([...ownModel.threads, ...guestThreads]) } : ownModel,
+    [guestThreads, ownModel],
   );
   const speakerMessages = React.useMemo(
     () =>
@@ -246,8 +262,9 @@ export function useDocCollaboration(
         name: proseName, canRestore, compareFromBodyVersion });
   }, [artifactId, canRestore, client, commandBridge, docRead, proseName]);
   const open = React.useCallback(
-    (discussionId: string) => {
+    (id: string) => {
       if (!scope) return;
+      const thread = model?.threads.find((candidate) => candidate.id === id);
       // Back from the thread returns to this passage in this Doc.
       if (artifactId) rememberDocReturn(artifactId);
       router.push(
@@ -255,13 +272,15 @@ export function useDocCollaboration(
           target: {
             kind: 'discussion',
             address: { serverId: scope.serverId },
-            discussionId,
+            discussionId: thread?.discussionId ?? id,
+            // A link's Discussion holds every guest's comments; this one is the message to show.
+            ...(thread?.guest ? { messageId: thread.id } : {}),
           },
           ...(artifactId ? { returnArtifactId: artifactId } : {}),
         }) as Href,
       );
     },
-    [artifactId, router, scope],
+    [artifactId, model?.threads, router, scope],
   );
 
   const attach = React.useMemo(
@@ -300,14 +319,14 @@ export function useDocCollaboration(
     return planDocSuggestionPaint({
       markdown: prose.body,
       suggestions: threads.flatMap((thread) => thread.suggestion
-        ? [{ id: thread.discussionId, range: thread.suggestion.range, after: thread.suggestion.after }] : []),
+        ? [{ id: thread.id, range: thread.suggestion.range, after: thread.suggestion.after }] : []),
     });
   }, [prose, threads]);
-  const suggestionIds = React.useMemo(() => (threads ?? []).flatMap((thread) => thread.suggestion ? [thread.discussionId] : []), [threads]);
+  const suggestionIds = React.useMemo(() => (threads ?? []).flatMap((thread) => thread.suggestion ? [thread.id] : []), [threads]);
   const suggestionCount = threads ? suggestionIds.length : null;
   const pendingPassage = pendingComment?.passage ?? null;
   const passages = React.useMemo(() => {
-    const placed = (threads ?? []).map((thread) => ({ id: thread.discussionId, location: thread.location }));
+    const placed = (threads ?? []).map((thread) => ({ id: thread.id, location: thread.location }));
     if (!pendingId || !pendingPassage) return placed;
     // The new thread stands beside its selection while the Doc is still at the revision it was captured on.
     const current = prose !== null && prose.headerVersion === pendingPassage.revision.headerVersion
@@ -339,7 +358,7 @@ export function useDocCollaboration(
         );
       }
       const thread = threads?.find(
-        (candidate) => candidate.discussionId === id,
+        (candidate) => candidate.id === id,
       );
       if (!thread || !client || !scope) return null;
       return (
@@ -375,9 +394,9 @@ export function useDocCollaboration(
       const summaries = new Map(read.threads.map((thread) => [thread.discussionId, thread.summary]));
       return (threads ?? []).map((thread) => {
         const { root } = thread;
-        const summary = summaries.get(thread.discussionId);
+        const summary = thread.guest ? undefined : summaries.get(thread.discussionId);
         return {
-          id: thread.discussionId,
+          id: thread.id,
           quote: readDocPassageThreadQuote(thread),
           author:
             root.producerV1 === null && root.authorAccountId === viewerAccountId
@@ -394,7 +413,7 @@ export function useDocCollaboration(
           // The suggested edit has its own line on the card; replies are what people wrote back.
           replies: Math.max(thread.replies.length, (summary?.messageSeq ?? 0) - root.seq)
             - (thread.proposal && thread.proposal !== root ? 1 : 0),
-          changed: thread.location.state === 'detached',
+          changed: thread.location.state === 'detached' && thread.quote !== '',
         };
       });
     },
@@ -432,9 +451,10 @@ export function useDocCollaboration(
   );
   if ((!candidate && !provisional) || !scope) return null;
   return {
-    openCommentCount: membership.count,
-    commentCountStatus: candidate ? membership.status : 'loading',
-    hasLockedComments: read.membership?.some(summary => !summary.keyReadiness && summary.archivedAt === null) ?? false,
+    openCommentCount: comments.count,
+    commentCountStatus: candidate ? comments.status : 'loading',
+    hasLockedComments: [...(read.membership ?? []), ...read.guests.reviews.map(review => review.summary)]
+      .some(summary => !summary.keyReadiness && summary.archivedAt === null),
     version: membership.status === 'ready' ? candidate?.bodyVersion ?? null : null,
     audience,
     threads: list,

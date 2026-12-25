@@ -1,3 +1,5 @@
+import { decodeMarkdownTextQuoteAnchor, locateQuoteRangeInText, type MarkdownReviewPinV1 } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
+
 import { projectMarkdownFindText } from './markdownFindProjection';
 
 type MarkdownFindProjection = ReturnType<typeof projectMarkdownFindText>;
@@ -225,4 +227,31 @@ export function mapMarkdownSourceToRenderedRange(input: Readonly<{
     }
 
     return first === null || last === null ? null : { start: first, end: last + 1 };
+}
+
+/** The visible characters of a text, each with its place in it; block breaks and spacing differ between renderers. */
+function readVisibleText(text: string): Readonly<{ text: string; indices: readonly number[] }> {
+    const chars: string[] = [];
+    const indices: number[] = [];
+    for (let index = 0; index < text.length; index += 1) {
+        if (isWhitespaceCode(text.charCodeAt(index))) continue;
+        chars.push(text[index]!);
+        indices.push(index);
+    }
+    return { text: chars.join(''), indices };
+}
+
+/**
+ * Where the words a public-link guest marked on the public page sit in the Markdown source. `null` when the
+ * pin is not a text quote, or its words no longer stand in the text.
+ */
+export function locatePublicReviewPinInMarkdown(markdown: string, pin: MarkdownReviewPinV1): Readonly<{ start: number; end: number }> | null {
+    const quote = decodeMarkdownTextQuoteAnchor(pin);
+    if (!quote) return null;
+    const display = readMarkdownFindProjection(markdown);
+    const visible = readVisibleText(display.text);
+    const located = locateQuoteRangeInText(visible.text, { kind: 'text_quote', exact: readVisibleText(quote.exact).text,
+        prefix: readVisibleText(quote.prefix ?? '').text, suffix: readVisibleText(quote.suffix ?? '').text }, pin.x);
+    return located && { start: display.sourceOffsets[visible.indices[located.start]!]!,
+        end: display.sourceEnds[visible.indices[located.end - 1]!]! };
 }

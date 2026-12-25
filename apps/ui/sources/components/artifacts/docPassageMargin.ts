@@ -3,8 +3,11 @@ import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCo
 import { locateDocPassageThreadV1, locateDocPassageV1, selectCurrentDocEditProposalV1, selectDocPassageThreadAnchorMessageV1,
   type DocPassageThreadLocationV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import type { DiscussionPublicReviewLinkV1 } from '@happier-dev/protocol/discussions/models';
+import { decodeMarkdownTextQuoteAnchor } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
 
 import { readDiscussionContentPassage } from '@/components/discussions/discussionComposerDocument';
+import { locatePublicReviewPinInMarkdown } from '@/components/markdown/rendering/markdownSelectionSource';
 
 type ArtifactRevisionV1 = DocPassageRefV1['revision'];
 
@@ -32,15 +35,12 @@ export type DocPassageMarginLocation = DocPassageThreadLocationV1;
 export type DocPassageMarginThread<
   M extends DocPassageMarginMessage = DocPassageMarginMessage,
 > = Readonly<{
+  /** The thread's place in the Doc: its Discussion, or the guest comment it starts with. */
+  id: string;
   discussionId: string;
-  /** The comment basis the thread is placed by: its latest, which a re-attachment moves past the first. */
-  passage: DocPassageRefV1;
-  /** The passage the thread was started on; the same as `passage` until it is re-attached. */
-  original: DocPassageRefV1;
   location: DocPassageMarginLocation;
-  /** The quote and its version from the shared placement owner, including when detached. */
+  /** The quote and its version from the shared placement owner, including when detached; empty for a comment on the whole Doc. */
   quote: string;
-  quoteRevision: ArtifactRevisionV1;
   root: M;
   /** Everything after the passage root, oldest first. */
   replies: readonly M[];
@@ -53,7 +53,20 @@ export type DocPassageMarginThread<
    * once. The body paints it; otherwise its card shows the diff.
    */
   suggestion: Readonly<{ range: Readonly<{ start: number; end: number }>; after: string }> | null;
-}>;
+}> & (Readonly<{
+  guest: null;
+  /** The comment basis the thread is placed by: its latest, which a re-attachment moves past the first. */
+  passage: DocPassageRefV1;
+  /** The passage the thread was started on; the same as `passage` until it is re-attached. */
+  original: DocPassageRefV1;
+  quoteRevision: ArtifactRevisionV1;
+}> | Readonly<{
+  /** Written through a public link: answered through that link, or no longer once it is closed (`null`). */
+  guest: Readonly<{ link: DiscussionPublicReviewLinkV1 | null }>;
+  passage: null;
+  original: null;
+  quoteRevision: null;
+}>);
 
 export type DocPassageMarginAccepted = Readonly<{
   deciderAccountId: string;
@@ -115,7 +128,9 @@ function computeDocPassageMarginThread<M extends DocPassageMarginMessage>(
   const suggestion = openContent && suggestionPlace && suggestionPlace.state !== 'detached'
     ? { range: suggestionPlace.range, after: openContent.after } : null;
   return {
+    id: thread.discussionId,
     discussionId: thread.discussionId,
+    guest: null,
     passage,
     original,
     location,
@@ -196,10 +211,70 @@ export function buildDocPassageMargin<M extends DocPassageMarginMessage>(
     }
     threads.push(placed);
   }
+  return { threads: orderDocPassageThreads(threads), accepted, unreadable };
+}
+
+/** Threads in the order their passages stand in the Doc; one without a place follows the placed ones. */
+export function orderDocPassageThreads<M extends DocPassageMarginMessage>(
+  threads: readonly DocPassageMarginThread<M>[],
+): readonly DocPassageMarginThread<M>[] {
   const position = (thread: DocPassageMarginThread<M>) =>
     thread.location.state === 'detached'
       ? Number.POSITIVE_INFINITY
       : thread.location.range.start;
-  threads.sort((left, right) => position(left) - position(right));
-  return { threads, accepted, unreadable };
+  return [...threads].sort((left, right) => position(left) - position(right));
+}
+
+/** The words a public link's guest marked, on one line; empty when the comment is about the whole Doc. */
+export function readPublicReviewQuote(content: DocPassageMarginMessage['content']): string {
+  const pin = content && 'publicReview' in content ? content.publicReview?.pin : undefined;
+  return (pin && decodeMarkdownTextQuoteAnchor(pin)?.exact.replace(/\s+/gu, ' ').trim()) ?? '';
+}
+
+/**
+ * The guest comments of a Doc's public links as passage threads. One link has one Discussion with every guest in
+ * it, so each guest comment that answers nothing starts a thread, and what was answered under it follows.
+ */
+export function buildDocGuestThreads<M extends DocPassageMarginMessage>(
+  input: Readonly<{
+    source: string;
+    reviews: readonly Readonly<{ summary: Readonly<{ id: string; publicReviewLinkV1?: DiscussionPublicReviewLinkV1 | null }>; messages: readonly M[] }>[];
+  }>,
+): readonly DocPassageMarginThread<M>[] {
+  return input.reviews.flatMap(({ summary, messages }) => {
+    const ordered = [...messages].sort((left, right) => left.seq - right.seq);
+    const roots = new Map<string, M>();
+    const replies = new Map<string, M[]>();
+    for (const message of ordered) {
+      const parentId = message.replyTarget?.kind === 'message' ? message.replyTarget.messageId : null;
+      const root = parentId === null ? undefined : roots.get(parentId);
+      if (root) {
+        roots.set(message.id, root);
+        replies.get(root.id)!.push(message);
+      } else if (message.producerV1?.kind === 'public_share_guest') {
+        roots.set(message.id, message);
+        replies.set(message.id, []);
+      }
+    }
+    return [...replies].map(([rootId, answers]) => {
+      const root = roots.get(rootId)!;
+      const pin = root.content && 'publicReview' in root.content ? root.content.publicReview?.pin : undefined;
+      const range = pin ? locatePublicReviewPinInMarkdown(input.source, pin) : null;
+      return {
+        id: root.id,
+        discussionId: summary.id,
+        guest: { link: summary.publicReviewLinkV1 ?? null },
+        passage: null,
+        original: null,
+        location: range ? { state: 'exact' as const, range } : { state: 'detached' as const },
+        quote: readPublicReviewQuote(root.content),
+        quoteRevision: null,
+        root,
+        replies: answers,
+        proposal: null,
+        acceptedProposal: null,
+        suggestion: null,
+      };
+    });
+  });
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { mapMarkdownSourceToRenderedRange, mapRenderedSelectionToMarkdownSource } from './markdownSelectionSource';
+import { locatePublicReviewPinInMarkdown, mapMarkdownSourceToRenderedRange, mapRenderedSelectionToMarkdownSource } from './markdownSelectionSource';
 
 const markdown = [
   '# Runbook',
@@ -125,4 +125,24 @@ describe('mapMarkdownSourceToRenderedRange', () => {
     expect(mapMarkdownSourceToRenderedRange({ markdown, rendered: 'Something else entirely', start: 10, end: 20 })).toBeNull();
     expect(mapMarkdownSourceToRenderedRange({ markdown, rendered, start: 3, end: 3 })).toBeNull();
   });
+});
+
+describe('locatePublicReviewPinInMarkdown', () => {
+    const pin = (exact: string, context: Readonly<{ prefix?: string; suffix?: string }>, x: number) =>
+        ({ frameId: 'text_quote', nodeId: JSON.stringify({ kind: 'text_quote', exact, ...context }), x, y: x });
+    const markdown = '# Plan\n\n- **Open** every day\n- Closed in May\n\nWe are *open every* day.';
+
+    it('finds words marked across list items and emphasis, and the occurrence the guest meant', () => {
+        const across = locatePublicReviewPinInMarkdown(markdown, pin('every day\n\nClosed', {}, 0.2))!;
+        expect(markdown.slice(across.start, across.end)).toBe('every day\n- Closed');
+        const second = locatePublicReviewPinInMarkdown(markdown, pin('every day', { prefix: 'We are open ' }, 0.9))!;
+        expect(second.start).toBeGreaterThan(markdown.indexOf('We are'));
+        // Told apart by nothing but where they stand.
+        expect(locatePublicReviewPinInMarkdown('Same. Same.', pin('Same.', {}, 0.5))).toEqual({ start: 6, end: 11 });
+    });
+
+    it('has no place for words that left the text or a pin of another kind', () => {
+        expect(locatePublicReviewPinInMarkdown(markdown, pin('Closed in June', {}, 0.5))).toBeNull();
+        expect(locatePublicReviewPinInMarkdown(markdown, { frameId: 'page', nodeId: 'headline', x: 0, y: 0 })).toBeNull();
+    });
 });

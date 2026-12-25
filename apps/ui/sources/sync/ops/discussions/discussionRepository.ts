@@ -126,21 +126,26 @@ type ListPage = Readonly<{
 export const ITEM_COMMENTS_DISCUSSION_LIST_SCOPE = Object.freeze({ commentsOnItems: true } as const);
 export const MY_WORK_DISCUSSION_LIST_SCOPE = Object.freeze({ scope: 'myWork' } as const);
 type DocListAnchor = Readonly<{ anchorDocArtifactId: string }>;
-export type DiscussionListScope = string | DocListAnchor | typeof ITEM_COMMENTS_DISCUSSION_LIST_SCOPE | typeof MY_WORK_DISCUSSION_LIST_SCOPE;
+/** The Discussions that hold what guests wrote through one Artifact's public links; only the links' owner has any. */
+type PublicReviewListAnchor = Readonly<{ publicReviewArtifactId: string }>;
+export type DiscussionListScope = string | DocListAnchor | PublicReviewListAnchor | typeof ITEM_COMMENTS_DISCUSSION_LIST_SCOPE | typeof MY_WORK_DISCUSSION_LIST_SCOPE;
 type ListAnchor = DiscussionListScope;
 const isDocListAnchor = (anchor?: ListAnchor): anchor is DocListAnchor => typeof anchor === 'object' && 'anchorDocArtifactId' in anchor;
+const isPublicReviewListAnchor = (anchor?: ListAnchor): anchor is PublicReviewListAnchor => typeof anchor === 'object' && 'publicReviewArtifactId' in anchor;
 const isMyWorkListScope = (anchor?: ListAnchor): anchor is typeof MY_WORK_DISCUSSION_LIST_SCOPE => typeof anchor === 'object' && 'scope' in anchor;
 const listAnchorKey = (anchor: ListAnchor) => JSON.stringify(typeof anchor === 'string' ? ['session', anchor]
-    : isDocListAnchor(anchor) ? ['doc', anchor.anchorDocArtifactId] : isMyWorkListScope(anchor) ? ['myWork'] : ['itemComments']);
-function listAnchorInput(anchor?: ListAnchor): Pick<DiscussionListInputV1, 'anchorSessionId' | 'anchorDocArtifactId' | 'anchorKinds' | 'scope'> {
+    : isDocListAnchor(anchor) ? ['doc', anchor.anchorDocArtifactId]
+        : isPublicReviewListAnchor(anchor) ? ['publicReview', anchor.publicReviewArtifactId] : isMyWorkListScope(anchor) ? ['myWork'] : ['itemComments']);
+function listAnchorInput(anchor?: ListAnchor): Pick<DiscussionListInputV1, 'anchorSessionId' | 'anchorDocArtifactId' | 'publicReviewArtifactId' | 'anchorKinds' | 'scope'> {
     if (anchor === undefined) return {};
     if (typeof anchor === 'string') return { anchorSessionId: anchor };
-    if (isDocListAnchor(anchor) || isMyWorkListScope(anchor)) return anchor;
+    if (isDocListAnchor(anchor) || isPublicReviewListAnchor(anchor) || isMyWorkListScope(anchor)) return anchor;
     return { anchorKinds: [...DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1] };
 }
 function matchesListAnchor(row: DiscussionOpenedSummaryV1, anchor?: ListAnchor): boolean {
     if (typeof anchor === 'string') return row.anchor?.kind === 'session' && row.anchor.sessionId === anchor;
     if (isDocListAnchor(anchor)) return row.anchor?.kind === 'doc' && row.anchor.doc.ref.artifactId === anchor.anchorDocArtifactId && row.archivedAt === null;
+    if (isPublicReviewListAnchor(anchor)) return row.publicReviewLinkV1?.artifactId === anchor.publicReviewArtifactId;
     return matchesDiscussionListAnchorKindV1(row.anchor?.kind, anchor ? DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1 : undefined);
 }
 
@@ -712,7 +717,9 @@ export function createDiscussionRepository(options: Readonly<{
             const existing = [...pages.active, ...pages.archived].flatMap(page => page.rows).find(item => item.id === row.id);
             // Only scoped discovery can add a Doc root. An exact resource read
             // can update an admitted row, retaining that root until its own read.
-            const admitted = matchesListAnchor(row, anchorSessionId) && (!docScoped || existing !== undefined);
+            // A closed link no longer names its Artifact; what its guests wrote stays with the Document.
+            const admitted = matchesListAnchor(row, anchorSessionId) && (!docScoped || existing !== undefined)
+                || isPublicReviewListAnchor(anchorSessionId) && existing !== undefined && row.publicReviewLinkV1 === null;
             if (!admitted && !existing) continue;
             const state = row.archivedAt === null ? 'active' : 'archived';
             const other = state === 'active' ? 'archived' : 'active';
@@ -1605,6 +1612,9 @@ export function createDiscussionRepository(options: Readonly<{
                 if (pending) await pending;
                 if (epoch === accessLossEpoch) await refreshList('active', undefined, anchor, { complete: true });
             })());
+            // A guest list that failed is asked again with its Document; a settled one is told about its own changes.
+            for (const anchor of anchors) if (isPublicReviewListAnchor(anchor) && docArtifactIds.has(anchor.publicReviewArtifactId)
+                && ['error', 'offline'].includes(getListSnapshot(anchor).lists.active.status)) work.push(refreshList('active', undefined, anchor, { complete: true }));
         }
         for (const discussionId of discussionIds) {
             const changed = messageChanges?.get(discussionId);
@@ -2102,9 +2112,10 @@ export function createDiscussionRepository(options: Readonly<{
                 ? { kind: 'stopped', errorCode: outcome.errorCode }
                 : { kind: 'retryable', errorCode: outcome.errorCode };
         },
-        mount(input?: Readonly<{ anchorSessionId?: string; anchorDocArtifactId?: string; commentsOnItems?: true; scope?: 'myWork'; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
+        mount(input?: Readonly<{ anchorSessionId?: string; anchorDocArtifactId?: string; publicReviewArtifactId?: string; commentsOnItems?: true; scope?: 'myWork'; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
             mountReferences += 1;
             const anchor: ListAnchor | undefined = input?.anchorDocArtifactId !== undefined ? { anchorDocArtifactId: input.anchorDocArtifactId }
+                : input?.publicReviewArtifactId !== undefined ? { publicReviewArtifactId: input.publicReviewArtifactId }
                 : input?.commentsOnItems ? ITEM_COMMENTS_DISCUSSION_LIST_SCOPE
                     : input?.scope === 'myWork' ? MY_WORK_DISCUSSION_LIST_SCOPE : input?.anchorSessionId;
             const threadId = input?.discussionId;

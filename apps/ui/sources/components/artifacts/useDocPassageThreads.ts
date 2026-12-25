@@ -9,6 +9,7 @@ import { createDiscussionClient } from '@/sync/api/discussions/discussionActions
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
+import { useDocGuestReviews, type DocGuestReviewsRead } from './useDocGuestReviews';
 import { useDiscussionDocSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 
 export type DocPassageThreadsRead = Readonly<{
@@ -20,9 +21,12 @@ export type DocPassageThreadsRead = Readonly<{
     summary: DiscussionOpenedSummaryV1;
     messages: readonly DiscussionOpenedMessageV1[];
   }>[];
+  /** What guests wrote through the Doc's public links; nothing unless `guestReviews` was asked for. */
+  guests: DocGuestReviewsRead;
 }>;
+type OwnThreadsRead = Omit<DocPassageThreadsRead, 'guests'>;
 
-const UNAVAILABLE: DocPassageThreadsRead = Object.freeze({
+const UNAVAILABLE: OwnThreadsRead = Object.freeze({
   status: 'unavailable',
   membership: null,
   mountThread: () => () => {},
@@ -48,7 +52,7 @@ export function resolveDocPassageThreadsAdmission(input: Readonly<{
  * same messages, dispositions and optimistic posts.
  */
 export function useDocPassageThreads(
-  input: Readonly<{ serverId: string; artifactId: string }>,
+  input: Readonly<{ serverId: string; artifactId: string; guestReviews?: boolean }>,
 ): DocPassageThreadsRead {
   const credential = useServerCredentialAccountScopeBinding(input.serverId);
   const binding = credential.binding;
@@ -78,6 +82,7 @@ export function useDocPassageThreads(
         : null,
     [binding, client],
   );
+  const guests = useDocGuestReviews(repository, input.guestReviews ? input.artifactId : null);
   const snapshot = useDiscussionDocSnapshot(repository, input.artifactId);
   const snapshotRef = React.useRef(snapshot);
   snapshotRef.current = snapshot;
@@ -106,7 +111,7 @@ export function useDocPassageThreads(
     return release;
   }, [repository]);
 
-  return React.useMemo(() => {
+  const own = React.useMemo<OwnThreadsRead>(() => {
     if (admission === 'loading') return { status: 'loading', threads: [], membership: null, mountThread };
     if (!usable) return UNAVAILABLE;
     const query = snapshot?.query;
@@ -145,4 +150,5 @@ export function useDocPassageThreads(
       mountThread,
     };
   }, [admission, mountThread, snapshot, usable]);
+  return React.useMemo(() => ({ ...own, guests }), [guests, own]);
 }

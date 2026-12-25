@@ -454,8 +454,9 @@ function ArtifactThreadsMenu(props: Readonly<{ collaboration: DocCollaboration; 
         return {
             id: thread.id,
             testID: `artifact:comments.thread:${thread.id}`,
-            title: thread.quote,
-            subtitle: comment,
+            // A guest's comment on the whole Doc marks no words: it leads with what was written.
+            title: thread.quote || comment,
+            subtitle: thread.quote ? comment : undefined,
             subtitleLines: 1,
             accessibilityLabel: [thread.quote, comment, changed, replies].filter(Boolean).join(', '),
             ...(changed || replies ? { rightElement: (

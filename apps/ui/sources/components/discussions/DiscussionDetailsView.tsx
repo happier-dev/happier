@@ -63,6 +63,7 @@ import { DiscussionMessageContent } from './DiscussionMessageContent';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+import { readPublicReviewQuote } from '@/components/artifacts/docPassageMargin';
 import { ArtifactPassageQuote } from '@/components/artifacts/ArtifactPassageQuote';
 import { useArtifactTitleProjections, useOpenedArtifactHeaderProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { ArtifactEditProposal, type AdmittedDocRead } from '@/components/artifacts/ArtifactEditProposal';
@@ -123,6 +124,7 @@ import { registerDiscussionHumanPresence } from '@/sync/domains/session/humanPre
 import { useSetting } from '@/sync/domains/state/storage';
 import { appendSessionDraftText } from '@/components/sessions/composer/sessionDraftAppendAction';
 import type { DiscussionRepository, DiscussionRepositoryMutation } from '@/sync/ops/discussions/discussionRepository';
+import { describeDiscussionGuestReply, useDiscussionGuestComposer } from './discussionGuestReply';
 import { useDiscussionPost } from './useDiscussionPost';
 import { useDiscussionComposerSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
@@ -155,7 +157,6 @@ import { DiscussionWorkflowRoundRow, DiscussionWorkflowRunEndRow, DiscussionWork
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useDiscussionManagedWorkflowRuns } from '@/components/discussions/useDiscussionManagedWorkflowRuns';
 import { useDiscussionRunChips } from '@/components/discussions/useDiscussionRunChips';
-import { buildDiscussionContent } from '@/components/discussions/discussionComposerDocument';
 import { buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionPublicGuest, readDiscussionQuotedAnswer, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
 import { DiscussionWorkflowInvocationRetry, DiscussionWorkflowResult } from '@/components/discussions/DiscussionWorkflowResult';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
@@ -896,8 +897,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const anchorTitle = useSessionDisplayNameProjections(anchorAddresses, readVisibleAnchorTitle)[0] ?? null;
     const anchorPending = props.active && (!props.source || props.source.contentPending);
     // A doc passage and a Design canvas both hang off one Artifact, named and opened the same way.
+    // What guests write through a public link hangs off the shared one; only its owner's Discussion names it.
+    const reviewedDocId = discussion?.publicReviewLinkV1?.artifactId ?? null;
     const anchorDocId = discussion?.anchor?.kind === 'doc' ? discussion.anchor.doc.ref.artifactId
-        : discussion?.anchor?.kind === 'canvas' ? discussion.anchor.canvas.ref.artifactId : null;
+        : discussion?.anchor?.kind === 'canvas' ? discussion.anchor.canvas.ref.artifactId : reviewedDocId;
+    const openGuestPassage = React.useCallback((messageId: string) => {
+        if (reviewedDocId) router.push(artifactViewRoute(reviewedDocId, { serverId: props.scope.serverId, thread: messageId }) as Href);
+    }, [props.scope.serverId, reviewedDocId, router]);
     const anchorDocIds = React.useMemo(() => anchorDocId ? [anchorDocId] : [], [anchorDocId]);
     const anchorDocTitle = useArtifactTitleProjections(props.scope, anchorDocIds, props.active)[0] ?? null;
     const anchorDocOwnerName = useOpenedArtifactHeaderProjections(props.scope, anchorDocIds, readOtherOwnerName)[0] ?? null;
@@ -926,7 +932,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [props.accountLifetime, router]);
     const anchorFact = React.useMemo<DetailsTabHeaderMetaFact | null>(() => {
         const anchor = discussion?.anchor;
-        if (!anchor) return null;
+        const docFact = (artifactId: string, serverId: string): DetailsTabHeaderMetaFact => {
+            const name = anchorDocTitle || t('artifacts.browser.kindOne.document');
+            return { key: 'anchor', text: name, icon: 'file-text', testID: 'session-discussion-anchor',
+                accessibilityLabel: t('session.collaboration.discussion.openAnchor', { name }),
+                onPress: () => router.push(artifactViewRoute(artifactId, { serverId }) as Href) };
+        };
+        if (!anchor) return reviewedDocId ? docFact(reviewedDocId, props.scope.serverId) : null;
         if (anchor.kind === 'session') {
             if (!anchorTitle) return { key: 'anchor', text: anchorPending ? t('common.loading') : t('session.collaboration.discussion.quote.unavailable'),
                 icon: 'chats-circle', tone: 'muted', testID: 'session-discussion-anchor' };
@@ -942,10 +954,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }
         if (anchor.kind === 'doc' || anchor.kind === 'canvas') {
             const { artifactId, serverId } = anchor.kind === 'doc' ? anchor.doc.ref : anchor.canvas.ref;
-            const name = anchorDocTitle || t('artifacts.browser.kindOne.document');
-            return { key: 'anchor', text: name, icon: 'file-text', testID: 'session-discussion-anchor',
-                accessibilityLabel: t('session.collaboration.discussion.openAnchor', { name }),
-                onPress: () => router.push(artifactViewRoute(artifactId, { serverId }) as Href) };
+            return docFact(artifactId, serverId);
         }
         if (embeddedItemThread) return null;
         const task = taskSources.resolve(anchor.entry);
@@ -955,7 +964,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             ...(task.href ? { accessibilityLabel: t('session.collaboration.discussion.openAnchor', { name: task.title }),
                 onPress: () => openTaskSource(anchor.entry) } : {}) };
     }, [anchorDocTitle, anchorPending, anchorTitle, discussion?.anchor, embeddedItemThread, props.accountLifetime, props.scope.serverId,
-        openTaskSource, router, taskSources.resolve, taskSources.settled]);
+        openTaskSource, reviewedDocId, router, taskSources.resolve, taskSources.settled]);
     // A private draft or request waiting on this viewer (lab T2-ST "Drafts for approval"): the same Inbox
     // approval owner the column's Needs you reads. Reviewing it (Post or Decline) stays that owner's page.
     const attentionItems = React.useMemo(() => discussion ? [discussion] : [], [discussion]);
@@ -1123,13 +1132,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         canPost: discussion?.capabilities.postMessages === true, recipientSelection,
         publicReviewName: formatAccountDisplayName(viewerProfile ?? {}) ?? t('teams.role.owner'),
         ...(props.onMessagePosted === undefined ? {} : { onObservedSuccess: props.onMessagePosted }) });
-    // The composer's outside mode: a guest gets plain text and nobody inside is addressed.
     const guestName = guestReply ? guestReply.name ?? t('teams.role.guest') : null;
-    const guestComment = React.useMemo(() => guestName === null ? undefined : { placeholder: t('agentStart.pane.replyTo', { agent: guestName }),
-        sendLabel: t('common.send'), pending: false, disabled: composerBlocked || mutationsDisabled,
-        // The post itself clears the draft once the Home has the answer.
-        onSend: async (text: string) => { await send(buildDiscussionContent(text, [])); return false; } },
-    [composerBlocked, guestName, mutationsDisabled, send]);
+    const guestComment = useDiscussionGuestComposer({ guestName, disabled: composerBlocked || mutationsDisabled, send });
     const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     const managedRuns = useDiscussionManagedWorkflowRuns({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
         enabled: !drafting && props.active && !accessRevoked,
@@ -1672,6 +1676,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             }, viewer) : null}
             onOpenMessage={openQuotedMessage}
             onOpenPassage={openQuotedPassage}
+            onOpenGuestPassage={reviewedDocId ? openGuestPassage : undefined}
             quotedTaskTitle={quotedTask?.title}
             quotedTaskCanOpen={Boolean(quotedTask?.href)}
             onOpenTaskSource={openTaskSource}
@@ -1940,9 +1945,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     iconName="arrow-square-out"
                     accessibilitySemantics="status"
                     title={outwardReply ? t('session.collaboration.discussion.outwardReply', { conversation: outwardReply.conversationDisplayName })
-                        : !publicReviewLink ? t('session.collaboration.discussion.guestReplyClosed')
-                        : publicReviewLink.everyoneSeesComments ? t('session.collaboration.discussion.guestReplyEveryone')
-                        : t('session.collaboration.discussion.guestReply', { name: guestName ?? '' })}
+                        : describeDiscussionGuestReply(publicReviewLink, guestName ?? '')}
                 /></View> : null}
             {discussion.archivedAt !== null
                 ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-archived" size="line" kind="unavailable" iconName="archive" title={t('session.collaboration.discussion.archivedNotice')} /></View>
@@ -2031,6 +2034,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     quotedAnswerSpeaker: string | null;
     onOpenMessage: (messageId: string) => void;
     onOpenPassage: (passage: DocPassageRefV1) => void;
+    /** Opens the shared Document at this guest's comment; absent once its link no longer names one. */
+    onOpenGuestPassage?: (messageId: string) => void;
     quotedTaskTitle?: string;
     quotedTaskCanOpen?: boolean;
     onOpenTaskSource: (entry: TriageEntryRefV1) => void;
@@ -2094,6 +2099,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         && !isDiscussionDocEditProposalContentV1(message.content) ? message.messageRef : null;
     const contentWidth = useLayoutMaxWidthStyle();
     const passage = props.repeatsPassage ? null : readDiscussionContentPassage(message.content);
+    const guestQuote = readPublicReviewQuote(message.content);
+    const { onOpenGuestPassage } = props;
     // A Workflow speaks as its Run, never as a Session; its outcome is the one its publisher stamped.
     const workflow = resolveDiscussionWorkflowAttribution(message);
     const agentOutcome = resolveDiscussionReplyOutcome(message);
@@ -2220,6 +2227,9 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
             </View> : <>
             {props.repeatsPassage ? null : passage || message.replyTarget?.kind === 'doc_passage'
                         ? <ArtifactPassageQuote testID={`discussion-reply-quote-${message.id}`} passage={passage} onOpen={props.onOpenPassage} />
+                        : guestQuote ? <ReplyQuote testID={`discussion-reply-quote-${message.id}`} kind="doc_passage"
+                            source={{ state: 'available', label: t('session.collaboration.discussion.quote.document'), text: guestQuote,
+                                ...(onOpenGuestPassage ? { onPress: () => onOpenGuestPassage(message.id) } : {}) }} />
                         : message.replyTarget?.kind === 'message' ? <ReplyQuote testID={`discussion-reply-quote-${message.id}`} kind="message"
                             source={props.parentMessage?.content
                                 ? { state: 'available', label: props.parentAuthorLabel ?? t('session.collaboration.discussion.quote.message'),

@@ -196,6 +196,8 @@ function buildFrames(
     }>,
   ): DocPassageMarginThread<DiscussionOpenedMessageV1> =>
     ({
+      id: discussionId,
+      guest: null,
       discussionId,
       passage,
       original: passage,
@@ -210,6 +212,41 @@ function buildFrames(
       acceptedProposal: null,
       suggestion: null,
     }) as DocPassageMarginThread<DiscussionOpenedMessageV1>;
+  /** Written through the Doc's public link; `quote` empty is a comment on the whole Doc, a closed link takes no answer. */
+  const guestThread = (
+    id: string,
+    input: Readonly<{ text: string; quote: string; closed?: boolean }>,
+  ): DocPassageMarginThread<DiscussionOpenedMessageV1> => ({
+    id,
+    guest: {
+      link: input.closed
+        ? null
+        : { artifactId: ref.artifactId, shareId: 'dev-doc-share', everyoneSeesComments: false },
+    },
+    discussionId: 'dev-doc-guests',
+    passage: null,
+    original: null,
+    quote: input.quote,
+    quoteRevision: null,
+    location: input.quote
+      ? { state: 'exact', range: passage.range }
+      : { state: 'detached' },
+    root: message('dev-doc-guests', id, 1, {
+      authorAccountId: null,
+      accountActor: null,
+      producerV1: { v: 1, kind: 'public_share_guest', shareId: 'dev-doc-share' },
+      replyTarget: undefined,
+      content: {
+        v: 1,
+        parts: [{ t: 'text', text: input.text }],
+        publicReview: { name: 'Sena Aydın' },
+      },
+    }),
+    replies: [],
+    proposal: null,
+    acceptedProposal: null,
+    suggestion: null,
+  });
   const read = (
     revision: Revision,
     access: 'owner' | 'view' = 'owner',
@@ -308,6 +345,20 @@ function buildFrames(
           ),
         ],
       }),
+      docRead: read(BASE),
+    },
+    {
+      key: 'guest',
+      title: 'Public link guest',
+      note: 'marked words',
+      thread: guestThread('dev-doc-guest', { text: 'Does this hold for refunds too?', quote: BEFORE }),
+      docRead: read(BASE),
+    },
+    {
+      key: 'guestWhole',
+      title: 'Public link guest',
+      note: 'whole document, link closed',
+      thread: guestThread('dev-doc-guest-whole', { text: 'Clear and short, thank you.', quote: '', closed: true }),
       docRead: read(BASE),
     },
   ] as const;

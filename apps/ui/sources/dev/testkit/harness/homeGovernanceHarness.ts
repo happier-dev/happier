@@ -86,6 +86,7 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
         const url = new URL(request.url);
         const docArtifactId = url.searchParams.get('anchorDocArtifactId');
         return { body: { discussions: stored && url.searchParams.get('state') !== 'archived'
+            && (!url.searchParams.has('publicReviewArtifactId') || stored.discussion.publicReviewLinkV1?.artifactId === url.searchParams.get('publicReviewArtifactId'))
             && (!url.searchParams.get('creationLocalId') || url.searchParams.get('creationLocalId') === stored.discussion.creationLocalId)
             && (!docArtifactId || (stored.discussion.anchor?.kind === 'doc'
                 && stored.discussion.anchor.doc.ref.artifactId === docArtifactId))

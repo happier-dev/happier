@@ -6,7 +6,7 @@ import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussion
 import { isDiscussionDocEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 
 import { DiscussionMessageContent } from '@/components/discussions/DiscussionMessageContent';
-import { resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
+import { readDiscussionPublicGuest, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -56,7 +56,9 @@ export function ArtifactPassageThreadCard(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const { thread } = props;
-  React.useEffect(() => props.mountThread(thread.discussionId), [props.mountThread, thread.discussionId]);
+  const inside = thread.guest === null;
+  // A link's Discussion is already open for the whole Doc; a thread of its own opens with its card.
+  React.useEffect(() => inside ? props.mountThread(thread.discussionId) : undefined, [inside, props.mountThread, thread.discussionId]);
   const labels = React.useMemo(
     () =>
       new Map(
@@ -93,9 +95,10 @@ export function ArtifactPassageThreadCard(
     [...thread.replies]
       .reverse()
       .find((message) => !message.content || !isDiscussionDocEditProposalContentV1(message.content)) ?? null;
-  const detached = thread.location.state === 'detached';
+  // A guest's comment on the whole Doc marks no words, so none of them changed.
+  const detached = thread.location.state === 'detached' && thread.quote !== '';
   // A thread re-attached to new text keeps what it was first written on, visible beside its new quote.
-  const reattached = thread.passage !== thread.original;
+  const reattached = inside && thread.passage !== thread.original;
   // Who suggested the edit, named as the thread names them: an agent by its Session, a person by name.
   // A Workflow Run is neither; it can't be asked to redo, so it names no proposer to address.
   // An agent's message speaks as its Session (C7), in the latest-reply line as in the proposal title.
@@ -148,7 +151,10 @@ export function ArtifactPassageThreadCard(
     if (message.producerV1) return null;
     return message.authorAccountId ? { label: speakerLabel, mention: { accountId: message.authorAccountId } } : null;
   }, [resolveSpeakerLabel, thread.proposal]);
-  const testID = `artifact:passage-thread:${thread.discussionId}`;
+  const testID = `artifact:passage-thread:${thread.id}`;
+  const guestName = readDiscussionPublicGuest(root)?.name ?? null;
+  const returnHref = thread.passage ? artifactViewRoute(thread.passage.ref.artifactId)
+    : props.docRead.status === 'ready' ? artifactViewRoute(props.docRead.value.ref.artifactId) : undefined;
   const proposalContent =
     thread.proposal?.content &&
     'kind' in thread.proposal.content &&
@@ -173,13 +179,13 @@ export function ArtifactPassageThreadCard(
           onPress={props.onFocus}
           style={({ pressed }) => [styles.quotePress, pressed && { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle }]}
         >
-          <Icon
+          {thread.quote ? <Icon
             name="quotes"
             size={ICON_SIZE.xs}
             color={theme.colors.text.tertiary}
-          />
+          /> : null}
           <Text variant="meta" numberOfLines={1} style={styles.quote}>
-            {readDocPassageThreadQuote(thread)}
+            {readDocPassageThreadQuote(thread) || t('artifacts.browser.kindOne.document')}
           </Text>
           {detached ? (
             <Text
@@ -233,6 +239,8 @@ export function ArtifactPassageThreadCard(
             <Text style={styles.author}>
               {resolveSpeakerLabel(root)}
             </Text>
+            {/* A guest without a name already reads "Guest". */}
+            {guestName ? <Text testID={`${testID}.guest`} style={styles.timestamp}>{t('teams.role.guest')}</Text> : null}
             {root.createdAt > 0 ? (
               <Text style={styles.timestamp}>
                 {formatShortRelativeTime(root.createdAt)}
@@ -267,9 +275,9 @@ export function ArtifactPassageThreadCard(
         </HappierPressable>
       ) : null}
       {props.waitingApprovalId ? <DiscussionWaitingApprovalCard approvalId={props.waitingApprovalId} serverId={serverId}
-        returnHref={artifactViewRoute(thread.passage.ref.artifactId)} /> : null}
+        returnHref={returnHref} /> : null}
       {requesterApprovals.map(approval => <ApprovalRequesterThreadCard key={approval.artifact.id} approval={approval}
-        serverId={serverId} returnHref={artifactViewRoute(thread.passage.ref.artifactId)} />)}
+        serverId={serverId} returnHref={returnHref} />)}
       {detached ? (
         <View testID={`${testID}.detached`} style={styles.notice}>
           <View style={styles.noticeLine}>
@@ -282,7 +290,7 @@ export function ArtifactPassageThreadCard(
             {t('artifacts.browser.passage.changedReason')}
           </Text>
           </View>
-          {props.attaching ? (
+          {!inside ? null : props.attaching ? (
             <>
               <Text testID={`${testID}.reattaching`} variant="meta" accessibilityLiveRegion="polite" style={styles.noticeText}>
                 {t('artifacts.browser.passage.reattaching')}
@@ -339,6 +347,7 @@ export function ArtifactPassageThreadCard(
       ) : null}
       {/* The reply composer closes the thread: after the message, its outcome and any notice, never between them. */}
       {props.focused ? <ArtifactPassageThreadReply key={preparedReplies} serverId={serverId} discussionId={thread.discussionId}
+        guest={thread.guest ? { messageId: root.id, name: guestName ?? t('teams.role.guest'), link: thread.guest.link } : undefined}
         resolveAccountLabel={resolveAccountLabel} resolveSessionLabel={resolveSessionLabel} onOpen={props.onOpen} /> : null}
     </View>
   );

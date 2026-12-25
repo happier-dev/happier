@@ -12,9 +12,10 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionPublicReviewLinkV1 } from '@happier-dev/protocol/discussions/models';
 
+const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: vi.fn() } }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 // The host renderer has no measured viewport, so the canonical list boundary shows the rows.
 vi.mock('@legendapp/list/react-native', async importOriginal => {
@@ -79,7 +80,8 @@ async function openReview(name: string, publicReviewLinkV1: DiscussionPublicRevi
     stored.discussion.messageSeq = 2;
     thread.messages.push({ ...stored.firstMessage, id: 'guest-comment', seq: 2, localId: null, authorAccountId: null, accountActor: null,
         producerV1: { v: 1, kind: 'public_share_guest', shareId: link.shareId },
-        content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'The date is wrong.' }], publicReview: { name: 'Sena' } } } });
+        content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'The date is wrong.' }], publicReview: { name: 'Sena',
+            pin: { frameId: 'text_quote', nodeId: JSON.stringify({ kind: 'text_quote', exact: 'On 14 May' }), x: 0, y: 0 } } } } });
     const answers: Array<{ artifactId: string; comment: { localId: string; replyTo: string; content: { v: unknown } } }> = [];
     let refused: Readonly<{ status: number; body: unknown }> | undefined;
     const page = createPlainArtifactHttpFixture({ id: link.artifactId, header: { kind: 'doc.v1', v: 1, title: 'Shared page' }, title: 'Shared page',
@@ -199,4 +201,17 @@ it('sends a guest plain text from the composer, and never an answer without its 
     await vi.waitFor(() => expect(review.answers).toHaveLength(1));
     expect(review.answers[0]).toMatchObject({ comment: { replyTo: 'guest-comment', content: { v: { parts: [{ t: 'text', text: 'Fixed, thank you.' }] } } } });
     await vi.waitFor(() => expect(composer().value).toBe(''));
+});
+
+it('shows the words the guest marked and leads to them in the Document it names', async () => {
+    const review = await openReview('document', link);
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId: review.serverId }, discussionId }} active standaloneSurface={false} /></SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('On 14 May'));
+    await screen.pressByTestIdAsync('discussion-reply-quote-guest-comment');
+    expect(routerPush).toHaveBeenLastCalledWith('/artifacts/shared-page?thread=guest-comment&serverId=srv_public_review_document');
+    await vi.waitFor(() => expect(screen.findHostByTestId('session-discussion-anchor')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shared page'));
+    await screen.pressByTestIdAsync('session-discussion-anchor');
+    expect(routerPush).toHaveBeenLastCalledWith('/artifacts/shared-page?serverId=srv_public_review_document');
 });

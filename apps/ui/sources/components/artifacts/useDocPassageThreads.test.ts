@@ -91,6 +91,8 @@ describe('Doc passage thread demand', () => {
             return { body: { discussions: entries.filter(entry => (url.searchParams.get('state') === 'archived') === (entry.discussion.archivedAt !== null))
                 .filter(entry => !url.searchParams.has('anchorDocArtifactId') || (entry.discussion.anchor?.kind === 'doc'
                     && entry.discussion.anchor.doc.ref.artifactId === url.searchParams.get('anchorDocArtifactId')))
+                .filter(entry => !url.searchParams.has('publicReviewArtifactId')
+                    || entry.discussion.publicReviewLinkV1?.artifactId === url.searchParams.get('publicReviewArtifactId'))
                 .map(entry => ({ ...entry.discussion, ...(options.unreadableTitle ? { titleContent: { t: 'plain', v: { invalidTitle: true } } } : {}), ...(url.searchParams.has('anchorDocArtifactId')
                     ? { firstMessage: refused ? null : entry.firstMessage } : {}) })), nextCursor: null } };
         } });
@@ -266,6 +268,81 @@ describe('Doc passage thread demand', () => {
         expect(composer().props.disabled).toBe(false);
         expect(homes.requests.filter(request => request.serverId === scope.serverId && request.method === 'POST'
             && request.path === '/v1/discussions/committed-thread/messages')).toHaveLength(1);
+    });
+
+    it('shows a public link guest\'s comment beside the words they marked, counts it, and answers it through the link', async () => {
+        const { artifact: base, scope, hook: seeded, entries, second } = await mountedDoc(1);
+        await seeded.unmount();
+        clearDiscussionRepositoryRegistryForTests();
+        const artifact = { ...base, body: '# Winter plan\n\nSwimming is **only on** Mondays.\n\nSkating is only on Fridays.' };
+        const link = { artifactId: 'doc-a', shareId: 'share-1', everyoneSeesComments: false };
+        const quote = 'only on Mondays.';
+        const pin = { frameId: 'text_quote', nodeId: JSON.stringify({ kind: 'text_quote', exact: quote, prefix: 'Swimming is ', suffix: '\nSkating' }), x: 0.3, y: 0.5 };
+        const guest = (id: string, seq: number, text: string, marked?: typeof pin, replyTo?: string) => ({ ...second.firstMessage, id, seq, discussionId: 'link-review', localId: null,
+            authorAccountId: null, accountActor: null, producerV1: { v: 1 as const, kind: 'public_share_guest' as const, shareId: 'share-1' }, docEditProposalDispositionV1: undefined,
+            replyTarget: replyTo ? { kind: 'message' as const, messageId: replyTo } : undefined,
+            content: { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text }], publicReview: { name: 'Sena', ...(marked ? { pin: marked } : {}) } } } });
+        const messages: ReturnType<typeof guest>[] = [guest('guest-1', 1, 'Only on Mondays?', pin), guest('guest-2', 2, 'Lovely plan.'), guest('guest-3', 3, 'Or Tuesdays?', undefined, 'guest-1')];
+        const review = { ...second, discussion: { ...second.discussion, id: 'link-review', anchor: null, openCommentCount: null, messageSeq: 3, publicReviewLinkV1: link } };
+        entries.push(review as unknown as typeof second);
+        homes.answer(scope.serverId, '/v1/discussions/link-review', { select: () => ({ body: { discussion: review.discussion } }) });
+        homes.answer(scope.serverId, 'GET /v1/discussions/link-review/messages', { select: (_input, request) => {
+            const query = new URL(request.url).searchParams;
+            const before = Number(query.get('beforeSeq') ?? 99);
+            const localId = query.get('localId');
+            // The Home hands out its history in pages, newest first.
+            const rows = messages.filter(row => row.seq < before && row.seq > Number(query.get('afterSeq') ?? 0) && (!localId || row.localId === localId));
+            return { body: { messages: localId ? rows : rows.slice(-2), hasMoreOlder: !localId && rows.length > 2, messageSeq: messages.length } };
+        } });
+        const linkPath = '/v1/public-shares/share-1/review-comments';
+        const answers: Array<{ comment: { localId: string; replyTo: string; content: { v: unknown } } }> = [];
+        homes.answer(scope.serverId, `GET ${linkPath}`, { body: { discussionId: 'link-review', nextBeforeSeq: null, comments: [] } });
+        homes.answer(scope.serverId, `POST ${linkPath}`, { select: input => {
+            const answer = input as (typeof answers)[number];
+            answers.push(answer);
+            messages.push({ ...second.firstMessage, id: 'owner-answer', seq: 4, discussionId: 'link-review', localId: answer.comment.localId,
+                docEditProposalDispositionV1: undefined, content: answer.comment.content, replyTarget: { kind: 'message', messageId: answer.comment.replyTo } } as never);
+            return { body: { comment: { id: 'owner-answer', content: answer.comment.content, replyTo: answer.comment.replyTo, mine: true, createdAt: 4 } } };
+        } });
+        const seen: { current: ReturnType<typeof useDocCollaboration> } = { current: null };
+        function Margin() {
+            const current = useDocCollaboration(artifact, true);
+            seen.current = current;
+            return createElement(Fragment, null, ...(current?.margin.passages ?? []).map(passage =>
+                createElement(Fragment, { key: passage.id }, current?.margin.renderCard(passage.id))));
+        }
+        const screen = await renderScreen(createElement(Margin));
+        await waitForHomeGovernance(() => expect(seen.current?.openCommentCount).toBe(3));
+        const passage = seen.current!.margin.passages.find(entry => entry.id === 'guest-1')!;
+        if (passage.location.state === 'detached') throw new Error('The marked words stand in the Document');
+        expect(artifact.body.slice(passage.location.range.start, passage.location.range.end)).toContain('only on** Mondays.');
+        expect(seen.current!.threads.find(thread => thread.id === 'guest-1')).toMatchObject({ quote, author: 'Sena', preview: 'Only on Mondays?', replies: 1, changed: false });
+        const card = 'artifact:passage-thread:guest-1';
+        expect(screen.findByTestId(`${card}.guest`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Or Tuesdays?');
+        // A comment on the whole Document marks no words, so nothing about it changed.
+        expect(seen.current!.threads.find(thread => thread.id === 'guest-2')).toMatchObject({ quote: '', changed: false });
+        expect(screen.findByTestId('artifact:passage-thread:guest-2.changed')).toBeNull();
+
+        await act(async () => screen.findByTestId(`${card}.focus`)!.props.onPress());
+        await waitForHomeGovernance(() => expect(screen.findAllByType(DiscussionComposer)).toHaveLength(1));
+        const composer = () => screen.findAllByType(DiscussionComposer)[0]!;
+        expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.guestReply', { name: 'Sena' }));
+        await act(async () => composer().props.onChange({ text: 'Yes, Mondays.', mentions: [] }));
+        await act(async () => { await composer().props.externalComment.onSend('Yes, Mondays.'); });
+        await waitForHomeGovernance(() => expect(answers).toHaveLength(1));
+        expect(answers[0]).toMatchObject({ comment: { replyTo: 'guest-1', content: { v: { parts: [{ t: 'text', text: 'Yes, Mondays.' }] } } } });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Yes, Mondays.'));
+        await waitForHomeGovernance(() => expect(composer().props.value.text).toBe(''));
+        expect(seen.current?.openCommentCount).toBe(3);
+
+        // Closing the link stops answers; what the guest wrote stays with the Document.
+        Object.assign(review.discussion, { publicReviewLinkV1: null });
+        await act(async () => publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 9, kind: 'discussion', entityId: 'link-review', changedAt: 9 }] }));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.guestReplyClosed')));
+        expect(screen.findAllByType(DiscussionComposer)).toHaveLength(0);
+        expect(screen.findByTestId(card)).not.toBeNull();
+        await screen.unmount();
     });
 
     it('shows the latest committed reply body beside its passage after remounting the Doc', async () => {
