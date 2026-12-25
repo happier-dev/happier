@@ -206,3 +206,25 @@ it('resolves role and Notes selectors through the captured Home and exact Sessio
     }
     expect(outgoing).toHaveLength(2);
 });
+
+it('names a Session its Home answered while its start still changes it, and refuses one the Home does not have', async () => {
+    const serverUrl = 'https://starting-target.test';
+    const serverId = await homes.addHome({ name: 'Starting', serverUrl, accountId: 'alice', currentAccount: true });
+    restored = await restoreServerAccountForTest({ serverUrl, accountId: 'alice',
+        credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
+        request: createSessionReadBatchFetchBoundary(homes.request) });
+    await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+    const session = createSessionFixture({ id: 'starting', serverId, encryptionMode: 'plain', metadataVersion: 1, access: createSessionAccessFixture('view') });
+    homes.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
+    homes.answer(serverId, '/v2/sessions/missing', { status: 404, body: { error: 'session_not_found' } });
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui' as const, serverId, expectedAccountId: 'alice' };
+    const preview = () => executor.previewSessionTargets({ selector: 'sessions', addresses: [{ serverId, sessionId: session.id }] }, context);
+    expect(await preview()).toMatchObject({ coverage: 'complete' });
+    // The starting computer announces a newer version than the one the Home's answer still carries.
+    const row = getStorage().getState().sessionListRowsByServerId[serverId]![session.id]!;
+    getStorage().getState().mergeSessionListRowsForServerScope(serverId, [{ ...row, metadataVersion: row.metadataVersion + 1 }]);
+    expect(await preview()).toMatchObject({ coverage: 'complete', addresses: [{ serverId, sessionId: session.id }] });
+    expect(await executor.previewSessionTargets({ selector: 'sessions', addresses: [{ serverId, sessionId: 'missing' }] }, context))
+        .toMatchObject({ coverage: 'unavailable', addresses: [] });
+});

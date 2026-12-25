@@ -2903,7 +2903,9 @@ function deferActionPort<T>(create: () => T): () => T {
             scopeCurrentness: () => !signal?.aborted && accountContext.accountLifetime.isCurrent(),
           }));
           throwIfAborted(signal); accountContext.assertCurrent();
-          if (hydration.kind === 'available') return { kind: 'unique', address: exact };
+          // The Home answered with this Session; a newer version only overtook its content, as while it starts.
+          if (hydration.kind === 'available' || hydration.kind === 'awaiting_push'
+            || hydration.kind === 'retryable_failure' && hydration.cause === 'decrypting') return { kind: 'unique', address: exact };
           return hydration.kind === 'missing' && hydration.cause === 'not_found' ? { kind: 'none' } : { kind: 'incomplete' };
         } catch {
           throwIfAborted(signal);
