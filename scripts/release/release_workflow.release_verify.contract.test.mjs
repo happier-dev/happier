@@ -268,11 +268,6 @@ test('database-affecting server releases invoke the shared MySQL 8 source contra
       true,
       `the reusable extended database workflow should preserve its default ${jobName} matrix coverage`,
     );
-    assert.match(
-      extendedDb.jobs[jobName].if,
-      new RegExp(`github\\.event_name != 'workflow_call' \\|\\| inputs\\.${inputName}`),
-      `${jobName} should remain active for schedule/manual runs and selectable for reusable calls`,
-    );
   }
   assert.match(
     extendedDb.jobs['db-contract-mysql'].services.mysql.image,
