@@ -49,6 +49,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import type { PluginAccountSettingsRecordAdapter, PluginAccountSettingsRecordRead } from '@/plugins/runtime/invocation/services/settings';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -574,11 +575,12 @@ async function serveSessionBirth(sessionId: string, attachFilePath: string) {
 }
 
 /** A fresh own start of an admitted built-in Agent, with the real child environment decision. */
-async function prepareAdmittedAgentStart(agentId: string, sessionId: string) {
+async function prepareAdmittedAgentStart(agentId: string, sessionId: string, accountSettingsRecordAdapter?: PluginAccountSettingsRecordAdapter) {
   const projection = await vi.importActual<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>('@/plugins/projection/registry/createResolvedContributionRegistry');
   hoisted.resolveMergedContributionRegistry.mockImplementation(projection.resolveMergedContributionRegistry);
   admittedAgentFixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
     pluginIds: [`happier.agent.${agentId}`], accountStorageDependencies: { readCredentials: async () => null },
+    ...(accountSettingsRecordAdapter ? { accountSettingsRecordAdapter } : {}),
   } });
   const { registry, happyHomeDir } = admittedAgentFixture;
   hoisted.resolveMergedContributionRegistry.mockResolvedValue(registry.contributes);
@@ -4139,6 +4141,48 @@ describe('executeSpawnSessionRequest', () => {
     const launch = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0];
     expect(launch?.extraEnvForChildWithMessage.KIMI_API_KEY === 'synthetic-spawn-material').toBe(true);
     expect(launch?.unsetEnvKeys).toContain('MOONSHOT_API_KEY');
+  });
+
+  // An Agent's Action, a Workflow and the terminal choose no mode, so the Account's own setting has to decide at the start.
+  it.each([
+    ['opencode', 'opencodeBackendMode', 'server', ['HAPPIER_OPENCODE_PATH']],
+    ['codex', 'codexBackendMode', 'appServer', ['HAPPIER_CODEX_PATH', 'HAPPIER_CODEX_ACP_BIN']],
+  ])('starts %s in the mode the Account chose, and says so when that choice cannot be read', async (agentId, settingId, other, cliKeys) => {
+    const start = async (name: string, record: PluginAccountSettingsRecordRead, picked?: string) => {
+      const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart(agentId, `${agentId}-${name}`, {
+        bindOperation: async () => ({
+          readRecord: async () => record,
+          writeRecord: async () => { throw new Error('A start must not write the Account settings'); },
+        }),
+      });
+      const cli = await writeExecutableShim({ dir: input.options.directory, fileName: process.platform === 'win32' ? `${agentId}.cmd` : agentId,
+        contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : "#!/bin/sh\necho '1.0.0'\n" });
+      const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+      const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+      const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+      vi.mocked(routeSpawnModeAndWaitForWebhook).mockClear();
+      let result: Awaited<ReturnType<typeof executeSpawnSessionRequest>> | undefined;
+      await vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+        actualBackendTargets.resolveConcreteBackendTargetRefV2,
+        async () => {
+          result = await executeSpawnSessionRequest({ ...input,
+            processEnv: { ...input.processEnv, ...Object.fromEntries(cliKeys.map(key => [key, cli])), HAPPIER_JS_RUNTIME_PATH: process.execPath },
+            options: { ...input.options, ...(picked ? { sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 1,
+              overrides: { [settingId]: { value: picked, updatedAt: 1 } } } } : {}) } });
+        },
+      );
+      const launches = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls;
+      return { result, launches: launches.length, mode: launches.at(-1)?.[0].terminalPresentation?.runtimeDescriptorV1?.agent?.backendMode };
+    };
+
+    const followed = await start('followed', { status: 'present', revision: 1, values: { [settingId]: 'acp' } });
+    expect(followed.mode, JSON.stringify(followed.result)).toBe('acp');
+
+    const picked = await start('picked', { status: 'unavailable' }, other);
+    expect(picked.mode, JSON.stringify(picked.result)).toBe(other);
+
+    const unread = await start('unread', { status: 'unavailable' });
+    expect(unread).toMatchObject({ launches: 0, result: { type: 'error', errorMessage: expect.stringContaining('settings') } });
   });
 
   it('starts fresh Devin Cloud without its native CLI and refuses the same local selection', async () => {

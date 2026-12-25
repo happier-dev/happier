@@ -66,7 +66,7 @@ beforeAll(async () => {
   runtime = await createAdmittedPluginRuntimeFixture({
     happyHomeDir: configuration.happyHomeDir,
     controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.codex'] },
+    runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.opencode'] },
   });
 });
 afterAll(async () => {
@@ -200,6 +200,24 @@ describe('prepareExecuteSpawnSessionRequest metadata privacy authority', () => {
       });
     },
   );
+
+  it.each([
+    [{ opencodeSessionId: 'ses_old' }, { agentId: 'opencode', agent: { backendMode: 'server', providerSessionId: 'ses_old' } }],
+    [{ opencodeSessionId: 'ses_old', opencodeBackendMode: 'acp' }, { agentId: 'opencode', agent: { backendMode: 'acp' } }],
+  ] as const)('resumes a 0.2 conversation without a runtime descriptor as the one it was made in: %o', async (nativeSession, expected) => {
+    const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
+      v: 1, workspace: { path: '/private/chat', machineId: 'machine-1' }, nativeSession,
+    });
+    mocks.fetchSessionByIdCompat.mockResolvedValueOnce(buildSplitSession(sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: credentials.encryption, ownerMetadata, randomBytes: (length) => new Uint8Array(length).fill(7),
+    })));
+    const result = await prepareExecuteSpawnSessionRequest({
+      request: { options: { existingSessionId: 'session-private-resume', directory: '/private/chat' }, credentials },
+      validateEnvVarRecordStrict: () => ({ ok: true, env: {} }),
+    });
+    expect(result).toMatchObject({ runtimeDescriptorV1: expected });
+  });
 
   it('derives workspace, Agent, and vendor resume authority only from the owner envelope', async () => {
     const ownerMetadata = SessionOwnerMetadataV1Schema.parse({

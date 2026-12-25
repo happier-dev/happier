@@ -35,6 +35,13 @@ function makeSettings(account: Readonly<Record<string, unknown>> = {}) {
 const makeAccountScopedAgentSettings = makeSettings;
 
 describe('buildSpawnSessionExtrasFromUiState', () => {
+    it.each(['opencode', 'codex'] as const)('leaves the %s mode to the Machine while the Account choice has not been read', (agentId) => {
+        const extras = buildSpawnSessionExtrasFromUiState({
+            agentId, settings: makeSettings({}), resumeSessionId: '', updatedAt: 123,
+        });
+        expect(extras.sessionConfigOptionOverrides?.overrides ?? {}).toEqual({});
+    });
+
     it('projects OpenCode settings into strict configuration without a raw spawn environment', () => {
         const settings = makeSettings({
             opencodeBackendMode: 'acp',

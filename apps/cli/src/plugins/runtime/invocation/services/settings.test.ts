@@ -15,6 +15,7 @@ import { createPluginStorageOwner } from '../../context/storage';
 import { createStablePluginEventsBroker, type StablePluginEventsBroker } from './events';
 import {
     createAccountSettingsBackedSettingsRecordStore,
+    createRoutedPluginSettingsRecordStore,
     createPluginStorageBackedSettingsRecordStore,
     createStablePluginSettingsModel,
     createStablePluginSettingsModels,
@@ -230,6 +231,34 @@ describe('retired Settings fields are never pruned', () => {
         await expect(readPluginSettingsValuesWithDefaults(service, { releasedAccountSettings: {
             ...releasedAccountSettings, settings: { theme: { malformed: true } },
         } })).rejects.toMatchObject({ code: 'plugin_settings_record_invalid' });
+    });
+
+    it('reads one field as saved, else as kept from before plugin records, else as declared', async () => {
+        let persisted: Readonly<Record<string, JsonValue>> = {};
+        let released: unknown = 'dark';
+        const host = createStablePluginSettingsHost({
+            declarations: [{ pluginId: 'acme.plugin', contribution: { ...accountDeclaration(), fields: [
+                { id: 'theme', title: 'Theme', schema: { type: 'string', enum: ['light', 'dark'] }, default: 'light' },
+            ] } }],
+            recordStore: createRoutedPluginSettingsRecordStore([createAccountSettingsBackedSettingsRecordStore({
+                async bindOperation() { return {
+                    async readRecord() { return { status: 'present' as const, revision: 1, values: persisted }; },
+                    async writeRecord() { throw new Error('Reading a kept value cannot write a record'); },
+                }; },
+                async readReleasedValue(id) { return id === 'theme' ? released : undefined; },
+            })]),
+            broker: createStablePluginEventsBroker(),
+            onPluginSettingsUnavailable: ({ error }) => { throw error; },
+        });
+        const service = host.bind(seed(() => true))!.forScope({ kind: 'account' });
+        await expect(service.get('theme')).resolves.toBe('dark');
+        released = 'no-such-theme';
+        await expect(service.get('theme')).rejects.toMatchObject({ code: 'plugin_settings_record_invalid' });
+        released = undefined;
+        await expect(service.get('theme')).resolves.toBe('light');
+        released = 'dark';
+        persisted = { theme: 'light' };
+        await expect(service.get('theme')).resolves.toBe('light');
     });
 
     it('projects declaration defaults with persisted non-secret fields while excluding secrets', async () => {

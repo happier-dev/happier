@@ -76,6 +76,7 @@ Happier can run Codex using different runtimes depending on what is available an
 
 Important Codex behavior:
 
+- In 0.3 development, your choice between App Server and ACP applies to every new Session, also one that another Agent, a Workflow or the terminal starts. If Happier can't read your settings at that moment, the start is refused with that reason instead of using the default. One exception: on somebody else's computer the settings of an encrypted Account stay closed, so a start that names no mode uses App Server there. Runs and Reviews use App Server whatever you choose here, because only there can they be kept from changing files.
 - Happier defaults Codex to **App Server**; legacy MCP resume behavior has been removed.
 - If App Server is unavailable for a **new** session, the default Codex launch fails instead of silently falling back; choose ACP or MCP explicitly if you want another runtime.
 - Local/remote switching and normal Codex resume work on the default App Server path.

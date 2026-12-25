@@ -57,6 +57,7 @@ import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/termi
 import { createDefaultTerminalHostAdapterInventory } from '@/integrations/terminal/host/defaultAdapters';
 import { resolveTerminalHost, resolveTerminalHostPlacementRefusal } from '@/integrations/terminal/host/resolveTerminalHost';
 import { prepareHerdrTerminalContext } from '@/terminal/runtime/prepareHerdrTerminalContext';
+import { createRequesterPluginSettingsSource, openRequesterAccountSettings } from '../sessionEncryption/requesterPluginSettings';
 import { resolveDaemonSessionTerminalPresentation } from '../sessions/resolveTrackedSessionTerminalPresentation';
 import { resolveTerminalHostUnavailableSpawnErrorDetail } from '@/integrations/terminal/host/errors';
 import { admitHerdrCore } from '@/integrations/herdrCore/adapter';
@@ -1315,7 +1316,13 @@ export async function executeSpawnSessionRequest(
                 launchEnvironment: { values: selectedLaunchEnvironment, unset: [] },
                 configuration: { options: Object.fromEntries(Object.entries(options.sessionConfigOptionOverrides?.overrides ?? {})
                     .map(([id, option]) => [id, { value: option.value, updatedAtMs: option.updatedAt }])) },
-            }, normalizedExistingSessionId, params.retainedTerminalRecovery);
+            }, normalizedExistingSessionId, params.retainedTerminalRecovery, requesterRuntime || scopedSession
+                ? pluginId => openRequesterAccountSettings({
+                    registry: appliedPluginRuntimeLease.registry, pluginId, signal: preparationSignal,
+                    // Encrypted settings of another person stay closed on this Machine, so no choice of theirs is known here.
+                    source: requesterRuntime && !requesterRuntime.bootstrap.settingsWithheld ? createRequesterPluginSettingsSource({ bootstrap: requesterRuntime.bootstrap,
+                        isCurrent: () => requesterRuntime.isCurrent(preparationSignal), signal: preparationSignal }) : null,
+                }) : undefined);
             if (terminalPresentation.kind !== 'none') {
                 const placementRefusal = resolveTerminalHostPlacementRefusal(
                     selectedTerminalRequest.requested, Boolean(prepared.managedTargetPlacement),
@@ -2357,6 +2364,8 @@ export async function executeSpawnSessionRequest(
                     if (scopedSessionRequester) {
                         trackedSession.scopedSessionRequester = scopedSessionRequester;
                         trackedSession.lentConnectedAccounts = lentConnectedAccounts;
+                        if (suppliedProvider) trackedSession.lentProvider = { ...suppliedProvider,
+                            credentials: [...suppliedProviderSecrets].map(([ref, value]) => ({ ref, value })) };
                         trackedSession.startSkills = committedLaunchSession?.restrictedStartSkills;
                     }
                     if (sessionGrantConnectedAccounts) trackedSession.lentConnectedAccountsOwner = sessionGrantConnectedAccounts.owner;

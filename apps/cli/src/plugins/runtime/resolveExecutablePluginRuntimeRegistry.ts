@@ -59,7 +59,7 @@ import { readPluginInvocationRequester, readRequesterAccountActionContext, readR
 import { createPluginTokenSessionReadPorts } from '@/session/services/pluginTokenSessionReads';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
+import { createRequesterPluginSettingsSource, openRequesterAccountSettings } from '@/daemon/sessionEncryption/requesterPluginSettings';
 import {
     createPluginRuntimeOccurrenceId,
     type PluginRuntimeOccurrenceId,
@@ -8075,17 +8075,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     const services: typeof runtimeServices = requester ? { ...runtimeServices,
                         settings: { forScope(scope) {
                             if (scope.kind !== 'account') return runtimeServices.settings.forScope(scope);
-                            const own = resolvedRuntimeRegistryOwner?.createPluginSettingsService?.({
-                                pluginId: reference.pluginId, scope, signal: lifetime.signal,
-                                accountSettingsRecordAdapter: createRequesterPluginSettingsSource({
+                            return openRequesterAccountSettings({
+                                registry: resolvedRuntimeRegistryOwner, pluginId: reference.pluginId, signal: lifetime.signal,
+                                source: createRequesterPluginSettingsSource({
                                     bootstrap: { credentials: requester.credentials, serverHttpBaseUrl: requester.serverHttpBaseUrl,
                                         savedSecretOperationContext: requester },
                                     isCurrent: () => requester.isCurrent(lifetime.signal), signal: lifetime.signal,
-                                }).recordAdapter,
+                                }),
                             });
-                            if (!own) throw new PluginError({ code: 'plugin_settings_scope_unavailable',
-                                message: 'The requester\'s plugin settings are unavailable' });
-                            return own;
                         } } } : runtimeServices;
                     return { context: { plugin: seed.plugin, contribution: seed.contribution, surface: seed.surface,
                         invokedAtMs: lifetime.invokedAtMs, signal: lifetime.signal, services }, complete: lifetime.complete };

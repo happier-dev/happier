@@ -2,6 +2,7 @@ import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { isAbsolute } from 'node:path';
 import { resolveNativeResumeFileHintFromSessionMetadata } from '@happier-dev/agents';
+import { readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -284,12 +285,14 @@ export async function prepareExecuteSpawnSessionRequest(
         : null;
 
     let runtimeSelection: ReturnType<typeof readCanonicalSpawnRuntimeSelection>;
+    // A conversation recorded without a descriptor (0.2) stays in the mode it was made in, not in today's Account choice.
+    const resumedDescriptor = ownerMetadata?.nativeSession?.runtimeDescriptorV1
+        ?? (effectiveResume && catalogAgentId && !options.runtimeDescriptorV1
+            ? readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata(catalogAgentId, persistedMetadata) : null);
     try {
         runtimeSelection = readCanonicalSpawnRuntimeSelection({
             ...options,
-            ...(ownerMetadata?.nativeSession?.runtimeDescriptorV1
-                ? { runtimeDescriptorV1: ownerMetadata.nativeSession.runtimeDescriptorV1 }
-                : {}),
+            ...(resumedDescriptor ? { runtimeDescriptorV1: resumedDescriptor } : {}),
             ...(catalogAgentId ? { agentId: catalogAgentId } : {}),
         });
         if (effectiveAgentTarget?.definitionId && catalogAgentId) {

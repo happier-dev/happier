@@ -10,8 +10,9 @@ export async function resolveDaemonSessionTerminalPresentation(
   selection: Parameters<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>[0],
   originalExistingSessionId?: string,
   retainedTerminalRecovery?: 'adopt',
+  openAccountSettings?: Parameters<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>[1],
 ): Promise<Awaited<ReturnType<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>>> {
-  const presentation = await surfaces.resolveTerminalPresentation?.(selection) ?? { kind: 'none' };
+  const presentation = await surfaces.resolveTerminalPresentation?.(selection, openAccountSettings) ?? { kind: 'none' };
   if (originalExistingSessionId?.trim() && retainedTerminalRecovery === 'adopt'
     && presentation.kind !== 'none' && presentation.retainedTerminalRecovery === 'adopt') {
     return { ...presentation, kind: 'managed_terminal', startingMode: 'remote' };

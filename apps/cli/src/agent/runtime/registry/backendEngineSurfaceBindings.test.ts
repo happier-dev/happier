@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { ChildProcess, type spawn } from 'node:child_process';
 import { createProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
 import { createTerminalLauncherFixture } from '@/testkit/process/terminalLauncher';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { AgentRuntime, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ScopedSettingsService } from '@happier-dev/plugin-sdk/settings';
 
 import type { ResolvedAgentRuntimeContribution } from '../../../plugins/projection/registry/types';
 import { HostTerminalModelSelectionBlockedError } from '../session/terminal/contract';
@@ -187,6 +189,32 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
       diagnostics: [],
     });
     await expect(narrowedRunnerSurfaces.resolveTerminalPresentation?.({})).rejects.toThrow('admitted invocation context');
+  });
+
+  it("asks the person who starts, not the Machine's own Account, for the Agent's Account settings", async () => {
+    const account = (mode: string) => ({ get: async () => mode }) as unknown as ScopedSettingsService;
+    const surfaces = resolveBackendExecutionSurfacesFromNativeAgentRuntime({
+      backend: createBackend(),
+      runtime: {
+        surfaces: {},
+        sessions: {
+          resolveTerminalPresentation: async (_selection, { settings }) => ({ kind: 'none',
+            environmentOverlay: { MODE: String(await settings.forScope({ kind: 'account' }).get('mode')) } }),
+          open: () => { throw new Error('not opened'); },
+        },
+      },
+      hostExecutionSurfaces: { attach: { attach: async () => ({ ok: true as const, value: { exitCode: 0 } }) } },
+      agentId: 'acme.runtime.provider',
+      isCurrent: () => true,
+      declaredAgentSurfaceFamilies: new Set(),
+      diagnostics: [],
+      terminalPresentationFeatures: { isEnabled: () => false },
+      createAgentRuntimeSurfaceInvocationContext: async () => (
+        { services: { settings: { forScope: () => account('owner') } } } as unknown as PluginInvocationContext),
+    });
+    await expect(surfaces.resolveTerminalPresentation?.({})).resolves.toMatchObject({ environmentOverlay: { MODE: 'owner' } });
+    await expect(surfaces.resolveTerminalPresentation?.({}, () => account('guest')))
+      .resolves.toMatchObject({ environmentOverlay: { MODE: 'guest' } });
   });
 
   it('does not grant terminal presentation to absent or undeclared terminal surfaces', async () => {

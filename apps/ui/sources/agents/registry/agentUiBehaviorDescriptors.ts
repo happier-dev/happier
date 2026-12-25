@@ -516,13 +516,12 @@ function readDeclaredSettingsMode(
 function createSessionExtrasPayloadBehavior(
     descriptor: SessionExtrasDescriptor,
 ): NonNullable<AgentUiBehavior['payload']> {
-    const resolveSettingsMode = (settings: Readonly<Record<string, unknown>>) =>
-        readDeclaredSettingsMode(descriptor, settings);
-
     return {
         buildSpawnSessionExtras: ({ agentId, settings, sessionConfigOptionOverrides, updatedAt }) => {
             if (agentId !== descriptor.providerId || !descriptor.outputKey) return {};
-            const mode = resolveSettingsMode(settings);
+            // A mode that wasn't read is no choice: the Machine then follows the Account itself.
+            if (readAgentUiSetting(settings, descriptor.settingKey) === undefined) return {};
+            const mode = readDeclaredSettingsMode(descriptor, settings);
             if (!mode) return {};
             return {
                 sessionConfigOptionOverrides: mergeSpawnConfigOptionAliases({

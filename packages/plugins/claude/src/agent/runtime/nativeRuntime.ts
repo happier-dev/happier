@@ -1563,7 +1563,9 @@ export function createClaudeNativeRuntime(
         const unified = await isClaudeUnifiedTerminalSelected({
           runtimeDescriptorV1: selection.runtimeDescriptorV1,
           ...(host ? { requestedHost: host } : {}),
-          context: { features: context.features, settings: context.settings.forScope({ kind: 'account' }) },
+          // Opened by the reading itself, so a start without an Account of its own ends as "setting unavailable" there.
+          context: { features: context.features,
+            settings: { get: async key => await context.settings.forScope({ kind: 'account' }).get(key) } },
         });
         const source = selection.runtimeDescriptorV1;
         return {

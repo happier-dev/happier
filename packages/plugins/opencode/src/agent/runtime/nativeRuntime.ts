@@ -18,6 +18,8 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 
 import {
   resolveOpenCodeBackendMode,
+  resolveOpenCodeStartBackendMode,
+  type OpenCodeBackendModeInput,
 } from './mode.js';
 import {
   resolveOpenCodeSystemToolId,
@@ -82,15 +84,14 @@ function openCodeAcpDefinition(request: AgentSessionOpenRequest | AgentExecution
   };
 }
 
-function readOpenCodeNativeMode(
+function readOpenCodeModeSelection(
   request: Parameters<NonNullable<AgentSessionRuntimeFactory['resolveTerminalPresentation']>>[0],
-): 'server' | 'acp' {
-  const modeOption = request.configuration?.options.opencodeBackendMode?.value;
-  return resolveOpenCodeBackendMode({
+): OpenCodeBackendModeInput {
+  return {
     runtimeDescriptorV1: request.runtimeDescriptorV1,
-    configuredBackendMode: modeOption,
+    configuredBackendMode: request.configuration?.options.opencodeBackendMode?.value,
     env: request.launchEnvironment?.values,
-  });
+  };
 }
 
 function readOpenCodeSystemToolId(
@@ -191,7 +192,7 @@ async function openOpenCodeConversation(
       throw new Error('OpenCode qualified Connected Account launch was invalidated before opening the runtime.');
     }
     const launch = prepared.request;
-    const mode = readOpenCodeNativeMode(launch);
+    const mode = resolveOpenCodeBackendMode(readOpenCodeModeSelection(launch));
     const providerConfig = mode === 'acp'
       ? readOpenCodeProviderConfigPart(launch.providerBinding, launch.launchEnvironment?.values) : undefined;
     const openAcp = mode === 'acp' ? createAcpConversationOpener((request) => ({
@@ -271,8 +272,12 @@ export const createOpenCodeAgentRuntime: AgentRuntimeFactory = () => {
     sessions: {
       transcriptIdentity: openCodeTranscriptIdentityCodec,
       ...controlsOwner.sessions,
-      async resolveTerminalPresentation(selection) {
-        const backendMode = readOpenCodeNativeMode(selection);
+      async resolveTerminalPresentation(selection, { settings }) {
+        const modeSelection = readOpenCodeModeSelection(selection);
+        // A start that names its OpenCode server has chosen server mode.
+        const backendMode = selection.configuration?.options.opencodeServerBaseUrl?.value
+          ? resolveOpenCodeBackendMode(modeSelection)
+          : await resolveOpenCodeStartBackendMode(modeSelection, settings);
         const source = selection.runtimeDescriptorV1?.agentId === 'opencode'
           ? selection.runtimeDescriptorV1
           : undefined;

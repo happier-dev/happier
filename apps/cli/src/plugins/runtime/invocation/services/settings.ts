@@ -87,6 +87,8 @@ function isValidStablePluginSettingValue(
 export type StablePluginSettingsRecordStore = Readonly<{
     supports?(model: StablePluginSettingsModel): boolean;
     read(model: StablePluginSettingsModel, options?: Readonly<{ signal?: AbortSignal }>): Promise<unknown | null>;
+    /** A value the same owner saved before plugin records existed. */
+    readReleasedValue?(model: StablePluginSettingsModel, id: string): Promise<unknown>;
     update<T>(
         model: StablePluginSettingsModel,
         operation: (current: unknown | null) => Readonly<{
@@ -317,6 +319,8 @@ export type PluginAccountSettingsRecordAdapter = Readonly<{
         listener: (hint: Readonly<{ revision?: number }>) => void,
     ): () => void;
     isAvailable?(): boolean;
+    /** The same Account's value from before plugin records existed, or undefined. */
+    readReleasedValue?(id: string): Promise<unknown>;
 }>;
 
 type AccountPluginSettingsRecordState = Readonly<{
@@ -422,6 +426,10 @@ export function createAccountSettingsBackedSettingsRecordStore(
             assertAccountSettingsModel(model);
             const access = await adapter.bindOperation(options);
             return (await readAccountPluginSettingsRecord(model, access, { ...options, reuseHeld: true })).record;
+        },
+        async readReleasedValue(model, id) {
+            assertAccountSettingsModel(model);
+            return await adapter.readReleasedValue?.(id);
         },
         async update<T>(
             model: StablePluginSettingsModel,
@@ -561,6 +569,9 @@ export function createRoutedPluginSettingsRecordStore(
         read(model, options) {
             return resolve(model).read(model, options);
         },
+        async readReleasedValue(model, id) {
+            return await resolve(model).readReleasedValue?.(model, id);
+        },
         update(model, operation, options) {
             return resolve(model).update(model, operation, options);
         },
@@ -639,6 +650,14 @@ function visibleValues(
     return Object.freeze(values);
 }
 
+function parseReleasedValue(model: StablePluginSettingsModel, id: string, released: unknown): JsonValue {
+    const parsed = storedValueReadersByModel.get(model)?.get(id)?.safeParse(released);
+    if (!parsed?.success || !validateStablePluginSettingValue(model, id, parsed.data)) {
+        throw settingsError('plugin_settings_record_invalid', `Plugin settings record '${model.identity.qualifiedId}' contains an invalid field value`);
+    }
+    return parsed.data;
+}
+
 /**
  * Returns the one scoped Settings snapshot an Agent may consume at launch.
  * `snapshot()` intentionally contains only persisted values; launch behavior
@@ -665,11 +684,7 @@ export async function readPluginSettingsValuesWithDefaults(
                 ...options.releasedAccountSettings, localId: descriptor.id,
             });
             if (released !== undefined) {
-                const parsed = storedValueReadersByModel.get(model)?.get(descriptor.id)?.safeParse(released);
-                if (!parsed?.success || !validateStablePluginSettingValue(model, descriptor.id, parsed.data)) {
-                    throw settingsError('plugin_settings_record_invalid', `Plugin settings record '${model.identity.qualifiedId}' contains an invalid field value`);
-                }
-                values[descriptor.id] = parsed.data;
+                values[descriptor.id] = parseReleasedValue(model, descriptor.id, released);
                 continue;
             }
         }
@@ -1014,6 +1029,9 @@ export function createStablePluginSettingsOwner(params: Readonly<{
                     if (Object.prototype.hasOwnProperty.call(record.values, id)) {
                         return clonePlainData(record.values[id]) as T;
                     }
+                    const released = await params.recordStore.readReleasedValue?.(model, id);
+                    assertCurrent(seed, options?.signal);
+                    if (released !== undefined) return parseReleasedValue(model, id, released) as T;
                     return field.descriptor.default === undefined
                         ? null
                         : clonePlainData(field.descriptor.default) as T;

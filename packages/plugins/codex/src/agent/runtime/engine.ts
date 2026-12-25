@@ -15,7 +15,8 @@ import {
   resolveProviderAttachStartingMode,
   readNonBlankOpaqueIdentifier,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, isRecord, PluginError } from '@happier-dev/plugin-sdk';
+import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 
 import { buildCodexNativeAcpRuntimeOptions } from '../acp/backend.js';
 import { resolveCanonicalCodexBackendModeFromCompatInput } from '../lifecycle/backendMode.js';
@@ -26,6 +27,7 @@ import { createCodexGoalProjection } from './appServer/work/goalProjection.js';
 import { codexHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import {
   buildCodexAgentRuntimeDescriptorV1,
+  normalizeCodexBackendMode,
   readCanonicalCodexAgentRuntimeDescriptorV1,
   readCodexCloudThreadId,
 } from '../../protocol/runtimeDescriptorV1.js';
@@ -50,17 +52,34 @@ function readStringArray(value: unknown): readonly string[] | undefined {
     : undefined;
 }
 
-function readCodexBackendMode(
-  request: Parameters<NonNullable<AgentSessionRuntimeFactory['resolveTerminalPresentation']>>[0],
-): 'appServer' | 'acp' {
+type CodexModeRequest = Parameters<NonNullable<AgentSessionRuntimeFactory['resolveTerminalPresentation']>>[0];
+
+function readDecidedCodexBackendMode(request: CodexModeRequest) {
   const environment = request.launchEnvironment?.values ?? {};
-  const resolved = resolveCanonicalCodexBackendModeFromCompatInput({
+  return resolveCanonicalCodexBackendModeFromCompatInput({
     runtimeDescriptorV1: request.runtimeDescriptorV1,
     codexBackendMode: request.configuration?.options.codexBackendMode?.value
       ?? environment.HAPPIER_CODEX_BACKEND_MODE
       ?? environment.CODEX_BACKEND_MODE,
   });
-  return resolved === 'acp' ? 'acp' : 'appServer';
+}
+
+function readCodexBackendMode(request: CodexModeRequest): 'appServer' | 'acp' {
+  return readDecidedCodexBackendMode(request) === 'acp' ? 'acp' : 'appServer';
+}
+
+/** A start that names no mode follows the Account's choice; an unreadable choice refuses the start instead of guessing. */
+async function resolveCodexStartBackendMode(
+  request: CodexModeRequest, settings: Pick<SettingsService, 'forScope'>,
+): Promise<'appServer' | 'acp'> {
+  if (readDecidedCodexBackendMode(request)) return readCodexBackendMode(request);
+  try {
+    return normalizeCodexBackendMode(await settings.forScope({ kind: 'account' }).get('codexBackendMode')) ?? 'appServer';
+  } catch (error) {
+    // This start has no Account of its own to ask, so the declared default applies.
+    if (isPluginError(error) && error.code === 'plugin_settings_scope_unavailable') return 'appServer';
+    throw error;
+  }
 }
 
 const openCodexAcpConversation = createAcpConversationOpener((request, context) => ({
@@ -158,12 +177,12 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
           backendMode: 'appServer', appServerTransport: 'cloud', providerSessionId,
         }) : null;
       },
-      async resolveTerminalPresentation(selection) {
-        const backendMode = readCodexBackendMode(selection);
+      async resolveTerminalPresentation(selection, { settings }) {
         const source = selection.runtimeDescriptorV1;
         if (readCanonicalCodexAgentRuntimeDescriptorV1(source)?.appServerTransport === 'cloud') {
           return { kind: 'none', runtimeDescriptorV1: source, compaction: null };
         }
+        const backendMode = await resolveCodexStartBackendMode(selection, settings);
         const startingMode = resolveProviderAttachStartingMode(selection.requestedHost);
         return {
           kind: backendMode === 'appServer' ? 'provider_attach' : 'none',

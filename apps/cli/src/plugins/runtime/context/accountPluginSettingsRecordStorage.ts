@@ -3,6 +3,7 @@ import axios from '@/api/client/credentialAxios';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readReleasedFlatPluginSettingValue } from '@happier-dev/protocol/account/settings/releasedFlatPluginSettings';
 import { PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, PluginAccountSettingsMutationResponseV1Schema, PluginAccountSettingsReadResponseV1Schema, PluginAccountSettingsStorageUnavailableV1Schema, PluginAccountSettingsValuesV1Schema, PluginAccountSettingsValuesV1StoredSchema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 
@@ -175,6 +176,8 @@ function heldRecordReadsFor(subscribe: (listener: (hint: PluginAccountSettingsCh
 export function createAccountPluginSettingsRecordStorage(params: Readonly<{
     readCredentials?: () => Promise<StoredCredentials | null>;
     isCurrentAccount?: (credentials: StoredCredentials) => boolean | Promise<boolean>;
+    /** The Account settings of these same credentials; the process's own by default, none for injected ones. */
+    readReleasedAccountSettings?: () => Readonly<Record<string, unknown>> | null;
     http?: AccountPluginSettingsHttpClient;
     resolveBaseUrl?: () => string;
     randomBytes?: (length: number) => Uint8Array;
@@ -190,6 +193,8 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
         if (!active) return false;
         return !active.scopeKey || active.scopeKey === resolveAccountSettingsScopeKey(credentials);
     });
+    const readReleasedAccountSettings = params.readReleasedAccountSettings
+        ?? (params.readCredentials ? () => null : () => getActiveAccountSettingsSnapshot()?.rawSettings ?? null);
     const randomBytes = params.randomBytes ?? ((length: number) => new Uint8Array(nodeRandomBytes(length)));
     const subscribeChanges = params.subscribeChanges ?? subscribePluginAccountSettingsWatchInvalidation;
     // Requester custody (injected credentials) proves access with its own bearer on every read, and
@@ -385,6 +390,12 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
                 || getActiveAccountSettingsSnapshot() !== null;
         },
         bindOperation,
+        async readReleasedValue(localId: string) {
+            const settings = readReleasedAccountSettings();
+            if (!settings || !Object.hasOwn(settings, localId)) return undefined;
+            const { ACCOUNT_SETTING_ARTIFACTS } = await import('@happier-dev/protocol/account/settings/accountSettings');
+            return readReleasedFlatPluginSettingValue({ settings, localId, hostDefaults: ACCOUNT_SETTING_ARTIFACTS.defaults });
+        },
         watchRecord(model: StablePluginSettingsModel, listener: (hint: Readonly<{ revision?: number }>) => void) {
             return subscribeChanges((hint) => {
                 if (hint.kind === 'full') {

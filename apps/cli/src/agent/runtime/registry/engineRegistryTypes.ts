@@ -16,6 +16,7 @@ import type {
     AgentSessionRuntimeEvent,
     AgentLaunchEnvironment,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ScopedSettingsService } from '@happier-dev/plugin-sdk/settings';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { ExecutionRunOccurrenceWitnessV1 } from '@/agent/runtime/bridges/executionRun/runOccurrenceWitness';
 import type {
@@ -219,6 +220,8 @@ export type BackendExecutionSurfaces = Readonly<{
     }> | null;
     resolveTerminalPresentation?: (
         selection: Parameters<NonNullable<AgentSessionRuntimeFactory['resolveTerminalPresentation']>>[0],
+        /** Account settings of the person this start is for, when that isn't the Machine's own Account. */
+        openAccountSettings?: (pluginId: string | undefined) => ScopedSettingsService,
     ) => ReturnType<NonNullable<AgentSessionRuntimeFactory['resolveTerminalPresentation']>>;
     terminalRuntime: AnyTerminalRuntimeOps | null;
     externalSession: ExternalSessionExecutionSurface | null;

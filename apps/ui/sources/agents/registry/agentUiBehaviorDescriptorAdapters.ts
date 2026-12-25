@@ -674,11 +674,13 @@ function createPayloadBehavior(descriptor: EnvironmentDescriptor): NonNullable<A
             });
             // The Agent's declared setting ids own its Session configuration
             // options. Raw environment remains a predecessor resume carrier.
+            // A mode that wasn't read is no choice: the Machine then follows the Account itself.
+            const modeSetting = descriptor.backendMode.settingKey;
             return {
                 sessionConfigOptionOverrides: mergeSpawnConfigOptionAliases({
                     sessionConfigOptionOverrides: sessionConfigOptionOverrides ?? undefined,
                     configOptions: {
-                        [descriptor.backendMode.settingKey.localId]: values.backendMode,
+                        ...(readSetting(settings, modeSetting) === undefined ? {} : { [modeSetting.localId]: values.backendMode }),
                         ...(values.serverBaseUrl && descriptor.serverBaseUrl
                             ? { [descriptor.serverBaseUrl.settingKey.localId]: values.serverBaseUrl }
                             : {}),

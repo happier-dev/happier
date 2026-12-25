@@ -531,6 +531,8 @@ beforeEach(async () => {
     const catalog = readFixtureCatalogResponse(path);
     if (catalog) return catalog;
     if (path === '/v1/account/encryption/currentness') return homeResponse(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+    if (path === '/v1/account/encryption') return homeResponse({ mode: 'plain', updatedAt: 1 });
+    if (path.startsWith('/v1/account/plugin-settings/')) return homeResponse({ status: 'absent' });
     throw new Error(`Unexpected Home GET ${path}`);
   });
   restoreCatalogReads = () => reads.mockRestore();
@@ -4387,12 +4389,17 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   });
 
-  it('resolves protected Custom ACP Start from the admitted requester and refuses the installed Account definition', async () => {
+  it.each(['Custom ACP Start from the admitted requester and refuses the installed Account definition',
+    'OpenCode mode from the admitted requester, not from the installed Account',
+    'OpenCode mode the requester chose in 0.2 and never saved again',
+    'OpenCode start of a requester whose encrypted settings stay closed on this Machine'])('resolves protected %s', async subject => {
     installPlainLaunchFeatures();
     const installed = getActiveAccountSettingsSnapshot();
     const installedCatalog = installed?.acpCatalog;
     if (!installed || installedCatalog?.status !== 'ready') throw new Error('Missing installed Account catalog');
     const requesterId = 'df38-requester';
+    const keptFromReleased = subject.includes('in 0.2');
+    const closedSettings = subject.includes('stay closed');
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: requesterId })).toString('base64url')}.signature`,
       encryption: null };
     const sessionId = 'cplaincommand00000000001';
@@ -4420,7 +4427,16 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const path = new URL(String(url)).pathname;
       const requester = AxiosHeaders.from(options?.headers).get('Authorization') === `Bearer ${credentials.token}`;
       if (path === '/v1/account/profile') return homeResponse({ id: requester ? requesterId : machineAdmission.custodianAccountId });
-      if (path === '/v2/account/settings') return homeResponse({ content: { t: 'plain', v: {} }, version: 4 });
+      if (closedSettings && requester && path === '/v1/account/encryption') return homeResponse({ mode: 'e2ee', updatedAt: 1 });
+      if (closedSettings && requester && path === '/v1/account/encryption/currentness') {
+        return homeResponse(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
+      }
+      if (path === '/v2/account/settings') return homeResponse({ content: { t: 'plain',
+        v: requester && keptFromReleased ? { opencodeBackendMode: 'acp' } : {} }, version: 4 });
+      if (path.startsWith('/v1/account/plugin-settings/')) return homeResponse(
+        closedSettings && requester ? { status: 'present', revision: 1, content: { t: 'encrypted', c: 'sealed-to-the-requester' } }
+          : keptFromReleased && requester ? { status: 'absent' }
+            : { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: { opencodeBackendMode: requester ? 'acp' : 'server' } } } });
       if (path === `/v2/sessions/${sessionId}` && row && requester) return homeResponse({ session: row });
       if (path === '/v1/account/entity-rows/acp') {
         catalogReaders.push(requester ? 'requester' : 'other');
@@ -4447,8 +4463,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
     if (!requesterRuntime) throw new Error('Missing admitted requester runtime');
     onTestFinished(() => requesterRuntime.dispose());
     let runner: Promise<unknown> | undefined;
-    const start = (definitionId: string) => {
-      const startParams = params(definitionId, async () => true);
+    const openCode = await writeExecutableShim({ dir: storage.home, fileName: 'opencode', contents: '#!/bin/sh\necho 1.18.25\n' });
+    let openCodeMode: unknown;
+    const start = (definitionId: string, agentTarget?: ReturnType<typeof params>['options']['agentTarget']) => {
+      const custom = params(definitionId, async () => true);
+      const startParams = agentTarget ? { ...custom, options: { ...custom.options, agentTarget,
+        // The person's App names its accounts itself where the Machine can't open their defaults.
+        ...(closedSettings ? { connectedServices: { v: 2 as const, bindingsByServiceId: {} } } : {}) },
+        processEnv: { ...custom.processEnv, HAPPIER_OPENCODE_PATH: openCode } } : custom;
       const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'local-sandbox',
         creationKey: `protected-configured-acp-${definitionId}` });
       const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
@@ -4469,6 +4491,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
           prestart: async () => {}, setIdleWarmth: async () => {}, readIdleHost: async () => undefined,
           stopIdleHost: async () => {}, adoptReattachedSessions: () => 0,
           addSession: async request => {
+            if (agentTarget) {
+              openCodeMode = request.launch?.runnerBootstrap?.bootstrap.launch?.runtimeDescriptorV1?.agent.backendMode;
+              return { status: 'failed', result: { type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'Fixture host settled' } };
+            }
             if (definitionId !== 'alpha') throw new Error('The installed Account definition reached the host');
             const runnerBootstrap = request.launch?.runnerBootstrap;
             if (!runnerBootstrap) throw new Error('Daemon Start omitted the runner bootstrap');
@@ -4497,6 +4523,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
         },
       });
     };
+    if (subject.startsWith('OpenCode')) {
+      const started = await start('opencode', AgentExecutionTargetV1Schema.parse({ kind: 'agent',
+        identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }));
+      // An encrypted Session is born on the person's own device; without the refusal the start gets as far as that birth.
+      if (closedSettings) expect(started).toMatchObject({ type: 'error', errorDetail: { code: 'encryption_material_unavailable' } });
+      else expect(openCodeMode, JSON.stringify(started)).toBe('acp');
+      return;
+    }
     const refused = await start('beta');
     expect(refused).toMatchObject({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
       errorDetail: { kind: 'launch_error', code: 'ACP_CATALOG_UNAVAILABLE' } });
@@ -5313,6 +5347,17 @@ describe('Custom ACP fresh daemon launch composition', () => {
       undefined, RestrictedSessionStartValuesV1Schema.parse({
         launchProfile: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'their-profile', name: 'Work', createdAt: 1, updatedAt: 1 }) }));
     // Neither this Machine nor its owner holds that profile; the launch still reaches its one birth.
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
+    expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });
+  });
+
+  it.each([undefined, 'acp'])("starts an encrypted Account's OpenCode Session on another person's Machine (chosen mode: %s)", async picked => {
+    const { result, ...reached } = await launchForAnotherPerson({
+      agentTarget: AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }),
+      ...(picked ? { sessionConfigOptionOverrides: { v: 1, updatedAt: 1,
+        overrides: { opencodeBackendMode: { value: picked, updatedAt: 1 } } } } : {}) },
+    undefined, RestrictedSessionStartValuesV1Schema.parse({}));
+    // Nobody's saved mode is asked for here; the launch reaches its one birth, which the fixture Home refuses.
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
     expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });
   });

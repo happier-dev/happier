@@ -1,3 +1,6 @@
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
+
 import { readCanonicalOpenCodeAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 
 export type OpenCodeBackendMode = 'server' | 'acp';
@@ -15,7 +18,7 @@ function normalizeOpenCodeBackendMode(value: unknown): OpenCodeBackendMode {
   return value === 'acp' ? 'acp' : 'server';
 }
 
-export function resolveOpenCodeBackendMode(input: OpenCodeBackendModeInput): OpenCodeBackendMode {
+function readDecidedOpenCodeBackendMode(input: OpenCodeBackendModeInput): OpenCodeBackendMode | null {
   const descriptor = readCanonicalOpenCodeAgentRuntimeDescriptorV1(input.runtimeDescriptorV1);
   if (descriptor) return descriptor.backendMode;
   if (input.configuredBackendMode === 'server' || input.configuredBackendMode === 'acp') {
@@ -25,13 +28,27 @@ export function resolveOpenCodeBackendMode(input: OpenCodeBackendModeInput): Ope
     typeof input.env?.[OPEN_CODE_BACKEND_MODE_ENV_KEY] === 'string'
       ? input.env[OPEN_CODE_BACKEND_MODE_ENV_KEY]?.trim().toLowerCase()
       : '';
-  if (rawEnvMode === 'acp') return 'acp';
+  return rawEnvMode === 'acp' || rawEnvMode === 'server' ? rawEnvMode : null;
+}
 
-  if (input.accountSettings) {
-    return normalizeOpenCodeBackendMode(input.accountSettings.opencodeBackendMode);
+export function resolveOpenCodeBackendMode(input: OpenCodeBackendModeInput): OpenCodeBackendMode {
+  return readDecidedOpenCodeBackendMode(input) ?? normalizeOpenCodeBackendMode(input.accountSettings?.opencodeBackendMode);
+}
+
+/** A start that names no mode follows the Account's choice; an unreadable choice refuses the start instead of guessing. */
+export async function resolveOpenCodeStartBackendMode(
+  input: OpenCodeBackendModeInput,
+  settings: Pick<SettingsService, 'forScope'>,
+): Promise<OpenCodeBackendMode> {
+  const decided = readDecidedOpenCodeBackendMode(input);
+  if (decided) return decided;
+  try {
+    return normalizeOpenCodeBackendMode(await settings.forScope({ kind: 'account' }).get('opencodeBackendMode'));
+  } catch (error) {
+    // This start has no Account of its own to ask, so the declared default applies.
+    if (isPluginError(error) && error.code === 'plugin_settings_scope_unavailable') return 'server';
+    throw error;
   }
-
-  return 'server';
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

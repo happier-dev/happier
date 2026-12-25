@@ -689,7 +689,7 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
         attach || params.hostExecutionSurfaces?.attach
             || (terminal && params.declaredAgentSurfaceFamilies.has('terminalRuntime')),
     );
-    const resolveTerminalPresentation: NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']> = async (selection) => {
+    const resolveTerminalPresentation: NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']> = async (selection, openAccountSettings) => {
         assertCurrentNativeAgentTerminalGeneration(params);
         const resolve = params.runtime.sessions?.resolveTerminalPresentation;
         if (!terminalSurfaceAvailable || !resolve) return { kind: 'none' };
@@ -698,8 +698,10 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
         }
         const context = await params.createAgentRuntimeSurfaceInvocationContext({ cwd: selection.cwd ?? process.cwd() });
         assertCurrentNativeAgentTerminalGeneration(params);
+        const machineSettings = context.services.settings;
         const selected = await resolve(selection, {
-            settings: context.services.settings,
+            settings: openAccountSettings ? { forScope: scope => scope.kind === 'account'
+                ? openAccountSettings(params.backend.pluginId) : machineSettings.forScope(scope) } : machineSettings,
             features: params.terminalPresentationFeatures,
         });
         assertCurrentNativeAgentTerminalGeneration(params);

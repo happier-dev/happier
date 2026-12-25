@@ -335,6 +335,21 @@ describe('Account plugin Settings record storage', () => {
         expect(post).not.toHaveBeenCalled();
     });
 
+    it('answers a value kept from before plugin records only from the settings of its own Account', async () => {
+        setActiveAccountSettingsSnapshot({
+            source: 'network', settings: accountSettingsParse({}), rawSettings: { theme: 'dark', analyticsOptOut: true },
+            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-a',
+        });
+        const own = createAccountPluginSettingsRecordStorage();
+        await expect(own.readReleasedValue?.('theme')).resolves.toBe('dark');
+        // The host still owns this key; a plugin field of the same name must not borrow it.
+        await expect(own.readReleasedValue?.('analyticsOptOut')).resolves.toBeUndefined();
+        const injected = { readCredentials: async () => plainCredentials, isCurrentAccount: () => true };
+        await expect(createAccountPluginSettingsRecordStorage(injected).readReleasedValue?.('theme')).resolves.toBeUndefined();
+        await expect(createAccountPluginSettingsRecordStorage({ ...injected, readReleasedAccountSettings: () => ({ theme: 'light' }) })
+            .readReleasedValue?.('theme')).resolves.toBe('light');
+    });
+
     it('does not send captured credentials to a newly selected server', async () => {
         let baseUrl = 'https://server-a.example';
         const get = vi.fn();
