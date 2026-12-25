@@ -55,6 +55,7 @@ export type TeamsActionInputById = {
         executionMachineId?: string | undefined;
         application?: ActionDtoShape_fedb09e60fd0dcff;
         brokerModelId?: string | undefined;
+        sessionId?: string | undefined;
         observeSource?: true | undefined;
         cursor?: string | undefined;
         limit?: number | undefined;
