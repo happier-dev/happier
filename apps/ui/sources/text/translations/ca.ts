@@ -13607,7 +13607,6 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `El té ${holder}`,
             acquireControl: 'Pren el control',
             releaseControl: 'Allibera el control',
-            renewControl: 'Renova el control',
             snapshot: 'Captura',
             refreshFrame: 'Actualitza el fotograma',
             quality: 'Qualitat',

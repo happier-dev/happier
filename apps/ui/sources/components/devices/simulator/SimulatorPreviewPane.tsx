@@ -107,20 +107,21 @@ export function SimulatorPreviewPane(props: Readonly<{
     const runOperation = operations.run;
     const selectDevice = actions.selectDevice;
     const refreshDevices = actions.refreshDevices;
-    const startDevice = React.useCallback(async (simulatorId: string) => {
-        const result = await runOperation(`boot:${simulatorId}`, simulatorId, { operation: 'boot' });
-        if (result?.ok) {
-            selectDevice?.(result.device?.simulatorId ?? simulatorId);
-            await refreshDevices?.();
-        }
+    // Starting or stopping an Android device gives it another id: stay on the device the computer names.
+    const switchPower = React.useCallback(async (key: string, simulatorId: string, operation: 'boot' | 'power_off') => {
+        const result = await runOperation(key, simulatorId, { operation });
+        if (!result?.ok) return;
+        await refreshDevices?.();
+        selectDevice?.(result.device?.simulatorId ?? simulatorId);
     }, [refreshDevices, runOperation, selectDevice]);
+    const startDevice = React.useCallback((simulatorId: string) => (
+        switchPower(`boot:${simulatorId}`, simulatorId, 'boot')
+    ), [switchPower]);
     const selectedSimulatorId = viewModel.selectedSimulatorId;
     const selectedDevice = viewModel.devices.find((device) => device.simulatorId === selectedSimulatorId);
     const powerOff = React.useCallback(async () => {
-        if (!selectedSimulatorId) return;
-        const result = await runOperation('power_off', selectedSimulatorId, { operation: 'power_off' });
-        if (result?.ok) await refreshDevices?.();
-    }, [refreshDevices, runOperation, selectedSimulatorId]);
+        if (selectedSimulatorId) await switchPower('power_off', selectedSimulatorId, 'power_off');
+    }, [selectedSimulatorId, switchPower]);
 
     return (
         // The rail, capsule and menus float over or beside the live picture: they take its coat.

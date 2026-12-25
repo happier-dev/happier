@@ -14240,7 +14240,6 @@ deleteWarning: "Сохранённые входы и данные сайтов �
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `Удерживает ${holder}`,
       acquireControl: 'Взять управление',
       releaseControl: 'Освободить управление',
-      renewControl: 'Продлить управление',
       snapshot: 'Снимок',
             refreshFrame: 'Обновить кадр',
             quality: 'Качество',

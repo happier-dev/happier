@@ -14497,7 +14497,6 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `Mantido por ${holder}`,
       acquireControl: 'Assumir controle',
       releaseControl: 'Liberar controle',
-      renewControl: 'Renovar controle',
       snapshot: 'Captura',
             refreshFrame: 'Atualizar quadro',
             quality: 'Qualidade',

@@ -15407,7 +15407,6 @@ const enSimulatorPreview = {
       `Held by ${holder}`,
     acquireControl: 'Take control',
     releaseControl: 'Release control',
-    renewControl: 'Renew control',
     snapshot: 'Snapshot',
     refreshFrame: 'Refresh frame',
     quality: 'Quality',

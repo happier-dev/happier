@@ -185,19 +185,12 @@ describe('useSimulatorPreview', () => {
             sourceId: 'source_1',
             control: expect.objectContaining({ kind: 'set_quality' }),
         }));
-        expect(sendControl).toHaveBeenCalledWith({
-            control: expect.objectContaining({
-                kind: 'set_quality',
-                maxFramesPerSecond: 30,
-            }),
-        });
-        expect(sendControl).toHaveBeenCalledWith({
-            control: expect.objectContaining({
-                kind: 'set_quality',
-                maxWidth: 1080,
-                maxHeight: 1080,
-            }),
-        });
+        expect(setQuality).toHaveBeenCalledWith(expect.objectContaining({
+            control: expect.objectContaining({ kind: 'set_quality', maxFramesPerSecond: 30 }),
+        }));
+        expect(setQuality).toHaveBeenCalledWith(expect.objectContaining({
+            control: expect.objectContaining({ kind: 'set_quality', maxWidth: 1080, maxHeight: 1080 }),
+        }));
         expect(sendControl).not.toHaveBeenCalledWith({
             control: expect.objectContaining({ kind: 'orientation', orientation: 'landscapeLeft' }),
         });

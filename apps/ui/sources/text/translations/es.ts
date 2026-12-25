@@ -14386,7 +14386,6 @@ deleteWarning: "Se borran los inicios de sesión y datos de sitios guardados en 
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `Lo tiene ${holder}`,
       acquireControl: 'Tomar control',
       releaseControl: 'Liberar control',
-      renewControl: 'Renovar control',
       snapshot: 'Captura',
             refreshFrame: 'Actualizar fotograma',
             quality: 'Calidad',

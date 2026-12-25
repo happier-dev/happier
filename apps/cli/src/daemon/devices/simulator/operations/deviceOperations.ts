@@ -6,7 +6,7 @@ import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failu
 import type { SimulatorAccessibilitySnapshotV1, SimulatorDeviceOperationV1, SimulatorDeviceResourceV1 } from '@happier-dev/protocol';
 
 import { createAndroidSimulatorResource } from '../android/discovery';
-import { androidHardwareButtonKeyCode } from '../android/input';
+import { androidHardwareButtonKeyCode, androidShellArgument } from '../android/input';
 import { createAndroidSimulatorUnavailableHealth } from '../android/diagnostics';
 import { resolveAndroidAdbTooling, resolveAndroidEmulatorCommand, type AndroidAdbToolingResolution } from '../android/tooling';
 import { createIosSimulatorAccessibility } from '../ios/accessibility';
@@ -44,13 +44,6 @@ function failed(step: string, result: SimulatorOperationProcessResult): Simulato
         ...(result.exitCode !== null ? { exitCode: result.exitCode } : {}),
         ...(result.stderr || result.cause ? { cause: result.stderr || result.cause } : {}),
     };
-}
-
-/** adb shell assembles its arguments into a device-side shell command. Host argv alone does not
- * preserve URLs or app identifiers containing shell syntax, so quote at that external boundary.
- */
-function androidShellArgument(value: string): string {
-    return /^[A-Za-z0-9_./:=+,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'"'"'`)}'`;
 }
 
 function screenshotResult(png: Buffer): SimulatorDeviceOperationResult {

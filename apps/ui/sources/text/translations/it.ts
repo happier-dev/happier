@@ -14615,7 +14615,6 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `Controllato da ${holder}`,
       acquireControl: 'Prendi controllo',
       releaseControl: 'Rilascia controllo',
-      renewControl: 'Rinnova controllo',
       snapshot: 'Istantanea',
             refreshFrame: 'Aggiorna frame',
             quality: 'Qualità',

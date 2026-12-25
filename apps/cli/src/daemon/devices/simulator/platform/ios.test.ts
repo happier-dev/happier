@@ -64,6 +64,16 @@ describe('iOS simulator platform adapter', () => {
         expect(sendInputCommand).toHaveBeenCalledWith(control);
     });
 
+    it('sends five taps on the listed device without looking for devices again', async () => {
+        const discoverResources = vi.fn(discovery());
+        const adapter = createIosSimulatorPlatformAdapter({ discoverResources, sendInputCommand: async () => ({ ok: true as const }) });
+        const [resource] = (await adapter.listResources()).resources;
+        for (let index = 0; index < 5; index += 1) {
+            await expect(adapter.dispatchAction({ event, resource })).resolves.toMatchObject({ status: 'accepted' });
+        }
+        expect(discoverResources).toHaveBeenCalledTimes(1);
+    });
+
     it('refuses control without resource authority, a discovered target or an input sender', async () => {
         const available = createIosSimulatorPlatformAdapter({ discoverResources: discovery() });
         const [resource] = (await available.listResources()).resources;

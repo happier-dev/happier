@@ -135,7 +135,7 @@ export function createSimulatorCaptureRegistryReconciler(
                 }
 
                 const captureAdapter = selection.adapter;
-                const adapter: MachineLiveStreamCaptureAdapter = resource.pool && retireInputLease ? {
+                const adapter: MachineLiveStreamCaptureAdapter = retireInputLease ? {
                     async start(capture) {
                         const started = await captureAdapter.start(capture);
                         if (!started.ok) return started;

@@ -14689,7 +14689,6 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `${holder} が保持中`,
       acquireControl: '操作権を取得',
       releaseControl: '操作権を解放',
-      renewControl: '操作権を更新',
       snapshot: 'スナップショット',
             refreshFrame: 'フレームを更新',
             quality: '品質',

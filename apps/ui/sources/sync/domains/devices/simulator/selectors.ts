@@ -298,7 +298,8 @@ export function selectSimulatorPreviewViewModel(input: SimulatorPreviewSelection
     const selectedAttachment = input.selectedSimulatorId == null || input.selectedSimulatorId === attachedResource?.simulatorId
         ? attachedResource : undefined;
     const selectedResource = selectedAttachment ?? input.resources.find((resource) => resource.simulatorId === input.selectedSimulatorId)
-        ?? input.resources[0]
+        // A chosen device that is gone leaves the list to choose from; it never opens another device.
+        ?? (input.selectedSimulatorId == null ? input.resources[0] : undefined)
         ?? null;
     const kind = selectedResource
         ? 'selected'

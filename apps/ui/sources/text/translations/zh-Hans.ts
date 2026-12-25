@@ -14029,7 +14029,6 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `由 ${holder} 控制`,
       acquireControl: '获取控制',
       releaseControl: '释放控制',
-      renewControl: '续租控制',
       snapshot: '快照',
             refreshFrame: '刷新帧',
             quality: '质量',

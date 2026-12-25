@@ -14223,7 +14223,6 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `Pris par ${holder}`,
       acquireControl: 'Prendre la main',
       releaseControl: 'Rendre la main',
-      renewControl: 'Prolonger la main',
       snapshot: 'Capture',
             refreshFrame: 'Rafraîchir l’image',
             quality: 'Qualité',

@@ -12028,7 +12028,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `由 ${holder} 控制`,
             acquireControl: '取得控制',
             releaseControl: '釋放控制',
-            renewControl: '續租控制',
             snapshot: '快照',
             refreshFrame: '重新整理影格',
             quality: '品質',

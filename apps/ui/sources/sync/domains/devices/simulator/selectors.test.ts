@@ -124,6 +124,18 @@ describe('simulator preview selectors', () => {
         expect(viewModel.controls.supportedInputKinds).toEqual([]);
     });
 
+    it('offers the list instead of opening another device when the chosen one is gone', async () => {
+        const { selectSimulatorPreviewViewModel } = await import('./selectors');
+        const select = (selectedSimulatorId: string | null) => selectSimulatorPreviewViewModel({
+            resources: [availableResource], selectedSimulatorId, viewerId: 'viewer_1',
+            previewStatesBySimulatorId: {}, playerStatesBySimulatorId: {}, nowMs: 1,
+        });
+        const gone = select('sim_gone');
+        expect(gone).toMatchObject({ kind: 'empty', selectedSimulatorId: null, resource: null });
+        expect(gone.devices.map(device => device.simulatorId)).toEqual([availableResource.simulatorId]);
+        expect(select(null).selectedSimulatorId).toBe(availableResource.simulatorId);
+    });
+
     it('returns a single empty view model when no simulator resources are available', async () => {
         const mod = await import('./selectors').catch((error: unknown) => ({ importError: error }));
 

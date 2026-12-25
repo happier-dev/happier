@@ -342,6 +342,34 @@ describe('Android emulator platform adapter', () => {
         });
     });
 
+    it('sends five taps on the listed device without looking for devices again', async () => {
+        const { createAndroidSimulatorPlatformAdapter } = await import('./android');
+        const discoverResources = vi.fn(async () => ({
+            refreshState: 'idle' as const, resources: [androidControlResource], diagnostics: [],
+            health: {
+                v: 1 as const, platform: 'android' as const, status: 'available' as const,
+                transport: 'scrcpy-local-sockets-over-pms' as const, physicalDevicesSupported: false as const,
+                supportedCodecs: ['h264.avcc' as const], supportedInputKinds: ['tap' as const], clipboardSyncDefault: 'disabled' as const,
+            },
+        }));
+        const runAdb = vi.fn<AndroidToolRunner>(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
+        const adapter = createAndroidSimulatorPlatformAdapter({
+            discoverResources, runAdb, inputDisplaySize: { widthPx: 1080, heightPx: 1920 },
+            resolveAdbTooling: async () => ({ ok: true, command: 'adb', source: 'path' }),
+        });
+        const [resource] = (await adapter.listResources()).resources;
+        const tap = (index: number) => adapter.dispatchAction({ resource, event: { type: 'simulator.control.send', control: {
+            v: 1, kind: 'tap', streamId: 'stream-1', sourceId: 'simulator:android:emulator-5554:screen',
+            eventId: `event-${index}`, x: 0.5, y: 0.25,
+        } } });
+        for (let index = 0; index < 5; index += 1) await expect(tap(index)).resolves.toMatchObject({ status: 'accepted' });
+        expect(runAdb).toHaveBeenCalledTimes(5);
+        expect(discoverResources).toHaveBeenCalledTimes(1);
+        // A device that is gone answers for itself.
+        runAdb.mockResolvedValue({ exitCode: 1, stdout: '', stderr: 'device not found' });
+        await expect(tap(5)).resolves.toMatchObject({ status: 'unavailable', reasonCode: 'android_simulator_adb_failed' });
+    });
+
     it('fails closed instead of dispatching Android input without composed resource authority', async () => {
         const mod = await import('./android').catch((error: unknown) => ({ importError: error }));
 

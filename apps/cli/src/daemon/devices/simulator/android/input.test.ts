@@ -199,11 +199,26 @@ describe('Android simulator input dispatch', () => {
         });
         await expect(dispatchAndroidSimulatorInput({
             ...common,
-            event: controlAction({ ...baseControl, kind: 'keyboard_text', text: '100% ready' }),
+            event: controlAction({ ...baseControl, kind: 'keyboard_text', text: 'literal %s' }),
         })).resolves.toMatchObject({
             status: 'rejected',
             reasonCode: 'android_simulator_keyboard_text_rejected',
         });
+    });
+
+    it.each([
+        ['!', "'!'"],
+        ["it's (50%) $HOME; `id` & \\ \"x\"?", `'it'"'"'s%s(50%)%s$HOME;%s\`id\`%s&%s\\%s"x"?'`],
+    ])('types the punctuation %s as text, never as a command of the device', async (text, argument) => {
+        const { dispatchAndroidSimulatorInput } = await import('./input');
+        const runAdb = vi.fn<AndroidToolRunner>(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
+        await expect(dispatchAndroidSimulatorInput({
+            resolveAdbTooling: async () => ({ ok: true as const, command: 'adb', source: 'path' as const }),
+            runAdb, event: controlAction({ ...baseControl, kind: 'keyboard_text', text }),
+        })).resolves.toMatchObject({ status: 'accepted' });
+        expect(runAdb).toHaveBeenCalledWith(expect.objectContaining({
+            args: ['-s', 'emulator-5554', 'shell', 'input', 'text', argument],
+        }));
     });
 
     it('maps a viewer Space key to its native adb keyevent instead of rejecting whitespace', async () => {

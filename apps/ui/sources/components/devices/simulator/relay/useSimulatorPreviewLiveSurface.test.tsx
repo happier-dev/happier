@@ -197,15 +197,13 @@ describe('Simulator preview inventory', () => {
                 await act(async () => { await hook.getCurrent().actions?.acquireLease?.(); });
                 expect(hook.getCurrent().viewModel?.lease.state).toBe('held-by-me');
                 if (mode === 'later-disabled') {
-                    await expect(hook.getCurrent().actions?.renewLease?.()).rejects.toMatchObject({ code: 'action_disabled' });
                     await expect(hook.getCurrent().actions?.releaseLease?.()).rejects.toMatchObject({ code: 'action_disabled' });
                     expect(seen).toEqual([RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT, 'simulator.lease.acquire']);
                 } else {
-                    await act(async () => { await hook.getCurrent().actions?.renewLease?.(); });
                     await act(async () => { await hook.getCurrent().actions?.releaseLease?.(); });
                     expect(hook.getCurrent().viewModel?.lease.state).toBe('available');
                     expect(seen).toEqual([RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT, 'simulator.lease.acquire',
-                        'simulator.lease.renew', 'simulator.lease.release']);
+                        'simulator.lease.release']);
                 }
             }
         } finally {

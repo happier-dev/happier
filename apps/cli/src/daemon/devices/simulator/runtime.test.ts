@@ -82,6 +82,38 @@ describe('daemon simulator preview runtime', () => {
         expect(registry.resolve({ sourceId: androidStreamResource.capture.sourceId })).toMatchObject({ ok: false });
     });
 
+    it('frees the controls when their viewer closes, and only then', async () => {
+        const { createSimulatorPreviewDaemonRuntime } = await import('./runtime');
+        const registry = createMachineLiveStreamCaptureRegistry();
+        const runtime = createSimulatorPreviewDaemonRuntime({
+            machineId: 'machine_1', listResources: () => [androidStreamResource],
+            captureReconciler: createSimulatorCaptureRegistryReconciler({
+                // The device's picture is the native boundary; registration and control stay real.
+                registry, createAdapter: () => ({ start: async () => ({ ok: true, session: { stop: async () => {} } }) }),
+            }),
+        });
+        await runtime.snapshot();
+        const sourceId = androidStreamResource.capture.sourceId;
+        const open = async (streamId: string) => {
+            const resolved = registry.resolve({ sourceId });
+            if (!resolved.ok) throw new Error('capture source missing');
+            const started = await resolved.source.adapter.start({ streamId } as Parameters<typeof resolved.source.adapter.start>[0]);
+            if (!started.ok) throw new Error('capture did not start');
+            return started.session;
+        };
+        const take = (streamId: string) => runtime.routes.dispatchAction({ type: 'simulator.lease.acquire',
+            simulatorId: androidStreamResource.simulatorId, sourceId, streamId, viewerId: streamId });
+        const first = await open('stream_1');
+        const second = await open('stream_2');
+        expect(await take('stream_1')).toMatchObject({ status: 'accepted' });
+        await second.stop();
+        await open('stream_3');
+        expect(await take('stream_3')).toMatchObject({ status: 'rejected', reasonCode: 'lease_already_held' });
+        await first.stop();
+        expect(await take('stream_3')).toMatchObject({ status: 'accepted' });
+        await runtime.stop();
+    });
+
     it('refreshes composed inventory only on demand and keeps it available for attached device controls', async () => {
         const { createSimulatorPreviewDaemonRuntime } = await import('./runtime');
         const { createComposedSimulatorPreviewAdapter } = await import('./adapter');

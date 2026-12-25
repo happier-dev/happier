@@ -7,6 +7,8 @@ import { renderScreen } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+
 import { SimulatorPreviewPane } from './SimulatorPreviewPane';
 
 // The web build's own renderer: the platform file the bundler picks in a browser.
@@ -279,6 +281,38 @@ describe('SimulatorPreviewPane', () => {
         } finally {
             alert.mockRestore();
         }
+    });
+
+    it('keeps the stopped device chosen when switching it off gives it another id', async () => {
+        const { useSimulatorPreview } = await import('@/sync/domains/devices/simulator/useSimulatorPreview');
+        const base = selectedViewModel().resource!;
+        const android = (id: string, name: string, state: 'running' | 'stopped') => ({
+            ...base, platform: 'android' as const, simulatorId: id, deviceId: id, displayName: name, state,
+            supportedDeviceOperations: [state === 'running' ? 'power_off' as const : 'boot' as const],
+        });
+        const other = android('emulator-5554', 'Pixel 9', 'running');
+        const running = android('emulator-5556', 'Pixel Tablet', 'running');
+        const stopped = android('avd:tablet', 'Pixel Tablet', 'stopped');
+        const shown: (string | null)[] = [];
+        function Harness() {
+            const [resources, setResources] = React.useState([other, running]);
+            const { viewModel, actions } = useSimulatorPreview({
+                resources, selectedSimulatorId: 'emulator-5556', viewerId: 'viewer_1',
+                previewStatesBySimulatorId: {}, playerStatesBySimulatorId: {},
+                api: {
+                    listDevices: async () => setResources([other, stopped]),
+                    executeDeviceOperation: async () => ({ ok: true as const, device: stopped }),
+                },
+            });
+            shown.push(viewModel.selectedSimulatorId);
+            return <SimulatorPreviewPane viewModel={viewModel} actions={actions} testID="simulator-preview" />;
+        }
+        const screen = await renderScreen(<Harness />);
+        const menu = screen.findAll(node => node.type === DropdownMenu)[0]!;
+        await act(async () => { menu.props.onSelect('power-off'); });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(shown.at(-1)).toBe('avd:tablet');
+        expect(shown).not.toContain('emulator-5554');
     });
 
     it('offers Start on the device that is open and switched off, and opens it once it boots', async () => {

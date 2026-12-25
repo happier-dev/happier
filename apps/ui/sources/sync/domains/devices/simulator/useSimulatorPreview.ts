@@ -25,7 +25,6 @@ export type SimulatorPreviewActions = Readonly<{
     closeStream: () => Promise<void>;
     acquireLease: () => Promise<void>;
     releaseLease: () => Promise<void>;
-    renewLease: () => Promise<void>;
     sendControl: (control: MachineLiveStreamControlSidebandV1) => Promise<void>;
     requestSideband: (kind: SimulatorSidebandKindV1) => Promise<void>;
     requestKeyframe: () => Promise<void>;
@@ -177,6 +176,14 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
         return () => clearTimeout(timer);
     }, [expiresAtMs, leaseId, leaseIsAttached, renewLease, simulatorId, sourceId, streamId, thresholdMs, viewerId]);
 
+    const setQuality = React.useCallback(async (
+        quality: Omit<Extract<SimulatorPreviewControlAction, { kind: 'set_quality' }>, 'kind'>,
+    ) => {
+        const control = buildActionControl(viewModel, { kind: 'set_quality', ...quality });
+        if (!sourceAndStream || control?.kind !== 'set_quality') return;
+        await input.api?.setQuality?.({ ...sourceAndStream, control });
+    }, [input.api, sourceAndStream, viewModel]);
+
     const actions = React.useMemo<SimulatorPreviewActions>(() => ({
         refreshDevices: input.api?.listDevices,
         selectDevice: (simulatorId) => {
@@ -203,14 +210,6 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
                 leaseId: viewModel.lease.leaseId,
             });
         },
-        renewLease: async () => {
-            if (!sourceAndStream || !viewModel.lease.leaseId) return;
-            await input.api?.renewLease?.({
-                ...sourceAndStream,
-                leaseId: viewModel.lease.leaseId,
-                viewerId: viewModel.viewerId,
-            });
-        },
         sendControl: async (control) => {
             await input.api?.sendControl?.({ control });
         },
@@ -227,23 +226,13 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
             await input.api?.requestKeyframe?.({ ...sourceAndStream, control });
         },
         lowerQuality: async () => {
-            if (!viewModel.controls.canSetQuality) return;
-            const control = buildActionControl(viewModel, { kind: 'set_quality', maxFramesPerSecond: 15, maxWidth: 720 });
-            if (!control || !sourceAndStream) return;
-            if (control.kind !== 'set_quality') return;
-            await input.api?.setQuality?.({ ...sourceAndStream, control });
+            if (viewModel.controls.canSetQuality) await setQuality({ maxFramesPerSecond: 15, maxWidth: 720 });
         },
         setFps: async () => {
-            if (!viewModel.controls.canSetFps) return;
-            await sendBuiltControl({ api: input.api, viewModel, action: { kind: 'set_quality', maxFramesPerSecond: 30 } });
+            if (viewModel.controls.canSetFps) await setQuality({ maxFramesPerSecond: 30 });
         },
         setScale: async () => {
-            if (!viewModel.controls.canSetScale) return;
-            await sendBuiltControl({
-                api: input.api,
-                viewModel,
-                action: { kind: 'set_quality', maxWidth: 1080, maxHeight: 1080 },
-            });
+            if (viewModel.controls.canSetScale) await setQuality({ maxWidth: 1080, maxHeight: 1080 });
         },
         rotateLeft: async () => {
             await sendBuiltControl({
@@ -261,7 +250,7 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
             // The request's own fields plus the device's identity are exactly one canonical operation.
             return execute({ ...request, platform: device.platform, deviceId: device.deviceId } as SimulatorDeviceOperationV1);
         },
-    }), [input.api, input.resources, sourceAndStream, viewModel]);
+    }), [input.api, input.resources, setQuality, sourceAndStream, viewModel]);
 
     return { viewModel, actions };
 }

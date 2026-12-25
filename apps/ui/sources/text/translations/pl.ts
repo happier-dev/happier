@@ -14216,7 +14216,6 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `Utrzymuje ${holder}`,
       acquireControl: 'Przejmij sterowanie',
       releaseControl: 'Zwolnij sterowanie',
-      renewControl: 'Odnów sterowanie',
       snapshot: 'Zrzut',
             refreshFrame: 'Odśwież klatkę',
             quality: 'Jakość',

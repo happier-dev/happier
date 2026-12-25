@@ -120,20 +120,17 @@ function xy(
     ];
 }
 
+/** adb shell assembles its arguments into a device-side shell command. Host argv alone does not
+ * preserve typed text, URLs or app identifiers containing shell syntax, so quote at that external boundary.
+ */
+export function androidShellArgument(value: string): string {
+    return /^[A-Za-z0-9_./:=+,%@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'"'"'`)}'`;
+}
+
+/** `input text` types printable ASCII, reads `%s` as a space and has no way to type those two characters themselves. */
 function escapeAndroidInputText(text: string): string | null {
-    let escaped = '';
-    for (const char of text) {
-        const codePoint = char.codePointAt(0);
-        if (codePoint === undefined) return null;
-        if (char === ' ') {
-            escaped += '%s';
-            continue;
-        }
-        if (codePoint < 0x21 || codePoint > 0x7e || char === '%' || char === '\\') return null;
-        if (!/^[A-Za-z0-9._,@:+/=-]$/.test(char)) return null;
-        escaped += char;
-    }
-    return escaped;
+    if (!/^[\x20-\x7e]*$/.test(text) || text.includes('%s')) return null;
+    return androidShellArgument(text.replaceAll(' ', '%s'));
 }
 
 function parsePhysicalDisplaySize(stdout: string): AndroidSimulatorInputDisplaySize | null {

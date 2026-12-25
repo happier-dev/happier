@@ -135,16 +135,6 @@ export function SimulatorViewerBar(
       disabled: viewModel.snapshotRefreshState === 'refreshing',
       testID: `${props.testID}-refresh-devices`,
     }] : []),
-    ...(leaseState === 'held-by-me'
-      ? [
-          {
-            id: 'renew',
-            title: t('simulatorPreview.toolbar.renewControl'),
-            category: 'view',
-            testID: `${props.testID}-renew-lease`,
-          },
-        ]
-      : []),
     ...(props.onHideControls
       ? [
           {
@@ -264,7 +254,6 @@ export function SimulatorViewerBar(
                 else actions.selectDevice?.(simulatorId);
               }
               else if (id === 'power-off') props.onPowerOff();
-              else if (id === 'renew') void Promise.resolve(actions.renewLease?.()).catch(presentSimulatorActionFailure);
             }}
             matchTriggerWidth={false}
             popoverAnchorAlign="end"

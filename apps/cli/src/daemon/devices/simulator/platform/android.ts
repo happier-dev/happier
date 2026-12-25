@@ -537,7 +537,7 @@ export function createAndroidSimulatorPlatformAdapter(input: Readonly<{
             let dispatchResource = authority.resource ?? resource ?? null;
 
             const discoveryResult = event.type === 'simulator.control.send' && (input.discoverResources || input.discoverDevices)
-                ? await readDiscoveryResult()
+                ? lastDiscoveryResult ?? await readDiscoveryResult()
                 : null;
             if (discoveryResult) {
                 const discoveryAuthority = validateAndroidControlDispatchAuthority({

@@ -14290,7 +14290,6 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
             heldByOtherWithHolder: ({ holder }: { holder: string }) => `Belegt von ${holder}`,
             acquireControl: 'Steuerung übernehmen',
             releaseControl: 'Steuerung abgeben',
-            renewControl: 'Steuerung verlängern',
             snapshot: 'Schnappschuss',
             refreshFrame: 'Bild aktualisieren',
             quality: 'Qualität',

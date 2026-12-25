@@ -242,7 +242,7 @@ export function createIosSimulatorPlatformAdapter(input: Readonly<{
             }
             const authority = validateIosControlDispatchAuthority({ event, resource });
             if (!authority.ok) return authority.result;
-            const discoveryResult = await readDiscoveryResult();
+            const discoveryResult = lastDiscoveryResult ?? await readDiscoveryResult();
             const discoveryAuthority = validateIosControlDispatchAuthority({ event, resource, authorizedResources: discoveryResult.resources });
             if (!discoveryAuthority.ok) return discoveryAuthority.result;
             if (discoveryResult.health.status === 'unavailable') {
