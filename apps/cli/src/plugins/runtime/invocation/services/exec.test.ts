@@ -1457,6 +1457,28 @@ describe('createStablePluginExecService', () => {
         expect(release).toHaveBeenCalledOnce();
     });
 
+    it('gives a Windows launch the search path of its request, whichever way each side spells it', async ({ onTestFinished }) => {
+        // Platform boundary: Windows reads `PATH` and `Path` as one variable and Node passes on only one of them.
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+        onTestFinished(() => { Object.defineProperty(process, 'platform', platform); });
+        const service = createStablePluginExecService({
+            environment: { path: 'C:\\host' },
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+            resolveExecutable: async () => ({ command: 'C:\\tools\\agent.exe', args: [], env: { PATH: '', RESOLVED_VALUE: 'resolved' } }),
+            resolvePath: async () => process.cwd(),
+        });
+
+        const launch = await authorizePluginExecLaunchForHost(service,
+            { executable, env: { Path: 'C:\\Windows\\System32' } }, { agentIsolation: null });
+
+        expect(Object.entries(launch.env).filter(([name]) => name.toUpperCase() === 'PATH'))
+            .toEqual([['Path', 'C:\\Windows\\System32']]);
+        expect(launch.env).toMatchObject({ RESOLVED_VALUE: 'resolved' });
+        launch.release();
+    });
+
     it('spawns through the runner process owner only after exact host authorization', async () => {
         const release = vi.fn();
         const authorizeLaunch = vi.fn(async () => ({

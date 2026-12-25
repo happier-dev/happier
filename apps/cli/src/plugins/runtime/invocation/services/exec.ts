@@ -71,7 +71,7 @@ import { carryNativeDockerContextSelectionForHost } from '@/deployments/secrets/
 import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { LinuxUserSessionEnvironment } from '@/utils/processEnv/environmentKeys';
-import { buildScopedProcessEnv, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
+import { buildScopedProcessEnv, mergeProcessEnv, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { resolveGitIdentityProcessEnvironment, type AgentLaunchGitIdentity } from '@/scm/gitIdentity';
 import { gitTurnIdentityFileForLaunch, withGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { createHostScmCommandRunner } from '@/scm/runtime';
@@ -2192,11 +2192,11 @@ export function createStablePluginExecService(params: Readonly<{
             releaseExecutable();
             throw error;
         }
-        const environment: Readonly<Record<string, string>> = {
-            ...(params.environment ?? {}),
-            ...(resolved.env ?? {}),
-            ...(request.env ?? {}),
-        };
+        // Later values replace earlier ones by the system's own rule: Windows reads `PATH` and `Path` as one.
+        const environment = mergeProcessEnv({
+            baseEnv: mergeProcessEnv({ baseEnv: params.environment ?? {}, explicitEnv: resolved.env }),
+            explicitEnv: request.env,
+        });
         const readNativeMaterial = () => nativeLaunch ? { sessionMcpContext: INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch)?.(),
             mcpLaunchMaterial: INTERNAL_NATIVE_MCP_MATERIAL.get(nativeLaunch)?.() } : undefined;
         let gitIdentity: NonNullable<Awaited<ReturnType<HostAgentNativeLaunchPreparation>>>['gitIdentity'];

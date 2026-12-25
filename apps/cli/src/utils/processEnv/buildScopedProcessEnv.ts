@@ -42,6 +42,16 @@ export function stripUnsetEnvironmentVariables(
 
 /** Merge authored values using the operating system's environment-key identity. */
 export function mergeProcessEnv(params: Readonly<{
+  baseEnv: Readonly<Record<string, string>>;
+  explicitEnv?: ProcessEnvInput;
+  platform?: NodeJS.Platform;
+}>): Record<string, string>;
+export function mergeProcessEnv(params: Readonly<{
+  baseEnv: ProcessEnvInput;
+  explicitEnv?: ProcessEnvInput;
+  platform?: NodeJS.Platform;
+}>): Record<string, string | undefined>;
+export function mergeProcessEnv(params: Readonly<{
   baseEnv: ProcessEnvInput;
   explicitEnv?: ProcessEnvInput;
   platform?: NodeJS.Platform;
