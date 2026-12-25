@@ -20,7 +20,7 @@ it.each(['a folder of its own', 'a folder they set up themselves', 'a folder who
     const home = mockProjectAccountRowsHttpBoundary(refs.map(ref => ({ key: { kind: 'workspace-ref', serverId: ref.serverId, id: ref.id },
       revision: 0, content: { t: 'encrypted', c: 'c2VhbGVk' } })));
     const actionId = 'execution.run.start';
-    const sent = readsProjectRequestRowsV1(actionId) ? await openProjectRequestSetupsV1(actionId, selectProjectRequestRowsV1({ workspaceRefs: refs, organizations }, 'machine-a'),
+    const sent = readsProjectRequestRowsV1(actionId, {}) ? await openProjectRequestSetupsV1(actionId, selectProjectRequestRowsV1({ workspaceRefs: refs, organizations }, 'machine-a'),
       async artifactId => folder === 'a folder they set up themselves' ? { artifactId, header: { kind: PROJECT_SETUP_ARTIFACT_KIND_V1 }, revision: { headerVersion: 1, bodyVersion: 2 },
         body: JSON.stringify({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, setupOverrides: { version: 1, environmentVariables: [{ name: 'REGION', kind: 'config', required: true }] } }) } : null) : null;
     const requester = { accountId: 'guest', serverId: 'home-a', accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true };

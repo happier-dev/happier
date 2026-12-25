@@ -118,7 +118,7 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
       invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
         // This computer has no key for an encrypted guest's rows: their own device sends what the Action reads.
         ...(encrypted ? { requesterPolicy: { actionId, requestId: `guest-definition-${actionId}`, approvalRequired: false,
-          ...(readsProjectRequestRowsV1(actionId) ? { projectRows: await addProjectExecutionSettingsV1({ actionId, input: {} },
+          ...(readsProjectRequestRowsV1(actionId, {}) ? { projectRows: await addProjectExecutionSettingsV1({ actionId, input: {} },
             selectProjectRequestRowsV1({ workspaceRefs: [guestRef], organizations: [] }, f.machineId),
             async () => ({ status: 'ready', settings: { ...createDefaultWorkspaceExecutionSettingsV1(), services: { web: runsHere } } })) } : {}) } } : {}) },
       credentials: { token: token('guest'), encryption: null },
