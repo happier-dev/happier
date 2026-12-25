@@ -1,18 +1,17 @@
 /**
  * Design systems from the registry sources: one search, source chips bound to the sources and their real counts,
  * cards grouped into picks and the community. Import reads the listing at its pinned commit through the evidence
- * owner (`sources/extract`, kind `registry`); the page then proposes and previews it like any other source.
+ * owner (`readRegistryDesignEvidence`); the page then proposes and previews it like any other source.
  */
 import { useState } from 'react';
 import { REGISTRY_SOURCE_CREATE_ACTION_ID_V1, REGISTRY_SOURCE_DETECT_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/actions';
 
-import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignForm } from '../DesignForm.js';
 import { errorMessage } from '../designMessages.js';
-import { pinnedRegistryInput, type ExecuteDesignAction } from './DesignSystemCreate.js';
+import { pinnedRegistryInput, readDesignSourceEvidence, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { DesignRegistryQueryFeedback, DesignRegistrySearch, useDesignRegistryQuery, type DesignRegistryItem, type DesignRegistrySeed } from './designRegistryQuery.js';
 import type { DesignReference } from './designSystemsModel.js';
 import { say } from '../designText.js';
@@ -75,8 +74,7 @@ export function DesignRegistryBrowser(props: DesignRegistryBrowserProps) {
         setMessage(undefined);
         try {
             const input = await pinnedRegistryInput(executeAction, item, signal);
-            const result = await executeAction(DESIGN_ACTION_IDS.extract, input, { signal }) as { evidence?: unknown };
-            const evidence = DesignEvidenceV1Schema.parse(result.evidence);
+            const evidence = await readDesignSourceEvidence(executeAction, input, { signal });
             await props.onImported({ id: `registry-${key}`, kind: 'registry', name: item.title, detail: say('plugins.design.ui.registry', 'Registry · {value}', { value: sourceTitle(item.sourceId) }), input }, evidence);
         } catch (error) {
             setMessage(errorMessage(error, say('plugins.design.ui.couldNotBeImported', '{title} could not be imported.', { title: item.title })));

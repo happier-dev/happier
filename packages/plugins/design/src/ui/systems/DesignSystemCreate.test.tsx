@@ -5,15 +5,19 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { SessionsService } from '@happier-dev/plugin-sdk/sessions';
-import { activate, manifest } from '../../manifest.js';
+import { activate, activateAccount, manifest } from '../../manifest.js';
 
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { blendDesignSystem } from '../../sources/blendDesignSystem.js';
+import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
+import { designSourceActions } from '../../actions/designSourceActions.js';
+import { DesignRegistryBrowser } from './DesignRegistryBrowser.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
-import { DesignSystemCreate, readBlendResult, repoReference, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
+import { blendDesignReferences, DesignSystemCreate, readBlendResult, repoReference, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
 import { routeDesignDrop, websiteReference, type DesignReference } from './designSystemsModel.js';
 
@@ -27,6 +31,11 @@ afterEach(() => {
 
 const repoEvidence = extractDesignEvidence({ source: 'repo', locator: 'session:s1/checkout', revision: 'r1',
     tokensCss: ':root{--background:#FBFAF8;--foreground:#1F1E1C;--primary:#C4471F;--primary-foreground:#FFFFFF;--radius:8px}' });
+const registryItem = { item: { summary: { sourceId: 'catalog', itemId: 'design', kind: 'designSystem', title: 'Catalog design', version: 'a'.repeat(40) },
+    payload: { kind: 'designSystem', itemId: 'design', state: 'ready', files: [], designMarkdown: '# Catalog design', tokensCss: ':root { --primary: #112233; }',
+        ref: { kind: 'gitTree', repo: 'example/catalog', path: 'design', commit: 'a'.repeat(40), treeSha: 'b'.repeat(40) } }, fetchedAt: 1 } };
+const registryEvidence = extractDesignEvidence({ source: 'registry', locator: 'example/catalog#design', revision: 'a'.repeat(40),
+    designMarkdown: '# Catalog design', tokensCss: ':root { --primary: #112233; }' });
 const siteEvidence = extractDesignEvidence({ source: 'website', locator: 'https://ledgerline.app', revision: 'r2',
     observedTokens: { '--background': '#FFFFFF', '--foreground': '#16181D', '--primary': '#4C5BD4' } });
 
@@ -172,9 +181,10 @@ describe('Design system sources and the run', () => {
             },
         } satisfies Pick<SessionsService, 'current' | 'decodeImagePixels'>;
         // The only host boundary this Action uses is the image decoder.
-        const kit = await createPluginTestkit({ manifest, module: { activate }, services: { sessions: sessions as SessionsService } });
+        const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { sessions: sessions as SessionsService } });
         const onBlended = vi.fn();
-        const executeAction = (actionId: string, input: Parameters<typeof kit.invokeAction>[1]) => kit.invokeAction(actionId, input);
+        const executeAction = (actionId: string, input: Parameters<typeof kit.invokeAction>[1]) => kit.invokeAction(actionId, input,
+            actionId === DESIGN_ACTION_IDS.blend ? { accountScope: { serverId: 'home', accountId: 'designer' }, surface: 'ui' } : undefined);
         const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
             phone={false} onClose={() => undefined} onBlended={onBlended} />);
         try {
@@ -253,6 +263,29 @@ describe('Design system sources and the run', () => {
         await view.unmount();
     });
 
+    it('imports a design system from a registry without work on the computer the page is open on', async () => {
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === 'registries.items.read') return registryItem;
+            const action = Object.entries(designSourceActions).find(([actionId]) => actionId === id)?.[1];
+            if (action?.execution.target !== 'account') throw new Error('This Action needs Manage on this Machine.');
+            return await action.run(input as never, {} as never) as JsonValue;
+        };
+        const signal = new AbortController().signal;
+        const imported = vi.fn(async (reference: DesignReference, evidence: DesignEvidenceV1) =>
+            await blendDesignReferences(executeAction, [{ reference, evidence }], signal));
+        const { sourceId, itemId, title, version } = registryItem.item.summary;
+        const view = render(<DesignRegistryBrowser executeAction={executeAction} signal={signal} phone={false} onImported={async (reference, evidence) => { await imported(reference, evidence); }}
+            initial={{ sources: [{ sourceId, title: 'Catalog', total: 1 }], items: [{ sourceId, itemId, title, version }] }} />);
+        try {
+            await view.render();
+            await act(async () => view.button('Import').click());
+            expect(view.container.querySelector('[role="alert"]')?.textContent).toBeUndefined();
+            const outcome = await imported.mock.results[0]!.value;
+            expect(outcome.evidence).toEqual([registryEvidence]);
+            expect(outcome.result.system.tokenModes[0]?.tokens).toMatchObject({ '--sc-primary': '#112233' });
+        } finally { await view.unmount(); }
+    });
+
     it('reads five sources on demand and blends once after retrying two failed sources together', async () => {
         const website = websiteReference(new URL('https://ledgerline.app'));
         const references: DesignReference[] = [
@@ -261,7 +294,7 @@ describe('Design system sources and the run', () => {
             { id: 'screenshot', kind: 'screenshot', name: 'Screenshot', detail: 'Image', input: { kind: 'screenshot', imageDataUrl: 'data:image/png;base64,AA==' } },
             { id: 'registry', kind: 'registry', name: 'Catalog', detail: 'Registry', input: { kind: 'registry', sourceId: 'catalog', itemId: 'design', version: 'a'.repeat(40) } },
         ];
-        const evidence = Object.fromEntries(references.map(reference => [reference.kind, extractDesignEvidence({
+        const evidence = Object.fromEntries(references.map(reference => [reference.kind, reference.kind === 'registry' ? registryEvidence : extractDesignEvidence({
             source: reference.kind, locator: reference.id, revision: 'r1', observedTokens: { '--primary': '#112233' },
         })]));
         const attempts = new Map<string, number>();
@@ -271,6 +304,7 @@ describe('Design system sources and the run', () => {
         const executeAction: ExecuteDesignAction = async (id, input) => {
             if (id === 'session.list') return homeSessions;
             if (id === DESIGN_ACTION_IDS.blend) { blendInputs.push(input); return blendDesignSystem(input as never); }
+            if (id === 'registries.items.read') { attempts.set('registry', (attempts.get('registry') ?? 0) + 1); return registryItem; }
             if ((id !== DESIGN_ACTION_IDS.extract && id !== DESIGN_ACTION_IDS.extractCheckout)
                 || !input || typeof input !== 'object' || Array.isArray(input) || typeof input.kind !== 'string') throw new Error(id);
             const kind = input.kind;

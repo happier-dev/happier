@@ -14,6 +14,7 @@ import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/plugin-sdk/sessi
 import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignEvidenceV1Schema, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import { readRegistryDesignEvidence } from '../../sources/readRegistryDesignEvidence.js';
 import { errorMessage, failureText, type PresentDesignFailure } from '../designMessages.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignCheckoutPicker, type DesignCheckout, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
@@ -56,6 +57,10 @@ export function readBlendResult(value: unknown): DesignBlendResult {
 
 export async function readDesignSourceEvidence(executeAction: ExecuteDesignAction, input: DesignExtractInput,
     options: Parameters<ExecuteDesignAction>[2]) {
+    if (input.kind === 'registry') {
+        return readRegistryDesignEvidence(request => executeAction('registries.items.read', request, options),
+            { sourceId: String(input.sourceId), itemId: String(input.itemId), version: String(input.version) });
+    }
     const actionId = input.kind === 'repo' ? DESIGN_ACTION_IDS.extractCheckout : DESIGN_ACTION_IDS.extract;
     const result = await executeAction(actionId, input as JsonValue, options) as { evidence?: unknown };
     const parsed = DesignEvidenceV1Schema.safeParse(result?.evidence);

@@ -8,12 +8,12 @@ import type { BrowserEventV1 } from '@happier-dev/plugin-sdk/browser';
 import { SessionImageReadReferenceV1Schema, type SessionImageReadReferenceV1 } from '@happier-dev/plugin-sdk/sessions';
 import { ProjectDesignSystemAttachmentV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { WorkspaceAddressV1Schema } from '@happier-dev/plugin-sdk/actions';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/actions';
 import { designId } from '../artifacts/designMarkup.js';
 import { DesignBreakpointsV1Schema } from '../artifacts/designSystemV1.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { DesignAspectV1Schema, DesignEvidenceV1Schema } from '../sources/designEvidenceV1.js';
 import { extractDesignEvidence, sampleDesignPalette } from '../sources/extractDesignEvidence.js';
+import { readRegistryDesignEvidence } from '../sources/readRegistryDesignEvidence.js';
 import { defineDesignAccountAction, userAndAgentSurfaces } from './designActions.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 
@@ -191,16 +191,7 @@ async function extract(input: z.infer<typeof extractInput>, context: PluginInvoc
             lifetime.abort();
         }
     }
-    const result = completed(await context.services.actions.execute('registries.items.read', {
-        kind: 'designSystem', sourceId: input.sourceId, itemId: input.itemId, version: input.version,
-    }, { signal: context.signal }));
-    const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(result);
-    if (item.payload.kind !== 'designSystem' || item.payload.state !== 'ready') {
-        unavailable('design_evidence_unavailable', 'The pinned registry Design System is unavailable.');
-    }
-    const { ref, designMarkdown, tokensCss } = item.payload;
-    return extractDesignEvidence({ source: 'registry', locator: `${ref.repo}#${ref.path}`, revision: ref.commit,
-        designMarkdown, tokensCss, license: item.summary.license });
+    return readRegistryDesignEvidence(request => context.services.actions.execute('registries.items.read', request, options), input);
 }
 
 export const designSourceActions = {
@@ -226,17 +217,8 @@ export const designSourceActions = {
             return { evidenceRef: evidence.id, completeness: evidence.completeness, evidence };
         },
     },
-    [DESIGN_ACTION_IDS.blend]: {
-        title: { key: 'plugins.design.actions.system.blend', fallback: 'Propose a Design blend' }, execution: { target: 'daemon' },
-        scopes: ['global', 'session'], surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
-        cli: { path: ['design', 'system', 'blend'] }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
-        inputSchema: z.toJSONSchema(blendInput, { target: 'draft-07', io: 'input' }) as PluginActionDeclaration['inputSchema'],
-        run(value: JsonValue) {
-            const parsed = blendInput.safeParse(value);
-            if (!parsed.success) unavailable('design_invalid_source', 'Select Design evidence to blend.');
-            return blendDesignSystem(parsed.data);
-        },
-    },
+    [DESIGN_ACTION_IDS.blend]: defineDesignAccountAction(DESIGN_ACTION_IDS.blend, { key: 'plugins.design.actions.system.blend', fallback: 'Propose a Design blend' }, blendInput, false,
+        input => blendDesignSystem(input)),
     [DESIGN_ACTION_IDS.attach]: { ...defineDesignAccountAction(DESIGN_ACTION_IDS.attach, { key: 'plugins.design.actions.system.attach', fallback: 'Attach Design System' }, attachInput, true,
         async (input, context) => {
             const { serverId, sourceId, artifactId, expectedRevision, revision, breakpoints } = input;

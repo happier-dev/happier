@@ -200,7 +200,7 @@ it.each(['app.css', 'tokens.css'])('extracts and blends checkout evidence with t
     const checkout = { projectKey: 'checkout-project', workspace: { serverId: 'requester-home', workspaceId: 'checkout', machineId: 'requester-machine', rootPath: '/project/checkout' } };
     const unexpectedFs = async () => { throw new Error('Unexpected filesystem operation'); };
     const fileReads: string[] = [];
-    const kit = await createPluginTestkit({ manifest: designManifest, module: { activate }, services: {
+    const kit = await createPluginTestkit({ manifest: designManifest, module: { activate, activateAccount }, services: {
         fs: {
             getPluginDataDirectory: unexpectedFs, observeMachinePath: unexpectedFs, prepareDownload: unexpectedFs,
             writeFile: unexpectedFs, stat: unexpectedFs, list: unexpectedFs, remove: unexpectedFs,
@@ -227,7 +227,7 @@ it.each(['app.css', 'tokens.css'])('extracts and blends checkout evidence with t
     try {
         const extracted = await kit.invokeAction(DESIGN_ACTION_IDS.extract, { kind: 'repo', themeCssPath, checkout }) as { evidence: import('./designEvidenceV1.js').DesignEvidenceV1 };
         expect(extracted.evidence).toMatchObject({ completeness: 'partial', aspects: { colors: { origin: 'declared' } } });
-        const result = await kit.invokeAction(DESIGN_ACTION_IDS.blend, { evidence: [extracted.evidence] });
+        const result = await kit.invokeAction(DESIGN_ACTION_IDS.blend, { evidence: [extracted.evidence] }, { accountScope: { serverId: 'home', accountId: 'designer' }, surface: 'ui' });
         expect(result).toMatchObject({
             designMarkdown: expect.stringContaining('Use plain language.'),
             contrast: [{ ratio: 21, foreground: '--sc-foreground', background: '--sc-background' }],
