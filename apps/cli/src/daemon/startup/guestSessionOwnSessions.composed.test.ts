@@ -775,7 +775,7 @@ it.each(['plain', 'e2ee'] as const)('asks the %s guest before a command and runs
   }
   const marker = join(home.baseDir, 'ran');
   const runs = async () => (await readFile(marker, 'utf8').catch(() => '')).length / 2;
-  const asked = await run('machines.command.run', { command: `echo x >> '${marker}'` });
+  const asked = await run('machines.command.run', { command: `echo x >> '${marker}'; echo the answer` });
   expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
   expect(await runs()).toBe(0);
   const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
@@ -784,8 +784,13 @@ it.each(['plain', 'e2ee'] as const)('asks the %s guest before a command and runs
   }).execute('approval.request.decide', { artifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user', serverId,
     runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' } }));
   const decided = await decide();
-  expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+  expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true },
+    delivery: { status: 'accepted', localId: `approval-result:${artifactId}` } } });
   expect(await runs()).toBe(1);
+  // The Agent gets the output as the next input of its Session.
+  const answers = await db.sessionPendingMessage.findMany({ where: { localId: `approval-result:${artifactId}` } });
+  expect(answers).toMatchObject([{ status: 'queued', authorAccountId: guest.accountId, content: { t: encryptionMode === 'plain' ? 'plain' : 'encrypted' } }]);
+  expect(JSON.stringify(answers).includes('the answer')).toBe(encryptionMode === 'plain');
   await decide();
   expect(await runs()).toBe(1);
 }, 180_000);

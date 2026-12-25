@@ -7,6 +7,8 @@ import { isScmRefineInputPurposeV1 } from '@happier-dev/protocol/actions/externa
 import { randomUUID } from 'node:crypto';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readAgentStartCallerWorkDepthV1, AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import { isHostApprovalResultInputV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorDeps, ActionExecutorContext, ComposerAttachmentInputV1, SessionMessageSendResultV1 } from '@happier-dev/protocol';
 import { rejectUnavailableSessionInputV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, buildTrustedHostSessionInputAdmissionV1, SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -886,7 +888,8 @@ export function createCliMessageActionDeps(
       const executionRunLocalId = recipient?.kind === 'execution_run'
         ? (typeof localId === 'string' && localId.trim().length > 0 ? localId : randomUUID())
         : undefined;
-      const result = await sendSessionMessage({
+      const sendInput = (waitsAtHome?: true) => sendSessionMessage({
+        ...(waitsAtHome ? { waitsAtHome } : {}),
         onResolvedSessionTarget: target => { resolvedSendSessionTarget = target; },
         ...(readExecutionRun ? { readExecutionRun } : {}),
         explicitMessageSend: true,
@@ -936,6 +939,7 @@ export function createCliMessageActionDeps(
         ...(machineResumeTransport && directTarget ? { machineResumeTransport, machineResumeTransportMachineId: directTarget.machineId } : {}),
         ...(signal ? { signal } : {}),
       });
+      let result = await sendInput();
       if (!result.ok && result.code === 'machine_admission_transport_unavailable'
         && (!actionCaller || actionCaller.kind === 'host')
         && canRouteOriginalAccountInput) {
@@ -949,7 +953,10 @@ export function createCliMessageActionDeps(
           ...(modelOverride !== undefined ? { modelOverride } : {}), ...(providerConnectionId !== undefined ? { providerConnectionId } : {}),
           ...(reply === undefined ? { timeoutSeconds: normalizedTimeoutSeconds }
             : { reply, ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }) }) });
-        return execution.ok ? execution.result : execution;
+        // As in the App: an approved request's answer reaches such a Session through the Home, like its person's messages.
+        if (!isActionRefusedWithoutRequesterSignInV1(execution)
+          || !isHostApprovalResultInputV1({ authority: context?.authority, actionCaller, localId })) return execution.ok ? execution.result : execution;
+        result = await sendInput(true);
       }
       const admissionResult = projectSessionMessageSendActionResult(result);
       if (!result.ok) {

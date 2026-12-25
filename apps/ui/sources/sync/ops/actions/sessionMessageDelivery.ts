@@ -196,7 +196,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       // The Home derives the queued sender from the Account, so its envelope carries no requester of its own.
       const approvalResultAdmission = isApprovalResult ? buildTrustedHostSessionInputAdmissionV1('mcp') : undefined;
       const requester = args.context.actionRequestAttributionV1?.requester;
-      const approvalResultMayWait = isApprovalResult && args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null
+      const approvalResultMayWait = isApprovalResult && args.requestedAction?.kind === 'enqueue'
+        && (machine?.managedMachineRef === null || pendingWithoutSignIn)
         && (!args.context.actionRequestAttributionV1
           || requester != null && requester.accountId === account.accountId && requester.serverId === account.serverIdentityId);
       const allowsForgeEvidence = isApprovalResult ? !(pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine)
@@ -279,7 +280,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         return arrival === 'arrived' ? { status: 'alreadyAccepted' as const, localId }
           : arrival === 'absent' ? { status: 'outcomeUnknown' as const, localId, code: queued.errorCode } : queued;
       };
-      if (isApprovalResult && canWaitAtHome && pendingWhileOffline) return await queueApprovalResult();
+      if (isApprovalResult && canWaitAtHome && (pendingWhileOffline || pendingWithoutSignIn)) return await queueApprovalResult();
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
         && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;
       if (!isApprovalResult && canWaitAtHome
@@ -420,8 +421,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       if (failure.success && waitsAfterRefusal(failure.data)) return await waitWithFiles(machineId, asksForStart ? true : undefined, files);
       // The app's Machine list didn't say yet that this Machine runs the Session without the person's sign-in. Nothing was sent.
       if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data)) {
-        if (!isApprovalResult && canWaitAtHome && args.requestedAction?.kind !== 'reset_start') {
-          return await waitForLentStart(asksForStart ? true : undefined, files);
+        if (canWaitAtHome && args.requestedAction?.kind !== 'reset_start') {
+          return isApprovalResult ? await queueApprovalResult() : await waitForLentStart(asksForStart ? true : undefined, files);
         }
       }
       if (failure.success && failure.data.errorCode === STALE_SESSION_ATTACHMENTS

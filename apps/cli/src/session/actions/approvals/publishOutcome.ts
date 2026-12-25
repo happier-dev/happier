@@ -21,6 +21,8 @@ export function createOriginDaemonApprovalOutcomePublisher(input: Readonly<{
       ...executionRunAuthorityCeiling({ authority: resolveHostStampedAuthority(context) }),
       ...(context.signal ? { signal: context.signal } : {}) });
     const parsed = ActionExecuteResultSchema.safeParse(result);
+    // Another person's computer ran it and can't write in this person's name, so this device sends the answer, as the App does.
+    if (request.executionOriginV1.externalActionExecutionAuthorization && parsed.success && !parsed.data.ok && parsed.data.errorCode === 'requester_account_material_unavailable') return null;
     return parsed.success ? parsed.data : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
   };
 }

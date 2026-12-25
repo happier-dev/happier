@@ -1338,7 +1338,7 @@ describe('createDefaultActionExecutor approvals', () => {
 
     /** A finished signed request as settlement leaves it: the inputs are cleared, the recorded result stays. */
     async function seedFinishedSessionAsk(input: Readonly<{ artifactId: string; requesterAccountId?: string; managed?: boolean;
-        online?: boolean; delivery?: unknown }>): Promise<void> {
+        online?: boolean; withoutSignIn?: boolean; delivery?: unknown }>): Promise<void> {
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -1352,7 +1352,9 @@ describe('createDefaultActionExecutor approvals', () => {
         homes.answer(homeId, '/v2/sessions/s1?accessProjectionVersion=1', sessionAnswer);
         const machine = createMachineFixture({ id: 'machine-exact', active: input.online === true, activeAt: Date.now(),
             presenceProtocolVersion: 1, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-            managedMachineRef: input.managed ? { homeId: 'srv_approval_home', managedId: 'managed-a' } : null });
+            managedMachineRef: input.managed ? { homeId: 'srv_approval_home', managedId: 'managed-a' } : null,
+            ...(input.withoutSignIn ? { access: { custodian: { accountId: 'account-b', displayName: 'Owner' }, role: 'manage' as const,
+                resourceMode: 'plain' as const, accessState: 'ready' as const, sessionStart: 'scoped' as const } } : {}) });
         const row = createPlainMachineRowFixture({ id: 'machine-exact', accountId: 'account-a', machine });
         homes.answer(homeId, '/v1/machines', { body: [row] });
         homes.answer(homeId, '/v1/machines/machine-exact', { body: { machine: row } });
@@ -1461,6 +1463,17 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(outgoing).toEqual([]);
         // Keeping it at the Home asks the computer for nothing, not even for its Action description.
         expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/'))).toEqual([]);
+    });
+
+    it.each([false, true])('leaves a finished result at the Home for a computer that runs the Session without the sign-in (managed: %s)', async managed => {
+        const artifactId = 'result-without-sign-in';
+        await seedFinishedSessionAsk({ artifactId, online: true, withoutSignIn: true, managed });
+        const queued = answerHomeQueue(artifactId);
+        const result = await executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user',
+            currentAccount: { accountId: 'account-a', serverId: homeId, serverIdentityId: 'srv_approval_home' } });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status: 'accepted' } } });
+        expect(queued).toEqual([expect.objectContaining({ localId: `approval-result:${artifactId}`, requestedAction: { v: 1, kind: 'enqueue' } })]);
+        expect(outgoing).toEqual([]);
     });
 
     it.each([

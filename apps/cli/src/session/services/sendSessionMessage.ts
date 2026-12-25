@@ -325,6 +325,8 @@ type SendSessionMessageParams = Readonly<{
   callerSessionId?: string;
   /** Captured Action authority; automatic callers cannot clear a person's Stop. */
   executionAuthority?: import('@happier-dev/protocol').ActionExecutorContext['authority'];
+  /** The Session's computer runs it without this sign-in, so the input waits at the Home, where that computer takes it. */
+  waitsAtHome?: boolean;
   permissionModeOverride?: string;
   modelSelectionInput?: SessionMessageModelSelectionInput;
   modelSelectionUpdatedAt?: number;
@@ -1799,10 +1801,11 @@ export async function sendSessionMessage(
       undefined, agentRequest.permission.requestedPermissionCeiling);
   }
   const usesAccountPending = protectedAdmission?.request.v === 1 && protectedAdmission.request.caller?.kind === 'host'
-    && (agentRequest !== null || params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization) && !params.targetMachineId
+    && (agentRequest !== null || params.waitsAtHome || params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization) && !params.targetMachineId
     && supportsAccountPendingForCliSessionInput({
       request: protectedAdmission.request, wait: params.wait, recipient,
-      cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner' && isMachineCliSignIn(params.credentials) },
+      ...(params.waitsAtHome ? {}
+        : { cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner' && isMachineCliSignIn(params.credentials) } }),
       structuredInput: params.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1],
     });
   const usesSharedAccountPending = usesAccountPending && sessionRole === 'recipient';
