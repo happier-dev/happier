@@ -148,18 +148,30 @@ describe('createDaemonMachineIrohRuntime', () => {
       expect(native.shutdownEndpoint).not.toHaveBeenCalled();
       await retryableHelper.close();
 
+      // A restarted Home publishes a newer revision with new addresses; the daemon's connection still serves it.
+      const restartedHome = await acquireTerminalAuthEnrollmentRuntime({ ...HOME_DESCRIPTOR, revision: 8,
+        endpoints: [{ ...HOME_DESCRIPTOR.endpoints[0]!, directAddresses: ['192.0.2.8:7777'] }] }, {
+        createSession: async (input) => await createNodeIrohHomeTunnelSession({ ...input, native: native as never }),
+        classifyFailure: () => ({ fallbackAllowed: false }),
+      });
+      if (!restartedHome.ok) throw restartedHome.error;
+      expect(restartedHome.runtime.runtimeOrigin).toBe('http://127.0.0.1:49123');
+      await restartedHome.close();
+      expect(native.shutdownEndpoint).not.toHaveBeenCalled();
+
       const privateNative = nativeHarness();
       const ensurePrivateTunnel = privateNative.ensureHomeTunnel;
       privateNative.ensureHomeTunnel = vi.fn(async () => ({
-        ...await ensurePrivateTunnel(), runtimeOrigin: 'http://127.0.0.1:49125',
+        ...await ensurePrivateTunnel(), homeEndpointId: 'd'.repeat(64), runtimeOrigin: 'http://127.0.0.1:49125',
       }));
-      const otherRevision = await acquireTerminalAuthEnrollmentRuntime({ ...HOME_DESCRIPTOR, revision: 8 }, {
+      const otherRoute = await acquireTerminalAuthEnrollmentRuntime({ ...HOME_DESCRIPTOR, revision: 8,
+        endpoints: [{ ...HOME_DESCRIPTOR.endpoints[0]!, endpointId: 'd'.repeat(64) }] }, {
         createSession: async (input) => await createNodeIrohHomeTunnelSession({ ...input, native: privateNative as never }),
         classifyFailure: () => ({ fallbackAllowed: false }),
       });
-      if (!otherRevision.ok) throw otherRevision.error;
-      expect(otherRevision.runtime.runtimeOrigin).toBe('http://127.0.0.1:49125');
-      await otherRevision.close();
+      if (!otherRoute.ok) throw otherRoute.error;
+      expect(otherRoute.runtime.runtimeOrigin).toBe('http://127.0.0.1:49125');
+      await otherRoute.close();
       expect(privateNative.shutdownEndpoint).toHaveBeenCalledOnce();
       expect(native.shutdownEndpoint).not.toHaveBeenCalled();
       expect(resolveServerHttpBaseUrl()).toBe(publishedOrigin);
