@@ -2779,7 +2779,7 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
         executorKeyPin = accountMode === 'e2ee' ? await readOwnSignInExecutorKeyPin({ credentials: input.credentials,
           homeId: root.serverIdentityId, readMachine: async () => installed.machine,
           readCurrentness: () => fetchAccountEncryptionCurrentness({ token: input.credentials.token, credentials: input.credentials,
-            serverBaseUrl: homeUrl, signal: input.signal, authorizationHeaders: buildCurrentAccountStoredContentCompatibilityHttpHeaders() }) }) : undefined;
+            serverBaseUrl: homeUrl, signal: input.signal }) }) : undefined;
         if (executorKeyPin === undefined) executorKeyPin = await readOwnInstalledExecutorKeyPin(installed.machine, input.credentials, accountMode);
       }
       const sealed = await seal({
