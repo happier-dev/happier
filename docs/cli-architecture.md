@@ -9640,6 +9640,19 @@ has now (`machine_sign_in`, `readCurrentMachineSignInForRunner`), for as long as
 Session. Requests, signed reads and reconnects then carry it; an answer that names another sign-in
 is not used.
 
+A process keeps the sign-in it started with. When the Home refuses that sign-in for good
+(`auth_failed` from the connection supervisor), the Session's runner takes no new input and
+ends after its current turn and its working background Runs, or at once when idle, so that the
+next start brings the present sign-in (`runSessionLoopLifecycle`). From then on nothing waits
+for the Home's receipt: a finished turn or Run counts as finished once it is stored in the
+outbox on this computer, and the next runner sends it. A program somebody opened in their own
+terminal stays open.
+
+Only the Home's own answer about the sign-in counts as such a refusal: the socket handshake's
+401 or 403, or the readiness check's (`createLoopbackReadinessProbe`), whose body names the
+reason. An outage, a 5xx or a proxy's page only reconnects. When a single request of a Session
+gets a 401 or 403, the readiness check decides (`initializeSessionClientConnection`).
+
 Not yet built: per-Session memory ceilings and stderr inside the host. Session MCP
 needs no per-Session bridge process: Agents launch the holder's `mcp-relay` mode and
 the host serves the MCP session in-process (see the Session MCP paragraph). A host

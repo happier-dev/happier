@@ -207,7 +207,7 @@ import type {
 } from '@/agent/runtime/registry/engineRegistryTypes';
 import { runWithExecutionRunTranscriptCustody, createExecutionRunTranscriptProjection } from './messages/sessionStateEmission';
 import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-session-host/transcriptPort';
-import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, isExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission } from './executionRunTranscriptPublisher';
+import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, endExecutionRunHomeDeliveryWait, isExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission } from './executionRunTranscriptPublisher';
 import { logger } from '@/ui/logger';
 import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -633,6 +633,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly getPermissionRequestStore: ExecutionRunPermissionRequestStoreProvider | null;
   private readonly runs = new Map<string, ExecutionRunState>();
   private readonly unsubscribeRetainedRunExpiry: () => void;
+  private readonly unsubscribeHomeConnection: (() => void) | undefined;
+  /** The Home refused this process's sign-in for good, so a finished answer has no receipt to wait for. */
+  private homeRefused = false;
   private retainedRunRecovery: Promise<void> | null = null;
   private readonly controllers = new Map<string, ExecutionRunController>();
   private readonly boundedRecoveryInputs = new Map<string, { localId: string; consumer?: ExecutionRunPendingInputConsumer }>();
@@ -1442,6 +1445,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const controller = this.controllers.get(runId);
     const transcriptSettled = options && 'transcriptSettled' in options ? options.transcriptSettled : null;
     if (transcriptSettled && controller !== transcriptSettled) return;
+    // A Run that a still working turn starts after the refusal.
+    if (this.homeRefused && controller?.kind === 'backend') endExecutionRunHomeDeliveryWait(controller);
     const alreadyRetained = options && 'alreadyRetained' in options;
     const state = transcriptSettled || alreadyRetained ? null : this.captureCheckpoint(runId);
     const waiting = this.waitingCheckpoints.get(runId);
@@ -1791,6 +1796,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (current && current.status === expired.status && current.finishedAtMs === expired.finishedAtMs
         && current.retentionPolicy === expired.retentionPolicy) {
         this.removeRunProjection(expired.runId);
+      }
+    });
+    this.unsubscribeHomeConnection = this.sessionInteractionHost?.session.subscribeToSessionConnectionState?.(state => {
+      if (state.phase !== 'auth_failed') return;
+      this.homeRefused = true;
+      for (const controller of this.controllers.values()) {
+        if (controller.kind === 'backend') endExecutionRunHomeDeliveryWait(controller);
       }
     });
   }
@@ -4866,6 +4878,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
 
     this.unsubscribeRetainedRunExpiry();
+    this.unsubscribeHomeConnection?.();
     this.disposePromise = (async () => {
       const recoveryInputs = [...this.boundedRecoveryInputs.values()];
       this.boundedRecoveryInputs.clear();

@@ -7,6 +7,7 @@ import {
     DEFAULT_MANAGED_CONNECTION_POLICY,
     type ManagedConnectionState,
     type ManagedConnectionSupervisor,
+    type ManagedProbeReportScope,
 } from '@happier-dev/connection-supervisor';
 import { createLoopbackReadinessProbe, isInstalledAccountAuthRefusal } from '@/api/connection/createLoopbackReadinessProbe';
 import { describeConnectionState } from '@/api/connection/describeConnectionState';
@@ -142,6 +143,22 @@ export function initializeSessionClientConnection(
             invalidated ? composeInvalidatedSessionClientConnectionContract(invalidated) : null,
         );
     };
+    const probeReadiness = createLoopbackReadinessProbe({
+        serverUrl: params.transport.serverUrl,
+        token: params.token,
+    });
+    let signInCheck: ReturnType<typeof probeReadiness> | null = null;
+    /**
+     * One request's 401 or 403 can come from a proxy or concern that request only, and a refused sign-in ends the
+     * Session's process. So the readiness check decides here too, as on every reconnect. True when the Home refused.
+     */
+    const reportSignInRefusal = async (scope: ManagedProbeReportScope | undefined): Promise<boolean> => {
+        signInCheck ??= probeReadiness().finally(() => { signInCheck = null; });
+        const answer = await signInCheck;
+        if (answer.status !== 'auth_failed') return false;
+        sessionConnectionSupervisor.reportProbeResult?.(answer, scope);
+        return true;
+    };
     const sessionConnectionSupervisor = createManagedConnectionSupervisor({
         ...DEFAULT_MANAGED_CONNECTION_POLICY,
         createTransport: () => {
@@ -167,10 +184,7 @@ export function initializeSessionClientConnection(
             return transport;
         },
         classifyTransportErrorToProbeResult: params.classifyTransportErrorToProbeResult,
-        probeReadiness: createLoopbackReadinessProbe({
-            serverUrl: params.transport.serverUrl,
-            token: params.token,
-        }),
+        probeReadiness,
         onStateChange: (state) => {
             logger.infoFile('[API] Session socket connection state', describeConnectionState(state));
             params.onStateChange(state);
@@ -226,8 +240,10 @@ export function initializeSessionClientConnection(
                 await params.prepareSessionSyncPendingInputServerContractResult?.(contractResult);
                 if (contractResult.mode === 'auth_failed') {
                     await params.setSessionSyncPendingInputServerContractResult?.(contractResult);
-                    sessionConnectionSupervisor.reportProbeResult?.({
-                        status: 'auth_failed', statusCode: 401, errorMessage: 'Authentication failed while resolving session compatibility',
+                    if (!await reportSignInRefusal(probeScope)) sessionConnectionSupervisor.reportProbeResult?.({
+                        status: 'retry_later',
+                        reason: 'probe_failed',
+                        errorMessage: 'Session compatibility was refused while the sign-in is valid',
                     }, probeScope);
                     return;
                 }
@@ -304,7 +320,13 @@ export function initializeSessionClientConnection(
 
     return {
         userSocket,
-        sessionConnectionSupervisor,
+        sessionConnectionSupervisor: {
+            ...sessionConnectionSupervisor,
+            reportProbeResult: (probe, scope) => {
+                if (probe.status === 'auth_failed') void reportSignInRefusal(scope);
+                else sessionConnectionSupervisor.reportProbeResult?.(probe, scope);
+            },
+        },
         getServerFeaturesSnapshot: serverContractController.getServerFeaturesSnapshot,
     };
 }

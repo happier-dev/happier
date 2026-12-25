@@ -1,4 +1,5 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { createServer } from 'node:http';
 import type { Socket } from 'socket.io-client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -24,6 +25,16 @@ it.each([
                 pendingInput: { protocolVersion: 1 }, publisherAuthority: { protocolVersion: 1 },
             } },
         }), { status: 200 })));
+        // The readiness check decides whether the Home refuses the sign-in, so the Home answers it here.
+        let signInRefused = false;
+        const home = createServer((_request, response) => {
+            response.writeHead(signInRefused ? 401 : 200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify(signInRefused ? { error: 'invalid_token' } : {}));
+        });
+        home.listen(0, '127.0.0.1');
+        await once(home, 'listening');
+        const address = home.address();
+        if (!address || typeof address === 'string') throw new Error('Missing Home endpoint');
         const events = new EventEmitter();
         let connected = true;
         let connectedListener = () => {};
@@ -64,7 +75,7 @@ it.each([
         const connection = initializeSessionClientConnection({
             token: 'test-token',
             transport: {
-                serverId: 'run-host-home', serverUrl: `http://run-host-${failure}.invalid`,
+                serverId: 'run-host-home', serverUrl: `http://127.0.0.1:${address.port}`,
                 createSessionSocketTransport: () => ({ socket, transport: {
                     connect: async () => { connected = true; connectedListener(); },
                     disconnect: async () => { connected = false; }, destroy: async () => {},
@@ -95,10 +106,14 @@ it.each([
             expect(methods.every(method => rpc.isHandlerRegistrationAcknowledged(method))).toBe(true);
             let failed: Promise<unknown> | undefined;
             if (failure === 'disconnect') disconnectedListener({ intentional: true });
-            else failed = Promise.resolve(connection.sessionConnectionSupervisor.reportProbeResult?.({
-                status: 'auth_failed', statusCode: 401, errorMessage: 'Authentication failed',
-            }, connection.sessionConnectionSupervisor.captureProbeReportScope?.()));
+            else {
+                signInRefused = true;
+                failed = Promise.resolve(connection.sessionConnectionSupervisor.reportProbeResult?.({
+                    status: 'auth_failed', statusCode: 401, errorMessage: 'Authentication failed',
+                }, connection.sessionConnectionSupervisor.captureProbeReportScope?.()));
+            }
             await started;
+            signInRefused = false;
             ready = new Promise<void>(resolve => { connectionReady = resolve; });
             connected = true;
             if (failure === 'auth_failed') await connection.sessionConnectionSupervisor.start();
@@ -116,6 +131,8 @@ it.each([
         } finally {
             releaseInvalidation();
             await connection.sessionConnectionSupervisor.stop();
+            home.closeAllConnections();
+            home.close();
         }
     },
 );

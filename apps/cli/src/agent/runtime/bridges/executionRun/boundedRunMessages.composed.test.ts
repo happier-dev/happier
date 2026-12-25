@@ -10,7 +10,7 @@ vi.mock('node:fs', async importOriginal => {
 
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { resolveExecutionRunInteractionAffordances, type ExecutionRunPublicState, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
+import { isExecutionRunActive, resolveExecutionRunInteractionAffordances, type ExecutionRunPublicState, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
 import { resolveSessionClientDurableMutationOutboxPath } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
@@ -428,6 +428,25 @@ it.each(['before', 'while'] as const)('answers a message sent %s the computer ha
         await task.waitForEnd();
         expect(task.fixture.bridge!.get(task.runId)).toMatchObject({ status: 'succeeded', summary: 'Links checked.' });
         expect(await task.rows()).toEqual([]);
+    });
+});
+
+it.each([{ kept: false }, { kept: true }])('lets a working Run (kept: $kept) end with its answer after the Home refused this computer\'s sign-in for good', { timeout: 90_000 }, async ({ kept }) => {
+    await withHandedOffTask(kept ? { kept, first: { intent: 'agent', instructions: 'Check the links.', intentInput: { input: {},
+        resultSchema: { type: 'object', properties: { checked: { type: 'boolean' } }, required: ['checked'], additionalProperties: false } } } } : {}, async task => {
+        if (kept) await task.accepted(task.native.inputs[0]!.inputIds[0]!);
+        // What the Session host reads to know whether a Run still works.
+        const isWorking = () => isExecutionRunActive(task.published.at(-1)!);
+        const refused = new Promise<void>(resolve => {
+            task.fixture.session.subscribeToSessionConnectionState(state => { if (state.phase === 'auth_failed') resolve(); });
+        });
+        task.fixture.refuseSignIn();
+        await refused;
+        expect(isWorking()).toBe(true);
+        task.native.complete(kept ? '{"checked":true}' : answer('Links checked.'));
+        await vi.waitFor(() => expect(isWorking()).toBe(false), { timeout: 30_000 });
+        if (kept) expect(task.readRun()?.inputTurns?.last).toMatchObject({ state: 'completed', result: { kind: 'json', value: { checked: true } } });
+        else expect(task.fixture.bridge!.get(task.runId)).toMatchObject({ status: 'succeeded', summary: 'Links checked.' });
     });
 });
 

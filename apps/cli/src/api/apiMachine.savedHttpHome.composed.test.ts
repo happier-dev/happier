@@ -51,7 +51,7 @@ async function listen(port: number, answers: Answers, tokens: readonly string[])
       return;
     }
     response.setHeader('content-type', 'application/json');
-    if (path !== '/v1/features' && !accepted(request)) response.writeHead(401).end('{}');
+    if (path !== '/v1/features' && !accepted(request)) response.writeHead(401).end('{"error":"invalid_token"}');
     else if (path?.startsWith('/v1/features')) {
       const waitMs = (answers.limitedUntil ?? 0) - Date.now();
       if (waitMs > 0) {

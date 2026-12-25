@@ -217,6 +217,8 @@ export type AdmittedSessionRunFixture = Readonly<{
    * `onClaim` cuts it while the Home hands out the next Run message, so that answer is lost.
    */
   loseHome(when?: 'onClaim'): () => void;
+  /** The Home ended this computer's sign-in. Its public feature list stays readable. */
+  refuseSignIn(): void;
   bridge?: ExecutionRunHostBridge;
   lifecycleEvents: readonly HookEventEnvelopeV1[];
   activationDisposals: readonly string[];
@@ -396,8 +398,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   const unansweredHomeEvents = new Set<string>();
   let homeAway: boolean | 'onClaim' = false;
+  let signInRefused = false;
   home.addHook('onRequest', async (request, reply) => {
     if (homeAway === true && !request.headers[OTHER_DEVICE_HEADER]) return reply.code(503).send({ error: 'fixture_home_away' });
+    if (signInRefused && !request.headers[OTHER_DEVICE_HEADER] && !request.url.startsWith('/v1/features')) return reply.code(401).send({ error: 'invalid-token' });
   });
   home.addHook('onResponse', async (request, reply) => {
     const operation = `${request.method} ${new URL(request.url, origin).pathname} ${reply.statusCode}`;
@@ -434,7 +438,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   const sessionMethodHosts = new Map<string, import('socket.io').Socket>();
   socketHome = new SocketIoServer(home.server, { path: '/v1/updates/' });
-  socketHome.use((socket, next) => next(homeAway !== true && socket.handshake.auth.token === token
+  socketHome.use((socket, next) => next(signInRefused
+    ? Object.assign(new Error('invalid-token'), { data: { statusCode: 401, error: 'invalid-token' } })
+    : homeAway !== true && socket.handshake.auth.token === token
     || (options?.replayTranscript && socket.handshake.auth.token === options.replayTranscript.guestToken)
     ? undefined : new Error('Unauthorized fixture socket')));
   socketHome.on('connection', socket => {
@@ -1228,6 +1234,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           homeAway = when ?? true;
           if (!when) socketHome?.disconnectSockets(true);
           return () => { homeAway = false; };
+        },
+        refuseSignIn() {
+          signInRefused = true;
+          socketHome?.disconnectSockets(true);
         },
         get admittedRuntime() { return admittedRuntimeFixture!; },
         async restartDaemon() {

@@ -578,6 +578,7 @@ function createSessionFixture(sessionId: string, managedMcpSelection: HarnessMan
     // canonical Session reader derives its stable Home identity from it.
     overrides: {
       getServerFeaturesSnapshot: () => harnessHomeFeatures,
+      currentConnectionState: { phase: 'online' },
       subscribeToSessionConnectionState: ApiSessionClient.prototype.subscribeToSessionConnectionState,
     },
   });

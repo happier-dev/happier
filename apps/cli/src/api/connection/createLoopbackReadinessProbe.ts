@@ -23,6 +23,9 @@ function isHomeHttpRefusal(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
+/** Every sign-in refusal of a Home names its reason. A proxy's or login page's 401 or 403 says nothing about the sign-in. */
+const homeSignInRefusal = z.object({ error: z.string() });
+
 /** A Home that is down for a moment or limits its requests can name when to come back. */
 function isHomeRetryLaterStatus(status: number | undefined): boolean {
   return status !== undefined && (status >= 500 || status === 429);
@@ -206,6 +209,10 @@ export function createLoopbackReadinessProbe(params: Readonly<{
           ...(restrictedScope ? { Accept: 'application/json;happier-machine-projection=host-facts' } : {}),
         },
       });
+
+      if (isAuthenticationStatus(authResponse.status) && !homeSignInRefusal.safeParse(authResponse.data).success) {
+        return { status: 'server_unreachable', errorMessage: `Something other than the Home answered the authenticated probe with ${authResponse.status}` };
+      }
 
       if (!restrictedScope && authResponse.status === 401) {
         const refusal: InstalledAccountAuthRefusal = {

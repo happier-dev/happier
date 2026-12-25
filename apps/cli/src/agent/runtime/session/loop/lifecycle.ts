@@ -473,6 +473,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   /** Each unfinished transcript write with the number of the event it belongs to; an ending turn's own write has 0. */
   const pendingRuntimeTranscriptProjections = new Map<Promise<void>, number>();
   let runtimeTranscriptEventNumber = 0;
+  /** Set once the Home refused this process for good: what it saves here is then a finished turn's whole record. */
+  let homeRefused = false;
   const runtimeTranscriptStateByTurnId = new Map<string, {
     failure?: RuntimeTranscriptRequiredAdmissionError;
     userLocalIds: Set<string>;
@@ -1101,7 +1103,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       ) {
         const state = readTurnTranscriptState(projectionTurnId);
         if (message.kind === 'turn-complete' && state.hasAssistantText
-          && state.finalAssistantMessageSeq === undefined && !params.session.isTranscriptKeptOutsideHome?.()) {
+          && state.finalAssistantMessageSeq === undefined && !homeRefused && !params.session.isTranscriptKeptOutsideHome?.()) {
           transcriptProjectionError ??= new RuntimeTranscriptRequiredAdmissionError('delivery_not_confirmed', message.kind);
         }
       }
@@ -1262,14 +1264,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     lentAccessTimer = setTimeout(awaitLentAccessEnd, Math.min(2_147_483_647, remainingMs));
   };
   if (lentAccessEndsAtMs) awaitLentAccessEnd();
-  // A requester bearer belongs on this host only while its runner is useful.
-  const requesterSession = params.opts.credentials?.requesterSessionCredentialScope?.requesterSession;
-  const unsubscribeRequesterConnection = requesterSession?.sessionId === params.session.sessionId
-    ? params.session.subscribeToSessionConnectionState(state => {
-        if (state.phase !== 'auth_failed') return;
-        endAfterCurrentTurn();
-      })
-    : undefined;
+  // This process keeps the sign-in it started with, so a refusal is final here; the next start brings the present one.
+  const unsubscribeHomeConnection = params.session.subscribeToSessionConnectionState?.(state => {
+    if (state.phase !== 'auth_failed') return;
+    homeRefused = true;
+    // A program somebody has open in their terminal stays with them.
+    if (params.opts.startedBy !== 'terminal') endAfterCurrentTurn();
+  });
   let abortController = new AbortController();
   let cleanupPromise: Promise<void> | null = null;
   let runnerTerminationWork: Promise<void> | null = null;
@@ -1511,7 +1512,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   };
   const cleanupOnce = (): Promise<void> => {
     cleanupPromise ??= (async () => {
-      unsubscribeRequesterConnection?.();
+      unsubscribeHomeConnection?.();
       clearTimeout(lentAccessTimer);
       if (closeFailedSession) params.session.prepareForClose();
       unsubscribeRuntimeEventsOnce();
@@ -2110,6 +2111,15 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       beforePendingMaterialize,
       formatPromptErrorMessage: params.config.formatPromptErrorMessage,
     });
+    // A background Run finishes like the turn did; the end below would cut it. A Stop still ends both at once.
+    if (homeRefused && requesterAccessLost) {
+      let unsubscribeRunActivity: (() => void) | undefined;
+      await Promise.race([terminationHandlers.whenTerminated, new Promise<void>(resolve => {
+        unsubscribeRunActivity = params.session.subscribeExecutionRunActivitySnapshots?.(working => { if (working === 0) resolve(); });
+        if (!unsubscribeRunActivity) resolve();
+      })]);
+      unsubscribeRunActivity?.();
+    }
   } catch (error) {
     promptLoopError = error;
     closeFailedSession = true;

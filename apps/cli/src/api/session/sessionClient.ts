@@ -832,6 +832,8 @@ export class ApiSessionClient extends EventEmitter {
         this.retireUndispatchedProviderInput();
         if (this.socket?.connected) await Promise.allSettled([...this.pendingProviderInputSettlementWrites]);
     });
+    /** The Home refused this process's sign-in, which it keeps to its end: rows stored on this computer are sent by the next host. */
+    private readonly homeRefusedAbortController = new AbortController();
     private readonly cancelDisconnectedCloseWrites = () => this.socketAckAbortController.abort();
     private readonly pendingRegisteredSessionStateFieldUpdates = new Set<Promise<void>>();
     private readonly semanticSessionEndMutationId = `session-end:${randomUUID()}`;
@@ -976,8 +978,10 @@ export class ApiSessionClient extends EventEmitter {
         return this.agentStateRequestStore;
     }
 
+    /** A refused sign-in is the last state of this connection, so a later listener hears it too. */
     subscribeToSessionConnectionState(listener: (state: Readonly<{ phase: string }>) => void): () => void {
         this.on(SESSION_CONNECTION_STATE_EVENT, listener);
+        if (this.currentConnectionState.phase === 'auth_failed') listener(this.currentConnectionState);
         return () => { this.off(SESSION_CONNECTION_STATE_EVENT, listener); };
     }
 
@@ -1553,7 +1557,7 @@ export class ApiSessionClient extends EventEmitter {
         this.durableMutationOutbox = createRuntimeSessionClientDurableMutationOutbox({
             env: this.environment,
             signal: this.socketAckAbortController.signal,
-            localCustodySuffices: this.handoverSaveAbortController.signal,
+            localCustodySuffices: AbortSignal.any([this.handoverSaveAbortController.signal, this.homeRefusedAbortController.signal]),
             serverUrl: this.transport.serverUrl,
             token: this.token,
             ...(this.transport.sessionDetailProof ? { sessionDetailProof: this.transport.sessionDetailProof } : {}),
@@ -2358,6 +2362,7 @@ export class ApiSessionClient extends EventEmitter {
             classifyTransportErrorToProbeResult,
             onStateChange: (state) => {
                 this.currentConnectionState = state;
+                if (state.phase === 'auth_failed') this.homeRefusedAbortController.abort();
                 this.emit(SESSION_CONNECTION_STATE_EVENT, state);
             },
             shouldKeepUserSocketConnected: () =>
@@ -3707,6 +3712,7 @@ export class ApiSessionClient extends EventEmitter {
             // custody. Reuse this Session's delivery/cancellation lifetime.
             ...(nativeForegroundAssistant && opts.admission === undefined ? { admission: {
                 signal: this.socketAckAbortController.signal, requireDelivery: true,
+                localCustodySuffices: this.homeRefusedAbortController.signal,
             } } : {}),
             ...(body.type === 'task_complete' && evidence?.event.kind === 'finished'
                 ? { observeCommitSignal: this.terminalPendingSettlementOperationAbortController.signal } : {}),
