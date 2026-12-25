@@ -1,4 +1,5 @@
 import { buildSessionListIndexEntityId, buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { isFlatSessionListBandHeader } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
 import type { QualifiedTagAddress } from './search/sessionListViewFilters';
 import type { SetSelectionV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import { normalizeSessionListFilterV1, sessionWorkFilterFields } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -144,9 +145,9 @@ function rankContiguousSessionRuns(
  * opened group closes. Containers nest as primary section > server > project/date >
  * folder subtree, and a folder's own depth extends that chain.
  *
- * A primary section header (Needs attention, Working, Pinned, Active, Inactive,
- * Sessions) contains every container that follows it until the next primary header,
- * so it sits strictly above the server level and no nested group can close it.
+ * A primary section header (Active, Inactive, Sessions) contains every container that
+ * follows it until the next primary header, so it sits strictly above the server level.
+ * Needs attention, Working and Pinned are flat bands: the next header closes them.
  */
 function resolveSessionListHeaderNestingDepth(
     header: Extract<SessionListIndexItem, { type: 'header' }>,
@@ -226,6 +227,7 @@ export function projectSessionListItemsForHeaderControls(
             // `Today` above a `Yesterday` that matched, or a stale folder above its
             // sibling.
             const depth = resolveSessionListHeaderNestingDepth(item);
+            pendingHeaders = pendingHeaders.filter(header => !isFlatSessionListBandHeader(header));
             while (
                 pendingHeaders.length > 0
                 && resolveSessionListHeaderNestingDepth(pendingHeaders[pendingHeaders.length - 1]!) >= depth

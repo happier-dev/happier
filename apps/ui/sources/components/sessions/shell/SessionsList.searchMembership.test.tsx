@@ -11,6 +11,7 @@ import {
     buildSessionListIndexNodeId,
     type SessionListIndexItem,
 } from '@/sync/domains/sessionList/sessionListIndex';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionListQueryHomeState } from '@/sync/domains/session/listing/sessionListQueryController';
 import type { VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
@@ -455,7 +456,7 @@ describe('main-list contextual search structural membership', () => {
 
     it('never promotes a provider transcript hit outside the current structural corpus', async () => {
         memorySearchCalls.targets = [{
-            sessionKey: `${HOME}:stale-a`,
+            sessionKey: sessionAddressKey({ serverId: HOME, sessionId: 'stale-a' }),
             serverId: HOME,
             accountId: 'account-a',
             sessionId: 'stale-a',
@@ -469,9 +470,19 @@ describe('main-list contextual search structural membership', () => {
 
         expect(observed.nodeIds).not.toContain(sessionNodeId(HOME, 'stale-a'));
         expect(observed.nodeIds).toContain(sessionNodeId(HOME, 'hidden-by-filters'));
+        // Nothing listed matched in its transcript, so the list doesn't announce transcript matches.
+        expect(observed.searchScopeLabel).toBeUndefined();
     });
 
     it('scopes the provider eligibility to the exact Home structural corpus', async () => {
+        memorySearchCalls.targets = [{
+            sessionKey: sessionAddressKey({ serverId: HOME, sessionId: 'hidden-by-filters' }),
+            serverId: HOME,
+            accountId: 'account-a',
+            sessionId: 'hidden-by-filters',
+            reasons: ['transcript'],
+            sourceMachineId: null,
+        }];
         const { observed } = await renderMainListViewState(homeState(APPLIED_QUERY_KEY, ['in-view', 'hidden-by-filters']));
 
         expect(memorySearchCalls.lastEligibleSessionIds).toEqual(['in-view', 'hidden-by-filters']);
@@ -480,7 +491,7 @@ describe('main-list contextual search structural membership', () => {
 
     it('binds Team transcript search to the Team Home while another Home is focused', async () => {
         memorySearchCalls.targets = [{
-            sessionKey: `${TEAM_HOME}:team-other-match`,
+            sessionKey: sessionAddressKey({ serverId: TEAM_HOME, sessionId: 'team-other-match' }),
             serverId: TEAM_HOME,
             accountId: 'account-b',
             sessionId: 'team-other-match',
@@ -593,7 +604,7 @@ describe('main-list contextual search structural membership', () => {
 
     it('treats a Home whose applied corpus is stale as contributing no membership', async () => {
         memorySearchCalls.targets = [{
-            sessionKey: `${HOME}:hidden-by-filters`,
+            sessionKey: sessionAddressKey({ serverId: HOME, sessionId: 'hidden-by-filters' }),
             serverId: HOME,
             accountId: 'account-a',
             sessionId: 'hidden-by-filters',

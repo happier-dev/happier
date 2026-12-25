@@ -1111,6 +1111,11 @@ function flushPendingFolderHeaders(params: Readonly<{
     return true;
 }
 
+/** Pinned, Needs you and Working list rows directly: a group that follows one is not part of it. */
+export function isFlatSessionListBandHeader(header: Pick<Extract<SessionListIndexItem, { type: 'header' }>, 'headerKind'>): boolean {
+    return header.headerKind === 'pinned' || header.headerKind === 'attention' || header.headerKind === 'working';
+}
+
 /**
  * Drops headers with nothing under them. Account Section headers retain their assignment/count context
  * even when members are off-window or displayed under a lead, if the view shows All kinds.
@@ -1136,9 +1141,7 @@ export function pruneOrphanHeaders(
             }
             // Flat shortcut/pin bands cannot own a following group's rows. A
             // final Top suppression may have removed their last base occurrence.
-            headerState.pendingGroupHeaders = headerState.pendingGroupHeaders.filter(pending => (
-                pending.headerKind !== 'pinned' && pending.headerKind !== 'attention' && pending.headerKind !== 'working'
-            ));
+            headerState.pendingGroupHeaders = headerState.pendingGroupHeaders.filter(pending => !isFlatSessionListBandHeader(pending));
             if (isPrimarySessionListSectionHeader(item)) {
                 headerState.pendingSectionHeader = item;
                 headerState.pendingGroupHeaders = [];

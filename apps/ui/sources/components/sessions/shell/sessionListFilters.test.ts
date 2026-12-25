@@ -102,6 +102,17 @@ describe('filterSessionListItemsForHeaderControls', () => {
         ]);
     });
 
+    it('drops the "Needs you" heading when only a Project below it has a match', () => {
+        const needsYou = { type: 'header', title: 'Needs you', headerKind: 'attention', groupKey: 'needs-you' } as const;
+        const project = { type: 'header', title: 'harbour', headerKind: 'project', groupKey: 'harbour', serverId: 'server-a' } as const;
+        const waiting = { ...sessionItem('waiting', { groupKey: 'needs-you' }), occurrenceRole: 'needsYou' as const };
+        const match = sessionItem('match', { groupKey: 'harbour' });
+        expect(filterSessionListItemsForHeaderControls([needsYou, waiting, project, match], {
+            searchQuery: 'readme', selectedTagIds: { include: [], exclude: [] },
+            searchableTextBySessionKey: { [key('match')]: 'readme' },
+        })).toEqual([project, match]);
+    });
+
     it('leaves no empty date header when a Recent activity search matches only one day', () => {
         const dateHeader = (title: string, groupKey: string): Extract<SessionListIndexItem, { type: 'header' }> => ({
             type: 'header',
