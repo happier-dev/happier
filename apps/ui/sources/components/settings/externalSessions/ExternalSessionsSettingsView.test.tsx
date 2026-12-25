@@ -1422,7 +1422,6 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             createExternalSession({ id: 'offline', title: 'Sleeping follow', machineId: 'machine-2', policy: 'attached_only', status: 'disabled' }),
         ];
         const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
-        const { withdrawMachinePresenceForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
         const scope = { serverId: scopeIdOf(account.serverId), accountId: 'account-1' };
         const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
         try {
@@ -1430,7 +1429,6 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             const readOffline = () => screen.findRow('settings-external-sessions-follow-item-offline')?.props;
             expect(readOnline()).toMatchObject({ subtitle: 'externalSessions.followStatusDisabled', disabled: false });
             expect(readOffline()).toMatchObject({ subtitle: expect.stringMatching(/^externalSessions\.followStatus(PausedOffline|MachineOffline)/), disabled: true });
-            await act(async () => withdrawMachinePresenceForScope(scope));
             expect(readOnline()).toMatchObject({ subtitle: 'externalSessions.followStatusDisabled', disabled: false });
             expect(readOffline()).toMatchObject({ subtitle: expect.stringMatching(/^externalSessions\.followStatus(PausedOffline|MachineOffline)/), disabled: true });
         } finally {

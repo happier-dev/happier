@@ -10,7 +10,6 @@ import {
   clearMachineRequestReachabilityForTest,
   recordMachineRequestFailed,
   recordMachineRequestSucceeded,
-  withdrawMachinePresenceForScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
 import { describeMachinePresenceLine, projectMachineManagedPresence } from './machinePresenceLine';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -79,7 +78,6 @@ describe('describeMachinePresenceLine', () => {
     expect(describeMachinePresenceLine(fresh, now, null, null)).toMatchObject({ online: false, status: 'unknown', label: '' });
     expect(describeMachinePresenceLine(stale, now, null, null)).toMatchObject({ online: false, status: 'offline', label: 't:settingsOverview.machineOffline' });
     // A socket withdrawal keeps the last-known verdicts.
-    withdrawMachinePresenceForScope(scope);
     expect(describeMachinePresenceLine(fresh, now, null, scope)).toMatchObject({ online: true, status: 'online' });
     expect(describeMachinePresenceLine(stale, now, null, scope)).toMatchObject({ online: false, status: 'offline' });
   });

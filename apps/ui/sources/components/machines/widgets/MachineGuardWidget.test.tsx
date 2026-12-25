@@ -38,7 +38,7 @@ const { machineGuardStore } =
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { Modal } = await import('@/modal');
 const { MachineGuardWidget, guardHeaderStateText } = await import('./MachineGuardWidget');
-const { withdrawMachinePresenceForScope, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+const { clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { useGuardFreshness, useGuardActivityFreshness } = await import('../guard/useGuardFreshness');
 const { useMachineGuardActivity } = await import('@/sync/domains/machines/guard/useMachineGuardView');
 
@@ -200,7 +200,6 @@ describe('MachineGuardWidget', () => {
       return { guard: useGuardFreshness(scope), activity: useGuardActivityFreshness(activity, scope) };
     });
     await vi.waitFor(() => expect(freshness.getCurrent()).toMatchObject({ guard: { kind: 'live' }, activity: { kind: 'live' } }));
-    await act(async () => { withdrawMachinePresenceForScope({ serverId, accountId: 'owner' }); });
     expect(freshness.getCurrent()).toEqual({ guard: { kind: 'live' }, activity: { kind: 'live' } });
     expect(screen.findByTestId('guard-widget.offline')).toBeNull();
     expect(screen.findByTestId('guard-widget.state')?.props.children).toBe('Off');

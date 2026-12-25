@@ -428,7 +428,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined });
         const { Modal, ModalProvider } = await import('@/modal');
         const { showMachineShareSheet } = await import('./MachineSharingSection');
-        const { withdrawMachinePresenceForScope, clearMachineRequestReachabilityForTest } =
+        const { clearMachineRequestReachabilityForTest } =
             await import('@/sync/domains/machines/reachability/machineReachability');
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
@@ -440,7 +440,6 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             await act(async () => showMachineShareSheet({ machineId: machine.id, machineName: 'Devbox', scope, shared: false }));
             const offline = () => screen!.findByTestId('machine-share-offline') !== null;
             await vi.waitFor(() => expect(offline()).toBe(true));
-            await act(async () => withdrawMachinePresenceForScope(scope));
             // a4df3f74f0: socket withdrawal supplies no new Machine fact; retain known offline presence.
             expect(offline()).toBe(true);
             expect(offline()).toBe(true);

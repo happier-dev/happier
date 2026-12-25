@@ -9,7 +9,7 @@ import { resolveFleetMachineRejection } from './administration/fleetUnion';
 import { isMachineInventorySettled, readMachineInventoryStatus, resolveAllProfileMachineInventorySnapshots } from './machineInventorySnapshots';
 import { primeServerFeaturesSnapshot, deleteServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, withdrawMachinePresenceForScope } from './reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded } from './reachability/machineReachability';
 import { readLiveMachineInventoryRows } from './resolveServerScopedMachines';
 
 function machine(input: Readonly<{
@@ -190,7 +190,6 @@ describe('resolveAllProfileMachineInventorySnapshots', () => {
             accountScopesByServerId, nowMs: 20, loadWarmEntries: () => ({}) };
         const admitted = resolveAllProfileMachineInventorySnapshots(input)[0];
         expect(admitted).toMatchObject({ executionEligibleMachineIds: [row.id] });
-        withdrawMachinePresenceForScope(scope);
         const withdrawn = resolveAllProfileMachineInventorySnapshots(input)[0];
         expect(withdrawn).toMatchObject({ executionEligibleMachineIds: [row.id] });
         expect(withdrawn.machines[0]).toBe(admitted.machines[0]);

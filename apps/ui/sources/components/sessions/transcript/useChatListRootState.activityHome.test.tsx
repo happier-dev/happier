@@ -5,7 +5,7 @@ import { createSessionFixture, createMachineFixture, renderScreen, renderHook, a
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveExternalSessionOperationOriginAvailability } from '@/components/sessions/external/progress/externalSessionOperationProgressPresentation';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
@@ -222,7 +222,6 @@ describe('transcript root activity Home', () => {
         };
         try {
             expect(origin()).toBe('online');
-            await act(async () => withdrawMachinePresenceForScope({ serverId: account.home.id, accountId: 'operation-account' }));
             // Losing the connection says nothing new about the Machine: the last known answer stays.
             expect(origin()).toBe('online');
             vi.useFakeTimers({ toFake: ['Date'] });

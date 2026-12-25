@@ -10,7 +10,6 @@ import {
     clearMachineRequestReachabilityForTest,
     recordMachineRequestFailed,
     recordMachineRequestSucceeded,
-    withdrawMachinePresenceForScope,
     resolveMachineReachability,
 } from '@/sync/domains/machines/reachability/machineReachability';
 const home = createHomeGovernanceHarness();
@@ -359,7 +358,6 @@ describe('reactive Machine presence', () => {
         await waitForHomeGovernance(() => expect(hook.getCurrent().summary.reachability).toBe('reachable'));
         const name = hook.getCurrent().summary.name;
         try {
-            await act(async () => { withdrawMachinePresenceForScope(scope); });
             expect(hook.getCurrent().summary).toMatchObject({ name, reachability: 'reachable', lastSeenAt: null });
             expect(hook.getCurrent().membership.onlineMachineIds).toEqual([machine.id]);
             expect(hook.getCurrent().membership.selectableMachineIds).toEqual([machine.id]);

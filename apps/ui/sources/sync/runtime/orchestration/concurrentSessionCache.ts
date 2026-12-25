@@ -34,7 +34,7 @@ import { resolveUiClientEncryptionRequirementForScope } from '@/sync/domains/set
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { clearMachineRequestReachabilityForMachine, clearMachineRequestReachabilityForScope, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForMachine, clearMachineRequestReachabilityForScope } from '@/sync/domains/machines/reachability/machineReachability';
 import {
     getEffectiveServerSelectionFromRawSettings,
     type RawServerSelectionSettings,
@@ -1876,7 +1876,6 @@ async function connectManagedServer(
                     }),
                     transport.onDisconnected(() => {
                         if (!isManagedServerActive(entry) || entry.socket !== socket) return;
-                        if (ingressAccountId) withdrawMachinePresenceForScope({ serverId: entry.id, accountId: ingressAccountId });
                         accountEncryptionObservation?.disconnected();
                     }),
                     () => statusDemandTransport.dispose(),

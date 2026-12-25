@@ -17,7 +17,7 @@ import * as preferences from './selectionPreferences';
 import * as fleet from './fleetUnion';
 import * as originIdentity from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed,
-    recordMachineRequestSucceeded, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+    recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { createExecutionOriginMachineSnapshotPublication, type ExecutionOriginMachineSnapshotInputs } from './pluginExecutionOriginMachineSnapshots';
 import { PluginPortableReleaseManifestV1Schema, type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { GH_DEP_ID } from '@happier-dev/protocol/installables';
@@ -471,7 +471,6 @@ describe('execution-origin Machine publication', () => {
         const target = { serverIdentityId: home.serverIdentityId, machineId: machine.id };
         const fact = () => connection.readCurrent().readMachineFact(target);
         expect(fact()).toMatchObject({ eligible: true, rejection: null });
-        withdrawMachinePresenceForScope(scope);
         expect(fact()).toMatchObject({ eligible: true, rejection: null });
         expect(fact()).toMatchObject({ eligible: true, rejection: null });
         recordMachineRequestFailed({ ...scope, machineId: machine.id, observedAtMs: 10 });

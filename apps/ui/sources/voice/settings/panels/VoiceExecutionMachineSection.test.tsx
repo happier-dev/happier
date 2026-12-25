@@ -20,7 +20,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } from './voiceSettingsAccountTestHarness';
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import { useVoiceExecutionMachinePresentation, type VoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 
 // Static settings imports reach Sync before collection-time boundary configuration.
@@ -265,7 +265,6 @@ describe('VoiceExecutionMachineSection', () => {
     const read = () => ({ reachable: 'online', unreachable: 'offline' } as Record<string, string>)[mark().props.reachability];
     expect(read()).toBe('online');
     const rows = storage.getState().machineListByServerId;
-    await act(async () => { withdrawMachinePresenceForScope(account.scope); });
     expect(storage.getState().machineListByServerId).toBe(rows);
     // Transport withdrawal supplies no Machine activity fact; the existing activity remains authoritative.
     expect(read()).toBe('online');

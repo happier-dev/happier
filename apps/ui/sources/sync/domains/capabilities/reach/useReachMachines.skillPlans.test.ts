@@ -42,7 +42,7 @@ const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/se
 const { WhereItsOnControl } = await import('@/components/capabilities/where/WhereItsOnControl');
 const { describeReach } = await import('@/components/capabilities/where/whereItsOnPresentation');
 const { summarizeMachines } = await import('@/components/settings/skills/detail/skillMachineSummary');
-const { withdrawMachinePresenceForScope, recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+const { recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { useMcpAddPlaces } = await import('@/components/settings/mcpServers/add/useMcpAddPlaces');
 const machineDisplayNames = await import('@/utils/sessions/machineDisplayNames');
 const { useMcpSignInViewOf } = await import('@/components/settings/mcpServers/signIn/useMcpSignInViewOf');
@@ -179,7 +179,6 @@ it('keeps warm capability places unknown, then retains answered presence across 
         expect(hook.getCurrent().skills.machines.find(machine => machine.machineId === 'offline')).toMatchObject({ offline: true });
         // a4df3f74f0e: Account socket withdrawal retains the Machine's settled presence.
         const answered = hook.getCurrent();
-        await act(async () => withdrawMachinePresenceForScope(scope));
         expect(hook.getCurrent().skills).toBe(answered.skills);
         expect(hook.getCurrent().mcp).toBe(answered.mcp);
         await act(async () => recordMachineRequestFailed({ ...scope, accountId: 'another-account', machineId: 'online' }));

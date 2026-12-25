@@ -20,7 +20,7 @@ import { t } from '@/text';
 import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { readableSessionDisplayTitle, sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { selectSessionDisplayNameSource } from '@/sync/domains/state/storage';
-import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useSettlingHomeServerId } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -209,7 +209,6 @@ describe('Discussion Invite source composition', () => {
         });
         // The listed Sessions run on machine-1 (the Session fixture's Machine).
         const offline = [machine('machine-1', { active: false, activeAt: 0 }), machine('build-box', { active: false, activeAt: 0 })];
-        withdrawMachinePresenceForScope(accountLifetime.scope);
         try {
             await publishMachineInventoryForTest(accountLifetime.scope, offline);
             const hook = await renderHook(() => useExecutableParticipantSections({ accountLifetime, enabled: true,

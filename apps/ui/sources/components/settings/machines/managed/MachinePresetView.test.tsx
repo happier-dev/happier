@@ -4070,17 +4070,12 @@ describe('reachable preset detail', () => {
     await waitForHomeGovernance(() =>
       expect(model()?.controller.row.subtitle).toBe(t('status.online')),
     );
-    const {
-      withdrawMachinePresenceForScope,
-    } =
-      await import('@/sync/domains/machines/reachability/machineReachability');
     const { storage } = await import('@/sync/domains/state/storage');
     const scope = { serverId: scopeId, accountId: 'owner' };
     const machine = storage.getState().machineListByServerId[scopeId]?.find(
       entry => entry.id === preset.controller.machineId,
     );
     if (!machine) throw new Error('Expected the seeded preset controller machine');
-    await act(async () => withdrawMachinePresenceForScope(scope));
     await flushHookEffects({ cycles: 2, turns: 2 });
     expect(model()?.controller.row.subtitle).toBe(t('status.online'));
     expect(model()?.controller.row.choices[0].subtitle).toBe(t('status.online'));
@@ -4116,14 +4111,6 @@ describe('reachable preset detail', () => {
       expect(controllerScope.getCurrent().controller).toEqual(
         preset.controller,
       ),
-    );
-    const { withdrawMachinePresenceForScope } =
-      await import('@/sync/domains/machines/reachability/machineReachability');
-    await act(async () =>
-      withdrawMachinePresenceForScope({
-        serverId: scopeId,
-        accountId: 'owner',
-      }),
     );
     expect(controllerScope.getCurrent()).toMatchObject({
       controller: preset.controller,

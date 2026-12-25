@@ -8,7 +8,7 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 const network = await installSessionOpsNetworkBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
-const { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, withdrawMachinePresenceForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
+const { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { useYourHomeModel } = await import('./useYourHomeModel');
 const before = storage.getState();
 
@@ -57,7 +57,6 @@ describe('Your Home machine reachability', () => {
         const scope = { serverId: home.id, accountId: 'account-home' };
         await publishMachineInventoryForTest(scope, [machine]);
         const hook = await renderHook(() => useYourHomeModel());
-        await act(async () => withdrawMachinePresenceForScope(scope));
         expect(hook.getCurrent()).toMatchObject({ online: 1, machines: [{ id: machine.id, online: true }] });
         await act(async () => recordMachineRequestFailed({ ...scope, machineId: machine.id }));
         await act(async () => recordMachineRequestSucceeded({ ...scope, accountId: 'another-account', machineId: machine.id }));

@@ -2688,7 +2688,7 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
     });
 
     it('recovers a same-Home origin projection as soon as its Home answers again after a transient loss', async () => {
-        const { withdrawMachinePresenceForScope, resolveMachineReachability,
+        const { resolveMachineReachability,
             clearMachineRequestReachabilityForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
         const scope = captureActiveServerAccountScopeLifetime()!.scope;
         projectionRuntime.describe.mockResolvedValue(supportedProjection('Recovered origin'));
@@ -2700,7 +2700,6 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
         expect(machine.active).toBe(true);
 
         await act(async () => {
-            withdrawMachinePresenceForScope(scope);
             storage.setState({ endpointStatus: 'offline' });
         });
         expect(rendered.getCurrent()).toMatchObject({ interactionEnabled: false,

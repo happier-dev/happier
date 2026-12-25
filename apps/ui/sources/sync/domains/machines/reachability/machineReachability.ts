@@ -86,11 +86,6 @@ function publishReachabilityChange(change: MachineRequestReachabilityChange | nu
     }
 }
 
-/** Transport lifecycle adapter: losing the Account socket supplies no new Machine presence fact. */
-export function withdrawMachinePresenceForScope(_scope: MachineReachabilityScope): void {
-    // Keep the last admitted activity and request verdict; only their producers can replace them.
-}
-
 function recordMachineRequestObservation(
     input: MachineRequestObservationInput,
     outcome: MachineRequestReachabilityObservation['outcome'],

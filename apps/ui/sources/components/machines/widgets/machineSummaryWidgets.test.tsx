@@ -2658,8 +2658,6 @@ describe('Machines widget presentation', () => {
   });
 
   it('retains known Machine presence and visible rows when the Account socket withdraws', async () => {
-    const { withdrawMachinePresenceForScope } =
-      await import('@/sync/domains/machines/reachability/machineReachability');
     const serverId = getActiveServerSnapshot().serverId;
     const machines = [createMachineFixture({ id: 'edge', activeAt: Date.now() }), createMachineFixture({ id: 'studio', activeAt: Date.now() })];
     storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
@@ -2667,7 +2665,6 @@ describe('Machines widget presentation', () => {
       <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="fleet" />
     </WidgetPresentationProvider>);
     const scope = { serverId, accountId: 'owner' };
-    await act(async () => withdrawMachinePresenceForScope(scope));
     expect(screen.findByTestId('fleet.machine.edge')).not.toBeNull();
     expect(screen.findByTestId('fleet.machine.studio')).not.toBeNull();
     expect(screen.getTextContent()).not.toContain('common.unknown');

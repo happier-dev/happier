@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { storage } from '@/sync/domains/state/storageStore';
-import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { listMachinesForVoiceTool } from './machinesList';
 import { createVoiceSettingsAccountTestHarness } from '@/voice/settings/panels/voiceSettingsAccountTestHarness';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -93,7 +93,6 @@ it('keeps retained input presence unknown until admitted activity arrives, inclu
     const machine = createMachineFixture({ id: 'voice-machine', activeAt: Date.now() });
     const { serverId } = account.scope;
     storage.setState({ machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
-    withdrawMachinePresenceForScope(account.scope);
     expect(await listMachinesForVoiceTool({ purpose: 'input', serverId })).toMatchObject({ items: [{ machineId: machine.id, presence: 'unknown' }] });
     expect(await listMachinesForVoiceTool({ purpose: 'input', serverId })).toMatchObject({ items: [{ presence: 'unknown' }] });
     machine.active = false;

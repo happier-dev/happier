@@ -18,7 +18,6 @@ import {
     resolveMachineReachability,
     resolveMachineFleetPresence,
     partitionMachineFleetPresence,
-    withdrawMachinePresenceForScope,
 } from './machineReachability';
 
 afterEach(() => {
@@ -165,7 +164,6 @@ describe('machine reachability', () => {
             recordMachineRequestSucceeded({ ...scope, machineId: machine.id, observedAtMs: 70_002 });
             expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('reachable');
             expect(resolveMachineReachability({ ...scope, accountId: 'account-b' }, machine, 70_002, resolveScope)).toBe('reachable');
-            withdrawMachinePresenceForScope(scope);
             expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('reachable');
             expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('reachable');
             const mutable = { ...machine, revokedAt: 0 };
@@ -215,7 +213,6 @@ describe('machine reachability', () => {
         expect(resolveMachineReachability(scope, machine, 60_102)).toBe('reachable');
         expect(resolveMachineReachability(scope, { ...machine, revokedAt: 1 }, 60_101)).toBe('unreachable');
 
-        withdrawMachinePresenceForScope(scope);
         expect(resolveMachineReachability(scope, machine, 60_101)).toBe('reachable');
         expect(resolveMachineReachability(scope, machine, 60_101)).toBe('reachable');
         expect(resolveMachineReachability(scope, machines[1]!, 110)).toBe('reachable');
@@ -258,7 +255,6 @@ describe('machine reachability', () => {
         // Transport withdrawal does not replace a settled Machine observation.
         recordMachineRequestSucceeded({ ...scope, machineId: 'machine', observedAtMs: 46 });
         listener.mockClear();
-        withdrawMachinePresenceForScope(scope);
         const machine = answered({ id: 'machine', active: true, activeAt: 47 });
         recordMachineRequestSucceeded({ ...scope, machineId: machine.id, observedAtMs: 48 });
         expect(readMachineRequestReachabilityObservation(scope, machine.id)?.outcome).toBe('succeeded');
@@ -277,7 +273,6 @@ describe('machine reachability', () => {
         const verdicts = machines.map(machine => resolveMachineReachability(scope, machine, 1_000_000));
         expect(verdicts.filter(verdict => verdict === 'reachable')).toHaveLength(2);
         expect(verdicts.filter(verdict => verdict === 'unreachable')).toHaveLength(63);
-        withdrawMachinePresenceForScope(scope);
         for (const nowMs of [100_000_000, 0]) {
             expect(machines.map(machine => resolveMachineReachability(scope, machine, nowMs))).toEqual(verdicts);
         }

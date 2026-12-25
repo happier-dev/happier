@@ -27,8 +27,7 @@ const { MachineOverview } = await import('./MachineOverview');
 const { MachineWorkingCountsProvider } = await import('@/components/machines/work/machineWorkingCounts');
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { useManagedEnrolledMachine } = await import('@/components/settings/machines/managed/ManagedMachineSections');
-const { recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest,
-    withdrawMachinePresenceForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
+const { recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { useMachineDaemonReadTarget, useMachineDaemonReadTargets } = await import('@/sync/domains/machines/useMachineDaemonReadTarget');
 const { useMachineWidgetMachine } = await import('../widgets/machineWidgetKit');
 const { MachineDaemonSection } = await import('../daemon/MachineDaemonSection');
@@ -56,7 +55,6 @@ it('retains known presence across socket withdrawal and changes daemon read admi
     recordMachineRequestSucceeded({ serverId, accountId: 'owner', machineId: machine.id });
     await vi.waitFor(() => expect(hook.getCurrent().read.enabled).toBe(true));
     const scope = { serverId, accountId: 'owner' };
-    await act(async () => { withdrawMachinePresenceForScope(scope); });
     // a4df3f74f0: socket loss supplies no new Machine activity or request fact.
     expect(hook.getCurrent().read).toMatchObject({ enabled: true, offline: false });
     expect(hook.getCurrent().fleet[0]).toMatchObject({ enabled: true, offline: false });
@@ -75,7 +73,6 @@ it('retains known presence across socket withdrawal and changes daemon read admi
     expect(daemon.findByProps({ title: t('machine.status') }).props.detail).toBe(t('machine.daemonStatus.stopped'));
     expect(daemon.findByTestId('machine-detail-stop-daemon-button')?.props.disabled).toBe(true);
     await act(async () => {
-        withdrawMachinePresenceForScope(scope);
         recordMachineRequestSucceeded({ ...scope, accountId: 'other', machineId: machine.id });
     });
     expect(hook.getCurrent().read).toMatchObject({ enabled: false, offline: true });

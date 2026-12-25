@@ -122,7 +122,6 @@ import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import {
     clearMachineRequestReachabilityForMachine,
     clearMachineRequestReachabilityForScope,
-    withdrawMachinePresenceForScope,
     type MachineReachabilityScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
 import { isHomeCredentialCurrent, publishHomeAccountChange, publishRecoveredHomeCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -2254,9 +2253,6 @@ class ApiSocket {
 
         this.detachSocketTransportListeners = [
             detachInboundRequests,
-            // Replacement/backgrounding retires observation of this captured
-            // scope even when the transport's disconnect listener is detached.
-            () => { if (machineRequestScope && !this.visibilityPauseOnDetach) withdrawMachinePresenceForScope(machineRequestScope); },
             ...(accountScoped ? [attachManagedSessionHumanPresenceSocket({
                 serverId: consumptionServerId,
                 token: transportConfig.token, socket, transport,
@@ -2274,7 +2270,6 @@ class ApiSocket {
             transport.onDisconnected((event: TransportDisconnectEvent) => {
                 if (this.socket !== socket || this.config !== transportConfig || transportConfig?.isCurrent?.() === false) return;
                 const visibilityPause = this.visibilityPauseOnDetach || this.pausedSockets.has(transport);
-                if (machineRequestScope && !visibilityPause) withdrawMachinePresenceForScope(machineRequestScope);
                 // A paused transport keeps the admitted Account mode; the next transport's connected() revalidates it.
                 if (!visibilityPause) {
                     if (accountEncryptionObservation) accountEncryptionObservation.disconnected();

@@ -19,7 +19,6 @@ import {
   recordMachineRequestFailed,
   recordMachineRequestSucceeded,
   resolveMachineReachability,
-  withdrawMachinePresenceForScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
 
 (
@@ -333,7 +332,6 @@ it.each(['index', 'rail'] as const)('refreshes a retained offline %s roster row 
   expect(row().props.accessibilityLabel).toContain('settingsOverview.machineUnreachableFromHome');
   await act(async () => { recordMachineRequestSucceeded({ ...scope, machineId: retained.id }); });
   expect(row().props.accessibilityLabel).toContain('settingsOverview.machineOnline');
-  await act(async () => { withdrawMachinePresenceForScope(scope); });
   // Socket withdrawal supplies no new Machine fact; the last admitted answer remains.
   expect(row().props.accessibilityLabel).toContain('settingsOverview.machineOnline');
   expect(row().props.accessibilityLabel).toContain('settingsOverview.machineOnline');

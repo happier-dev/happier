@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 
 import { renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -116,7 +116,6 @@ describe('NewSessionWizard real AgentInput composition', () => {
         await publishMachineInventoryForTest(scope, [machine]);
         const { screen } = await renderWizard(props);
         expect(screen.getTextContent()).toContain('newSession.machineOfflineInlineTitle');
-        await act(async () => withdrawMachinePresenceForScope(scope));
         expect(screen.getTextContent()).toContain('newSession.machineOfflineInlineTitle');
     });
     it('uses host-constrained panel height and suppresses duplicate permission status', async () => {

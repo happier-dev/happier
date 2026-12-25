@@ -14,7 +14,7 @@ import { buildMachineDisplayRenderableFromMachine } from '@/sync/domains/machine
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import * as machineDisplayNames from '@/utils/sessions/machineDisplayNames';
-import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -299,7 +299,6 @@ describe('projectAccountDetailMachines', () => {
         // A retained display is cold until the activity owner receives a live presence answer.
         buildMachineDisplayRenderableFromMachine(machines[0]!);
         publishMachineActivity(machines[2]!, machines[2]!, []);
-        withdrawMachinePresenceForScope(scope);
         try {
             const rows = projectAccountDetailMachines(machines, now, scope);
             expect(rows.find(row => row.id === 'unknown')).toMatchObject({ online: false, status: 'unknown' });

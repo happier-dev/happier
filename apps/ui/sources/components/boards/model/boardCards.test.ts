@@ -31,7 +31,7 @@ import {
 } from './boardCards';
 import type { BoardMember } from './boardMembership';
 import { readSessionStatusNextRefreshAtMs } from '@/utils/sessions/sessionUtils';
-import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { adoptHomeProfile, areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createBoardSessionSourceProjection, readBoardMachineSourceState, readBoardPagedEntitySourceState, readBoardSessionSourceState, shouldLoadNextBoardEntityPage } from './boardEntityBinding';
 
@@ -313,7 +313,6 @@ describe('board cards', () => {
         publishMachineActivityForTest([machine]);
         const offline = project([member(ref)], facts)[0];
         expect(offline).toMatchObject({ body: { online: false }, status: { bucket: 'offline' } });
-        withdrawMachinePresenceForScope(scope);
         expect(project([member(ref)], facts)[0]).toBe(offline);
     });
     it('settles linked-task status with its Session read and recovers without replacing the task', () => {

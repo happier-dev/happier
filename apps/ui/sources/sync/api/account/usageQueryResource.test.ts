@@ -89,7 +89,7 @@ import * as usageArtifactIntegrity from '@happier-dev/protocol/plugins/ui/artifa
 import { projectUsagePlans } from '@/components/settings/usage/widgets/plans/usagePlansModel';
 import { usageCoverageSummary } from '@/components/settings/usage/widgets/usageBodyKit';
 import { t } from '@/text';
-import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD, CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD,
   ConnectedServicePoolSelectionBatchRequestV1Schema, ConnectedServicePoolSelectionGetResponseV1Schema,
@@ -7783,7 +7783,6 @@ describe('usage query captured Resource adapter', () => {
       recordMachineRequestSucceeded({ ...captured.accountLifetime.scope, machineId: 'selected' });
       await expect.poll(() => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.pools?.[0]?.selection.status).toBe('available');
       const beforeWithdrawal = scmTransport.mock.calls.length;
-      withdrawMachinePresenceForScope(captured.accountLifetime.scope);
       await flushHookEffects({ cycles: 20 });
       await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
       expect(decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.pools?.[0]?.selection)

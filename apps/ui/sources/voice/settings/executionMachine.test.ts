@@ -8,7 +8,7 @@ import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
-import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 
 import {
   isCapturedVoiceExecutionMachineCurrent,
@@ -37,7 +37,6 @@ describe('resolveVoiceExecutionMachineIdFromState', () => {
   it('retains a selected online target across socket withdrawal, then rejects expired presence', () => {
     const state = { profileScope: fixtureScope, machines: { selected: machine('selected', true, { activeAt: Date.now() }) },
       settings: { voice: { executionMachine: { mode: 'fixed', machineId: 'selected' } } } };
-    withdrawMachinePresenceForScope(fixtureScope);
     const selection = resolveVoiceExecutionMachineSelectionFromState(state);
     expect(selection).toEqual({ kind: 'resolved', machineId: 'selected' });
     expect(resolveVoiceExecutionMachineIdFromState(state)).toBe('selected');

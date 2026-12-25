@@ -9,7 +9,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -113,7 +113,6 @@ describe('useActiveHomeConnectionHealth', () => {
         expect(hook.getCurrent().kind).toBe('machine_offline');
         const scope = { serverId: appliedHomeId, accountId: 'health-account' };
         const answered = hook.getCurrent();
-        await act(async () => withdrawMachinePresenceForScope(scope));
         expect(hook.getCurrent()).toBe(answered);
         expect(hook.getCurrent()).toMatchObject({ kind: 'machine_offline', machineCount: 1, onlineCount: 0,
             hasUnknownMachines: false, machineLabelKey: 'status.offline' });

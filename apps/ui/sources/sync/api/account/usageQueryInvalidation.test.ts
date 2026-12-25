@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createMachineFixture as createUnansweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity, type MachineActivityFacts } from '@/sync/domains/machines/machineActivity';
 import { isUsageQuotaHomeAccountChange, getUsageQueryMachineInvalidationKey, getUsageQueryPoolMachineSelection, observeUsageProjection, subscribeUsageQueryStateInvalidation } from './usageQueryInvalidation';
-import { clearMachineRequestReachabilityForScope, recordMachineRequestFailed, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForScope, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
@@ -43,7 +43,6 @@ it.each(['failed', 'withdrawn'] as const)('projects %s reachability evidence sep
         expect(getUsageQueryPoolMachineSelection(machines, ['chosen'], scope))
             .toEqual({ status: 'pending', machineId: 'chosen' });
         if (condition === 'failed') recordMachineRequestFailed({ ...scope, machineId: 'chosen' });
-        else withdrawMachinePresenceForScope(scope);
         expect(getUsageQueryPoolMachineSelection(machines, ['chosen'], scope))
             .toEqual(condition === 'failed'
                 ? { status: 'error', machineId: 'chosen', errorCode: 'MACHINE_RPC_UNREACHABLE' }

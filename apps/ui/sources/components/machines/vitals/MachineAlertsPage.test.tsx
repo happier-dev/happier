@@ -12,7 +12,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { withdrawMachinePresenceForScope, clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -80,7 +80,6 @@ it('keeps alert rules and editing available across Account socket withdrawal', a
     expect(memorySwitch(screen)?.props.value).toBe(false);
     expect(intro()).toContain(describeMachineAlertsRow({ machineName: 'edge-1', alerts: disabled.alerts, readOnlyReason: null }));
     expect(intro()).not.toBe(enabledIntro);
-    await act(async () => { withdrawMachinePresenceForScope({ serverId, accountId: 'owner' }); });
     expect(memorySwitch(screen)?.props.disabled).toBe(false);
     expect(memorySwitch(screen)?.props.value).toBe(false);
     await screen.unmount();

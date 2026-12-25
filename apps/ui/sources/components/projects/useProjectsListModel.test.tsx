@@ -398,13 +398,10 @@ describe('Projects model Action admission', () => {
     });
 
     it('never dims a retained checkout as offline while its Machine presence is withdrawn', async () => {
-        const { withdrawMachinePresenceForScope } =
-            await import('@/sync/domains/machines/reachability/machineReachability');
         const machine = createAnsweredMachineFixture({ id: 'machine', activeAt: Date.now() });
         storage.setState({ machines: { machine }, machineListByServerId: { [serverId]: [machine] } });
         const hook = await renderHook(() => useProjectsListModel());
         const scope = { serverId, accountId: 'account-a' };
-        await act(async () => withdrawMachinePresenceForScope(scope));
         // Losing the connection is no news about the Machine: its last answer stands.
         expect(hook.getCurrent().treeProjects[0]?.checkouts[0]?.offline).toBe(false);
         expect(hook.getCurrent().treeProjects[0]?.checkouts[0]?.offline).toBe(false);

@@ -12,7 +12,7 @@ vi.mock('react-native-unistyles', async () => {
 const network = await installSessionOpsNetworkBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
-const { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, withdrawMachinePresenceForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
+const { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { useConnectionHealth } = await import('./useConnectionHealth');
 const before = storage.getState();
 
@@ -44,7 +44,6 @@ describe('connection health fleet readiness', () => {
         const { serverId, machine, hook } = await setup();
         const scope = { serverId, accountId: 'account-fleet' };
         const answered = hook.getCurrent();
-        await act(async () => withdrawMachinePresenceForScope(scope));
         expect(hook.getCurrent()).toBe(answered);
         expect(hook.getCurrent()).toMatchObject({ kind: 'healthy', machineCount: 1, onlineCount: 1,
             hasUnknownMachines: false, machineLabelKey: 'status.online' });

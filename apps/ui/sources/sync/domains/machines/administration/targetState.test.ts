@@ -6,7 +6,6 @@ import { t } from '@/text';
 import {
     clearMachineRequestReachabilityForTest,
     recordMachineRequestFailed,
-    withdrawMachinePresenceForScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveMachineAdministrationTargetState } from './targetSelection';
 import { publishMachineActivities } from '../machineActivity';
@@ -176,7 +175,6 @@ describe('snapshot Administration candidates', () => {
         const initial = readCandidate();
         expect(initial.availability).toBe('online');
 
-        withdrawMachinePresenceForScope(scope);
         const withdrawn = readCandidate();
         expect(withdrawn.availability).toBe('online');
         expect(resolveMachineAdministrationTargetState({ storedTarget: initial.target, candidates: [withdrawn] }))

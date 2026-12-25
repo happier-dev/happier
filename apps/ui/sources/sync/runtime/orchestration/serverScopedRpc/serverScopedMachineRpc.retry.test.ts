@@ -29,7 +29,6 @@ const {
     readMachineRequestReachabilityObservation,
     recordMachineRequestFailed,
     resolveMachineReachability,
-    withdrawMachinePresenceForScope,
 } = await import('@/sync/domains/machines/reachability/machineReachability');
 
 // The remote Machine owns the same synthetic legacy Account key as the client.
@@ -164,7 +163,6 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
         const machine = { id: 'machine-1', active: true, activeAt: Date.now() };
         const untouched = { ...machine, id: 'untouched-machine' };
         for (const seen of [machine, untouched]) publishMachineActivity(seen, seen, []);
-        withdrawMachinePresenceForScope(scope);
         expect(resolveMachineReachability(scope, machine)).toBe('reachable');
         boundary.setRpcAckResponder(async request => {
             const decoded = await decodeRequest(request);
@@ -175,7 +173,6 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
         const pending = machineRpcWithServerScope({ serverId: home.id, machineId: machine.id,
             method: 'method-test', payload: {}, preferScoped: true });
         await issued.promise;
-        withdrawMachinePresenceForScope(scope);
         reply.resolve();
         await expect(pending).resolves.toEqual({ ok: true });
         expect(resolveMachineReachability(scope, machine)).toBe('reachable');

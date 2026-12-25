@@ -26,7 +26,7 @@ import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePres
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 
 const http = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(http);
@@ -312,7 +312,6 @@ describe('opened habit History result', () => {
             id: 'habit-run', revision: 4, state: 'cancelled', workflowCustodyState: 'pending', attentionRequired: true,
         }))]);
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} presentation="work" />);
-        await act(async () => withdrawMachinePresenceForScope({ serverId: home.id, accountId: 'account-1' }));
         expect(screen.getTextContent()).not.toContain('workflows.run.stopWhenMachineReconnects');
         expect(screen.getTextContent()).toContain('workflows.runState.cancelled');
         await act(async () => {
