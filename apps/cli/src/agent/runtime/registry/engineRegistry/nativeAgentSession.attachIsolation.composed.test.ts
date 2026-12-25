@@ -207,14 +207,14 @@ it.skipIf(process.platform === 'win32').for([
         const chunks: Buffer[] = [];
         for await (const chunk of req) chunks.push(chunk);
         const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        if (request.operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1') {
-          if (request.operation.phase === 'admit') privatePhases.admission++;
-          else privatePhases.resolved++;
-        }
+        const launchRequest = request.operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1' ? request.operation : null;
+        // Asking about the project's setup steps before the Session opens launches nothing.
+        const resolvesLaunch = launchRequest !== null && launchRequest.phase !== 'admit' && launchRequest.phase !== 'project';
+        if (launchRequest?.phase === 'admit') privatePhases.admission++;
+        if (resolvesLaunch) privatePhases.resolved++;
         const result = await h.dispatch(request.operation, request.context.executionRunSnapshotId);
         if (!result.ok) privateErrors.push(result.error.code);
-        if (result.ok && request.operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
-          && request.operation.phase !== 'admit') finalizedLaunches++;
+        if (result.ok && resolvesLaunch) finalizedLaunches++;
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
       } catch (error) {
         privateThrows.push(error instanceof PluginError ? error.code : 'non_plugin_error');
