@@ -2155,6 +2155,8 @@ describe('captured Account Action response decoding', () => {
             version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
                 { kind: 'step', id: 'ask', document: { text: 'Go' }, input: [], execution: { agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } }, connectedServices: ownCodex.selection } },
                 { kind: 'step', id: 'review', document: { text: 'Review it' }, input: [], execution: { roleId: 'reviewer' } },
+                ...['mine', 'gone'].map(definitionId => ({ kind: 'step', id: `own-${definitionId}`, document: { text: 'Go' }, input: [],
+                    execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId } } })),
                 ...['pool', 'deleted'].map(groupId => ({ kind: 'step', id: groupId, document: { text: 'Go' }, input: [], execution: { connectedServices: ownCodexPool(groupId) } })),
                 ...['own-here', 'own-elsewhere', 'shared-by-carol'].map(sessionId => ({ kind: 'action', id: sessionId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
                     input: { sessionId: { kind: 'literal', value: sessionId }, message: { kind: 'literal', value: 'Go' } } }))],
