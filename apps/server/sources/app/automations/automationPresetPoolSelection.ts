@@ -3,6 +3,7 @@ import { parseAutomationStoredWorkflowDefinitionRecipeV2,
 import type { MachineDaemonPresenceSource } from '@/app/machines/machineDaemonPresence';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
+import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { ManagedMachineError } from '@/app/machines/managed/managedRows';
 
@@ -48,6 +49,52 @@ export function readAutomationMachinePoolSelection(selection: AutomationPresetPo
     target: PoolIdentity): AutomationMachinePoolSelection | undefined {
     return selection && 'poolId' in selection && selection.kind !== 'resolved'
         && selection.homeId === target.homeId && selection.poolId === target.poolId ? selection : undefined;
+}
+
+/**
+ * The Accounts whose computer can take or start a Run of these Automations. Admission wakes that owner, so it has
+ * to be among the Accounts locked at entry. Names custody only and decides no access.
+ */
+export async function readAutomationComputerChoiceAccountIdsInTx(tx: Tx, input: Readonly<{
+    automationIds: readonly string[];
+    /** A definition that this transaction is about to write. */
+    recipe?: object;
+}>): Promise<string[]> {
+    const recipes: Partial<Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'presetTarget' | 'poolTarget'>>[] = input.recipe ? [input.recipe] : [];
+    for (const ids of portableQueryChunks({ values: [...new Set(input.automationIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const { templateCiphertext } of await tx.automation.findMany({ where: { id: { in: [...ids] } }, select: { templateCiphertext: true } })) {
+            const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(templateCiphertext);
+            if (parsed.kind === 'available') recipes.push(parsed.recipe);
+        }
+    }
+    const presetIds = new Set(recipes.flatMap(recipe => recipe.presetTarget ? [recipe.presetTarget.presetId] : []));
+    const poolIds = [...new Set(recipes.flatMap(recipe => recipe.poolTarget ? [recipe.poolTarget.poolId] : []))];
+    const accountIds = new Set<string>();
+    for (const ids of portableQueryChunks({ values: poolIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const pool of await tx.machinePool.findMany({ where: { id: { in: [...ids] } }, select: {
+            members: { select: { machine: { select: { accountId: true } } } }, presetMembers: { select: { presetId: true } },
+        } })) {
+            for (const { machine } of pool.members) accountIds.add(machine.accountId);
+            for (const { presetId } of pool.presetMembers) presetIds.add(presetId);
+        }
+    }
+    const controllerIds = new Set<string>();
+    const controllerPoolIds = new Set<string>();
+    for (const ids of portableQueryChunks({ values: [...presetIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const { launch, controllerMachineId } of await tx.managedMachinePreset.findMany({ where: { id: { in: [...ids] } },
+            select: { launch: true, controllerMachineId: true } })) {
+            const poolId = launch && typeof launch === 'object' ? Reflect.get(launch, 'controllerPoolId') : undefined;
+            if (typeof poolId === 'string') controllerPoolIds.add(poolId);
+            if (controllerMachineId) controllerIds.add(controllerMachineId);
+        }
+    }
+    for (const ids of portableQueryChunks({ values: [...controllerIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const { accountId } of await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: { accountId: true } })) accountIds.add(accountId);
+    }
+    for (const ids of portableQueryChunks({ values: [...controllerPoolIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const { accountId } of await tx.machinePool.findMany({ where: { id: { in: [...ids] } }, select: { accountId: true } })) accountIds.add(accountId);
+    }
+    return [...accountIds].sort();
 }
 
 /** Read current preset or Pool topology and select a live Machine before entering Run admission's write transaction. */

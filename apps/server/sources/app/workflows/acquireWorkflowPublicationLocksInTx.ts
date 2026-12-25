@@ -109,6 +109,8 @@ function isScopeAlreadyCovered(
         || scope.sourceTriggerWhere !== undefined
         || scope.automationDefinitionWrite !== undefined
         || scope.admission !== undefined
+        || scope.watcherMachineIds !== undefined
+        || scope.includeSourceWatchers !== undefined
     ) {
         return false;
     }
@@ -190,7 +192,8 @@ export async function acquireWorkflowPublicationLocksInTx(
     const state = getOrCreateAcquiredLocks(tx);
     if (isScopeAlreadyCovered(state, scope, options?.intent ?? "content")) return;
 
-    const captured = await getWorkflowPublicationAudienceInTx(tx, scope);
+    // Admitting a Run takes the exclusive intent, so only those writers read which computer its Automation may choose.
+    const captured = await getWorkflowPublicationAudienceInTx(tx, options?.intent === "exclusive" ? { ...scope, admitsRuns: true } : scope);
     // Starting a waiting Run locks its Accounts exclusively. Take that lock at entry: it can't be raised
     // later, and every replay would end the same way (as for a Session's waiting Automations).
     const intent: AccountAdmissionIntent = captured.hasLifecycleAdmissionCandidates && !hasManagedAccountAdmissionInTx(tx)

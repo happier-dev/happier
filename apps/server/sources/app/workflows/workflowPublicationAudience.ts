@@ -6,6 +6,7 @@ import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import type { WorkflowRunConsentForV1 } from '@happier-dev/protocol/workflows';
+import { readAutomationComputerChoiceAccountIdsInTx } from '@/app/automations/automationPresetPoolSelection';
 import { getSessionReviewProjectionIdForRun } from "@/app/automations/sessionReviewProjectionInvalidation";
 import { automationRunCauseSelect } from "@/app/automations/automationPersistenceSelect";
 import { isAutomationCauseRow, retainedV2OriginKindForRun } from "@/app/automations/automationRunCauseCodec";
@@ -58,6 +59,12 @@ export interface WorkflowPublicationScope {
     sourceTriggerWhere?: Prisma.AutomationTriggerWhereInput;
     sessionIds?: readonly string[];
     machineIds?: readonly string[];
+    /** Computers that a requested trigger wants to watch its source. */
+    watcherMachineIds?: readonly string[];
+    /** Include computers that watch a source of these Automations now (default: definition writers). */
+    includeSourceWatchers?: boolean;
+    /** This write can admit Runs, which wakes the owner of the computer that takes or starts them. */
+    admitsRuns?: boolean;
     machineTargets?: readonly Readonly<{ accountId: string; machineId: string }>[];
     admission?: Readonly<{
         sourceArtifactId: string | null;
@@ -172,12 +179,13 @@ async function readLifecyclePublicationAudienceInTx(tx: Tx, automationIds: reado
     hasAdmissionCandidates: boolean;
 }> {
     const audience = await readAutomationPublicationAudienceInTx(tx, automationIds);
+    const computerAccounts = automationIds.length === 0 ? [] : await readAutomationComputerChoiceAccountIdsInTx(tx, { automationIds });
     const managedAccounts = audience.machineTargets.length === 0 && audience.sessionIds.length === 0
         ? []
         : await readManagedWakePublicationAccountIdsInTx(tx, {
             machineTargets: audience.machineTargets, sessionIds: audience.sessionIds,
         });
-    return { accountIds: [...new Set([...audience.accountIds, ...managedAccounts])].sort(),
+    return { accountIds: [...new Set([...audience.accountIds, ...computerAccounts, ...managedAccounts])].sort(),
         sessionIds: [...new Set([...sourceSessionIds, ...audience.sessionIds])].sort(),
         hasAdmissionCandidates: automationIds.length > 0 };
 }
@@ -292,6 +300,22 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
             includeMachineTargets: shouldIncludeManagedWakes,
         })
         : { accountIds: [], sessionIds: [], machineTargets: [] };
+    const computerAccounts = scope.admitsRuns || hasLifecycleAdmissionCandidates
+        ? await readAutomationComputerChoiceAccountIdsInTx(tx, { automationIds: [...automationIds],
+            recipe: scope.automationDefinitionWrite?.executionRecipe })
+        : [];
+    const watcherMachineIds = new Set(scope.watcherMachineIds ?? []);
+    if (scope.includeSourceWatchers ?? (scope.sourceTriggerWhere !== undefined || scope.automationWhere !== undefined)) {
+        for (const ids of portableQueryChunks({ values: [...automationIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+            for (const { watcherMachineId } of await tx.automationTrigger.findMany({ where: {
+                automationId: { in: [...ids] }, watcherMachineId: { not: null }, deletedAt: null,
+            }, select: { watcherMachineId: true } })) if (watcherMachineId) watcherMachineIds.add(watcherMachineId);
+        }
+    }
+    const watcherAccounts: string[] = [];
+    for (const ids of portableQueryChunks({ values: [...watcherMachineIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const { accountId } of await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: { accountId: true } })) watcherAccounts.push(accountId);
+    }
     const followDestinations: { destinationSessionId: string }[] = [];
     const followAccounts: { accountId: string }[] = [];
     if (shouldIncludeFollowDestinations) {
@@ -356,6 +380,7 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
         ...runs.flatMap(run => [run.originSessionId, run.producedSessionId].filter((id): id is string => id !== null)),
     ])].sort();
     const accountIds = new Set([scope.accountId, ...runs.map(run => run.accountId), ...automationAudience.accountIds,
+        ...computerAccounts, ...watcherAccounts,
         ...followAccounts.map(follow => follow.accountId),
         ...scope.additionalAccountIds ?? []]);
     // Each census rereads live authority. Runs with the same frozen authority

@@ -224,6 +224,8 @@ function requestedLifecycleSourceScope(
                     : 'subject' in trigger && trigger.subject?.kind === 'session' ? [trigger.subject.sessionId] : []
                 : []),
         ],
+        watcherMachineIds: triggers.flatMap(trigger => trigger?.kind === "pluginEvent" && 'observationTransport' in trigger
+            && 'watcherMaterializationRef' in trigger.observationTransport ? [trigger.observationTransport.watcherMaterializationRef.machineId] : []),
     };
 }
 
@@ -5604,7 +5606,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     }
     await acquireWorkflowPublicationLocksInTx(tx, {
         accountId: params.accountId,
-        ...(currentUpsert && currentUpsert.workflowDefinitionId != null
+        ...(currentUpsert && (currentUpsert.workflowDefinitionId != null || hasRunLifecycleTrigger)
             ? {
                 automationDefinitionWrite: {
                     id: currentUpsert.automationId,
@@ -7579,7 +7581,7 @@ export async function deleteAutomationTrigger(params: AutomationTriggerDelete & 
         });
         if (!admitted) return null;
         const { automationAccountId } = admitted;
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: automationAccountId, automationIds: [params.automationId],
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: automationAccountId, automationIds: [params.automationId], includeSourceWatchers: true,
             runWhere: queuedArmedWorkflowRunsWhere(automationAccountId, params.automationId) });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
@@ -7677,7 +7679,7 @@ export async function deleteAutomationTx(tx: Tx, params: {
     automationId: string;
     onDeletedWebhookConsumer?: (consumer: DeletedManagedWebhookConsumer) => void;
 }): Promise<Readonly<{ removedRevision: number }> | false> {
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId], includeSourceWatchers: true,
             runWhere: { accountId: params.accountId, automationId: params.automationId } });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status !== "ready") return false;

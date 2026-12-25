@@ -6,9 +6,10 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/pr
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { buildMachineAutomationAssignmentResidencyChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 
-import { migrateAutomationAccountEncryptionInTx } from './automationCrudService';
+import { deleteAutomationTrigger, migrateAutomationAccountEncryptionInTx, setAutomationEnabled } from './automationCrudService';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { acquireAccountEncryptionTransitionCoordinatorFenceInTx } from '@/app/encryption/accountEncryptionTransitionCoordinator';
 import { setAccountStatusInTx } from '@/app/home/governance/accountLifecycle';
 import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
@@ -201,6 +202,42 @@ describe('Machine Automation residency', () => {
         );
     });
 
+    it.each(['pause', 'removed trigger', 'encryption change'] as const)(
+        "tells somebody else's watching computer when a source ends by %s", async ending => {
+        const watcherMachineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(watcherMachineId);
+        const executorId = randomUUID();
+        const { accountId: requesterAccountId } = await createAccountWithMachine(executorId);
+        const automation = await createAutomationWithAssignments({
+            accountId: requesterAccountId, machineIds: [executorId], name: 'After each deploy',
+        });
+        await db.automation.update({ where: { id: automation.id }, data: { templateCiphertext: JSON.stringify({
+            kind: 'happier_automation_template_plain_v1', payload: { directory: '/tmp/watched-source' },
+        }) } });
+        const { id: triggerId } = await db.automationTrigger.create({ data: { automationId: automation.id, kind: 'pluginEvent', enabled: true,
+            eventPluginId: 'happier.scm.github', eventLocalId: 'repository-pushed', sourceSelectorId: 'watched-source',
+            sourceContractVersion: 1, definitionEnvelope: 'opaque', observationTransport: 'checkpointedPull', watcherMachineId,
+            watcherMachineInstallationId: `${watcherMachineId}-installation`, watcherPluginId: 'happier.scm.github',
+            watcherMaterializationId: 'retained-observer' } });
+
+        if (ending === 'pause') {
+            await setAutomationEnabled({ accountId: requesterAccountId, automationId: automation.id, enabled: false });
+        } else if (ending === 'removed trigger') {
+            await deleteAutomationTrigger({ accountId: requesterAccountId, automationId: automation.id, triggerId, expectedRevision: 0 });
+        } else {
+            await inTx(async tx => {
+                await acquireAccountEncryptionTransitionCoordinatorFenceInTx(tx, requesterAccountId);
+                return migrateAutomationAccountEncryptionInTx({
+                    tx, accountId: requesterAccountId, toMode: 'e2ee', directive: { action: 'clear' },
+                });
+            });
+        }
+
+        expect(await db.accountChange.findFirst({ where: { accountId, kind: 'account',
+            entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1(watcherMachineId) }, select: { hint: true } }))
+            .toEqual({ hint: null });
+    });
+
     it("withdraws residency from a foreign Machine when an encryption change clears the Automations", async () => {
         const machineId = randomUUID();
         const { accountId } = await createAccountWithMachine(machineId);
@@ -211,9 +248,13 @@ describe('Machine Automation residency', () => {
         await db.automationTrigger.create({ data: { automationId: automation.id, kind: 'schedule',
             enabled: true, scheduleKind: 'interval', everyMs: 60_000, nextRunAt: new Date(Date.now() + 60_000) } });
 
-        expect(await inTx(tx => migrateAutomationAccountEncryptionInTx({
-            tx, accountId: requesterAccountId, toMode: 'e2ee', directive: { action: 'clear' },
-        }))).toEqual({ status: 'applied' });
+        // Every encryption change admits its complete audience first.
+        expect(await inTx(async tx => {
+            await acquireAccountEncryptionTransitionCoordinatorFenceInTx(tx, requesterAccountId);
+            return migrateAutomationAccountEncryptionInTx({
+                tx, accountId: requesterAccountId, toMode: 'e2ee', directive: { action: 'clear' },
+            });
+        })).toEqual({ status: 'applied' });
 
         expect(await db.accountChange.findFirst({ where: { accountId, kind: 'account',
             entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1(machineId) }, select: { hint: true } }))
