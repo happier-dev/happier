@@ -59,7 +59,7 @@ async function lateSettlement(outcome: EntityDropOutcomeV1, options: Readonly<{ 
     });
     // The owner's source retires and the spring-back finishes: the runtime itself returns to idle.
     await act(async () => { retireSource(); runtime.cancel('feedback-finished'); });
-    return { runtime, screen, source };
+    return { runtime, screen, source, answer: (next: EntityDropOutcomeV1) => finish(next) };
 }
 
 describe('EntityDropSettledFeedback (lab ST4 late refusal)', () => {
@@ -103,23 +103,50 @@ describe('EntityDropSettledFeedback (lab ST4 late refusal)', () => {
         await screen.unmount();
     });
 
-    it('lasts until the next interaction: the next carry dismisses it', async () => {
-        const { runtime, screen, source } = await lateSettlement({ status: 'refused', reason: { code: 'changed', message: 'Moved' } });
+    it.each(['cancelled', 'applied'] as const)('keeps its room through the next carry and leaves when that carry ends (%s)', async (end) => {
+        const { runtime, screen, source, answer } = await lateSettlement({ status: 'refused', reason: { code: 'changed', message: 'Moved' } });
+        await act(async () => { runtime.registerSource({ ...source, id: 'other', describe: () => ({ title: 'Other' }),
+            getItem: () => ({ kind: 'session' as const, scope, address: { serverId: scope.serverId, sessionId: 'other' } }) }); });
+        // Rows below the line must not move under the pointer while something is carried over them.
+        let carry: ReturnType<typeof runtime.begin> = null;
+        await act(async () => { carry = runtime.begin('other'); carry!.move({ x: 50, y: 50 }); });
         expect(screen.findHostByTestId('row-settled')).not.toBeNull();
-        await act(async () => { runtime.registerSource(source); runtime.begin('source'); });
-        expect(screen.findHostByTestId('row-settled')).toBeNull();
-        await act(async () => { runtime.cancel(); });
+        if (end === 'cancelled') await act(async () => { runtime.cancel('gesture-cancelled'); });
+        else {
+            await act(async () => { void carry!.release(); });
+            expect(runtime.getSnapshot().phase).toBe('pending');
+            expect(screen.findHostByTestId('row-settled')).not.toBeNull();
+            await act(async () => { answer({ status: 'applied' }); });
+        }
         expect(screen.findHostByTestId('row-settled')).toBeNull();
         await screen.unmount();
     });
 
-    it('lasts until the next interaction: a press or key anywhere in the window dismisses it on web', async () => {
+    it('keeps its room while the next press is down, and leaves with the completed click', async () => {
         const target = new EventTarget();
         const { screen } = await lateSettlement({ status: 'refused', reason: { code: 'changed', message: 'Moved' } }, { window: target });
+        // A browser drag starts from the row under the resting pointer, so the press itself may move nothing.
+        for (const type of ['pointerdown', 'pointercancel', 'pointerup']) await act(async () => { target.dispatchEvent(new Event(type)); });
         expect(screen.findHostByTestId('row-settled')).not.toBeNull();
-        await act(async () => { target.dispatchEvent(new Event('keydown')); });
+        await act(async () => { target.dispatchEvent(new Event('click')); });
         expect(screen.findHostByTestId('row-settled')).toBeNull();
         await screen.unmount();
+    });
+
+    it('leaves with the next key on web, but not with a key pressed while something is carried', async () => {
+        const target = new EventTarget();
+        const { runtime, screen, source } = await lateSettlement({ status: 'refused', reason: { code: 'changed', message: 'Moved' } }, { window: target });
+        await act(async () => { runtime.registerSource(source); runtime.begin('source'); });
+        await act(async () => { target.dispatchEvent(new Event('keydown')); });
+        expect(screen.findHostByTestId('row-settled')).not.toBeNull();
+        await act(async () => { runtime.cancel(); });
+        expect(screen.findHostByTestId('row-settled')).toBeNull();
+        await screen.unmount();
+
+        const idle = await lateSettlement({ status: 'refused', reason: { code: 'changed', message: 'Moved' } }, { window: target });
+        await act(async () => { target.dispatchEvent(new Event('keydown')); });
+        expect(idle.screen.findHostByTestId('row-settled')).toBeNull();
+        await idle.screen.unmount();
     });
 
     it('shows and dismisses a refused drop on native when window has no event listeners', async () => {

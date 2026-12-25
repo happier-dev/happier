@@ -379,10 +379,26 @@ describe('SessionListRow real web gesture', () => {
         expect(row).not.toBeNull();
         const dragSource = row!.closest('[draggable="true"]');
         expect(dragSource).not.toBeNull();
+        // An earlier refused move left its line under the row; it holds its room until the next press or drag is over.
+        const refusalLine = () => container!.querySelector('[data-testid$="-settled"]');
+        await act(async () => {
+            const retireLead = runtime.registerTarget({ id: 'lead', scope, acceptedKinds: ['session'],
+                getBounds: () => ({ x: 0, y: 0, width: 300, height: 80 }),
+                resolve: () => ({ status: 'refused', reason: { code: 'forbidden', message: 'Not allowed' } }),
+                execute: async () => ({ status: 'applied' }) });
+            const refused = runtime.begin('press-source')!;
+            refused.move({ x: 50, y: 30 });
+            await refused.release();
+            runtime.cancel('feedback-finished');
+            retireLead();
+        });
+        expect(refusalLine()).not.toBeNull();
         await act(async () => { pointer(row!, 'pointerdown', 50, 30); });
         expect(captured.has(1)).toBe(false);
         expect(onDragStart).not.toHaveBeenCalled();
+        expect(refusalLine()).not.toBeNull();
         await act(async () => { drag(dragSource!, 'dragstart', 50, 30); drag(row!, 'dragover', 120, 30); });
+        expect(refusalLine()).not.toBeNull();
         expect(onDragStart).toHaveBeenCalledWith('sess_pointer', 'sess_pointer');
         await act(async () => {
             drag(row!, 'dragover', 800, 30);
@@ -392,6 +408,7 @@ describe('SessionListRow real web gesture', () => {
         });
         expect(resolveDropResult).toHaveBeenLastCalledWith(expect.objectContaining({ pointer: { x: 1000, y: 30 } }));
         expect(runtime.getSnapshot().phase).not.toBe('carrying');
+        expect(refusalLine()).toBeNull();
         expect(captured.has(1)).toBe(false);
         // Real browsers synthesize click after the Pan's captured pointer release.
         // Keep the real SessionItem Pressable in the path: the drop must not open it.

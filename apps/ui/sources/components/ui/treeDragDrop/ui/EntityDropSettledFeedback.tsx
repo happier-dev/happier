@@ -20,8 +20,10 @@ import { useTreeDropFlashHighlight } from './useTreeDropFlashHighlight';
  * moved. Try again"). An unknown result says so in the same line; nothing blocks with an alert.
  *
  * The runtime's settled verdict ends with its feedback; this keeps only its words, in a per-realm
- * presentation store, until the person's next interaction: the next carry anywhere, or (web) the
- * next press or key in the window. Touch has no window-wide signal, so the line offers Dismiss there.
+ * presentation store, until the person's next interaction is over: the next carry anywhere, or (web) the
+ * next click or key in the window. The line takes room, so it never leaves while a press or a carry is
+ * under way: the rows below would move under the pointer, and the browser would then drag or drop on
+ * another row than the one pressed. Touch has no window-wide signal, so the line offers Dismiss there.
  * An applied move keeps no words: its row flashes once where it landed (lab ST6), in every motion mode.
  */
 
@@ -57,7 +59,7 @@ export function resolveEntityDropSettledItemKey(item: EntityDragItemV1): string 
 }
 
 const stores = new WeakMap<EntityDragDropRuntime, SettledNoticeStore>();
-const DISMISS_EVENTS = ['pointerdown', 'keydown'] as const;
+const DISMISS_EVENTS = ['click', 'keydown'] as const;
 
 function createSettledNoticeStore(runtime: EntityDragDropRuntime): SettledNoticeStore {
     let notice: SettledNotice | null = null;
@@ -67,7 +69,8 @@ function createSettledNoticeStore(runtime: EntityDragDropRuntime): SettledNotice
     // The carried item's name, read while its source is still registered.
     let carried: Readonly<{ sourceId: string; title: string | null }> | null = null;
     let windowTarget: EventTarget | null = null;
-    const onInteraction = () => set(null);
+    let moving = false;
+    const onInteraction = () => { if (!moving) set(null); };
     const listen = (next: boolean) => {
         const target = typeof window === 'undefined' ? null : window;
         if (next && !windowTarget && typeof target?.addEventListener === 'function' && typeof target.removeEventListener === 'function') {
@@ -105,14 +108,19 @@ function createSettledNoticeStore(runtime: EntityDragDropRuntime): SettledNotice
     const subscribeRuntime = runtime.subscribePhase ?? runtime.subscribeSnapshot ?? runtime.subscribe;
     subscribeRuntime(() => {
         const snapshot = runtime.getSnapshot();
-        if ((snapshot.phase === 'carrying' || snapshot.phase === 'pending') && snapshot.sourceId) {
-            if (snapshot.phase === 'carrying' && notice) set(null);
-            if (carried?.sourceId !== snapshot.sourceId) carried = { sourceId: snapshot.sourceId, title: runtime.describeSource(snapshot.sourceId)?.title ?? null };
+        const moveEnded = moving;
+        moving = snapshot.phase === 'carrying' || snapshot.phase === 'pending';
+        if (moving) {
+            if (snapshot.sourceId && carried?.sourceId !== snapshot.sourceId) carried = { sourceId: snapshot.sourceId, title: runtime.describeSource(snapshot.sourceId)?.title ?? null };
             return;
         }
-        if (snapshot.phase !== 'settled' || !snapshot.sourceId || !snapshot.item) return;
         const verdict: HappierDropVerdict = { phase: snapshot.phase, admission: snapshot.admission, outcome: snapshot.outcome };
-        if (!landedAt(verdict) && !describeEntityDropSettled(verdict)) return;
+        if (snapshot.phase !== 'settled' || !snapshot.sourceId || !snapshot.item
+            || (!landedAt(verdict) && !describeEntityDropSettled(verdict))) {
+            // The move ended without words of its own, so an older line has had its next interaction.
+            if (moveEnded) set(null);
+            return;
+        }
         const title = runtime.describeSource(snapshot.sourceId)?.title
             ?? (carried?.sourceId === snapshot.sourceId ? carried.title : null);
         set({ sourceId: snapshot.sourceId, item: snapshot.item, itemTitle: title, verdict });
