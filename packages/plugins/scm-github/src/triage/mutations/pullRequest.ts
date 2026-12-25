@@ -495,7 +495,7 @@ export async function publishGithubPullRequestReview(
   // An answer to a comment that is already there needs no line either.
   const placing = input.publicationPlan.entries.flatMap((entry, index) =>
     claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index) ? [{ entry, index }] : []);
-  const found = await readTriageReviewPublicationThreadsV1(claim, placing.map(({ index }) => index), async () => {
+  const found = await readTriageReviewPublicationThreadsV1<TriageSourceFailureV1>(claim, placing.map(({ index }) => index), async () => {
     const { comments, failure } = await readGithubPullRequestReviewCommentRecords({
       route: input.route, number: input.localRef.entryId,
       repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),

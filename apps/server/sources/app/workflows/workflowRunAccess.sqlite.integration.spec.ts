@@ -573,9 +573,9 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         expect(viewer.get).not.toHaveProperty('answerUndelivered');
         expect(viewer.list).not.toHaveProperty('answerUndelivered');
 
-        for (const changed of [{ replyHandoffState: 'ready' as const }, { replyHandoffState: 'accepted' as const },
+        for (const changed of [{ replyHandoffState: 'ready' }, { replyHandoffState: 'accepted' },
             // A Run that failed says why it failed; no answer was made that could be missing.
-            { replyHandoffState: 'blocked' as const, state: 'failed' }]) {
+            { replyHandoffState: 'blocked', state: 'failed' }] as const) {
             await db.automationRun.update({ where: { id: f.runId }, data: { ...changed, revision: { increment: 1 } } });
             const later = await read(f.owner.id);
             expect(later.get).not.toHaveProperty('answerUndelivered');

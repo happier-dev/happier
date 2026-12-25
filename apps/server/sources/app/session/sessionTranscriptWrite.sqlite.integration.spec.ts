@@ -197,7 +197,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
 
     it("asks the owner's computer for a Team member's key when the first import makes an encrypted Session visible", async () => {
         const [owner, member] = await Promise.all([0, 1].map(() => db.account.create({ data: {
-            publicKey: randomUUID(), ...createSignedAccountContentBinding(), encryptionMode: "e2ee",
+            ...createSignedAccountContentBinding(), encryptionMode: "e2ee",
         } })));
         const team = await db.team.create({ data: { name: randomUUID() } });
         await db.teamMembership.createMany({ data: [
@@ -216,7 +216,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
         });
         const keyRequests = () => db.accountChange.count({ where: { accountId: owner!.id, kind: "share", entityId: session.id } });
         const audience = () => readSessionDataKeyEnvelopePage({ actorAccountId: owner!.id, sessionId: session.id,
-            query: { state: "all", limit: 10 }, authentication: createPresentUserSessionAccessAuthentication(owner!.id) });
+            query: { state: "all", limit: 10 }, authentication: createPresentUserSessionAccessAuthentication() });
 
         await expect(execute({ v: 1, kind: "begin", claim, expectedRevision: 0,
             expectedPriorStableStorage: { state: "machine_only" },
