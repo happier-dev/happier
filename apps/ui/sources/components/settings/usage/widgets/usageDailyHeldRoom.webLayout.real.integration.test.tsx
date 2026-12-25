@@ -42,7 +42,7 @@ const PLOT_PX = 140;
 
 async function measureHeldAndSettled(width: number) {
     const { UsageBodyReading } = await import('./usageBodyKit');
-    const { UsageWidgetBodyBatchContext } = await import('./usageWidgetPageContext');
+    const { UsageWidgetBodyBatchContext, UsageWidgetPageHeaderContext } = await import('./usageWidgetPageContext');
     const { UsageDailyChart, SURFACE_THEME } = await import('./usageDailyHeldRoom.fixture');
     host = document.createElement('div');
     document.body.appendChild(host);
@@ -51,12 +51,12 @@ async function measureHeldAndSettled(width: number) {
     const batch = {} as React.ContextType<typeof UsageWidgetBodyBatchContext>;
     const waitingOn = { slice: { sources: [] } as unknown as UsageQueryResultSlice, sources: ['accounting'] as const };
     await act(async () => {
-        root!.render(<UsageWidgetBodyBatchContext.Provider value={batch}>
+        root!.render(<UsageWidgetPageHeaderContext.Provider value><UsageWidgetBodyBatchContext.Provider value={batch}>
             <View style={{ width }}>
                 <View testID="held"><UsageBodyReading testID="held-body" shape={{ kind: 'chart', plotPx: PLOT_PX }} waitingOn={waitingOn} /></View>
                 <View testID="settled"><UsageDailyChart theme={SURFACE_THEME} plotPx={PLOT_PX} /></View>
             </View>
-        </UsageWidgetBodyBatchContext.Provider>);
+        </UsageWidgetBodyBatchContext.Provider></UsageWidgetPageHeaderContext.Provider>);
     });
     const measured = await measureWebLayout(host, { viewport: { width: Math.max(width, 400), height: 800 }, settle: replay => act(replay) });
     return { held: measured.rect('held').height, settled: measured.rect('settled').height };

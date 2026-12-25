@@ -1,3 +1,4 @@
+import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 
 const animatedTelemetry = vi.hoisted(() => ({ valueConstructs: 0 }));
@@ -68,12 +69,11 @@ it('renders a dense run at one X coordinate as a dot', () => {
 
 it('renders separate stacked runs across a large number of gaps', () => {
   const points = Array.from({ length: 300_001 }, (_, i) => ({ id: String(i), x: i, y: i % 2 === 0 ? 1 : null }));
-  const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Orders" testID="stack"
+  // Rendered to text, as jsdom doubles the time. React still makes 150,001 dots, which takes longer than the default limit.
+  const html = renderToStaticMarkup(<StackedSeriesChart theme={theme} label="Orders" testID="stack"
     width={320} viewportHeight={100} variant="area" size="inline" reducedMotion gapBucketIds={[]}
     series={[{ id: 'orders', label: 'Orders', points }, { id: 'returns', label: 'Returns', points: [] }]} />);
-  try {
-    expect(mount.container.querySelector('[data-testid="stack-lone-0-0"]')).toBeTruthy();
-    expect(mount.container.querySelector('[data-testid="stack-lone-0-150000"]')).toBeTruthy();
-    expect(mount.container.querySelector('[data-testid="stack-lone-1-0"]')).toBeNull();
-  } finally { mount.unmount(); }
-});
+  expect(html).toContain('data-testid="stack-lone-0-0"');
+  expect(html).toContain('data-testid="stack-lone-0-150000"');
+  expect(html).not.toContain('data-testid="stack-lone-1-0"');
+}, 60_000);

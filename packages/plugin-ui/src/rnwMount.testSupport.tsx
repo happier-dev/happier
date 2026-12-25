@@ -27,6 +27,28 @@ export function expectMaterialOpacity(element: Element, baseColor: string, role:
 }
 
 /**
+ * Counts the calls this package's own source makes to an array method. The mounted runtime calls the same methods
+ * (jsdom's style serialization sorts and searches on every written style), so a bare spy counts that runtime as well.
+ */
+export function countPackageArrayCalls(method: 'sort' | 'findIndex' | 'slice'): Readonly<{ count: () => number; reset: () => void; restore: () => void }> {
+  const prototype = Array.prototype as unknown as Record<string, (this: unknown[], ...args: unknown[]) => unknown>;
+  const original = prototype[method]!;
+  let calls = 0;
+  let reading = false;
+  prototype[method] = function counted(this: unknown[], ...args: unknown[]) {
+    if (!reading) {
+      reading = true;
+      // Frame 0 is the message, 1 this wrapper, 2 the code that called the method.
+      const caller = new Error().stack?.split('\n')[2] ?? '';
+      reading = false;
+      if (/packages\/plugin-ui\/src\//u.test(caller) && !/\.(?:test|testSupport)\./u.test(caller)) calls += 1;
+    }
+    return original.apply(this, args);
+  };
+  return { count: () => calls, reset: () => { calls = 0; }, restore: () => { prototype[method] = original; } };
+}
+
+/**
  * Mount a plugin-ui element through the real React Native Web runtime.
  *
  * SUPPORTING EVIDENCE ONLY (§7). jsdom is excluded from the layer-6 component

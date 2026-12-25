@@ -118,6 +118,8 @@ it('anchors a scaled plot reading to the mark as drawn, not to its plot units (D
     const anchor = [...view.container.querySelectorAll<HTMLElement>('div')].find(node => node.style.aspectRatio !== '' && node.childElementCount === 0);
     expect(anchor).toBeDefined();
     // 12 px wide and 16 px tall as drawn (one of two rows in 32 px).
-    expect(Number(anchor!.style.aspectRatio)).toBeCloseTo(12 / 16, 3);
+    // The style reads back as a ratio, "0.75 / 1".
+    const [ratioWidth, ratioHeight = 1] = anchor!.style.aspectRatio.split('/').map(Number);
+    expect(ratioWidth! / ratioHeight).toBeCloseTo(12 / 16, 3);
   } finally { view.unmount(); }
 });

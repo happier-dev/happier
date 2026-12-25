@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
-import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
+import { countPackageArrayCalls, mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import {
   IntervalTimeline,
   selectIntervalTrackRun,
@@ -137,8 +137,8 @@ describe('W70 Plugin-UI Data & Usage Charts Cost Contracts', () => {
         leader: lit ? 'claude' : null,
       };
     });
-    const sliceSpy = vi.spyOn(Array.prototype, 'slice');
-    const findIndexSpy = vi.spyOn(Array.prototype, 'findIndex');
+    const sliceCalls = countPackageArrayCalls('slice');
+    const findIndexCalls = countPackageArrayCalls('findIndex');
 
     const mounted = mountThroughReactNativeWeb(
       <UsageSkyOfDays
@@ -158,8 +158,10 @@ describe('W70 Plugin-UI Data & Usage Charts Cost Contracts', () => {
       />,
     );
     // Old code slices positions 120 times (once per day) and runs findIndex up to 6x per run.
-    expect(sliceSpy.mock.calls.length).toBeLessThan(20);
-    expect(findIndexSpy.mock.calls.length).toBeLessThan(5);
+    findIndexCalls.restore();
+    sliceCalls.restore();
+    expect(sliceCalls.count()).toBeLessThan(20);
+    expect(findIndexCalls.count()).toBeLessThan(5);
     mounted.unmount();
   });
 

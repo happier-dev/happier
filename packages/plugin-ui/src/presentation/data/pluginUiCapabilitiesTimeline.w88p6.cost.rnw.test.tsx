@@ -3,7 +3,7 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
-import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
+import { countPackageArrayCalls, mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import {
   describeHappierReach,
   type HappierWhereItsOnLabels,
@@ -249,7 +249,7 @@ describe('W10 IntervalTimeline lane packing & selection memoization cost contrac
       }
       return origFind.apply(this, args);
     });
-    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+    const sorts = countPackageArrayCalls('sort');
     const mount = mountThroughReactNativeWeb(
       <IntervalTimeline
         theme={theme}
@@ -274,7 +274,8 @@ describe('W10 IntervalTimeline lane packing & selection memoization cost contrac
       expect(timelineFindCalls).toBe(0);
 
       // Cost contract 2: selecting intervals (clicking 3 different runs) must NOT re-sort/re-pack lanes or ticks or linear-scan intervals.
-      sortSpy.mockClear();
+      expect(sorts.count()).toBeGreaterThan(0); // Packing sorted once: the counter sees the timeline's own sorts.
+      sorts.reset();
       timelineFindCalls = 0;
       for (const id of ['run-0', 'run-50', 'run-120']) {
         const btn = mount.container.querySelector(`[data-testid="dense-tl-select-${id}"]`) as HTMLElement | null;
@@ -284,11 +285,11 @@ describe('W10 IntervalTimeline lane packing & selection memoization cost contrac
         });
       }
       expect(mount.container.querySelector('[data-testid="dense-tl-readout"]')?.textContent).toContain('Run 120');
-      expect(sortSpy.mock.calls.length).toBe(0);
+      expect(sorts.count()).toBe(0);
       expect(timelineFindCalls).toBe(0);
     } finally {
       findSpy.mockRestore();
-      sortSpy.mockRestore();
+      sorts.restore();
       mount.unmount();
     }
   });
