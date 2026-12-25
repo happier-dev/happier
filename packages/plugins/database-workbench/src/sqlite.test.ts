@@ -410,7 +410,30 @@ describe('SQLite selected-file operations', () => {
         expect(await execute({ operation: 'edits.apply', target, relation: { schema: 'main', name: 'keyless' }, changes: [{ kind: 'delete', key: [cell('label', 'default')] }] })).toMatchObject({ ok: false, status: 'unavailable' });
         expect(await execute({ operation: 'edits.apply', target, relation, changes: [{ kind: 'insert', values: [{ column: 'derived', value: value('bad') }] }] })).toMatchObject({ ok: false, code: 'invalid_action_input' });
     });
-    it('allows browsing and inserts but refuses keyed operations on a nullable composite primary key', async () => {
+    it('edits and reads a row by a primary key declared without NOT NULL', async () => {
+        const { execute, path } = await fixture();
+        const people = { schema: 'main', name: 'people' };
+        const writer = openSqliteDatabaseSync(path);
+        try {
+            writer.exec(`CREATE TABLE people (id TEXT PRIMARY KEY,label TEXT);
+                INSERT INTO people VALUES ('a','first'),('b','second'),(NULL,'unkeyed');`);
+            const key = [cell('id', 'a')];
+            expect(await execute({ operation: 'cell.read', target, relation: people, key, column: 'label',
+                range: { unit: 'utf8_bytes', offset: 0, length: 5 } })).toMatchObject({ ok: true, value: { value: 'first' } });
+            expect(await execute({ operation: 'edits.apply', target, relation: people, changes: [
+                { kind: 'update', key, original: [cell('label', 'first')], values: [{ column: 'label', value: value('changed') }] },
+                { kind: 'delete', key: [cell('id', 'b')] },
+            ] })).toMatchObject({ ok: true, updated: '1', deleted: '1' });
+            expect(await execute({ operation: 'edits.apply', target, relation: people,
+                changes: [{ kind: 'delete', key: [{ column: 'id', value: { type: 'null' } }] }] }))
+                .toMatchObject({ ok: false, status: 'unavailable', reason: 'primary_key_required' });
+            expect(writer.prepare('SELECT id, label FROM people ORDER BY id').all())
+                .toEqual([{ id: null, label: 'unkeyed' }, { id: 'a', label: 'changed' }]);
+        } finally {
+            writer.close();
+        }
+    });
+    it('allows browsing and inserts but refuses keyed operations on an empty composite primary key', async () => {
         const { execute, path } = await fixture();
         const ambiguous = { schema: 'main', name: 'ambiguous' };
         const key = [{ column: 'a', value: { type: 'null' as const } }, cell('b', 'same')];

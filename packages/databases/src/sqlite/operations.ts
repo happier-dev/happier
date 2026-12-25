@@ -188,7 +188,7 @@ function readRelationMetadata(query: SqliteQuery, relation: DatabaseRelationV1, 
         nullable: Number(row[3]) === 0 && text(row, 1) !== rowidAlias, defaultExpression: row[4] === null ? null : text(row, 4),
         generated: Number(row[6]) === 2 || Number(row[6]) === 3,
     }));
-    // A declared SQLite composite PRIMARY KEY can contain duplicate NULLs.
+    // SQLite can repeat NULL in a key declared without NOT NULL, so such a key can't page rows.
     const stableKey = primaryKey.every(name => definitions.some(column => column.name === name && !column.nullable))
         ? primaryKey : [];
     // Indexed keys can override a column's collation, including multiple
@@ -289,6 +289,11 @@ function keyExpressions(column: string, primaryKey: ReadonlyMap<string, readonly
     return primaryKey.get(column) ?? [quoteSqliteIdentifier(column)];
 }
 
+/** A key is unique unless one of its values is NULL. */
+function hasEmptyKey(key: readonly DatabaseNamedCellV1[]): boolean {
+    return key.some(item => item.value.type === 'null');
+}
+
 function keyedPredicates(
     key: readonly DatabaseNamedCellV1[],
     statement: SqliteCompiledStatement,
@@ -362,11 +367,11 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
         columns: selected.map(column => columnByName.get(column)!),
     });
 }
-function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<ReturnType<typeof readRelationMetadata>, 'columns' | 'stableKey' | 'primaryKeyExpressions'>): SqliteCompiledStatement {
+function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<ReturnType<typeof readRelationMetadata>, 'columns' | 'primaryKey' | 'primaryKeyExpressions'>): SqliteCompiledStatement {
     const statement: SqliteCompiledStatement = { text: '', values: [] };
     if (change.kind !== 'insert') {
-        if (!metadata.stableKey.length) unavailable('primary_key_required');
-        if (change.key.length !== metadata.stableKey.length || metadata.stableKey.some(column => !change.key.some(item => item.column === column))) invalid('invalid_row_identity');
+        if (!metadata.primaryKey.length || hasEmptyKey(change.key)) unavailable('primary_key_required');
+        if (change.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !change.key.some(item => item.column === column))) invalid('invalid_row_identity');
     }
     const columnByName = new Map(metadata.columns.map(item => [item.name, item] as const));
     const expression = (column: string, value: Extract<DatabaseEditV1, { kind: 'insert' }>['values'][number]['value']) => {
@@ -402,7 +407,7 @@ function readCell(
     utf16Encoding: SqliteExecutionOptions['utf16Encoding'],
 ): DatabaseOperationResultV1 {
     const metadata = readRelationMetadata(query, input.relation, true, input.column);
-    if (!metadata.stableKey.length || input.key.length !== metadata.stableKey.length || metadata.stableKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
+    if (!metadata.primaryKey.length || hasEmptyKey(input.key) || input.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
     const definition = metadata.columns.find(column => column.name === input.column); if (!definition) invalid('unknown_column');
     const statement: SqliteCompiledStatement = { text: '', values: [] };
     const key = keyedPredicates(input.key, statement, metadata.primaryKeyExpressions);
