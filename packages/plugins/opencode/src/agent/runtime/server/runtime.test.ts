@@ -6231,6 +6231,79 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.resetOrDisposeRuntime();
   });
 
+  it('does not present a retired foreground request from reconnect inventory', async () => {
+    const onPermissionDecision = vi.fn(async () => ({ decision: 'approved' as const }));
+    const { ctx } = createContextFixture({ onPermissionDecision });
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client });
+    let releaseInventory: ((requests: readonly unknown[]) => void) | undefined;
+    vi.mocked(client.permissionList).mockImplementationOnce(() => new Promise((resolve) => {
+      releaseInventory = resolve;
+    }));
+    runtime.beginTurnLifecycle('retired-turn');
+    const reconnect = runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+    try {
+      await expect.poll(() => releaseInventory !== undefined).toBe(true);
+      await runtime.cancelTurn();
+      runtime.beginTurnLifecycle('replacement-turn');
+      releaseInventory?.([{ id: 'retired-permission', sessionID: 'ses-1', permission: 'bash', patterns: ['pwd'] }]);
+      await reconnect;
+      expect(onPermissionDecision).not.toHaveBeenCalled();
+      expect(client.permissionReply).not.toHaveBeenCalled();
+    } finally {
+      releaseInventory?.([]);
+      await reconnect;
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  it('shows a request found by a read that began before the turn', async () => {
+    const onPermissionDecision = vi.fn(async () => ({ decision: 'approved' as const }));
+    const { ctx } = createContextFixture({ onPermissionDecision });
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client });
+    let releaseInventory: ((requests: readonly unknown[]) => void) | undefined;
+    vi.mocked(client.permissionList).mockImplementationOnce(() => new Promise((resolve) => {
+      releaseInventory = resolve;
+    }));
+    const reconnect = runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+    try {
+      await expect.poll(() => releaseInventory !== undefined).toBe(true);
+      runtime.beginTurnLifecycle('next-turn');
+      releaseInventory?.([{ id: 'waiting-permission', sessionID: 'ses-1', permission: 'bash', patterns: ['pwd'] }]);
+      await reconnect;
+      await expect.poll(() => vi.mocked(client.permissionReply).mock.calls).toEqual([
+        [{ sessionId: 'ses-1', requestId: 'waiting-permission', reply: 'once' }],
+      ]);
+      expect(onPermissionDecision).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseInventory?.([]);
+      await reconnect;
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  it('retries a failed reconnect inventory on the existing active-turn status loop', async () => {
+    const onPermissionDecision = vi.fn(async () => ({ decision: 'approved' as const }));
+    const { ctx } = createContextFixture({ onPermissionDecision });
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client });
+    runtime.beginTurnLifecycle('active-turn');
+    try {
+      vi.mocked(client.permissionList).mockRejectedValueOnce(new Error('inventory unavailable')).mockResolvedValue([
+        { id: 'missed-permission', sessionID: 'ses-1', permission: 'bash', patterns: ['pwd'] },
+      ]);
+      await runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+      expect(onPermissionDecision).not.toHaveBeenCalled();
+      await runtime.waitForTurnCompletion();
+      await expect.poll(() => vi.mocked(client.permissionReply).mock.calls).toEqual([
+        [{ sessionId: 'ses-1', requestId: 'missed-permission', reply: 'once' }],
+      ]);
+    } finally {
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
   it.each(['v1', 'v2'] as const)('recovers missed OpenCode requests after a real %s event stream reconnect', async (dialect) => {
     const onPermissionDecision = vi.fn(async () => ({ decision: 'approved' as const }));
     const { ctx } = createContextFixture({ onPermissionDecision });

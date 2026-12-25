@@ -196,6 +196,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const handledQuestionRequestKeys = new Set<string>();
   const pendingQuestionRequestKeys = new Set<string>();
   const pendingPermissionRequestKeys = new Set<string>();
+  let retryTurnRequestInventory = false;
   const pendingPermissionDecisionAbortControllers = new Set<AbortController>();
   const observedAutomaticCompactionMessageIds = new Set<string>();
   let activeHostCompaction: (Parameters<OpenCodeRuntimeTurnOperations['compactContext']>[0] & { terminal: boolean }) | null = null;
@@ -648,6 +649,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     state.currentTurnOutputLimitReached = false;
     state.currentTurnPublishedAssistantMessageIds.clear();
     pendingPermissionRequestKeys.clear();
+    retryTurnRequestInventory = false;
     currentTurnPermissionRejected = false;
     nextAssistantHistoryRefreshAtMs = 0;
   };
@@ -2375,49 +2377,56 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
   };
 
-  let authoritativeRequestInventoryRefreshInFlight: Promise<void> | null = null;
+  let authoritativeRequestInventoryRefreshInFlight: Readonly<{
+    sessionId: string;
+    turnId: string | null;
+    completion: Promise<void>;
+  }> | null = null;
   const refreshAuthoritativeRequestInventories = async (): Promise<void> => {
-    if (authoritativeRequestInventoryRefreshInFlight) {
-      await authoritativeRequestInventoryRefreshInFlight;
+    const sessionId = state.providerSessionId;
+    if (!sessionId) return;
+    const turnId = state.activeTurnId;
+    const pending = authoritativeRequestInventoryRefreshInFlight;
+    if (pending?.sessionId === sessionId && pending.turnId === turnId) {
+      await pending.completion;
       return;
     }
-    const work = (async () => {
-      const [permissionsResult, questionsResult] = await Promise.allSettled([
-        client.permissionList(),
-        client.questionList(),
-      ]);
-      if (permissionsResult.status === 'fulfilled') {
-        for (const rawPermission of permissionsResult.value) {
-          const permission = asRecord(rawPermission);
-          if (!permission) continue;
-          void handlePermissionAsked(permission).catch((error: unknown) => {
-            params.ctx.logger.debug('[OpenCodeServer] active permission handling failed (non-fatal)', { error });
-          });
-        }
-      } else {
-        params.ctx.logger.debug('[OpenCodeServer] active permission inventory refresh failed (non-fatal)', {
-          error: permissionsResult.reason,
-        });
+    const completion = (async () => {
+      const [permissions, questions] = await Promise.allSettled([client.permissionList(), client.questionList()]);
+      if (state.disposed || params.ctx.abort.signal.aborted || state.providerSessionId !== sessionId) return;
+      // A request found between turns still waits when the next turn has begun.
+      const foregroundIsCurrent = turnId === null || state.activeTurnId === turnId;
+      // Retry an active turn's failed discovery on the existing completion loop.
+      if (foregroundIsCurrent && state.activeTurnId) {
+        retryTurnRequestInventory = permissions.status === 'rejected' || questions.status === 'rejected';
       }
-      if (questionsResult.status === 'fulfilled') {
-        for (const rawQuestion of questionsResult.value) {
-          const question = asRecord(rawQuestion);
-          if (!question) continue;
-          void handleQuestionAsked(question).catch((error: unknown) => {
-            params.ctx.logger.debug('[OpenCodeServer] active question handling failed (non-fatal)', { error });
+      for (const { name, result, handle } of [
+        { name: 'permission', result: permissions, handle: handlePermissionAsked },
+        { name: 'question', result: questions, handle: handleQuestionAsked },
+      ]) {
+        if (result.status === 'rejected') {
+          params.ctx.logger.debug(`[OpenCodeServer] active ${name} inventory refresh failed (non-fatal)`, {
+            error: result.reason,
+          });
+          continue;
+        }
+        for (const rawRequest of result.value) {
+          const request = asRecord(rawRequest);
+          if (!request) continue;
+          // Child requests keep the authority of their own live native session.
+          if (!foregroundIsCurrent && (readEventSessionId(request) || sessionId) === sessionId) continue;
+          void handle(request).catch((error: unknown) => {
+            params.ctx.logger.debug(`[OpenCodeServer] active ${name} handling failed (non-fatal)`, { error });
           });
         }
-      } else {
-        params.ctx.logger.debug('[OpenCodeServer] active question inventory refresh failed (non-fatal)', {
-          error: questionsResult.reason,
-        });
       }
     })();
-    authoritativeRequestInventoryRefreshInFlight = work;
+    const refresh = { sessionId, turnId, completion };
+    authoritativeRequestInventoryRefreshInFlight = refresh;
     try {
-      await work;
+      await completion;
     } finally {
-      if (authoritativeRequestInventoryRefreshInFlight === work) {
+      if (authoritativeRequestInventoryRefreshInFlight === refresh) {
         authoritativeRequestInventoryRefreshInFlight = null;
       }
     }
@@ -3191,6 +3200,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const hostTurnId = state.activeTurnId;
       await managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot();
       if (!ownsActiveHostTurn(hostTurnId) || !state.providerSessionId) return;
+      if (retryTurnRequestInventory) void refreshAuthoritativeRequestInventories();
       const pollReadSequence = ++nextStatusObservationSequence;
       const signal = readTurnCompletionSignal();
       let status: unknown;
