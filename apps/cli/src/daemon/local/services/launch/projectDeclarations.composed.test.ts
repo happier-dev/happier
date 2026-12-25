@@ -2555,7 +2555,11 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
         if (!carrier) throw new Error('Requester HTTP custody not admitted');
         // This replaces constructor state, not admission or native review logic.
         Reflect.deleteProperty(h.runtime, 'credentials');
-        Object.assign(h.runtime, { accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent });
+        // They never saved where this Project's services run, and this computer has no key of theirs.
+        const placements = createWorkspaceExecutionConfigClientV1({ mode: 'e2ee', material: null, isCurrent: admitted.isCurrent,
+            transport: { read: async () => ({ status: 'absent' }), mutate: async () => { throw new Error('read only'); } } });
+        Object.assign(h.runtime, { accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent,
+            resolveWorkspaceExecutionConfig: async () => placements });
         const ingress = { ...h.ingress, callerInputAuthorization: carrier,
             machineAdmission: { ...h.ingress.machineAdmission!, actorAccountId: 'bob', role: 'use' as const } };
         return ingress;

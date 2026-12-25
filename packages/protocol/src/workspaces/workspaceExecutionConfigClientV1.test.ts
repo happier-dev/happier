@@ -192,6 +192,22 @@ describe('workspace execution config client', () => {
     expect(await wrongMode.get({ workspace })).toEqual({ status: 'invalid' });
   });
 
+  it('says locked without a key only when something is saved, and never writes', async () => {
+    const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+    const content = sealWorkspaceExecutionConfigContentV1({ rowId: buildWorkspaceExecutionConfigRowIdV1(workspace), mode: 'e2ee', material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      value: { ...preference, services: {} }, randomBytes: length => new Uint8Array(length).fill(9) });
+    let row: unknown = { status: 'absent' };
+    const client = createWorkspaceExecutionConfigClientV1({ mode: 'e2ee', material: null, isCurrent: () => true,
+      transport: { read: async () => row, mutate: async () => { throw new Error('unexpected mutation'); } } });
+    const save = { workspace, expectedRevision: 'absent' as const, expected: { kind: 'absent' as const } };
+    expect(await client.getService({ workspace, serviceName: 'web' })).toMatchObject({ status: 'ready', provenance: 'default', placement: { runsOn: { kind: 'primary' } } });
+    expect(await client.set({ ...save, next: preference })).toEqual({ status: 'locked' });
+    row = { status: 'present', revision: 1, content };
+    expect(await client.getService({ workspace, serviceName: 'web' })).toEqual({ status: 'locked' });
+    expect(await client.get({ workspace })).toEqual({ status: 'locked' });
+  });
+
   it('observes an uncertain acknowledged write without replaying it', async () => {
     let mutations = 0;
     let value = { ...preference, services: {} };

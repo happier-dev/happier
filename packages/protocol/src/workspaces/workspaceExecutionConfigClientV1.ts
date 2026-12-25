@@ -120,7 +120,6 @@ export function createWorkspaceExecutionConfigClientV1(options: WorkspaceExecuti
   transport: WorkspaceExecutionConfigTransportV1; isCurrent(): boolean | Promise<boolean>; signal?: AbortSignal;
 }>) {
   const current = async () => !options.signal?.aborted && await options.isCurrent();
-  const cryptoStatus = (): 'locked' | null => options.mode === 'e2ee' && !options.material ? 'locked' : null;
   const observationResult = (value: WorkspaceExecutionSettingsV1 | null, revision: WorkspaceExecutionConfigRevisionV1) => {
     const preference = value === null ? createDefaultWorkspaceWorkerPreferenceV1() : projectWorkspaceWorkerPreferenceV1(value);
     return { preference, revision, provenance: workspaceWorkerPreferencesEqualV1(preference, createDefaultWorkspaceWorkerPreferenceV1())
@@ -128,7 +127,6 @@ export function createWorkspaceExecutionConfigClientV1(options: WorkspaceExecuti
   };
   async function observe(workspace: WorkspaceExecutionConfigAddressV1): Promise<Observation> {
     if (!await current()) return { status: 'cancelled' };
-    if (cryptoStatus()) return { status: 'locked' };
     let raw: unknown;
     try { raw = await options.transport.read({ address: workspace }); }
     catch { return { status: await current() ? 'unavailable' : 'cancelled' }; }
@@ -169,6 +167,7 @@ export function createWorkspaceExecutionConfigClientV1(options: WorkspaceExecuti
     };
     // Only an explicit CAS conflict is proof of nonacceptance and permits a rebase/write.
     while (await current()) {
+      if (options.mode === 'e2ee' && !options.material) return { status: 'locked' };
       const observed = await observe(workspace);
       if (observed.status !== 'ready') return observed;
       const compared = semantic.compare(observed.value);
