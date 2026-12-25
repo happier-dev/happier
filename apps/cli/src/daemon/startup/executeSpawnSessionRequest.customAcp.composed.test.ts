@@ -5423,7 +5423,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
   async function launchWithPickedAccount(input: Readonly<{ grant: 'served' | 'missing' | 'withheld';
     pick?: 'account' | 'team direct' | 'team brokered'; runs?: true; subscriptionEndsAtMs?: number;
     /** The start's Preset fills this name from a saved secret of the person who starts. */
-    presetKeyName?: string }>) {
+    presetKeyName?: string;
+    modelSelection?: Parameters<typeof executeSpawnSessionRequest>[0]['options']['modelSelection'];
+    resolveManagedPurposeBindingIntentSelection?: Parameters<typeof executeSpawnSessionRequest>[0]['resolveManagedPurposeBindingIntentSelection'] }>) {
     const sessionId = 'cmemberpickedaccount00001';
     const homeId = 'srv_df38_owner';
     const machineId = 'df38-machine';
@@ -5577,11 +5579,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const request = executeSpawnSessionRequest({ ...prepared, credentials: installed, freshCallerDemand: new AbortController().signal,
         connectedServiceRuntimeRegistry: accountTargets, deviceLocalSecretStorage,
         connectedAccountRequestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), connectedAccountRequestAuthHttpPort: 18_765,
+        ...(input.modelSelection ? { resolveProvidersFeatureEnabled: () => true } : {}),
+        resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
         sessionHost: { prestart: unusedHost, addSession: unusedHost, setIdleWarmth: unusedHost,
           readIdleHost: unusedHost, stopIdleHost: unusedHost, adoptReattachedSessions: unusedHost },
         // The Machine owner's own Anthropic sign-in on this computer.
         processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'sk-ant-machine-owner' },
         options: { ...prepared.options, agentTarget: claude, terminal: { mode: 'plain' },
+          ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
           connectedServices: { v: 2, bindingsByServiceId: { [`happier.agent.claude/${pickedService}`]: teamPick ? teamSelection
             : { source: 'connected', selection: 'profile', profileId: 'member-work' } } },
           ...(input.presetKeyName ? { secretReferenceOverlay: { v: 1 as const, bindings: { [input.presetKeyName]: {
@@ -5665,6 +5670,18 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'missing' });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
     expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: ['birth', 'grant read'], ownerReads: [] });
+  });
+
+  it("refuses a start on the model of an account that came without that model, and never asks for the Machine owner's account", async () => {
+    let asked = 0;
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'served',
+      modelSelection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', endpointTemplateId: 'api', modelId: 'their-model',
+        purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' },
+        agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }) } },
+      resolveManagedPurposeBindingIntentSelection: async () => { asked += 1; return null; } });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error',
+      errorDetail: { providerError: { code: 'provider_endpoint_unavailable' } } });
+    expect({ asked, launched, homeCalls, ownerReads }).toEqual({ asked: 0, launched: undefined, homeCalls: [], ownerReads: [] });
   });
 
   it("launches a member's Session with their direct Team pick, never the Machine owner's account", async () => {

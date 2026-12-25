@@ -95,6 +95,7 @@ import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQuali
 import { readSavedSecretReferenceInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts/sessionPurposeBindingProjection';
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
+import { createPickedAccountStartReads } from '@/sync/ops/connectedAccounts/pickedAccountStartReads';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachineTargetV1Schema, type MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
@@ -914,6 +915,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const { readAgentSignInDefaultsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                 return Object.values(await readAgentSignInDefaultsInContext(account, [agentTarget], spawnMachineId, params.signal))[0] ?? null;
             },
+            ...createPickedAccountStartReads(account, spawnMachineId, params.signal),
             readSavedSecretRevisions: resourceIds => readSelectedSavedSecretRevisionsInContext(account, resourceIds, params.signal),
             readSavedSecretValues: async refs => new Map((await Promise.all(refs.map(async ref => {
                 const material = await readSavedSecretReferenceInContext(account, ref, params.signal);

@@ -2,6 +2,9 @@ import { readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/rea
 import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { configuration } from '@/configuration';
+import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
@@ -60,6 +63,23 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
     readAgentSignInDefault: async agentTarget => {
       const { readAgentSignInDefault } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
       return await readAgentSignInDefault({ credentials, serverHttpBaseUrl, signal, isCurrent: input.isCurrent }, agentTarget);
+    },
+    readConnectedAccountModels: async (ref, connectedServices) => {
+      const operationContext = await readOperation();
+      const { createAccountScopedProviderModelProjectionReader } = await import('@/providers/modelManagement/remoteProjection');
+      // This person's own computer holds the picked accounts. Without one here, the addressed Machine says what is missing.
+      const machineId = await readRegisteredMachineId(configuration.activeServerId, readAccountIdFromToken(credentials.token)) ?? input.machineId;
+      if (!machineId) return { status: 'success', groups: [] };
+      return await createAccountScopedProviderModelProjectionReader({ serverUrl: serverHttpBaseUrl, readCredentials: async () => credentials,
+        readAccountSettingsSnapshot: async () => operationContext.readSnapshot(), isCurrent: input.isCurrent,
+      })({ machineId, agentTargetKey: ref.agentTargetKey, mode: 'picker', ...(connectedServices ? { connectedServices } : {}) },
+        signal ?? new AbortController().signal);
+    },
+    readConnectedAccountKind: async account => {
+      const { listQualifiedConnectedAccountsV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
+      const { accounts } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => listQualifiedConnectedAccountsV4({
+        token: credentials.token, accounts: [account], ...(signal ? { signal } : {}) }));
+      return accounts[0] && (accounts[0].kind ?? null);
     },
     readSavedSecretRevisions: async resourceIds => {
       const { readExactSavedSecretResourceRevisionsForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');

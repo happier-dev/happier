@@ -166,6 +166,27 @@ describe('useProviderModelProjection', () => {
         expect(projectionRequests).toHaveLength(0);
     });
 
+    it('lists the models of a picked account from the person\'s own computer when the Session runs on somebody else\'s', async () => {
+        await account.reset();
+        const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
+            access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'e2ee', accessState: 'ready' } });
+        const stopped = createMachineFixture({ id: 'own-stopped', active: false, activeAt: 1 });
+        const own = createMachineFixture({ id: 'own-machine', activeAt: Date.now() });
+        rpc.state.machines.splice(0, rpc.state.machines.length, shared, stopped, own);
+        const guest = await account.restore({ accountId: 'projection-guest', currentAccount: true,
+            serverIdentityId: 'srv_provider_picked_account_guest', machines: [shared, stopped, own] });
+        describeProviderModels.mockResolvedValue(projection(['connected-source:muse']));
+        const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: shared.id,
+            serverId: guest.serverId, agentTargetKey: 'agent:happier.agent.codex/codex',
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.muse/muse-account': { source: 'connected', selection: 'profile', profileId: 'journey' },
+            } } }));
+
+        await waitForHomeGovernance(() => expect(hook.getCurrent().data?.groups[0]?.connectionId).toBe('connected-source:muse'));
+        expect(projectionRequests.map(request => (request.payload as { machineId: string }).machineId)).toEqual([own.id]);
+    });
+
     it('rejects a source-only response to a combined picker request', async () => {
         describeProviderModels.mockResolvedValue(projection(['connected-source:muse']));
         const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: 'machine-a', serverId,

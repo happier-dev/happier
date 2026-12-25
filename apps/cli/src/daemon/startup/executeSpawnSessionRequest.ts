@@ -92,6 +92,8 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 import { createSessionGrantConnectedAccounts, type SessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import type { LentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
+import { createSuppliedConnectedAccountSelection } from '../connectedServices/sessionGrants/suppliedConnectedAccountSelection';
+import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import { resolveProjectFilesForManagedLaunch } from './projectFilesLaunchSelection';
 import { resolveEffectiveSpawnTerminalRequest, routeSpawnModeAndWaitForWebhook, runsInSessionHost } from '../spawn/routeSpawnModeAndWaitForWebhook';
 import { resolveConnectedServiceAuthForSpawn } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
@@ -123,6 +125,7 @@ import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createSpawnPluginRuntimeLease } from '../spawn/spawnPluginRuntimeLease';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { resolveSessionPluginProjectAdmissionV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { createSessionBirthProjectLookup } from '@/workspaces/resolveSessionProjectKey';
 import { admitBirthFolderPlacement } from '../spawn/admitBirthFolderPlacement';
@@ -312,6 +315,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
     prepareConnectedAccountOperationSelection?: ConnectedAccountPurposeBindingOwner['prepareOperationSelection'];
     managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
+    managedProviderOperationAuthority?: import('../connectedServices/purposeBindings/managedProviderOperationAuthority').ManagedProviderOperationAuthority;
     activateSessionPurposeBindings?: ConnectedAccountPurposeBindingOwner['activateSessionPurposeBindings'];
     activatePurposeBindings?: ConnectedAccountPurposeBindingOwner['activatePurposeBindings'];
     resolveSessionSyncPendingInputServerContractResult?: () =>
@@ -410,6 +414,11 @@ export async function executeSpawnSessionRequest(
         { ...suppliedProvider, credentials: suppliedProviderGrants.map(({ ref }) => ({ ref, value: '' })) },
         { scopeKey: resolveAccountSettingsScopeKeyForAccount(scopedStartAuthorization.binding.accountId),
             ownerAccountId: scopedStartAuthorization.binding.accountId }) : null;
+    const suppliedAccountModel = scopedStartAuthorization && suppliedStart?.connectedAccountModel;
+    // The Machine's one request service; the grants of this Session decide whose account it uses.
+    const { connectedAccountRequestAuth: machineRequestAuth, managedProviderOperationAuthority } = params;
+    /** Read from the Session's own grants once it exists. */
+    let sessionGrantConnectedAccounts: SessionGrantConnectedAccounts | undefined;
     /** Filled when the new Session's own grants are read, before its Agent process is prepared. */
     const suppliedProviderSecrets = new Map<string, string>();
     if (options.requesterSessionBootstrap) {
@@ -911,7 +920,13 @@ export async function executeSpawnSessionRequest(
             let savedSecretEnvironmentNames: readonly string[] = [];
             const admittedPresetSecrets = profileResolution.admittedPreset;
             if (scopedSession) {
+                const modelSource = suppliedAccountModel && modelSelection?.v === 2 && modelSelection.ref.source === 'connected_account'
+                    ? modelSelection.ref.purpose : undefined;
+                const modelSourceService = modelSource && appliedPluginRuntimeLease.registry.contributes.providersByContributionKey?.get(
+                    buildQualifiedPluginContributionKey(modelSource.consumer))?.connectedAccountDeclarations?.connectedAccounts
+                    .find(account => account.purpose === modelSource.purpose)?.service;
                 const refusal = await resolveScopedSessionCredentialRefusal({ agentId: catalogAgentId,
+                    ...(modelSourceService ? { modelSourceServiceId: buildQualifiedPluginContributionKey(modelSourceService) } : {}),
                     registry: appliedPluginRuntimeLease.registry, connectedServices: prepared.connectedServices,
                     environmentVariables: profileLaunchEnvironment, suppliedProvider: Boolean(suppliedProvider),
                     grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay,
@@ -1086,7 +1101,15 @@ export async function executeSpawnSessionRequest(
                     providerRuntimeHomeDir: requesterRuntime.activeServerDir,
                     savedSecretOperationContext: requesterRuntime.bootstrap.savedSecretOperationContext,
                 } : scopedSession ? { accountSettingsSnapshot: suppliedProviderSnapshot,
-                    ...(suppliedProvider ? { sessionGrantedSecrets: suppliedProviderSecrets } : {}) } : {}),
+                    ...(suppliedProvider ? { sessionGrantedSecrets: suppliedProviderSecrets } : {}),
+                    ...(suppliedAccountModel ? { suppliedModel: suppliedAccountModel.descriptor,
+                        readSessionAccountPorts: () => {
+                            const owner = sessionGrantConnectedAccounts?.owner;
+                            return owner ? { purposeBindings: owner, connectedAccountRequestAuth: machineRequestAuth,
+                                accountAuthority: managedProviderOperationAuthority ? { readCredentials: async () => null, connectedAccountsOwner: owner,
+                                    operationAuthority: managedProviderOperationAuthority.forPurposeBindingOwner(owner) } : null }
+                                : { accountAuthority: null };
+                        } } : {}) } : {}),
                 options,
                 effectiveBackendTarget: effectiveBackendTargetV2,
                 catalogAgentId,
@@ -1108,6 +1131,8 @@ export async function executeSpawnSessionRequest(
                     }
                     : {}),
                 ...(params.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: params.resolveManagedPurposeBindingIntentSelection } : {}),
+                ...(suppliedAccountModel ? { resolveManagedPurposeBindingIntentSelection: createSuppliedConnectedAccountSelection({
+                    connectedServices: ConnectedServicesBindingsIngressSchema.safeParse(prepared.connectedServices).data, credentialKind: suppliedAccountModel.credentialKind }) } : {}),
                 managedProviderAccountAuthority: params.managedProviderAccountAuthority,
                 connectedAccountRequestAuth: params.connectedAccountRequestAuth,
                 purposeBindings: params.activatePurposeBindings ? { activatePurposeBindings: params.activatePurposeBindings } : undefined,
@@ -1400,7 +1425,6 @@ export async function executeSpawnSessionRequest(
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
             let scopedRequesterRuntime: RequesterSessionRuntimeContext | null = null;
             // A Restricted birth's picked connected accounts, served only from its own grants.
-            let sessionGrantConnectedAccounts: SessionGrantConnectedAccounts | undefined;
             let lentConnectedAccounts: LentConnectedAccounts = new Map();
             let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
             if (!normalizedExistingSessionId) {

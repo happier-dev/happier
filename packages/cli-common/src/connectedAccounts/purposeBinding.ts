@@ -23,6 +23,7 @@ import type { ConnectedAccountPurposeMaterializationInput } from './purposeMater
 export { readConnectedAccountPurposeProfileLabel } from './purposeInventory.js';
 import type { ConnectedServiceCredentialRevisionV1, PluginConnectedAccountAuthenticationV2, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4,
   QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 
 export type ConnectedAccountPurposeTargetObservation = Readonly<{
   authentication: PluginConnectedAccountAuthenticationV2;
@@ -35,6 +36,8 @@ export type ConnectedAccountPurposeResolvedTarget = Readonly<{
   account: QualifiedConnectedAccountRef;
   group?: Readonly<{ groupId: string; generation: number }>;
   observation?: ConnectedAccountPurposeTargetObservation;
+  /** The Account's kind as its owner's device sent it, where no inventory of theirs can be read. */
+  credentialKind?: ConnectedServiceCredentialKind;
 }>;
 
 /** A confirmed health fact, distinct from absent selection or unreadable inventory. */

@@ -114,6 +114,8 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   environmentVariables: Readonly<Record<string, string>>;
   /** The start brought the requester's own Provider connection, which is the Agent's sign-in. */
   suppliedProvider: boolean;
+  /** The service whose picked account feeds the model's Provider. The Agent doesn't sign in with it. */
+  modelSourceServiceId?: string;
   /** Grants are opened only by a Session birth; a reopening has none to read. */
   grantedSecrets: SpawnSessionOptions['secretReferenceOverlay'];
   /** The variables whose values the start itself brings as its own grant. */
@@ -125,7 +127,8 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
 }>): Promise<ScopedLaunchRefusal | null> {
   const bindings = ConnectedServicesBindingsIngressSchema.safeParse(input.connectedServices);
   if (!bindings.success) return projectSpawnValidationFailure('connected_service_bindings_invalid');
-  const picked = Object.values(bindings.data?.bindingsByServiceId ?? {}).filter(binding => binding.source !== 'native');
+  const pickedByService = Object.entries(bindings.data?.bindingsByServiceId ?? {}).filter(([, binding]) => binding.source !== 'native');
+  const picked = pickedByService.map(([, binding]) => binding);
   const teamPicks = input.teamCredentialBindings?.filter(binding => binding.resourceId !== null) ?? [];
   const granted = input.startsSession ? readRestrictedSpawnTeamDirectSelectionV1({
     connectedServices: bindings.data, teamCredentialBindings: input.teamCredentialBindings }) : [];
@@ -137,14 +140,14 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
     return refuseScopedSessionCredential();
   }
   // The picked connected account is the Agent's sign-in.
-  if (picked.length > 0) return null;
+  if (pickedByService.some(([serviceId]) => serviceId !== input.modelSourceServiceId)) return null;
   if (!input.agentId) return projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE);
   const agent = input.registry.contributes.agentDefinitionsById.get(input.agentId);
   const entry = await input.registry.acquireAgentCatalogEntry?.(input.agentId);
   // A key also reaches the Agent under a name it declares only for its connected accounts.
   const signInNames = [...readAgentCredentialEnvironmentNames(agent),
     ...entry?.connectedAccountEnvironmentUses?.filter(use => use.signsIn).map(use => use.environmentKey) ?? []];
-  const selected = input.suppliedProvider || signInNames.some(name => Boolean(input.environmentVariables[name]?.trim())
+  const selected = input.suppliedProvider || picked.length > 0 || signInNames.some(name => Boolean(input.environmentVariables[name]?.trim())
     || Object.hasOwn(input.grantedSecrets?.bindings ?? {}, name) || input.suppliedSecretNames?.includes(name));
   const observesLocalCredentials = !selected && (await entry?.getCliAuthSpec?.())?.observesLocalCredentials;
   if (!selected && !(agent?.identity && isCustomAcpAgentContributionIdentityV1(agent.identity)) && !observesLocalCredentials) {

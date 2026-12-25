@@ -30,9 +30,10 @@ import { startManagedProviderConsumerApplication, type ExposeManagedProviderCons
 import { resolveProviderBrokerLocalCredential } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
 import { composeProviderBindingMaterialization, type ComposedProviderBindingMaterialization } from '@/providers/spawn/compose';
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { createProviderLaunchResourceScope, type ProviderLaunchCleanup, type ProviderLaunchResourceScope } from './resourceScope';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
-import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, type ObserveConnectedAccountSourceModels } from '@/providers/modelManagement/connectedAccountModelObservation';
+import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, type ObserveConnectedAccountModels, type ObserveConnectedAccountSourceModels } from '@/providers/modelManagement/connectedAccountModelObservation';
 import { logger } from '@/ui/logger';
 
 export type ManagedPurposeLaunchContext = Readonly<{
@@ -44,6 +45,10 @@ export type ManagedPurposeLaunchContext = Readonly<{
   resolveManagedPurposeBindingIntentSelection?: ResolveManagedProviderPurposeBindingIntentSelection;
   purposeBindings?: Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings'>;
   connectedAccountRequestAuth?: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'>;
+  /** A Session given its accounts as grants has them only once it exists, so they are read when its Agent is prepared. */
+  readSessionAccountPorts?: () => Pick<ManagedPurposeLaunchContext, 'purposeBindings' | 'connectedAccountRequestAuth' | 'accountAuthority'>;
+  /** The picked model as its person's own device listed it. This Machine can't list that account's models. */
+  suppliedModel?: ProviderModelDescriptorV1;
   restartCredentialAdmission?: Readonly<{
     operationId: string;
     /** Whether the Session's own person picked it. Another person's account runs, but isn't saved with the Session. */
@@ -140,7 +145,10 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   await activateAgentRuntimeContributionOnDemand(input.lease.registry, input.agentId);
   const adapter = readLeasedAgentProviderBindingAdapter(input);
   if (!adapter) return refuse('provider_incompatible_with_agent');
-  const observeModels = input.observeConnectedAccountSourceModels
+  const { suppliedModel } = input;
+  const observeModels: ObserveConnectedAccountModels | undefined = suppliedModel
+    ? async ({ source }) => source.family.catalogObservation ? { source: 'dynamic', models: [suppliedModel], stale: false } : null
+    : input.observeConnectedAccountSourceModels
     ? createConnectedAccountModelObserver({ registry, observe: input.observeConnectedAccountSourceModels,
       resolveContributedCatalogParsers: async identity => {
         const acquired = await input.lease.registry.acquireProviderCatalogParsers?.(identity);
@@ -160,7 +168,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
       request: { machineId, agentTargetKey, connectedAccountTarget: binding.target, mode: 'management',
         includeDirectMaterialization: true, sourceCatalog: true },
       resolveSelection: input.resolveManagedPurposeBindingIntentSelection, readModelProjection: input.readModelProjection,
-      observeModels: provider.definition.managedRuntime ? undefined : observeModels, signal });
+      observeModels: provider.definition.managedRuntime && !suppliedModel ? undefined : observeModels, signal });
     if (catalog.error) { catalogError ??= catalog.error; continue; }
     const modelId = connectedRef.modelId;
     for (const group of catalog.groups) {
@@ -237,12 +245,13 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     const { purpose } = binding;
     const resources = createProviderLaunchResourceScope();
     try {
+      const { purposeBindings: accountBindings, connectedAccountRequestAuth, accountAuthority } = input.readSessionAccountPorts?.() ?? input;
       const managedRuntime = provider.definition.managedRuntime;
       let source: Source;
       const carrierEndpointTemplateId = group.application.endpointTemplateId;
       if (managedRuntime) {
         const custody = createManagedProviderExplicitStartCustody({ machineId, happyHomeDir: input.happyHomeDir,
-          runtimeRegistryLease: input.lease, accountAuthority: input.accountAuthority });
+          runtimeRegistryLease: input.lease, accountAuthority });
         const runtime = resolveProviderManagedRuntimeFromContributionV1({ implementationIdentity: provider.identity,
           definition: { ...provider.definition, managedRuntime }, connectedAccountDeclarations: provider.connectedAccountDeclarations });
         const purposeBindings = await resolveManagedProviderPurposeBindingSnapshot({ implementationIdentity: provider.identity,
@@ -261,12 +270,11 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         if ('unavailable' in acquired) return refuse('provider_endpoint_unavailable', acquired.failureCause ? acquired : undefined);
         source = { ...acquired.projection, retire: acquired.retire };
       } else {
-        const { connectedAccountRequestAuth, purposeBindings } = input;
         const { endpoint, requestAuthUses, family } = group.source;
-        if (!connectedAccountRequestAuth || !purposeBindings || !endpoint.baseUrl) return refuse('provider_endpoint_unavailable');
+        if (!connectedAccountRequestAuth || !accountBindings || !endpoint.baseUrl) return refuse('provider_endpoint_unavailable');
         const use = requestAuthUses.find(use => use.purpose === family.purpose);
         if (!use) return refuse('provider_authorization_changed');
-        const lease = purposeBindings.activatePurposeBindings({
+        const lease = accountBindings.activatePurposeBindings({
           subject: { kind: 'operation', operationId: scope.kind === 'session' ? scope.sessionId : scope.executionRunId,
             consumer: provider.identity, ...(scope.kind === 'session' ? { sessionId: scope.sessionId } : {}),
             isCurrent: () => !signal.aborted },

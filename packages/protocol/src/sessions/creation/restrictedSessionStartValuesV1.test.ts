@@ -4,6 +4,7 @@ import { AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogSchemasV1.js'
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { createProviderErrorV1 } from '../../providers/errors.js';
 import { prepareRestrictedSessionStartV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
 const shared = formatSharedSavedSecretRefV1('resource-1');
@@ -183,6 +184,62 @@ describe('start values for another person\'s Machine', () => {
   it('refuses an Agent entry or profile that is gone', async () => {
     await expect(prepare({ agent: null }).result).resolves.toMatchObject({ ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE' });
     await expect(prepare({ profile: null }).result).resolves.toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable' });
+  });
+
+  describe('with a model of the person\'s own AI account', () => {
+    const service = 'happier.agent.muse/muse-account';
+    const serviceRef = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+    const ref = { source: 'connected_account' as const, purpose: { consumer: { pluginId: 'happier.provider.gateway', localId: 'gateway' }, purpose: 'inference' },
+      endpointTemplateId: 'default', agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'muse-1' };
+    const row = { descriptor: { id: 'muse-1', name: 'Muse 1' }, credentialKind: 'token' as const };
+    const start = (binding: Record<string, unknown>) => ({ modelSelection: { v: 2 as const, updatedAt: 1, ref },
+      connectedServices: { v: 2 as const, bindingsByServiceId: { [service]: { source: 'connected' as const, ...binding } } } }) as
+      Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
+    const ports = { readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map<string, number>(),
+      readSavedSecretValues: async () => new Map<string, string>(), readPoolAccount: async () => null,
+      readAgentSignInDefault: async () => null };
+
+    const reads = (accountId: string, credentialKind: 'token' | null = 'token') => ({
+      readConnectedAccountModels: async (_ref: unknown, services: unknown) => ({ status: 'success' as const,
+        groups: JSON.stringify(services).includes(`"${accountId}"`) ? [
+          { connectedAccountTarget: { kind: 'account' as const, account: { service: serviceRef, accountId: 'other' } }, rows: [
+            { ref: { ...ref, modelId: 'muse-0' }, descriptor: { id: 'muse-0', name: 'Muse 0' } }] },
+          { connectedAccountTarget: { kind: 'account' as const, account: { service: serviceRef, accountId } }, rows: [{ ref, descriptor: row.descriptor }] },
+        ] : [] }),
+      readConnectedAccountKind: async (account: Readonly<{ accountId: string }>) => account.accountId === accountId ? credentialKind : undefined,
+    });
+
+    it('sends the picked model with the kind of its account', async () => {
+      await expect(prepareRestrictedSessionStartV1({ ...ports, ...reads('mine'), spawnInput: start({ selection: 'profile', profileId: 'mine' }) }))
+        .resolves.toEqual({ ok: true, startValues: { connectedAccountModel: row } });
+    });
+
+    it('sends the model of an account whose kind the Home never recorded without a kind', async () => {
+      await expect(prepareRestrictedSessionStartV1({ ...ports, ...reads('mine', null), spawnInput: start({ selection: 'profile', profileId: 'mine' }) }))
+        .resolves.toEqual({ ok: true, startValues: { connectedAccountModel: { descriptor: row.descriptor } } });
+    });
+
+    it('sends a pool as the one account it uses now', async () => {
+      await expect(prepareRestrictedSessionStartV1({ ...ports, ...reads('second'), spawnInput: start({ selection: 'group', groupId: 'team-pool' }),
+        readPoolAccount: async pool => pool.groupId === 'team-pool' ? 'second' : null }))
+        .resolves.toEqual({ ok: true, startValues: { connectedAccountModel: row },
+          connectedServices: { v: 2, bindingsByServiceId: { [service]: { source: 'connected', selection: 'profile', profileId: 'second' } } } });
+    });
+
+    it('refuses before anything starts when the model or the pool has nothing to offer now', async () => {
+      const mine = start({ selection: 'profile', profileId: 'mine' });
+      await expect(prepareRestrictedSessionStartV1({ ...ports, ...reads('another'), spawnInput: mine }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'provider_catalog_unavailable' });
+      // Listed, but gone from the Account since.
+      await expect(prepareRestrictedSessionStartV1({ ...ports, ...reads('mine'), readConnectedAccountKind: async () => undefined, spawnInput: mine }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'provider_catalog_unavailable' });
+      const offline = createProviderErrorV1('machine_offline');
+      await expect(prepareRestrictedSessionStartV1({ ...ports, ...reads('mine'), spawnInput: mine,
+        readConnectedAccountModels: async () => ({ status: 'error', error: offline }) }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_offline', details: offline });
+      await expect(prepareRestrictedSessionStartV1({ ...ports, ...reads('mine'), spawnInput: start({ selection: 'group', groupId: 'team-pool' }) }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable' });
+    });
   });
 
   it('opens no packet that carries a secret reference, a typed secret or catalog facts', () => {

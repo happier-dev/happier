@@ -99,7 +99,7 @@ export async function readConnectedAccountCatalogSources(input: ConnectedAccount
     const profile = selection.resolved.observation?.profiles.find(profile =>
       profile.ref.accountId === selection.resolved.account.accountId);
     return { selection, provider, family, endpoints, requestAuthUses,
-      refusal: readConnectedServiceCredentialKindRefusal(profile?.kind, family.credentialKinds, 'provider') };
+      refusal: readConnectedServiceCredentialKindRefusal(selection.resolved.credentialKind ?? profile?.kind, family.credentialKinds, 'provider') };
   }));
   const sources = [];
   let credentialKindRecovery: ConnectedServiceCredentialKindRecovery | undefined;

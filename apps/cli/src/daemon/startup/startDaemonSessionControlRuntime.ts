@@ -5179,6 +5179,7 @@ export async function startDaemonSessionControlRuntime(
                 ...(spawnParams.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: spawnParams.resolveManagedPurposeBindingIntentSelection } : {}),
                 prepareConnectedAccountOperationSelection: spawnParams.prepareConnectedAccountOperationSelection,
                 managedProviderAccountAuthority: spawnParams.managedProviderAccountAuthority,
+                managedProviderOperationAuthority: params.managedProviderOperationAuthority,
                 connectedAccountRequestAuth: connectedAccountRequestAuthService,
                 observeConnectedAccountSourceModels: params.observeConnectedAccountSourceModels,
                 ...(spawnParams.activateSessionPurposeBindings

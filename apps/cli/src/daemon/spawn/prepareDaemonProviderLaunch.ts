@@ -88,7 +88,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     sessionGrantedSecrets?: ReadonlyMap<string, string>;
     readModelProjection?: ProviderRuntimeModelProjectionReader;
-}> & Pick<ManagedPurposeLaunchContext, 'purposeBindings' | 'connectedAccountRequestAuth' | 'providerConnectionHttpTransport' | 'resolveProviderAddresses' | 'observeConnectedAccountSourceModels'>): Promise<PreparedDaemonProviderLaunch | DaemonProviderLaunchRefusal> {
+}> & Pick<ManagedPurposeLaunchContext, 'readSessionAccountPorts' | 'suppliedModel' | 'purposeBindings' | 'connectedAccountRequestAuth' | 'providerConnectionHttpTransport' | 'resolveProviderAddresses' | 'observeConnectedAccountSourceModels'>): Promise<PreparedDaemonProviderLaunch | DaemonProviderLaunchRefusal> {
     const sourceModel = input.teamModelRow;
     if (sourceModel && (sourceModel.availability !== 'available'
         || sourceModel.selection.agentTargetKey !== input.modelSelection?.ref.agentTargetKey
@@ -186,7 +186,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
             purposeBindings: input.purposeBindings, connectedAccountRequestAuth: input.connectedAccountRequestAuth,
             observeConnectedAccountSourceModels: input.observeConnectedAccountSourceModels,
             providerConnectionHttpTransport: input.providerConnectionHttpTransport, resolveProviderAddresses: input.resolveProviderAddresses,
-            accountAuthority: input.managedProviderAccountAuthority },
+            accountAuthority: input.managedProviderAccountAuthority,
+            readSessionAccountPorts: input.readSessionAccountPorts, suppliedModel: input.suppliedModel },
         resolvePrerequisites: async (providerBindingContext) => {
             const providerPrerequisites = await resolveSpawnChildEnvironment({
                 admittedAgentCliLaunch: input.admittedAgentCliLaunch,

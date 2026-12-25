@@ -7,6 +7,7 @@ import {
     type ProviderRecoveryActionV1,
 } from '@happier-dev/protocol/providers/errors';
 
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { PluginSecretSourceFailureV1Schema, SAVED_SECRET_VAULT_READ_PHASE_V1, type PluginSecretSourceFailureV1 } from '@happier-dev/protocol/plugins/contributions/secretSources';
 import type { ConnectedServiceCredentialKindRecovery } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
@@ -380,6 +381,10 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
         ...(error.failureCause?.errorCode === 'provider_model_not_found' ? PRESENTATIONS.provider_model_not_found : {}),
         // A typed transport cause that names the fix replaces the generic sentence (an unknown host: the Base URL).
         ...(error.failureCause?.errorCode === 'ENOTFOUND' ? { descriptionKey: 'settingsProviders.errors.hostNotFoundDescription' as const } : {}),
+        // Somebody else's computer holds none of this person's Account.
+        ...(error.failureCause && 'nativeErrorReason' in error.failureCause
+            && error.failureCause.nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 ? {
+                titleKey: 'common.unavailable' as const, descriptionKey: 'settingsProviders.errors.ownComputerNeededDescription' as const } : {}),
         ...(error.failureCause?.errorCode === 'machine_manage_required' ? { descriptionKey: 'toolView.actionOutcome.cause.machineManageRequired' as const } : {}),
         ...(error.failureCause?.phase === 'execution_authorization'
             && 'nativeErrorReason' in error.failureCause

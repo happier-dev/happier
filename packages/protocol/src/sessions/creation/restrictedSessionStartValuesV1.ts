@@ -4,7 +4,11 @@ import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.j
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AcpCatalogDefinitionV1Schema, type AcpCatalogDefinitionV1 } from '../../acp/catalog/catalogSchemasV1.js';
 import { listSelectedProviderSessionGrantsV1, SelectedProviderConnectionV1Schema, type selectProviderConnectionForActionV1 } from '../../providers/connections/selectedConnectionV1.js';
-import type { SessionModelSelection } from '../../providers/selection/v2.js';
+import { areConnectedAccountSessionModelRefsEqual, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '../../providers/selection/v2.js';
+import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionResponseV1 } from '../../rpc/providers.js';
+import type { ConnectedServiceCredentialKind } from '../../connect/connectedServiceCredentialKind.js';
+import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
+import { ConnectedServiceCredentialKindSchema } from '../../connect/connectedServiceCredentialKind.js';
 import { readSessionModelSelectionProviderConnectionId } from '../../providers/selection/v2.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { AiLaunchProfileV1Schema, isLaunchProfileV2, type AiLaunchProfile } from '../../profiles/read.js';
@@ -38,8 +42,9 @@ const PROFILE_SOURCE_FIELDS = ['artifactId', 'secretBindings', 'shared', 'viewOn
 
 /**
  * What a Session on another person's Machine can't read from its requester's Account: the selected custom
- * Agent's catalog entry, the selected launch profile and the selected Provider connection. None carries a
- * secret value; the connection names its keys by reference, and selected secrets reach the Session as its own grants.
+ * Agent's catalog entry, the selected launch profile, the selected Provider connection, and the picked model of
+ * their own AI account with the kind of that account. None carries a secret value; the connection names its keys by
+ * reference, and selected secrets reach the Session as its own grants.
  * The Machine keeps these values to run the Session again.
  */
 export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
@@ -54,6 +59,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
     z.refine(selected => selected.credentials === undefined, 'Start values carry no secret value'))),
   /** Which variables the Session's `startEnvironment` grant brings. */
   secretEnvironmentNames: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+  connectedAccountModel: z.optional(z.strictObject({ descriptor: ProviderModelDescriptorV1Schema,
+    credentialKind: z.optional(ConnectedServiceCredentialKindSchema) })),
 }));
 export type RestrictedSessionStartValuesV1 = Readonly<z.infer<typeof RestrictedSessionStartValuesV1Schema>>;
 
@@ -102,6 +109,13 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   readLaunchProfile(profileId: string): Promise<AiLaunchProfile | null>;
   /** The requester's own connection as the addressed Machine may see it. */
   selectProviderConnection?(connectionId: string): Promise<ReturnType<typeof selectProviderConnectionForActionV1>>;
+  /** The models of the requester's own picked accounts, listed by a computer that holds those accounts. */
+  readConnectedAccountModels?(ref: ConnectedAccountSessionModelRefV2, connectedServices: ConnectedServiceBindingsV2 | undefined):
+    Promise<Extract<DaemonProviderModelProjectionResponseV1, { status: 'error' }> | Readonly<{ status: 'success';
+      groups: readonly (Pick<DaemonProviderModelProjectionGroupV1, 'connectedAccountTarget'>
+        & Readonly<{ rows: readonly Pick<DaemonProviderModelProjectionGroupV1['rows'][number], 'ref' | 'descriptor'>[] }>)[] }>>;
+  /** Null when the Home never recorded the account's kind, undefined when the requester has no such account. */
+  readConnectedAccountKind?(account: QualifiedConnectedAccountRef): Promise<ConnectedServiceCredentialKind | null | undefined>;
   /** One fresh observation of the selected Profile and Agent defaults. Unavailable resources are absent. */
   readSavedSecretRevisions(resourceIds: readonly string[]): Promise<ReadonlyMap<string, number>>;
   /** The values of saved secrets that the Agent uses inside a longer value. Unavailable ones are absent. */
@@ -260,11 +274,24 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
       [serviceId]: { source: 'connected', selection: 'profile', profileId } } };
   }
 
+  let connectedAccountModel: RestrictedSessionStartValuesV1['connectedAccountModel'];
+  if (model && 'source' in model && model.source === 'connected_account') {
+    const listed = await input.readConnectedAccountModels?.(model, connectedServices ?? spawnInput.connectedServices);
+    if (listed?.status === 'error') return refuse(listed.error.code, listed.error.code, listed.error);
+    for (const { connectedAccountTarget: source, rows } of listed?.groups ?? []) {
+      const offered = rows.find(({ ref }) => 'source' in ref && areConnectedAccountSessionModelRefsEqual(ref, model));
+      const credentialKind = offered && source?.kind === 'account' ? await input.readConnectedAccountKind?.(source.account) : undefined;
+      if (offered && credentialKind !== undefined) connectedAccountModel = { descriptor: offered.descriptor, ...(credentialKind ? { credentialKind } : {}) };
+    }
+    if (!connectedAccountModel) return refuse('provider_catalog_unavailable', 'The models of this account are unavailable.', { modelId: model.modelId });
+  }
+
   return { ok: true,
     ...(connectedServices ? { connectedServices } : {}),
     ...(secretEnvironmentNames.length > 0 ? { secretEnvironment } : {}),
-    ...(agent || launchProfile || provider || secretEnvironmentNames.length > 0 ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
+    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
       ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}),
+      ...(connectedAccountModel ? { connectedAccountModel } : {}),
       ...(secretEnvironmentNames.length > 0 ? { secretEnvironmentNames } : {}) }) } : {}),
     ...(Object.keys(bindings).length > 0 ? { secretReferenceOverlay: { v: 1, bindings } } : {}) };
 }

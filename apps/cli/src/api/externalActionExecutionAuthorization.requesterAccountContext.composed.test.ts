@@ -3052,6 +3052,43 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       .toEqual(choice === 'chosen for the Agent' ? ['Uses your default account current (happier.agent.codex/openai-codex).\n'] : []);
   });
 
+  it('starts on another person\'s Machine with the one account a pool uses now', async () => {
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(25));
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const events: string[] = [];
+    const actionId = 'session.spawn_new' as const;
+    const target = await home('plain', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true,
+      restrictedProfile: { installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url'),
+        read: url => url.pathname === '/v4/connect/qualified/group' ? { group: { v: 1, ref: { service, groupId: 'pool' },
+          incarnation: 'csgi_0123456789ABCDEFGHJKMNPQRS', displayName: 'Pool', policy: {}, activeConnectedAccountId: 'current', generation: 1,
+          runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1, members: [] } }
+          : url.pathname === '/v4/connect/qualified/credential' ? { ref: { service, accountId: 'current' }, authenticationModeId: 'oauth',
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
+            metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh',
+              idToken: 'current-id', expiresAtMs: String(Date.now() + 86_400_000), providerAccountId: 'current' } } } } : undefined,
+        async observeGrants(body) {
+          const request = SessionSecretGrantRequestV1Schema.parse(body);
+          expect(request.operation === 'set' && request.grants.map(({ credential }) => credential))
+            .toMatchObject([{ service, accountId: 'current' }]);
+        } } });
+    const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
+    const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1',
+      input: { creationKey: 'foreign-placed-session', executionTarget: placement,
+        sessionPlacement: { kind: 'machine', target: placement }, directory: { kind: 'path', path: '/tmp' },
+        permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool' } } },
+        observeSessionCommit: true },
+      target: { kind: 'machine', machineId: placement.machineId },
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
+    expect(result).toMatchObject({ ok: true });
+    expect(events).toContain('requester-selected-grants');
+    const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(delivered.envelope.v === 1 && delivered.envelope.input).toMatchObject({ connectedServices: { v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'current' } } } });
+  });
+
   const beforeAction = { automationId: 'automation', triggerId: 'before', triggerRevision: 7 };
   it.each([
     { selection: 'exact Before-Action selection', triggerSelection: [beforeAction], teamPick: undefined },

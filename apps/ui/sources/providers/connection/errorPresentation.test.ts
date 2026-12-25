@@ -1,3 +1,4 @@
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1, providerErrorFromRpcFailure, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
@@ -55,6 +56,13 @@ describe('provider error presentation', () => {
             .toBe('settingsProviders.errors.hostNotFoundDescription');
         expect(presentProviderError({ ...unreachable, failureCause: cause('ECONNRESET') }).descriptionKey)
             .toBe(presentProviderError(unreachable).descriptionKey);
+    });
+
+    it('names the person\'s own computer when somebody else\'s holds none of their Account', () => {
+        const withheld = { phase: 'requester.settings', errorCode: 'requester_account_material_unavailable', errorClass: 'Error',
+            httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 };
+        expect(presentProviderError({ ...createProviderErrorV1('agent_error'), failureCause: withheld }).descriptionKey)
+            .toBe('settingsProviders.errors.ownComputerNeededDescription');
     });
 
     it('classifies stale Account grants separately from stale Machine grants', () => {
