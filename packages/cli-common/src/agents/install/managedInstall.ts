@@ -5,7 +5,7 @@ import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import type { AgentCliInstallPlatform, AgentCliManagedInstallSpec } from '@happier-dev/agents';
 import type { fetchGitHubLatestRelease, fetchGitHubReleaseByTag } from '@happier-dev/release-runtime';
 
-import { execFileWithDeadline, resolveWindowsCommandInvocation } from '../../process/index.js';
+import { execFileWithDeadline, resolveExecutableSearchPath, resolveWindowsCommandInvocation } from '../../process/index.js';
 
 import { createManagedToolScratchDir } from '../createManagedToolScratchDir.js';
 import { removeHappierTempDirAsync } from '../../tempDirs/createHappierTempDir.js';
@@ -189,9 +189,12 @@ export async function installManagedPackageAgentCli(params: Readonly<{
 
     const childEnv = buildManagedPackageInstallEnvironment(params.env, workspaceDir);
     if (runtimePathEntries.length > 0) {
-      childEnv.PATH = [...runtimePathEntries, String(childEnv.PATH ?? params.env.PATH ?? '')]
-        .filter((value) => value.length > 0)
-        .join(delimiter);
+      const searchPath = resolveExecutableSearchPath(childEnv);
+      // A copied Windows environment spells it `Path`; beside `PATH` the child would get only one of them.
+      if (process.platform === 'win32') {
+        for (const key of Object.keys(childEnv)) if (key.toUpperCase() === 'PATH') delete childEnv[key];
+      }
+      childEnv.PATH = [...runtimePathEntries, searchPath].filter((value) => value.length > 0).join(delimiter);
     }
     const { packageName, allowBuild } = params.managedInstall;
     // Built-in Agents declare a bare npm identity. Typed package recipes can

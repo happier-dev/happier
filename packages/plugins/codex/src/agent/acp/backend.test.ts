@@ -41,6 +41,17 @@ describe('buildCodexNativeAcpRuntimeOptions', () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it('keeps the search path of a Windows launch, which spells it `Path`', ({ onTestFinished }) => {
+    // Platform boundary: Windows reads `PATH` and `Path` as one variable and passes on only one of them.
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    onTestFinished(() => { Object.defineProperty(process, 'platform', platform); });
+    const { transport } = buildCodexNativeAcpRuntimeOptions({ kind: 'create', sessionId: 'windows', cwd: '/workspace',
+      launchEnvironment: { values: { Path: 'C:\\Windows\\System32' }, unset: [] } });
+    expect(Object.entries(transport.env ?? {}).filter(([name]) => name.toUpperCase() === 'PATH'))
+      .toEqual([['PATH', [resolve('/workspace', 'scripts', 'shims'), 'C:\\Windows\\System32'].join(delimiter)]]);
+  });
+
   it.each([
     { mode: 'read-only', nativeSandbox: 'off', approval: 'untrusted', sandbox: 'danger-full-access' },
     { mode: 'read-only', nativeSandbox: 'on', approval: 'never', sandbox: 'read-only' },

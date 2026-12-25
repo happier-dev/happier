@@ -354,8 +354,8 @@ describe('managedPnpm bootstrap race protection', () => {
       vi.spyOn(childProcess, 'spawnSync').mockImplementation((command) => {
         const stdout = String(command).endsWith('whoami.exe') ? `"fixture","${sid}"`
           : JSON.stringify({ ownerSid: sid, protected: true, reparsePoint: false,
-            rules: [{ sid, type: 'Allow', inherited: false, rights: 'FullControl' },
-              { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' }] });
+            rules: [{ sid, type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'ContainerInherit, ObjectInherit/None' },
+              { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'ContainerInherit, ObjectInherit/None' }] });
         return { pid: 0, status: 0, signal: null, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0),
           output: [null, Buffer.from(stdout), Buffer.alloc(0)] };
       });

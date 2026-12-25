@@ -4,7 +4,7 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fetchGitHubLatestRelease, fetchGitHubReleaseByTag } from '@happier-dev/release-runtime';
 import { execFileWithDeadline } from '../process/index.js';
@@ -326,8 +326,8 @@ describe('installAgentCli vendor_recipe execution gating', () => {
     const windowsCommands = process.platform === 'win32' ? null : vi.spyOn(childProcess, 'spawnSync').mockImplementation((command) => {
       const stdout = String(command).endsWith('whoami.exe') ? `"fixture","${sid}"`
         : JSON.stringify({ ownerSid: sid, protected: true, reparsePoint: false,
-          rules: [{ sid, type: 'Allow', inherited: false, rights: 'FullControl' },
-            { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' }] });
+          rules: [{ sid, type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'ContainerInherit, ObjectInherit/None' },
+            { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'ContainerInherit, ObjectInherit/None' }] });
       return { pid: 0, status: 0, signal: null, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0),
         output: [null, Buffer.from(stdout), Buffer.alloc(0)] };
     });
@@ -356,7 +356,9 @@ describe('installAgentCli vendor_recipe execution gating', () => {
       });
       const result = await installAgentCli({
         agentId: 'opencode', platform: 'win32', logDir, skipIfInstalled: false,
-        env: { ...process.env, HAPPIER_HOME_DIR: homeDir, PATH: '', PATHEXT: '.EXE;.CMD;.BAT;.COM', COMSPEC: 'C:\\WINDOWS\\system32\\cmd.exe' },
+        // A copied Windows environment keeps the system's own spelling `Path`.
+        env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH')),
+          HAPPIER_HOME_DIR: homeDir, Path: 'C:\\WINDOWS\\system32', PATHEXT: '.EXE;.CMD;.BAT;.COM', COMSPEC: 'C:\\WINDOWS\\system32\\cmd.exe' },
         deps: { ensureManagedPnpmCommand: async () => 'C:\\happier\\managed\\pnpm.cmd',
           ensureManagedJavaScriptRuntimeCommand: async () => runtimeCommand, execFileWithDeadline: runCommand },
       });
@@ -366,7 +368,8 @@ describe('installAgentCli vendor_recipe execution gating', () => {
       const firstCall = runCommand.mock.calls[0];
       expect(firstCall?.[0]).toBe('C:\\WINDOWS\\system32\\cmd.exe');
       expect(firstCall?.[1].join(' ')).toContain('pnpm.cmd');
-      expect(String(firstCall?.[2].env?.PATH ?? '')).toContain(runtimeDir);
+      expect(Object.entries(firstCall?.[2].env ?? {}).filter(([name]) => name.toUpperCase() === 'PATH'))
+        .toEqual([['PATH', [runtimeDir, 'C:\\WINDOWS\\system32'].join(delimiter)]]);
       expect(await readFile(join(homeDir, 'tools', 'providers', 'opencode', 'current', 'workspace', 'node_modules', '.bin', 'opencode.cmd'), 'utf8')).toContain('2.2.5');
     } finally {
       Object.defineProperty(process, 'platform', originalPlatformDescriptor);

@@ -12,16 +12,16 @@ export function buildCodexAcpEnvOverrides(params?: Readonly<{
 }>): Record<string, string> {
   const projectDir = params?.projectDir ?? process.cwd();
   const shimsDir = resolve(projectDir, 'scripts', 'shims');
-  const basePath = ((params?.baseEnv === undefined ? process.env.PATH : params.baseEnv.PATH) ?? '').trim();
-
-  const PATH = !basePath ? shimsDir : `${shimsDir}${delimiter}${basePath}`;
+  // Windows reads `PATH` and `Path` as one variable, and a launch there usually spells it `Path`.
+  const isPath = (key: string) => (process.platform === 'win32' ? key.toUpperCase() : key) === 'PATH';
+  let basePath = params?.baseEnv === undefined ? process.env.PATH : undefined;
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(params?.baseEnv ?? {})) {
-    if (typeof value === 'string') {
-      env[key] = value;
-    }
+    if (typeof value !== 'string') continue;
+    if (isPath(key)) basePath = value;
+    else env[key] = value;
   }
-  env.PATH = PATH;
+  env.PATH = [shimsDir, basePath?.trim()].filter(Boolean).join(delimiter);
   delete env.CODEX_THREAD_ID;
   delete env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE;
   delete env.CODEX_SHELL;
