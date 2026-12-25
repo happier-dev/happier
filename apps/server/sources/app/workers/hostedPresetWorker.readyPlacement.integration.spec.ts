@@ -3309,8 +3309,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             managedCreationId: seeded.managedId, workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}',
             assignments: { create: { machineId: seeded.machineId, priority: 0 } } } });
         const rootId = randomUUID();
-        for (const step of [{ id: rootId, sequence: 1n, parentRecordId: null, lifecycle: 'running' },
-            { id: randomUUID(), sequence: 2n, parentRecordId: rootId, lifecycle: 'completed' }]) {
+        for (const step of [{ id: rootId, sequence: 1n, parentRecordId: null, lifecycle: 'running' as const },
+            { id: randomUUID(), sequence: 2n, parentRecordId: rootId, lifecycle: 'completed' as const }]) {
             await db.workflowRunInvocation.create({ data: { ...step, runId: interruptedId, memberOrdinal: 0n, attempt: 0n,
                 contentRevision: 1n, contentEnvelope: '{}' } });
         }
