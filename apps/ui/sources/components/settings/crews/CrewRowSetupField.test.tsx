@@ -117,7 +117,7 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
     const row = (rowId: string) => [stored().lead, ...stored().members].find(candidate => candidate?.rowId === rowId);
     const setupLabel = (rowId: string) => find(`crew.row.${rowId}.setup.trigger`)?.props.accessibilityLabel as string | undefined;
     return {
-        presets, state, serverId: served.homes.home!.id, find, banner, press,
+        presets, state, serverId: served.homes.home!.id, text: () => screen.getTextContent(), find, banner, press,
         agentChoices: () => screen.findAllByType(AgentInputChipPickerPopover).flatMap(picker => picker.props.open ? picker.props.options.map((option: AgentInputChipPickerOption) => option.id) : []), row, setupLabel, stored,
         presetWrites: () => served.requests
             .filter(request => request.method === 'POST' && request.path === PROFILE_RECORDS_ROUTE_V1)
@@ -264,6 +264,15 @@ it('keeps naming a saved Agent that its Role no longer offers', async () => {
     await f.press('crew.row.child.setup.trigger');
     await f.press('crew.row.child.setup.custom.open');
     await vi.waitFor(() => expect(f.find('crew.row.child.setup.custom-agentTarget')?.props.accessibilityLabel).toContain('Kilo'));
+});
+
+it('says on the row that its Agent can\u2019t keep to a Role that changes no files', async () => {
+    const f = await openCrew({ childAgent: 'agent:happier.agent.kilo/kilo' });
+    await vi.waitFor(() => expect(f.find('crew.row.child.setupProblem')).toBeTruthy(), { timeout: 10_000 });
+    expect(f.text()).toContain(t('errors.rolePolicyUnenforceable'));
+    const allowed = await openCrew({ childAgent: 'agent:happier.agent.claude/claude' });
+    await vi.waitFor(() => expect(allowed.text()).toContain('Claude'), { timeout: 10_000 });
+    expect(allowed.find('crew.row.child.setupProblem')).toBeFalsy();
 });
 
 it('names the presets that start this crew, and opens one', async () => {

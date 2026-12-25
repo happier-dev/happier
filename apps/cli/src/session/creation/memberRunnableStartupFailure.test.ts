@@ -67,4 +67,22 @@ describe('member-runnable Agent startup refusal', () => {
       expect(result.launchError?.message).toContain(resolveAgentDisplayTitle('codex'));
       expect(result.launchError?.message).toMatch(/install.*managed runtime/iu);
     });
+
+  it('tells the caller that an Agent can’t keep to a read-only Role, and that trying again won’t help', async () => {
+    const childProcess = new ChildProcess();
+    Object.defineProperty(childProcess, 'exitCode', { value: 1 });
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: 'member-session',
+      processStartTimeMs: 100, processCommandHash: 'a'.repeat(64), childProcess };
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'droid',
+      error: Object.assign(new Error('PRIVATE_RUNTIME'), { code: 'role_policy_unenforceable' }), occurredAt: 101 });
+    expect(issue.sanitizedPreview).toMatch(/limited to reading files/u);
+    const observed = await awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener), sessionId: 'member-session',
+      getTrackedSessions: () => [tracked], readStartupFailure: async () => issue, timeoutMs: null });
+    expect(observed).toMatchObject({ status: 'runner_exited', code: 'role_policy_unenforceable' });
+    if (observed.status !== 'runner_exited' || !observed.code) throw new Error('Expected a typed exit');
+    const result = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({ errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK',
+      errorMessage: issue.sanitizedPreview, agentId: 'droid', errorDetail: { kind: 'launch_error', code: observed.code, message: issue.sanitizedPreview } }));
+    expect(result).toMatchObject({ type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { code: 'role_policy_unenforceable', message: issue.sanitizedPreview } });
+  });
 });

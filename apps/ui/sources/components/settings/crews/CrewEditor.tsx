@@ -137,8 +137,8 @@ export function CrewEditor(props: CrewEditorProps) {
         ...(saved && saved.access !== 'owner' ? [saved.crewId] : [])], [crew.members, saved]);
     const crewReferences = useProjectCrewReferences(props.scope ?? null, crewIds);
     const setupProblem = (row: CrewRowV1) => row.setup?.kind === 'crew'
-        ? crewReferences.get(row.setup.crewId)?.kind === 'notShared' ? row.setup.crewName : null
-        : props.setupProblemForRow?.(row);
+        ? crewReferences.get(row.setup.crewId)?.kind === 'notShared' ? { kind: 'gone' as const, name: row.setup.crewName } : null
+        : props.setupProblemForRow?.(row, crewRowStarters(rows, row));
     // Without a lead, whichever Session uses this list starts its rows.
     const startedBySession = crew.lead === undefined;
     const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row), startedBySession)) : [],
@@ -289,7 +289,7 @@ export function CrewEditor(props: CrewEditorProps) {
     const start = !creating && crew.lead && props.onStart
         ? {
             // Only the lead's own missing Role or preset stops Start (owner Q8, 12 Dec); a member's is said on its row.
-            disabled: offline || Boolean(setupProblem(crew.lead)) || crewRoleProblem(crew.lead, crew.lead.roleId ? roles.get(crew.lead.roleId) : undefined, props.rolesStatus) !== null,
+            disabled: offline || setupProblem(crew.lead)?.kind === 'gone' || crewRoleProblem(crew.lead, crew.lead.roleId ? roles.get(crew.lead.roleId) : undefined, props.rolesStatus) !== null,
             onPress: () => props.onStart?.(saved.crewId) }
         : undefined;
     const ownership = saved && readCrewOwnership(saved);

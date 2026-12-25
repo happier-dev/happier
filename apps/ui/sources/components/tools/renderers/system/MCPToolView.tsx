@@ -81,8 +81,11 @@ export const projectMCPDisplayText: ToolDisplayTextProjector = (tool) => {
 function ActionFailureDetail({ failure }: Readonly<{ failure: ToolActionFailurePresentation }>) {
     const fallback = failure.outcome === 'refused'
         ? t('toolView.actionOutcome.refusedReason') : t('toolView.actionOutcome.failedReason');
-    const sentence = failure.summary ? null : resolveActionExecutionFailureMessage(
-        { ok: false, errorCode: failure.code, error: failure.code }, fallback, { closedCodesOnly: true }) ?? fallback;
+    const sentenceFor = (code: string, otherwise: string) => resolveActionExecutionFailureMessage(
+        { ok: false, errorCode: code, error: code }, otherwise, { closedCodesOnly: true }) ?? otherwise;
+    // `spawn_failed` only says that a Session didn't start; the cause it carries says why.
+    const sentence = failure.summary ? null
+        : sentenceFor(failure.code, failure.cause ? sentenceFor(failure.cause, fallback) : fallback);
     const lines = [
         { key: 'code', label: t('workflows.run.technical.failureCode'), value: failure.code },
         ...(failure.cause ? [{ key: 'cause', label: t('approvals.failureTechnicalLabels.causeCode'), value: failure.cause }] : []),

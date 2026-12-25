@@ -233,6 +233,7 @@ function resolveSessionStartupFailureCause(
         return `${t(presented.titleKey)}\n${t(presented.descriptionKey)}`;
     }
     const startup = readAgentStartupFailureCode(code);
+    if (startup === 'role_policy_unenforceable') return t('errors.rolePolicyUnenforceable');
     if (startup) return t(`session.startFailure.cause.${startup}`);
     const requester = readRequesterSessionRuntimeRefusalCode(code);
     if (requester) return t(`session.startFailure.cause.${requester}`);

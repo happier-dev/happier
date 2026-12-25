@@ -29,6 +29,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { CrewEditField } from './CrewEditField';
 import { CrewSaveNotice } from './CrewSaveNotice';
 import { acceptsCrewChildren, projectCrewRows, updateCrewRow } from './crewRows';
+import type { CrewRowSetupProblem } from './useCrewRowEngines';
 import { useCrewRowDrag, type CrewRowDragContext } from './useCrewRowDrag';
 import type { CrewEditorModel } from './useCrewEditor';
 
@@ -64,8 +65,7 @@ export function CrewRosterRow(props: Readonly<{
     role?: RoleCatalogEntry;
     rolesStatus: RoleCatalogState['status'];
     roleProblem: 'gone' | 'off' | null;
-    /** The name of its preset or crew, when this person can't open it. */
-    setupProblem?: string | null;
+    setupProblem?: CrewRowSetupProblem | null;
     agentId?: string | null;
     /** Its model and effort, beside the Agent's mark. */
     engineLabel?: string | null;
@@ -108,7 +108,7 @@ export function CrewRosterRow(props: Readonly<{
     const phone = useDeviceType() === 'phone';
     const id = `crew.row.${row.rowId}`;
     // Someone else's Crew names what its owner uses: what this person can't open there isn't shared with them.
-    const notShared = props.viewOnly === true && (props.roleProblem === 'gone' || Boolean(props.setupProblem));
+    const notShared = props.viewOnly === true && (props.roleProblem === 'gone' || props.setupProblem?.kind === 'gone');
     const title = notShared && props.roleProblem && !row.label ? t(row.as === 'subagent' ? 'crews.subagent' : 'crews.session')
         : crewRowTitle(row, role, props.rolesStatus);
     const setup = crewRowSetupLabel(row.setup, crewRowOwnSetupLabel(row, role));
@@ -135,7 +135,8 @@ export function CrewRosterRow(props: Readonly<{
             ? t(lead ? 'crews.leadRoleOff' : 'crews.memberRoleOff', { name: roleDisplayName(role.role) })
             : t(lead ? 'crews.leadRoleGone' : 'crews.memberRoleGone') }
         : props.setupProblem ? { testID: `${id}.setupProblem`, fix: t('crews.chooseSetup'),
-            text: notShared ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared') : t(row.setup?.kind === 'crew' ? 'crews.memberCrewGone' : lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: props.setupProblem }) } : null;
+            text: props.setupProblem.kind === 'agentChangesFiles' ? t('errors.rolePolicyUnenforceable')
+                : notShared ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared') : t(row.setup?.kind === 'crew' ? 'crews.memberCrewGone' : lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: props.setupProblem.name }) } : null;
     const roleField = open ? <View>
         <Text variant="label">{t('crews.role')}</Text>
         {editable ? <ValueFieldSelect testID={`${id}.role`} label={t('crews.role')} fill

@@ -2,6 +2,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { buildToolCallMessageRouteId } from '@happier-dev/session-core/messages';
+import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { describe, expect, it, vi } from 'vitest';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { createSessionFixture, flattenTestStyle, makeToolCall, makeToolViewProps, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
@@ -406,6 +407,21 @@ describe('MCPToolView', () => {
         expect(rendered).toContain(t('approvals.technicalDetails'));
         expect(rendered).not.toContain('{');
         expect(resolveToolInlineErrorDisplay({ tool, normalizedToolName: tool.name, metadata: null }).append).toBeNull();
+    });
+
+    it('says why a Session could not start when the failure names the cause', async () => {
+        const message = 'This Agent can’t be limited to reading files. Choose another Agent.';
+        const text = JSON.stringify(projectSessionSpawnNewRefusalFailureV1({ type: 'error', code: 'spawn_failed', retryable: false,
+            launchError: { kind: 'launch_error', code: 'role_policy_unenforceable', message } }));
+        const tool = makeToolCall({
+            name: 'mcp__happier__action_execute',
+            state: 'error',
+            input: { actionId: 'session.spawn_new', input: {} },
+            result: { content: [{ type: 'text', text }], structuredContent: null, text, isError: true, _mcp: { serverId: 'happier', toolId: 'action_execute' } },
+        });
+        const rendered = (await renderView(tool, 'summary')).getTextContent();
+        expect(rendered).toContain(t('errors.rolePolicyUnenforceable'));
+        expect(rendered).not.toContain(t('toolView.actionOutcome.failedReason'));
     });
 
     it('says an acknowledged section move in words instead of its JSON (lab clsections:agent)', async () => {

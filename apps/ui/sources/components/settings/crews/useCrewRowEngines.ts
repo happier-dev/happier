@@ -1,9 +1,10 @@
 import * as React from 'react';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
-import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { resolveRoleEngineTargetKey, useRoleEngineCatalog, useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
@@ -11,6 +12,9 @@ import { t } from '@/text';
 
 import { useCrewMarkIds } from './crewMarks';
 import { findCrewRowPreset, readCrewRowStartEngine } from './crewRowPresentation';
+
+/** Why a row can't start with its setup: a preset or crew this person can't open, or an Agent that can't keep to its read-only Role. */
+export type CrewRowSetupProblem = Readonly<{ kind: 'gone'; name: string } | { kind: 'agentChangesFiles' }>;
 
 const NO_PRESETS: readonly AiLaunchProfile[] = [];
 
@@ -27,6 +31,7 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
 }>) {
     const { profiles, hasCompleteData } = useHomeAiLaunchProfileCatalog(scope);
     const presentEngine = useRoleEnginePresentation(scope?.serverId);
+    const { entries } = useRoleEngineCatalog(scope?.serverId);
     const presets = React.useMemo(() => [...profiles, ...unsavedPresets], [profiles, unsavedPresets]);
     const roles = React.useMemo(() => new Map(roleEntries.map(entry => [entry.roleId, entry.role])), [roleEntries]);
     const markId = useCrewMarkIds(roleEntries, presets);
@@ -47,9 +52,15 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         agentIdForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) =>
             markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), startedBySession), [markId]),
         startEngineForRow,
-        /** The row names a preset this person can't open, so it can't start. Said only once their presets are read. */
-        setupProblemForRow: React.useCallback((row: CrewRowV1): string | null => hasCompleteData && row.setup?.kind === 'preset'
-            && !findCrewRowPreset(row, presets) ? row.setup.presetName : null, [hasCompleteData, presets]),
+        /** A missing preset is said only once this person's presets are read, an Agent's limits only when it declares them. */
+        setupProblemForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = []): CrewRowSetupProblem | null => {
+            if (hasCompleteData && row.setup?.kind === 'preset' && !findCrewRowPreset(row, presets)) return { kind: 'gone', name: row.setup.presetName };
+            if (!row.roleId || roles.get(row.roleId)?.workspaceWrites !== 'deny') return null;
+            const engine = startEngineForRow(row, starters);
+            const targetKey = engine ? resolveRoleEngineTargetKey(engine.agentTargetKey) : null;
+            const capabilities = entries.find(entry => entry.backendTargetKey === targetKey)?.agentCatalogEntry.capabilities;
+            return capabilities && !supportsAgentWorkspaceWriteDenial(capabilities.sessions) ? { kind: 'agentChangesFiles' } : null;
+        }, [entries, hasCompleteData, presets, roles, startEngineForRow]),
         engineLabelForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) => {
             const engine = startEngineForRow(row, starters);
             if (engine === undefined && startedBySession) return t('agentInput.agent.sameAsSession');

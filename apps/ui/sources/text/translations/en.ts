@@ -10833,8 +10833,8 @@ const enSession = {
       connected_account_not_lendable: 'This sign-in can’t be lent to another person’s Machine. Pick an API key for this start, or start it on your own Machine.',
       access_only_expired: 'The sign-in you picked has expired. Reconnect it in Connected Accounts, then start again.',
       access_only_expiry_unavailable: 'This sign-in doesn’t record when it ends, so it can’t be lent to another person’s Machine. Reconnect it in Connected Accounts, then start again.',
-      // Isolation causes share errors.agentIsolationUnavailable in the presentation owner.
-    } satisfies Record<AgentStartupFailureCode | RequesterSessionRuntimeRefusalCode
+      // Isolation causes share errors.agentIsolationUnavailable in the presentation owner, a read-only Role errors.rolePolicyUnenforceable.
+    } satisfies Record<Exclude<AgentStartupFailureCode, 'role_policy_unenforceable'> | RequesterSessionRuntimeRefusalCode
       | Exclude<keyof typeof SESSION_PREPARATION_FAILURE_PREVIEWS,
         'agent_isolation_unavailable' | 'filesystem_identity_custody_unavailable' | AgentIsolationLaunchMaterialFailureCode>, string> & Record<string, string>,
     /** Why a Team credential binding was refused, by its closed reason; the reused reasons keep the start-failure cause. */

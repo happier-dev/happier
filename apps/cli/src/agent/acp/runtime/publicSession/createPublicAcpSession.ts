@@ -686,7 +686,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
 ): Promise<PublicAcpSessionRuntime | PublicAcpConversationRuntime> {
   const executionRunRequest = 'runId' in request ? request : null;
   if (request.configuration?.workspaceWrites === 'deny') {
-    throw Object.assign(new Error('This ACP Agent cannot enforce the hands-off role policy.'), { code: 'role_policy_unenforceable' });
+    throw Object.assign(new Error(AGENT_STARTUP_FAILURE_PREVIEWS.role_policy_unenforceable), { code: 'role_policy_unenforceable' });
   }
   const toolListRefusal = readToolListRefusal(request.configuration, request.configuration?.permissionIntent.value ?? null,
     options.definition?.permissionModeMapping);
