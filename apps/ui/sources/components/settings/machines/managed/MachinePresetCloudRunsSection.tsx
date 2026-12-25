@@ -42,8 +42,10 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
     /** What the person calls that account, or its provider. */
     accountName: string;
     value: HostedWorkerSecretPinV1 | null;
+    /** The person no longer has that account connected, so the Home has no key to use, whatever permission is still saved. */
+    accountGone?: boolean;
     disabled?: boolean;
-    /** Leads to connecting an API token for this provider: a sign-in the Home can't renew doesn't carry cloud runs. */
+    /** Leads to choosing the account: another one when this is gone, or an API token when the Home can't renew the sign-in. */
     onUseToken: () => void;
     /** On a creation step it is one switch line under "Also save as a preset"; the preset's own page gives it a section. */
     presentation?: 'flow';
@@ -64,17 +66,20 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
     const { binding } = useServerCredentialAccountScopeBinding(props.lifetime.scope.serverId);
     const signInEnds = useSignInNeedingDevices(binding, sessionsEndToEndEncrypted ? props.account : null);
     const lost = value !== null && read.status === 'ready' && !isCloudRunsKeyListed(value, read.choices);
-    const allowed = (atSave ? atSave.wanted : value !== null) && !lost;
+    const accountGone = props.accountGone === true;
+    const allowed = (atSave ? atSave.wanted : value !== null) && !lost && !accountGone;
     const endedByEncryption = useCloudRunsEndedByEncryption(props.lifetime.scope, lost ? value : null);
     const title = t('machinePresets.cloudRuns');
     const help = t('machinePresets.cloudRunsHelp', { home: readHomeSentenceName(props.lifetime.scope.serverId), account: props.accountName });
-    const disabled = props.disabled === true || saving || !allowed && (read.status !== 'ready' || signInEnds !== null);
+    const disabled = props.disabled === true || accountGone || saving || !allowed && (read.status !== 'ready' || signInEnds !== null);
     const change = (next: boolean) => {
         if (atSave) atSave.onChange(next);
         else if (next) void allow(t('machinePresets.cloudRunsSecretName', { account: props.accountName }));
         else props.onChange?.(null);
     };
-    const failure = <>
+    const failure = accountGone ? <SurfaceStateCard testID={`${props.testID}.accountGone`} size="line" kind="unavailable"
+        title={t('machinePresets.accountGone', { provider: props.accountName })}
+        action={{ label: t('projects.sources.chooseAccount'), onPress: props.onUseToken }} /> : <>
         {signInEnds !== null ? <SurfaceStateCard testID={`${props.testID}.signInEnds`} size="line" kind="unavailable"
             title={t('machinePresets.cloudRunsSignInEnds', { account: signInEnds })}
             action={{ label: t('machinePresets.cloudRunsUseToken'), onPress: props.onUseToken }} /> : null}

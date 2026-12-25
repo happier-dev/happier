@@ -3461,6 +3461,9 @@ describe('reachable preset detail', () => {
         .defineProtocolObject({}, { policy: 'closed' }).jsonSchema,
         launchSchema: (await import('@happier-dev/protocol/plugins/actions/protocolComposableSchema')).defineProtocolObject({}, { policy: 'closed' }).jsonSchema } }));
     const account = { service: { pluginId, localId: `${provider}-account` }, accountId: 'mine' };
+    harness.answer(serverId, '/v1/account/profile', { body: AccountProfileSchema.parse({ id: 'owner', connectedAccountsV4: [{
+      ref: account, status: 'connected', kind: 'token', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null, scopes: [] }] }) });
     const launch = { provider: { pluginId, localId: provider }, schemaVersion: 1, name: 'Future guest', choices: {},
       credentials: [{ purpose: { consumer: { pluginId, localId: provider }, purpose: 'cloud-api' }, account }] };
     const base = { id: preset.id, homeId: preset.homeId, name: preset.name, owner: preset.owner, launch };
@@ -3526,6 +3529,28 @@ describe('reachable preset detail', () => {
       await waitForHomeGovernance(() => expect(keep(), editor.getTextContent()).toMatchObject({ inherited: true,
         policy: { retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' } } }));
     } finally { await editor.unmount(); }
+  });
+
+  it('shows Allow cloud runs off once the account of the preset was removed, though its permission is still saved', async () => {
+    const serverId = await seed();
+    const { defineProtocolObject } = await import('@happier-dev/protocol/plugins/actions/protocolComposableSchema');
+    const emptyObject = defineProtocolObject({}, { policy: 'closed' }).jsonSchema;
+    const contribution = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+    await seedAccountProvisioner(serverId, createMachineProvisionerEditorManifestFixture({ pluginId: contribution.pluginId,
+      descriptor: { ...provisioner.descriptor, id: contribution.localId, billing: { location: 'cloud', stoppedBilling: 'billed' },
+        resourceSchema: emptyObject, launchSchema: emptyObject } }));
+    const stored = createPlainManagedMachinePresetFixture({ id: preset.id, homeId: preset.homeId, name: preset.name, owner: preset.owner, revision: 3,
+      hostedProviderSecretRef: { resourceId: 'link', resourceRevision: 1 },
+      launch: { provider: contribution, schemaVersion: 1, name: 'Future guest', choices: {}, credentials: [{ purpose: { consumer: contribution, purpose: 'cloud-api' },
+        account: { service: { pluginId: contribution.pluginId, localId: 'e2b-account' }, accountId: 'removed' } }] } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: stored } });
+    harness.answer(serverId, '/v1/account/saved-secrets/resources/hosted-credentials', { body: { resources: [
+      { resourceId: 'link', revision: 1, displayName: 'Cloud runs', source: 'qualified_connected_account' }] } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={preset.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.cloudRuns.accountGone'), screen.getTextContent()).not.toBeNull());
+      expect(screen.tree.findByProps({ testID: 'machine-preset.cloudRuns.switch' }).props).toMatchObject({ value: false, disabled: true });
+    } finally { await screen.unmount(); }
   });
 
   it('moves a personal cloud preset from a computer to its Home and back, and keeps the rest of the preset', async () => {

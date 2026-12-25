@@ -29,7 +29,7 @@ afterEach(async () => {
     home = null;
 });
 
-async function open(input: Readonly<{ mode: 'plain' | 'e2ee'; value?: Pin; links?: readonly Pin[]; signIn?: 'oauth' | 'token'; encrypted?: string; intercept?: (path: string, init?: RequestInit) => Response | null }>) {
+async function open(input: Readonly<{ mode: 'plain' | 'e2ee'; value?: Pin; links?: readonly Pin[]; signIn?: 'oauth' | 'token'; encrypted?: string; accountGone?: boolean; intercept?: (path: string, init?: RequestInit) => Response | null }>) {
     const listed: unknown[] = [];
     home = await createSecretSettingsTestHarness({ mode: input.mode, settings: settingsParse({ secrets: [] }), handleRequest: async (path, init) => {
         const intercepted = input.intercept?.(path, init);
@@ -47,7 +47,7 @@ async function open(input: Readonly<{ mode: 'plain' | 'e2ee'; value?: Pin; links
     const changed = vi.fn();
     const useToken = vi.fn();
     const screen = await renderScreen(<MachinePresetCloudRunsSection testID="runs" lifetime={context.accountLifetime} account={account}
-        accountName="Work E2B" value={input.value ?? null} onChange={changed} onUseToken={useToken} />);
+        accountName="Work E2B" value={input.value ?? null} accountGone={input.accountGone} onChange={changed} onUseToken={useToken} />);
     const toggle = () => screen.findAllByType(Switch)[0]!.props as { value: boolean; disabled?: boolean; onValueChange: (next: boolean) => void };
     const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
     return { screen, changed, useToken, toggle, settle, listed, dispose: async () => { await screen.unmount(); context.dispose(); } };
@@ -89,6 +89,21 @@ it('reads as off once the saved permission was withdrawn, and turning it off nev
         expect(home!.updates).toHaveLength(0);
         expect(home!.deletes).toHaveLength(0);
     } finally { await current.dispose(); }
+});
+
+it('is off while its account is no longer connected, though the permission is still listed, and leads to choosing another', async () => {
+    const saved = { resourceId: 'link', resourceRevision: 2 };
+    const view = await open({ mode: 'plain', value: saved, links: [saved], accountGone: true });
+    try {
+        await view.settle(() => expect(view.listed).toHaveLength(1));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(view.toggle()).toMatchObject({ value: false, disabled: true });
+        expect(view.screen.getTextContent()).toContain(t('machinePresets.accountGone', { provider: 'Work E2B' }));
+        expect(view.screen.findByTestId('runs.lost')).toBeNull();
+        await view.screen.pressByTestIdAsync('runs.accountGone-action');
+        expect(view.useToken).toHaveBeenCalledTimes(1);
+        expect(view.changed).not.toHaveBeenCalled();
+    } finally { await view.dispose(); }
 });
 
 it('says that turning encryption on ended cloud runs, and allows them again only when pressed', async () => {

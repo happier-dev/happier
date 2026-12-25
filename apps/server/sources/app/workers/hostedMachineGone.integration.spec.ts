@@ -493,6 +493,24 @@ it.each([
     } finally { await used.worker.stop(); }
 }, 120_000);
 
+it('makes no new computer for a Run after its account was removed, though the preset still names the permission', async () => {
+    const used = await createUsedComputer(true);
+    try {
+        await used.remove();
+        const made = used.e2b.calls.length;
+        expect(await deleteQualifiedConnectedServiceCredential({ accountId: used.account.id, ref, expectedCredentialRevision: used.credentialRevision!,
+            cleanupGroupReferences: true })).toMatchObject({ status: 'deleted' });
+        // The link to the account is still there, with its permission.
+        expect(await db.savedSecretResource.count({ where: { ownerAccountId: used.account.id } })).toBe(1);
+        const id = await used.admitRun();
+        await used.look();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id }, include: { assignments: true } }))
+            .toMatchObject({ state: 'failed', errorCode: 'credential_unavailable', assignments: [] });
+        expect(used.e2b.sandboxes.size).toBe(0);
+        expect(used.e2b.calls.length).toBe(made);
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
 it('keeps a computer it cannot delete without a key, and deletes it once the account is connected again', async () => {
     const used = await createUsedComputer(true);
     try {
