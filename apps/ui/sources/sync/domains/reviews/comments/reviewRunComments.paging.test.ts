@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as comments from './reviewRunComments';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -149,4 +150,58 @@ describe('demanded run comment continuation', () => {
         expect(comments.readReviewRunComments(target)).toMatchObject({ cursor: null, comments: [{ id: 'first' }, { id: 'second' }] });
         expect(cursors).toEqual([undefined, 'next', 'next']);
     });
+});
+
+it('keeps a linked comment open through a reload, and reads it alone in a window already loaded', async () => {
+    const target = { scope: { serverId: 'home', accountId: 'account' }, reviewId: 'review' };
+    const linked = finding('linked');
+    const reads: string[] = [];
+    const execute: ReviewCommentUiActionExecutor = async (actionId, input) => {
+        reads.push(actionId);
+        if (actionId === 'reviews.comments.list') return { items: [finding('listed')], cursor: 'next' };
+        expect(input).toMatchObject({ reviewId: 'review', commentId: 'linked' });
+        return { comment: linked };
+    };
+    const shown: string[][] = [];
+    const ids = () => comments.readReviewRunComments(target).comments.map(comment => comment.id);
+    const release = comments.subscribeReviewRunComments(target, () => { shown.push(ids()); });
+    try {
+        await comments.ensureReviewRunComments({ ...target, execute });
+        expect(ids()).toEqual(['listed']);
+        await comments.ensureReviewRunComments({ ...target, execute, addressedCommentId: 'linked' });
+        expect(ids()).toEqual(['listed', 'linked']);
+        expect(reads).toEqual(['reviews.comments.list', 'reviews.comments.get']);
+        // Already here: opening the same link again reads nothing.
+        await comments.ensureReviewRunComments({ ...target, execute, addressedCommentId: 'linked' });
+        expect(reads).toHaveLength(2);
+        shown.length = 0;
+        // A reconnect reloads the first page; the page the person reads never disappears under them.
+        await comments.loadReviewRunComments({ ...target, execute });
+        expect(ids()).toEqual(['listed', 'linked']);
+        expect(shown.every(row => row.includes('linked'))).toBe(true);
+    } finally { release(); }
+});
+
+it.each([
+    ['is gone', 'review_comment_not_found', 'loaded'],
+    ['could not be read', 'offline', 'failed'],
+] as const)('keeps the listed comments when a linked comment %s', async (_name, errorCode, status) => {
+    const target = { scope: { serverId: 'home', accountId: 'account' }, reviewId: 'review' };
+    let failing = true;
+    const execute: ReviewCommentUiActionExecutor = async actionId => {
+        if (actionId === 'reviews.comments.list') return { items: [finding('listed')], cursor: null };
+        if (failing) throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
+        return { comment: finding('linked') };
+    };
+    const ids = () => comments.readReviewRunComments(target).comments.map(comment => comment.id);
+    const release = comments.subscribeReviewRunComments(target, () => {});
+    try {
+        await comments.ensureReviewRunComments({ ...target, execute, addressedCommentId: 'linked' }).catch(() => undefined);
+        expect(comments.readReviewRunComments(target).status).toBe(status);
+        expect(ids()).toEqual(['listed']);
+        failing = false;
+        // The page's Retry reads the linked comment again; one that is gone is not asked for a second time.
+        await comments.loadReviewRunComments({ ...target, execute });
+        expect(ids()).toEqual(errorCode === 'offline' ? ['listed', 'linked'] : ['listed']);
+    } finally { release(); }
 });

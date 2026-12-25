@@ -52,9 +52,10 @@ function useReviewCommentTargets(params: Readonly<{
     enabled: boolean;
     refresh?: boolean;
     references?: Readonly<Record<string, readonly string[]>>;
+    addressedCommentId?: string;
     execute?: ReviewCommentUiActionExecutor;
 }>): ReviewRunsCommentsSnapshot {
-    const { targets, enabled, refresh, references, execute } = params;
+    const { targets, enabled, refresh, references, addressedCommentId, execute } = params;
     const actions = React.useMemo(() => targets.map(target => ({
         refresh: () => loadReviewRunComments({ ...target, execute }),
         loadMore: () => loadMoreReviewRunComments({ ...target, execute }),
@@ -97,10 +98,10 @@ function useReviewCommentTargets(params: Readonly<{
         if (!enabled) return;
         const load = refresh ? loadReviewRunComments : ensureReviewRunComments;
         for (const target of targets) {
-            fireAndForget(load({ ...target, execute, commentIds: target.runId ? references?.[target.runId] : undefined }).catch(() => undefined),
+            fireAndForget(load({ ...target, execute, addressedCommentId, commentIds: target.runId ? references?.[target.runId] : undefined }).catch(() => undefined),
                 { tag: 'useReviewRunsComments.load' });
         }
-    }, [enabled, execute, references, refresh, targets]);
+    }, [addressedCommentId, enabled, execute, references, refresh, targets]);
     return snapshot;
 }
 
@@ -162,6 +163,8 @@ export function useReviewComments(params: Readonly<{
     enabled: boolean;
     refresh?: boolean;
     openedContent?: OpenedArtifactViewContent;
+    /** The comment a link opens; read by its id when the first page leaves it out. */
+    addressedCommentId?: string;
 }>): ReviewCommentsModel {
     const serverId = params.scope?.serverId ?? null;
     const accountId = params.scope?.accountId ?? null;
@@ -173,6 +176,6 @@ export function useReviewComments(params: Readonly<{
     const openedContent = params.openedContent;
     const execute = React.useMemo(() => target && openedContent ? createReviewCommentExecutor(target.scope, openedContent) : undefined,
         [target, openedContent]);
-    const snapshots = useReviewCommentTargets({ targets, enabled, refresh, execute });
+    const snapshots = useReviewCommentTargets({ targets, enabled, refresh, execute, addressedCommentId: params.addressedCommentId });
     return snapshots[0] ?? EMPTY_REVIEW_COMMENTS_MODEL;
 }

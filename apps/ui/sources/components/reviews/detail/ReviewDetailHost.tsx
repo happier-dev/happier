@@ -535,6 +535,7 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
     reviewId: record?.reviewId ?? (openingRecord ? reviewId : null),
     openedContent: props.openedContent ?? pendingContent,
     enabled: presented && tab !== 'runs',
+    addressedCommentId: props.focusThreadId,
   });
   // A link can name a Home this device doesn't know, is signed out of or can't read: that Home settles, never loads.
   const homeUnbound = props.serverId !== undefined && resolution.kind !== 'bound' && resolution.kind !== 'resolving';
@@ -1041,7 +1042,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           <PageHeader title={row.finding.title} titleStatement alwaysShowTitle navigationTitle={t('detailsSurface.review.title')}
             testID="review-detail:finding-page:header"
             kicker={joinHappierFacts(reviewSeverityLabel(row.finding.severity),
-              t('reviewWalkthrough.detail.findingPosition', { index: index + 1, total: findings.rows.length }))}
+              // Its place is known once every finding is loaded.
+              comments.cursor ? null : t('reviewWalkthrough.detail.findingPosition', { index: index + 1, total: findings.rows.length }))}
             // A fixed finding says so on its own page, as its row does.
             meta={[...(row.fixed ? [{ key: 'fixed', icon: 'check-circle' as const, text: reviewFindingFixedWords(row.fixCommit) }] : []),
               ...(location ? [{ key: 'location', text: location, mono: true }] : []),

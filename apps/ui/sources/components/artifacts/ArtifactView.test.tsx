@@ -1752,7 +1752,9 @@ describe('Artifact composed view reads', () => {
             await screen.unmount();
         }
     });
-    it('opens native Review findings, continues their durable window and decides the root without a Session', async () => {
+    it.each([
+        ['a linked finding that opens', false], ['a linked finding that is refused', true],
+    ] as const)('opens native Review findings, continues their durable window and decides the root without a Session, with %s', async (_name, linkedRefused) => {
         const reviewId = 'review-native-findings';
         const makeComment = (id: string, title: string, identity: string) => buildReviewCommentFixture({ id,
             accountId: 'owner', reviewId, roundOrdinal: 1, findingIdentity: identity.repeat(64),
@@ -1790,6 +1792,8 @@ describe('Artifact composed view reads', () => {
                 counts: { total: 2, needsDecision: 2 } }, human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [],
                 needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: true,
                     requestedVerdict: false, pendingDecisions: true, canSubmitVerdict: false } } });
+            if (request.path === '/v1/reviews/comments/native-second' && linkedRefused) return Response.json({ error: 'access_denied' }, { status: 403 });
+            if (request.path === '/v1/reviews/comments/native-second') return Response.json({ comment: storePlainReviewCommentFixture(second) });
             if (request.path === '/v1/reviews/comments' && request.method === 'GET') {
                 const cursor = request.url.searchParams.get('cursor'); cursors.push(cursor);
                 return Response.json(cursor ? { items: [storePlainReviewCommentFixture(second)], cursor: null }
@@ -1829,7 +1833,10 @@ describe('Artifact composed view reads', () => {
             expect(screen.findByTestId('review-detail:tab:findings')).not.toBeNull();
             await screen.pressByTestIdAsync('review-detail:tab:findings');
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-finding-toggle:native-first')).not.toBeNull());
-            expect(screen.findByTestId('review-finding-toggle:native-second')).toBeNull();
+            // A link reads its own finding ahead of the later pages; a refusal of that one keeps the others.
+            if (linkedRefused) expect(screen.findByTestId('review-finding-toggle:native-second')).toBeNull();
+            else await waitForHomeGovernance(() => expect(screen.findByTestId('review-finding-toggle:native-second')).not.toBeNull());
+            expect(cursors).toEqual([null]);
             await screen.pressByTestIdAsync('review-findings-load-more-comments');
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-finding-toggle:native-second')).not.toBeNull());
             expect(cursors).toEqual([null, 'native-next']);

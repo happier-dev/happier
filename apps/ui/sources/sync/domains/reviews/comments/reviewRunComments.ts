@@ -67,6 +67,8 @@ type Entry = {
     target: ReviewRunCommentsTarget;
     snapshot: ReviewRunCommentsSnapshot;
     visibilityWithdrawn: boolean;
+    /** Comments a link opens. They stay in this window when its first page leaves them out. */
+    addressedCommentIds: Set<string>;
     inFlight: Promise<void> | null;
     controller: AbortController | null;
     listeners: Set<() => void>;
@@ -120,7 +122,7 @@ function entryFor(target: ReviewRunCommentsTarget): Entry {
     const key = keyOf(target);
     let entry = entries.get(key);
     if (!entry) {
-        entry = { target, snapshot: EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT, visibilityWithdrawn: false, inFlight: null, controller: null, listeners: new Set() };
+        entry = { target, snapshot: EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT, visibilityWithdrawn: false, addressedCommentIds: new Set(), inFlight: null, controller: null, listeners: new Set() };
         entries.set(key, entry);
     }
     return entry;
@@ -277,6 +279,30 @@ type LoadParams = ReviewRunCommentsTarget & Readonly<{
     commentIds?: readonly string[];
 }>;
 
+/**
+ * One read for each addressed comment the window lacks. One that is missing or refused is let go: whether the Review's
+ * other comments may be shown is the window read's answer.
+ */
+async function readAddressedComments(entry: Entry, execute: ReviewCommentUiActionExecutor, held: readonly ReviewCommentV1[],
+    signal?: AbortSignal): Promise<Readonly<{ comments: readonly ReviewCommentV1[]; failure?: unknown }>> {
+    const { reviewId } = entry.target;
+    const missing = [...entry.addressedCommentIds].filter(commentId => !held.some(comment => comment.id === commentId));
+    let failure: unknown;
+    const read = await Promise.all(missing.map(async commentId => {
+        try {
+            const { comment } = await execute('reviews.comments.get', { reviewId, commentId, includeHistory: true }, { signal }) as ReviewCommentGetResponseV1;
+            return [comment];
+        } catch (cause) {
+            const refusal = parseActionExecuteFailure(cause);
+            if (refusal && (refusal.errorCode === 'review_comment_not_found'
+                || isAuthoritativeScopedSnapshotRefusalKind(homeDomainFailureFromActionFailure(refusal, 'reviews.comments.get').kind))) entry.addressedCommentIds.delete(commentId);
+            else failure = cause;
+            return [];
+        }
+    }));
+    return { comments: read.flat(), failure };
+}
+
 export function loadReviewRunComments(params: LoadParams): Promise<void> {
     return loadReviewRunCommentsPage(params);
 }
@@ -322,6 +348,10 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
             }));
             if (controller.signal.aborted) return;
             comments.push(...references);
+            const addressed: Awaited<ReturnType<typeof readAddressedComments>> = cursor ? { comments: [] }
+                : await readAddressedComments(entry, execute, comments, controller.signal);
+            if (controller.signal.aborted) return;
+            comments.push(...addressed.comments);
             const latest = new Map(comments.map((comment) => [comment.id, comment]));
             for (const confirmed of entry.snapshot.comments) {
                 const returned = latest.get(confirmed.id);
@@ -336,6 +366,10 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
             // A canonical reference can be held by several reviewer runs. A confirmed read is
             // just as authoritative as a write response; no loaded copy may keep an older revision.
             recordReviewCommentReads(entry.snapshot.comments, params.scope);
+            if (addressed.failure) {
+                read = 'comment';
+                throw addressed.failure;
+            }
         } catch (cause) {
             if (controller.signal.aborted) return;
             const failure = parseActionExecuteFailure(cause);
@@ -353,12 +387,22 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
     return run;
 }
 
-/** Loads the run's comments unless they are already loaded or loading. */
+/** Loads the run's comments unless they are already loaded or loading. An addressed comment that is missing is read alone. */
 export function ensureReviewRunComments(params: ReviewRunCommentsTarget & Readonly<{
     execute?: ReviewCommentUiActionExecutor;
     commentIds?: readonly string[];
+    addressedCommentId?: string;
 }>): Promise<void> {
     const entry = entryFor(params);
+    if (params.addressedCommentId) {
+        entry.addressedCommentIds.add(params.addressedCommentId);
+        if (entry.inFlight || entry.snapshot.status === 'loaded') return (entry.inFlight ?? Promise.resolve()).then(async () => {
+            const { comments, failure } = await readAddressedComments(entry,
+                resolveReviewCommentExecutor(params.scope, params.execute), entry.snapshot.comments);
+            recordReviewCommentReads(comments, params.scope);
+            if (failure) settleReadFailure(entry, parseActionExecuteFailure(failure), 'comment');
+        });
+    }
     if (entry.inFlight) return loadReviewRunComments(params);
     if (entry.snapshot.status === 'loaded' && (params.reviewId || !params.commentIds?.some((id) => !entry.snapshot.comments.some((comment) => comment.id === id)))) return Promise.resolve();
     return loadReviewRunComments(params);

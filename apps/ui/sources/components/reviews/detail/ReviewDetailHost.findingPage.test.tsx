@@ -585,3 +585,48 @@ it('opens a finding on its own phone page at the Home its Review belongs to', as
       `/reviews/${reviewId}?thread=${root.id}&serverId=${encodeURIComponent(fixture.scope.serverId)}`);
   } finally { await screen.unmount(); }
 });
+
+it.each([
+  ['opens it on a phone', 390, 'found'],
+  ['opens it in a wide window', 1440, 'found'],
+  ['never opens a finding of another Review', 390, 'foreign'],
+] as const)('reads a linked finding beyond the first page once: %s', async (_name, windowWidth, answer) => {
+  width = windowWidth;
+  const reviewId = `linked-finding-${answer}-${windowWidth}`;
+  const finding = (id: string, title: string, owner = reviewId) => storePlainReviewCommentFixture(buildReviewCommentFixture({
+    id, threadId: id, reviewId: owner, accountId: 'alice', state: 'open', roundOrdinal: 1,
+    findingIdentity: (id === 'first-page' ? 'a' : 'b').repeat(64),
+    finding: { id, title, summary: `${title} summary`, severity: 'high', category: 'correctness' } }));
+  const reads: string[] = [];
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+    const { pathname, searchParams } = new URL(String(url));
+    if (pathname.startsWith('/v1/reviews/comments')) reads.push(`${pathname}?reviewId=${searchParams.get('reviewId')}&cursor=${searchParams.get('cursor')}`);
+    if (pathname === '/v1/reviews/comments') return Response.json({ items: [finding('first-page', 'Listed finding')], cursor: 'page-2' });
+    if (pathname === '/v1/reviews/comments/linked') return Response.json({
+      comment: finding('linked', 'Linked finding', answer === 'foreign' ? 'another-review' : reviewId) });
+    return Response.json({}, { status: 404 });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Long Review', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Long Review' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} focusThreadId="linked" />);
+  const { t } = await import('@/text');
+  try {
+    if (answer === 'found') {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Linked finding summary'));
+      expect(screen.findHostByTestId('review-detail:finding-page') !== null).toBe(windowWidth === 390);
+      // Findings not loaded yet have no known place or total.
+      expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingPosition', { index: 2, total: 2 }));
+    } else {
+      await vi.waitFor(() => expect(reads.some(read => read.startsWith('/v1/reviews/comments/linked'))).toBe(true));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Listed finding'));
+      expect(screen.getTextContent()).not.toContain('Linked finding');
+      expect(screen.findHostByTestId('review-detail:finding-page')).toBeNull();
+    }
+    // The first page and the finding itself: later pages wait until the person asks for them.
+    expect([...new Set(reads)]).toEqual([`/v1/reviews/comments?reviewId=${reviewId}&cursor=null`,
+      `/v1/reviews/comments/linked?reviewId=${reviewId}&cursor=null`]);
+  } finally { await screen.unmount(); }
+});

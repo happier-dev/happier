@@ -54,7 +54,8 @@ installToolShellCommonModuleMocks();
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
-vi.mock('@/sync/ops/sessionExecutionRuns', () => ({
+vi.mock('@/sync/ops/sessionExecutionRuns', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/sessionExecutionRuns')>(),
     sessionExecutionRunAction: (...args: any[]) => sessionExecutionRunActionSpy(...args),
     sessionExecutionRunList: (...args: any[]) => sessionExecutionRunListSpy(...args),
     sessionExecutionRunGet: (...args: any[]) => sessionExecutionRunGetSpy(...args),
