@@ -1,5 +1,5 @@
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { readHeldStartRenewalV1, readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import { createWorkflowTriggerRenewalRequestV1, readHeldStartRenewalV1, readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { Modal } from '@/modal';
@@ -34,9 +34,7 @@ function readOwnActionChoices(scope: ServerAccountScope) {
 
 /** Saves a trigger as it is, so its sealed start holds what this device opens now. Nobody is asked and nobody gets more. */
 async function renewTrigger(set: WorkflowTriggerSetV1, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
-    await updateWorkflowTrigger({ automationId: set.automationId, expectedRevision: set.revision,
-        ...(set.arming ? { armingCustody: set.arming.kind, patch: {} } : { patch: { enabled: set.enabled } }) },
-    { accountLifetime, confirmed: true, renewal: true });
+    await updateWorkflowTrigger(createWorkflowTriggerRenewalRequestV1(set), { accountLifetime, confirmed: true, renewal: true });
 }
 
 /**

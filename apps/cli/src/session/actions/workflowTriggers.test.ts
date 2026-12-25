@@ -746,12 +746,12 @@ describe('CLI workflow trigger Account codec', () => {
     expect(await switchStart(false)).not.toHaveProperty('schedulesKeepEarlierChoice');
     expect(await keptChoices()).toBe(false);
     expect(network.machineRpc).toHaveBeenCalledOnce();
-    // Only an App can sign a new start for one held by Happier, so the command says that it keeps the earlier choice.
+    // When this computer can't renew the hosted start, the choice is saved and the command tells the person.
     stored = { ...stored, arming: { kind: 'hosted', scope: 'own' } };
     expect(await switchStart(true)).toMatchObject({ schedulesKeepEarlierChoice: true });
     // The choice counts, whatever happens to the schedules.
     network.list.mockRejectedValue(new Error('offline'));
-    expect(await switchStart(false)).toEqual({ actionId: 'session.spawn_new', change: { kind: 'enabled', enabled: false } });
+    expect(await switchStart(false)).toEqual({ actionId: 'session.spawn_new', change: { kind: 'enabled', enabled: false }, schedulesKeepEarlierChoice: true });
     expect(network.machineRpc).toHaveBeenCalledOnce();
   }, 60_000);
   it('authors and opens a Workflow trigger on a root-only daemon', async () => {

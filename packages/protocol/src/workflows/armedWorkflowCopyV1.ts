@@ -16,6 +16,7 @@ import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
 import { WorkflowArtifactRevisionV1Schema } from './workflowIdsV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { isWorkflowVersionOfOwnerV1 } from './workflowVersionOwnerV1.js';
+import type { WorkflowTriggerSetV1, WorkflowTriggerUpdateRequestV1 } from './triggers/workflowTriggerActionsV1.js';
 
 /** Present exactly for a Workflow somebody saved: which version this is and who saved it. */
 const savedVersionFields = () => ({
@@ -182,6 +183,13 @@ own?: OwnAgentVersionSourceV1 | null): 'current' | 'outdated' | null {
 export function readHeldStartRenewalV1(set: Readonly<{ enabled: boolean; scheduleHolds?: readonly Readonly<{ reason: string }>[] }>): 'again' | 'never' | null {
   const reason = set.enabled ? set.scheduleHolds?.find(hold => hold.reason !== 'open_occurrence')?.reason : undefined;
   return reason === undefined ? null : reason === 'sign_in_ended' ? 'again' : 'never';
+}
+
+/** Save the same trigger with the material the Account can open now. */
+export function createWorkflowTriggerRenewalRequestV1(
+  { automationId, revision, enabled, arming }: Pick<WorkflowTriggerSetV1, 'automationId' | 'revision' | 'enabled' | 'arming'>,
+): WorkflowTriggerUpdateRequestV1 {
+  return { automationId, expectedRevision: revision, ...(arming ? { armingCustody: arming.kind, patch: {} } : { patch: { enabled } }) };
 }
 
 /** Every saved Workflow in a copy, with who saved it. One from the library without its version was saved by nobody known. */

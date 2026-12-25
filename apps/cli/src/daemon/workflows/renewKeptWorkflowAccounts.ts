@@ -1,5 +1,5 @@
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readHeldStartRenewalV1, readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import { createWorkflowTriggerRenewalRequestV1, readHeldStartRenewalV1, readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnectedAccountApi';
@@ -69,7 +69,7 @@ export async function renewKeptWorkflowStarts(params: CliActionDepsParams): Prom
     const renewal = readHeldStartRenewalV1(set);
     if (renewal === 'never' || renewal === null && (state === null || state === 'current' && !set.armedWorkflowOutdated)) continue;
     const refusal = ActionExecuteFailureSchema.safeParse(await workflowAction({ actionId: 'workflow.trigger.update',
-      input: { automationId: set.automationId, expectedRevision: set.revision, patch: { enabled: set.enabled } }, context }));
+      input: createWorkflowTriggerRenewalRequestV1(set), context }));
     if (!refusal.success) continue;
     logger.debug('[DAEMON RUN] A schedule on another computer keeps its older start for now', { errorCode: refusal.data.errorCode });
     if (set.armedActionChoicesOutdated) keepsEarlierChoice = true;

@@ -156,6 +156,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
   /** The choice is saved. A schedule that can't be saved again now never takes that back. */
   const renewSchedules = async () => (await params.renewKeptWorkflowStarts?.().catch((error: unknown) => {
     logger.debug('[actions] Schedules could not be saved again after an Action choice changed', error);
+    return { keepsEarlierChoice: true };
   }))?.keepsEarlierChoice ? { schedulesKeepEarlierChoice: true as const } : {};
   const readRefreshedSettings = async (credentials: StoredCredentials, signal?: AbortSignal) => {
     const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');

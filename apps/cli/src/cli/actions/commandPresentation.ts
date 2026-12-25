@@ -68,7 +68,7 @@ export type ActionCliPresentation = Readonly<{
 
 const ACTION_POLICY_PRESENTATION: ActionCliPresentation = {
   describeSuccessWarning: payload => readRecord(payload).schedulesKeepEarlierChoice === true
-    ? 'Some of your schedules still use your earlier choice. Open the Happier app to update them.' : null,
+    ? 'Some of your schedules may still use your earlier choice until you open the Happier app.' : null,
 };
 
 async function loadWorkflowAuthoringPresentation(): Promise<ActionCliPresentation> {
