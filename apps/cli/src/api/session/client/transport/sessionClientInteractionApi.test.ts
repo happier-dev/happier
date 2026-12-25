@@ -131,7 +131,6 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       getSessionConnectionSupervisor: () => null,
       getRpcHandlerManager: () => ({ handleRequest: vi.fn(async () => null) }),
       getMetadata: () => null,
-      updateMetadata: vi.fn(async () => {}),
       setMetadata: vi.fn(),
       getMetadataVersion: () => 0,
       setMetadataVersion: vi.fn(),
@@ -867,18 +866,6 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     const api = createApi();
 
     await expect(api.listPendingMessageQueueV2LocalIds()).rejects.toThrow('pending list failed');
-  });
-
-  it('propagates non-auth pending-queue discard failures', async () => {
-    axiosGetMock.mockResolvedValueOnce({
-      data: { pending: [{ localId: 'pending-1' }] },
-    });
-    axiosPostMock.mockRejectedValueOnce(new Error('pending discard failed'));
-    const api = createApi({
-      getPendingQueueState: () => ({ known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3 }),
-    });
-
-    await expect(api.discardPendingMessageQueueV2All({ reason: 'manual' })).rejects.toThrow('pending discard failed');
   });
 
   it('does not force a session-detail reconciliation for passive known-empty pending peeks', async () => {

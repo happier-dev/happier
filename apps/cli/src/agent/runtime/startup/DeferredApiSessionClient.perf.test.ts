@@ -30,8 +30,6 @@ function createTargetStub(): Readonly<{ target: DeferredApiSessionTarget; flushe
     waitForMetadataUpdate: async () => false,
     popPendingMessage: async () => false,
     peekPendingMessageQueueV2Count: async () => 0,
-    discardPendingMessageQueueV2All: async () => 0,
-    discardCommittedMessageLocalIds: async () => 0,
     setSessionRuntimeControls: () => undefined,
     flush: async () => undefined,
     close: async () => undefined,

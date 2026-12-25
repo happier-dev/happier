@@ -25,7 +25,6 @@ import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcE
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import {
     blockPendingQueueV2Delivery,
-    discardPendingQueueV2Messages,
     listPendingQueueV2LocalIdsFromServer,
     materializeNextPendingQueueV2Message,
     materializeNextPendingExecutionRunMessage,
@@ -41,7 +40,6 @@ import { runPendingQueueV2ReleasedServerAdapter } from '../../pendingQueueV2Rele
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SessionSyncPendingInputServerContractResult } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
-import { addDiscardedCommittedMessageLocalIds } from '../../../queue/discardedCommittedMessageLocalIds';
 import type { KnownPendingQueueState, PendingQueueState } from '../../pendingQueueState';
 import type {
     MaterializeNextPendingOptions,
@@ -521,8 +519,6 @@ export type SessionClientInteractionApi = Readonly<{
     listPendingMessageQueueV2LocalIds: () => Promise<string[]>;
     peekPendingMessageQueueV2Count: () => Promise<number>;
     reconcilePendingQueueState: (opts?: { force?: boolean }) => Promise<boolean>;
-    discardPendingMessageQueueV2All: (opts: { reason: 'switch_to_local' | 'manual' }) => Promise<number>;
-    discardCommittedMessageLocalIds: (opts: { localIds: string[]; reason: 'switch_to_local' | 'manual' }) => Promise<number>;
     materializeNextPendingMessageSafely: (opts?: MaterializeNextPendingOptions) => Promise<MaterializeNextPendingResult>;
     materializeNextExecutionRunPendingMessageSafely: (target: ExecutionRunPendingMaterialization, opts?: MaterializeNextPendingOptions) => Promise<MaterializeNextPendingResult>;
     popPendingMessage: () => Promise<boolean>;
@@ -546,7 +542,6 @@ export function createSessionClientInteractionApi(
         getSessionConnectionSupervisor: () => import('@happier-dev/connection-supervisor').ManagedConnectionSupervisor | null;
         getRpcHandlerManager: () => Pick<RpcHandlerManager, 'handleRequest'>;
         getMetadata: () => Metadata | null;
-        updateMetadata: (updater: (metadata: Metadata) => Metadata) => Promise<void>;
         setMetadata: (metadata: Metadata | null) => void;
         getMetadataVersion: () => number;
         setMetadataVersion: (version: number) => void;
@@ -1333,67 +1328,6 @@ export function createSessionClientInteractionApi(
             });
             pendingQueueStateReconcileInFlight = reconcile;
             return await reconcile;
-        },
-
-        async discardPendingMessageQueueV2All(opts) {
-            const pendingQueueState = deps.getPendingQueueState();
-            if (pendingQueueState.known && pendingQueueState.pendingCount <= 0) return 0;
-            const localIds = await this.listPendingMessageQueueV2LocalIds();
-            if (localIds.length === 0) return 0;
-            const request = () => runWithServerHttpBaseUrl(serverUrl, async () => discardPendingQueueV2Messages({
-                token: deps.token,
-                sessionId: deps.sessionId,
-                localIds,
-                reason: opts.reason,
-            }));
-            const supervisor = deps.getSessionConnectionSupervisor();
-            if (!supervisor) {
-                return request();
-            }
-            try {
-                return await runSupervisedRequest({
-                    supervisor,
-                    requireAuth: true,
-                    requireOnline: false,
-                    request,
-                });
-            } catch (error) {
-                if (isAuthenticationError(error)) {
-                    throw error;
-                }
-                throw error;
-            }
-        },
-
-        async discardCommittedMessageLocalIds(opts) {
-            const socket = deps.getSocket();
-            if (!socket.connected) {
-                return 0;
-            }
-            if (!deps.getMetadata()) {
-                return 0;
-            }
-
-            const localIds = opts.localIds.filter((id) => typeof id === 'string' && id.length > 0);
-            if (localIds.length === 0) {
-                return 0;
-            }
-
-            let addedCount = 0;
-            await deps.updateMetadata((current) => {
-                const existingRaw = (current as { discardedCommittedMessageLocalIds?: unknown })
-                    .discardedCommittedMessageLocalIds;
-                const existing = Array.isArray(existingRaw)
-                    ? existingRaw.filter((value): value is string => typeof value === 'string')
-                    : [];
-                const existingSet = new Set(existing);
-                const uniqueNew = localIds.filter((id) => !existingSet.has(id));
-                addedCount = uniqueNew.length;
-                return uniqueNew.length > 0
-                    ? addDiscardedCommittedMessageLocalIds(current, uniqueNew) as Metadata
-                    : current;
-            });
-            return addedCount;
         },
 
         async materializeNextPendingMessageSafely(opts: MaterializeNextPendingOptions = {}) {

@@ -55,9 +55,6 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
   let pendingListError = 'auth failed';
   let pendingListRequestCount = 0;
   let signInRefusal: AuthStatus | null = null;
-  let discardRequestCount = 0;
-  const discardStatusesByLocalId = new Map<string, number>();
-  const discardedLocalIds: string[] = [];
 
   async function createClient(sessionOverrides: Record<string, unknown> = {}) {
     const { reloadConfiguration } = await import('@/configuration');
@@ -93,9 +90,6 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
     pendingListError = 'auth failed';
     pendingListRequestCount = 0;
     signInRefusal = null;
-    discardRequestCount = 0;
-    discardStatusesByLocalId.clear();
-    discardedLocalIds.length = 0;
 
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
@@ -126,25 +120,6 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ pending: pendingRows }));
-        return;
-      }
-
-      const discard = url.pathname.match(/^\/v2\/sessions\/test-session-id\/pending\/([^/]+)\/discard$/);
-      if (req.method === 'POST' && discard) {
-        discardRequestCount += 1;
-        const localId = decodeURIComponent(discard[1] ?? '');
-        const status = discardStatusesByLocalId.get(localId) ?? 200;
-        if (status !== 200) {
-          res.statusCode = status;
-          res.setHeader('content-type', 'application/json');
-          res.end(JSON.stringify({ error: 'auth failed' }));
-          return;
-        }
-        discardedLocalIds.push(localId);
-        pendingRows = pendingRows.filter((row) => row.localId !== localId);
-        res.statusCode = 200;
-        res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ ok: true }));
         return;
       }
 
@@ -246,57 +221,6 @@ describe('ApiSessionClient pending queue V2 helpers', () => {
       retryable,
     });
     expect(isAuthenticationError(await client.listPendingMessageQueueV2LocalIds().catch((error) => error))).toBe(false);
-    expect(supervisedInternals(client).currentConnectionState.phase).not.toBe('auth_failed');
-  });
-
-  it('discards all pending messages via /discard endpoint', async () => {
-    pendingRows = [{ localId: 'a' }, { localId: 'b' }];
-    const client = await createClient();
-
-    await expect(client.discardPendingMessageQueueV2All({ reason: 'manual' })).resolves.toBe(2);
-    expect(discardedLocalIds).toEqual(['a', 'b']);
-  });
-
-  it('reports authentication failures from pending discard calls to the session supervisor', async () => {
-    pendingRows = [{ localId: 'a' }];
-    discardStatusesByLocalId.set('a', 403);
-    const client = await createOnlineClient();
-    signInRefusal = 403;
-    const reportProbeResult = vi.spyOn(supervisedInternals(client).sessionConnectionSupervisor, 'reportProbeResult');
-
-    await expectAuthenticationRejection(client.discardPendingMessageQueueV2All({ reason: 'manual' }), 403);
-    expect(reportProbeResult).toHaveBeenCalledWith(expect.objectContaining({
-      status: 'auth_failed',
-      statusCode: 403,
-    }), expect.any(Object));
-    await expectSessionAuthFailed(client);
-  });
-
-  it('fails pending discard calls before HTTP when the session supervisor is auth_failed', async () => {
-    pendingRows = [{ localId: 'a' }];
-    const client = await createOnlineClient();
-    signInRefusal = 401;
-    supervisedInternals(client).sessionConnectionSupervisor.reportProbeResult({
-      status: 'auth_failed',
-      statusCode: 401,
-      errorMessage: 'expired token',
-    }, supervisedInternals(client).sessionConnectionSupervisor.captureProbeReportScope?.());
-
-    await expectSessionAuthFailed(client);
-    await expectAuthenticationRejection(client.discardPendingMessageQueueV2All({ reason: 'manual' }), 401);
-    expect(pendingListRequestCount).toBe(0);
-    expect(discardRequestCount).toBe(0);
-  });
-
-  it('propagates non-auth pending discard failures without marking authentication failed', async () => {
-    pendingRows = [{ localId: 'a' }, { localId: 'b' }];
-    discardStatusesByLocalId.set('a', 500);
-    const client = await createClient();
-
-    await expect(client.discardPendingMessageQueueV2All({ reason: 'manual' })).rejects.toMatchObject({ response: { status: 500 } });
-    // The failed message keeps waiting and doesn't hold back the others.
-    expect(discardedLocalIds).toEqual(['b']);
-    await expect(client.listPendingMessageQueueV2LocalIds()).resolves.toEqual(['a']);
     expect(supervisedInternals(client).currentConnectionState.phase).not.toBe('auth_failed');
   });
 });

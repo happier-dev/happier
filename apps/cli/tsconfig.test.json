@@ -1008,7 +1008,6 @@
     "src/api/pushNotifications.lazyExpo.test.ts",
     "src/api/pushNotifications.sendToAllDevices.test.ts",
     "src/api/pushTicketLogSummary.test.ts",
-    "src/api/queue/discardedCommittedMessageLocalIds.test.ts",
     "src/api/rpc/RpcHandlerManager.admissionCauses.test.ts",
     "src/api/rpc/RpcHandlerManager.binding.test.ts",
     "src/api/rpc/RpcHandlerManager.diagnostics.test.ts",

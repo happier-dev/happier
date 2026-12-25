@@ -67,8 +67,6 @@ export type DeferredApiSessionTarget = Readonly<{
   materializeNextPendingMessageSafely?: (opts?: MaterializeNextPendingOptions) => Promise<MaterializeNextPendingResult>;
   wakePendingMaterialization?: () => void;
   peekPendingMessageQueueV2Count: () => Promise<number>;
-  discardPendingMessageQueueV2All: (opts: { reason: 'switch_to_local' | 'manual' }) => Promise<number>;
-  discardCommittedMessageLocalIds: (opts: { localIds: string[]; reason: 'switch_to_local' | 'manual' }) => Promise<number>;
   setSessionRuntimeControls: (controls: SessionRuntimeControls | null) => void;
   flush: () => Promise<void>;
   endSessionAndClose?: () => Promise<void>;
@@ -634,14 +632,6 @@ export class DeferredApiSessionClient {
 
   async peekPendingMessageQueueV2Count(): Promise<number> {
     return await this.withAttachedTarget((t) => t.peekPendingMessageQueueV2Count(), 0);
-  }
-
-  async discardPendingMessageQueueV2All(opts: { reason: 'switch_to_local' | 'manual' }): Promise<number> {
-    return await this.withAttachedTarget((t) => t.discardPendingMessageQueueV2All(opts), 0);
-  }
-
-  async discardCommittedMessageLocalIds(opts: { localIds: string[]; reason: 'switch_to_local' | 'manual' }): Promise<number> {
-    return await this.withAttachedTarget((t) => t.discardCommittedMessageLocalIds(opts), 0);
   }
 
   setSessionRuntimeControls(controls: SessionRuntimeControls | null): void {

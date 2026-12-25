@@ -190,7 +190,6 @@
     "src/api/permissionModes.ts",
     "src/api/pushNotificationData.ts",
     "src/api/pushTicketLogSummary.ts",
-    "src/api/queue/discardedCommittedMessageLocalIds.ts",
     "src/api/rpc/workspaceSyncTargetContent.ts",
     "src/api/session/accountUpdatesSocketSharing.ts",
     "src/api/session/client/transcript/ephemeralSendOutcome.ts",

@@ -185,8 +185,6 @@ export interface SessionClientPort {
   reconcilePendingQueueState?(opts?: { force?: boolean }): Promise<boolean>;
 
   peekPendingMessageQueueV2Count(): Promise<number>;
-  discardPendingMessageQueueV2All(opts: { reason: 'switch_to_local' | 'manual' }): Promise<number>;
-  discardCommittedMessageLocalIds(opts: { localIds: string[]; reason: 'switch_to_local' | 'manual' }): Promise<number>;
 
   flush(): Promise<void>;
   close(): Promise<void>;

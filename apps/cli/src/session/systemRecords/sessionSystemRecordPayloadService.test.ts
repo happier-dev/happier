@@ -34,8 +34,6 @@ function createE2eeSession(
     popPendingMessage: async () => false,
     shouldAttemptPendingMaterialization: () => false,
     peekPendingMessageQueueV2Count: async () => 0,
-    discardPendingMessageQueueV2All: async () => 0,
-    discardCommittedMessageLocalIds: async () => 0,
     flush: async () => undefined,
     close: async () => undefined,
     getStoredContentEncryptionContext: () => ({

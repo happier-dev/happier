@@ -2210,7 +2210,6 @@ export class ApiSessionClient extends EventEmitter {
             getSessionConnectionSupervisor: () => this.sessionConnectionSupervisor,
             getRpcHandlerManager: () => this.rpcHandlerManager,
             getMetadata: () => this.metadata,
-            updateMetadata: (updater) => this.updateMetadata(updater),
             setMetadata: (metadata) => {
                 this.metadata = metadata;
             },
@@ -7001,14 +7000,6 @@ export class ApiSessionClient extends EventEmitter {
                 });
             })
             .finally(() => this.publishPendingMaterializationWake());
-    }
-
-    async discardPendingMessageQueueV2All(opts: { reason: 'switch_to_local' | 'manual' }): Promise<number> {
-        return await this.interactionApi.discardPendingMessageQueueV2All(opts);
-    }
-
-    async discardCommittedMessageLocalIds(opts: { localIds: string[]; reason: 'switch_to_local' | 'manual' }): Promise<number> {
-        return await this.interactionApi.discardCommittedMessageLocalIds(opts);
     }
 
     async popPendingMessage(): Promise<boolean> {
