@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -57,11 +58,11 @@ it('reads and cancels an admitted install job at its receiving Action owner with
   vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { machine: {
     id: 'selected', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
   } } });
-  const executor = createActionExecutor(createCliActionDeps({ token: 'fixture', credentials: { token: 'fixture', encryption: null },
+  const executor = createActionExecutor({ ...createCliActionDeps({ token: 'fixture', credentials: { token: 'fixture', encryption: null },
     sessionId: '', serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.invalid', mode: 'plain', ctx: null,
     externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: new Uint8Array(64),
     machineActionDirectTargetTransport: { machineId: 'selected', invoke: (method, request, options) => manager.invokeLocal(method, request, options) },
-  }));
+  }), actionAutomations: createEmptyActionAutomationPort('owner') });
   try {
     const started = owner.start({ agentId: 'fixture', intent: 'install', consent: { vendorRecipe: false } });
     if (!started.ok) throw new Error('Install was not admitted');
