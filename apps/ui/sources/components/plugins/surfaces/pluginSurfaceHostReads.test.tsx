@@ -621,8 +621,8 @@ describe('mounted native and hosted host reads', () => {
                     range: { baseOid: source.baseOid, headOid: source.headOid },
                     walkthrough: [{ title: stop.title }] });
             } else {
-                await expect.poll(() => evidence).toMatchObject({ status, roundOrdinal: first.roundOrdinal,
-                    reviewedHead: originalSource.locator.headOid, blockedReason: 'reviewMoved' });
+                await expect.poll(() => evidence).toMatchObject({ status, roundOrdinal: second.roundOrdinal,
+                    reviewedHead: source.headOid, blockedReason: 'reviewMoved' });
                 expect(evidence?.quality).toBeUndefined();
                 expect(evidence?.walkthrough).toBeUndefined();
             }

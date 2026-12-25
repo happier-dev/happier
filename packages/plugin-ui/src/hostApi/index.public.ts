@@ -271,12 +271,10 @@ export function useHappierReviewPublicationEvidence(
   const boundHead = detail?.roundRevision?.reviewedHead;
   const boundRevision = detail?.roundRevision;
   const roundRevisions = detail?.roundRevisions;
-  const match = useMemo(() => {
-    if (!observedHead || roundOrdinal === undefined) return undefined;
-    return selectReviewPublicationRoundV1(
-      roundRevisions ?? (boundRevision ? [{ ...boundRevision, ordinal: boundRevision.roundOrdinal }] : []),
-      roundOrdinal, observedHead,
-    );
+  const { match, latest } = useMemo(() => {
+    if (!observedHead || roundOrdinal === undefined) return {};
+    const rounds = roundRevisions ?? (boundRevision ? [{ ...boundRevision, ordinal: boundRevision.roundOrdinal }] : []);
+    return { match: selectReviewPublicationRoundV1(rounds, roundOrdinal, observedHead), latest: selectReviewPublicationRoundV1(rounds, roundOrdinal) };
   }, [boundRevision, observedHead, roundOrdinal, roundRevisions]);
   const matchingOrdinal = match?.ordinal;
   const range = match?.range;
@@ -291,10 +289,10 @@ export function useHappierReviewPublicationEvidence(
     if (matchingOrdinal !== undefined) return { status: 'current', roundOrdinal: matchingOrdinal, reviewedHead: observedHead,
       supportedVerdicts: readReviewPublicationVerdictKindsV1(range),
       range, quality: evidence?.roundQuality, walkthrough: evidence?.roundWalkthrough?.stops };
-    if (boundHead) return { status: 'moved', roundOrdinal, reviewedHead: boundHead, blockedReason: 'reviewMoved',
-      supportedVerdicts: boundVerdicts };
+    if (latest) return { status: 'moved', roundOrdinal: latest.ordinal, reviewedHead: latest.reviewedHead, blockedReason: 'reviewMoved',
+      supportedVerdicts: readReviewPublicationVerdictKindsV1(latest.range) };
     return { status: 'unknown', roundOrdinal, blockedReason: 'reviewHeadUnknown', supportedVerdicts: FULL_REVIEW_VERDICTS };
-  }, [reviewId, roundOrdinal, observedHead, matchingOrdinal, boundHead, boundRevision?.range, range, evidence?.roundQuality, evidence?.roundWalkthrough]);
+  }, [reviewId, roundOrdinal, observedHead, matchingOrdinal, latest, boundHead, boundRevision?.range, range, evidence?.roundQuality, evidence?.roundWalkthrough]);
 }
 
 type PublicationPreviewResult = PluginActionResultById[typeof REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1];

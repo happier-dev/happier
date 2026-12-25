@@ -36,7 +36,7 @@ export function ReviewRoundChanges(
   const round = React.useMemo(() => {
     if (!rounds) return undefined;
     const observedRound = observedHead ? selectReviewPublicationRoundV1(rounds, admittedOrdinal, observedHead) : undefined;
-    return observedRound ?? rounds.find((item) => item.ordinal === admittedOrdinal);
+    return observedRound ?? selectReviewPublicationRoundV1(rounds, admittedOrdinal) ?? rounds.find((item) => item.ordinal === admittedOrdinal);
   }, [rounds, admittedOrdinal, observedHead]);
   const roundOrdinal = round?.ordinal ?? props.roundOrdinal;
   const comments = useReviewComments({

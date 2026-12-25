@@ -46,13 +46,13 @@ export function readReviewPublicationVerdictKindsV1(range: unknown): typeof full
   return range === undefined ? fullVerdicts : rangeVerdicts;
 }
 
-/** The latest matching round can advance the PR's original admitted Review binding. */
+/** The latest round of this commit, or of any commit without one, can advance the PR's original admitted Review binding. */
 export function selectReviewPublicationRoundV1<T extends Readonly<{ ordinal: number; reviewedHead?: string }>>(
-  rounds: readonly T[], firstOrdinal: number, reviewedHead: string,
+  rounds: readonly T[], firstOrdinal: number, reviewedHead?: string,
 ): T | undefined {
   let selected: T | undefined;
   for (const round of rounds) {
-    if (round.ordinal >= firstOrdinal && round.reviewedHead === reviewedHead
+    if (round.ordinal >= firstOrdinal && round.reviewedHead !== undefined && (reviewedHead === undefined || round.reviewedHead === reviewedHead)
       && (selected === undefined || round.ordinal > selected.ordinal)) selected = round;
   }
   return selected;

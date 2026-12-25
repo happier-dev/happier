@@ -66,6 +66,7 @@ async function renderSummary(
   reviewedHead: string | null,
   observedHead: string | undefined,
   renderReviewRoundFindings?: PluginUiPresentationHost['renderReviewRoundFindings'],
+  roundRevisions?: readonly Readonly<{ ordinal: number; reviewedHead: string }>[],
 ) {
   const context = createSurfaceContext();
   const encode = (value: unknown) => ({
@@ -81,7 +82,7 @@ async function renderSummary(
       reads.set(hostRead, (reads.get(hostRead) ?? 0) + 1);
       return encode(
         'hostRead' in resource && resource.hostRead === 'review.get'
-          ? reviewGet(reviewedHead)
+          ? { ...reviewGet(reviewedHead), roundRevisions }
           : EMPTY_FINDINGS,
       );
     },
@@ -157,6 +158,18 @@ describe('HappierReviewSummaryHost on a pull request', () => {
       expect(unknown.container.querySelector('[data-testid="review-new-commits:new-commits"]')).toBeNull();
     } finally {
       unknown.unmount();
+    }
+  });
+
+  it('names the latest reviewed commit and shows its findings once no round matches the head', async () => {
+    const LATEST = 'c'.repeat(40);
+    const rounds = [{ ordinal: 1, reviewedHead: HEAD_A }, { ordinal: 2, reviewedHead: LATEST }];
+    const view = await renderSummary(HEAD_A, HEAD_B, ({ roundOrdinal }) => <div data-testid="host-review-findings">{`${roundOrdinal}`}</div>, rounds);
+    try {
+      expect(view.container.querySelector('[data-testid="review-summary:revision"]')?.textContent).toContain(LATEST.slice(0, 7));
+      expect(view.container.querySelector('[data-testid="host-review-findings"]')?.textContent).toBe('2');
+    } finally {
+      view.unmount();
     }
   });
 

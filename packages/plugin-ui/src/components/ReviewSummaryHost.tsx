@@ -161,7 +161,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   const showSummary = qualityGlance !== null && (!findingsFailed || Boolean(window?.rows.length));
   const showFailure = Boolean(detail.error || findingsFailed || window?.unavailableFindings.length);
   const row = window?.rows.find(value => value.rowId === opened);
-  const findingsOrdinal = publication.status === 'current' ? publication.roundOrdinal : roundOrdinal;
+  const findingsOrdinal = publication.roundOrdinal;
   const observedHead = pullRequest?.observedHead;
   const reviewState = visibleDetail?.review.state;
   const publish = publication.status === 'current' && (reviewState === 'completed' || reviewState === 'partial')
