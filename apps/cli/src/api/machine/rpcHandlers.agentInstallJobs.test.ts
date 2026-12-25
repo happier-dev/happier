@@ -26,7 +26,7 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { MANAGED_ACTIVITY_READ_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import { registerManagedActivityRpcHandlers } from './rpcHandlers.managedActivity';
@@ -150,15 +150,16 @@ it('carries a closed member isolation cause through the install RPC and Action f
 });
 
 it.each(['ends', 'is cancelled by the person', 'ends with the computer stopping'] as const)(
-  'keeps an install waiting while its manager reads what a cloud computer is doing, until that read %s', async ending => {
+  'keeps an install waiting while its manager confirms a cloud computer idle, until that %s', async ending => {
   const handlers = new Map<string, RpcHandler<any, any>>();
   const rpcHandlerManager = { registerHandler: (method: string, handler: RpcHandler<any, any>) => { handlers.set(method, handler); } };
   const drain = createDaemonAdmissionDrain();
-  // Work owners read files and processes; only that boundary is held open here.
+  // Work owners read files and processes; only that boundary is held open here. They find work, so the stop lets go.
   let finishRead!: () => void;
   const reading = new Promise<void>(resolve => { finishRead = resolve; });
   const activity = createManagedActivityInventory({ producers: [{
-    read: () => reading.then(() => ({ items: [], coverage: 'complete' as const })), subscribe: () => () => {} }] });
+    read: () => reading.then(() => ({ items: [{ category: 'service' as const, ownerRef: 'work', attribution: { kind: 'unknown' as const },
+      state: 'active' as const }], coverage: 'complete' as const })), subscribe: () => () => {} }] });
   const owner = createAgentInstallJobOwner({ accountId: 'custodian', readTrackedSessions: () => [], admissionDrain: drain,
     readRegistry: () => ({ agents: [{ id: 'fixture', runtimeSpec: { id: 'fixture', title: 'Fixture', binaryName: 'fixture',
       sourcePreferenceDefault: 'system-first', managedInstall: null, manualInstallKind: 'none',
@@ -170,7 +171,7 @@ it.each(['ends', 'is cancelled by the person', 'ends with the computer stopping'
   registerMachineAgentInstallJobRpcHandlers({ owner, rpcHandlerManager });
   registerManagedActivityRpcHandlers({ rpcHandlerManager, activity, admissionDrain: drain });
   try {
-    const probe = handlers.get(MANAGED_ACTIVITY_READ_RPC_METHOD)!({ homeId: 'home', managedId: 'managed', expectedRevision: 1 },
+    const confirmation = handlers.get(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD)!({ homeId: 'home', managedId: 'managed', expectedRevision: 1, action: 'begin' },
       context(new AbortController().signal));
     await vi.waitFor(() => expect(drain.isQuiescing()).toBe(true));
     const start = handlers.get(RPC_METHODS.DAEMON_AGENTS_INSTALL_START)!(
@@ -181,7 +182,7 @@ it.each(['ends', 'is cancelled by the person', 'ends with the computer stopping'
       caller.abort(new Error('cancelled by the person'));
       expect(await settled).toMatchObject({ error: { message: 'cancelled by the person' } });
       finishRead();
-      await probe;
+      await confirmation;
       expect(owner.list('custodian')).toEqual({ ok: true, jobs: [] });
       return;
     }
@@ -190,7 +191,7 @@ it.each(['ends', 'is cancelled by the person', 'ends with the computer stopping'
     expect(await settled).toMatchObject({ value: ending === 'ends' ? { ok: true }
       : { ok: false, errorCode: 'install_unavailable', reason: 'daemon_stopping' } });
     finishRead();
-    await probe;
+    await confirmation;
   } finally { finishRead(); activity.dispose(); await owner.shutdown(); }
 });
 

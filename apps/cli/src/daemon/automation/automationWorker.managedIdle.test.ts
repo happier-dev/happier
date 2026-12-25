@@ -295,8 +295,8 @@ describe('Automation observation and managed unused retention', () => {
             rpcHandlerManager: { registerHandler<TRequest, TResponse>(method: string, handler: RpcHandler<TRequest, TResponse>) {
                 handlers.set(method, (raw, ingress) => handler(raw as TRequest, ingress));
             } },
-            commitIdleEvidence: (managedTarget, idle, ingress) => {
-                if (!owner.drain.isQuiescing() || !ingress.machineAdmission) return null;
+            commitIdleEvidence: (managedTarget, idle, ingress, call) => {
+                if (call === 'close' && !owner.drain.isQuiescing() || !ingress.machineAdmission) return null;
                 const method = `guest:${MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD}`;
                 const decision = { ...idle, confirmedAt: Date.now() };
                 return { context: ingress.machineAdmission, method, managedTarget, decision,

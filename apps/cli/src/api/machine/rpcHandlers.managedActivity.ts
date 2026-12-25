@@ -8,11 +8,14 @@ import type { ManagedActivityInventory } from '@/daemon/lifecycle/managedActivit
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
 import type { ManagedCommittedIdleEvidenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
+/** A question leaves the computer open for new work; a close holds it shut for the stop that follows. */
+export type ManagedActivityCall = 'question' | 'close';
+
 export type ManagedActivityRpcOwner = Readonly<{
     activity: ManagedActivityInventory;
     admissionDrain: DaemonAdmissionDrain;
     commitIdleEvidence?: (target: ManagedActivityReadRequestV1, idle: Readonly<{ kind: 'idle'; since: number }>,
-        context: RpcHandlerContext) => ManagedCommittedIdleEvidenceV1 | null;
+        context: RpcHandlerContext, call: ManagedActivityCall) => ManagedCommittedIdleEvidenceV1 | null;
 }>;
 
 export function registerManagedActivityRpcHandlers(params: ManagedActivityRpcOwner & Readonly<{
@@ -35,34 +38,35 @@ export function registerManagedActivityRpcHandlers(params: ManagedActivityRpcOwn
         try { return await context.verifyMachineAdmissionCurrent() && !context.signal.aborted; }
         catch { return false; }
     };
-    const confirm = async (target: ManagedActivityReadRequestV1, context: RpcHandlerContext,
-        probe: boolean): Promise<ManagedActivityBridgeResultV1> => {
+    const decide = async (target: ManagedActivityReadRequestV1, context: RpcHandlerContext,
+        call: ManagedActivityCall): Promise<ManagedActivityBridgeResultV1> => {
         // The ingress verifier already admits this exact target at Home.
         if (context.signal.aborted || params.admissionDrain.isFinalShutdown()) return refused();
-        // Each read holds a reversible drain. Only a successful native-effect
-        // confirmation can retain the Stop gate, and probes cannot release it.
-        const releaseRead = params.admissionDrain.beginTemporaryDrain();
-        if (!probe) drainedTarget = target;
+        // Work that begins during a question makes its answer unknown, and the manager asks again. Only a close
+        // holds admission while it reads, retains it for the native effect, and can release it.
+        const closing = call === 'close';
+        const releaseRead = closing ? params.admissionDrain.beginTemporaryDrain() : () => {};
+        if (closing) drainedTarget = target;
         const releaseOwned = () => {
             releaseRead();
-            if (!probe && drainedTarget === target) release(target);
+            if (closing && drainedTarget === target) release(target);
         };
         const onAbort = () => releaseOwned();
         context.signal.addEventListener('abort', onAbort, { once: true });
         try {
             if (context.signal.aborted) { releaseOwned(); return refused(); }
             const decision = await params.activity.readDecision();
-            if (context.signal.aborted || params.admissionDrain.isFinalShutdown() || (!probe && drainedTarget !== target)) {
+            if (context.signal.aborted || params.admissionDrain.isFinalShutdown() || (closing && drainedTarget !== target)) {
                 releaseOwned(); return refused();
             }
             if (decision.kind !== 'idle') {
                 releaseOwned(); return decision;
             }
-            const evidence = params.commitIdleEvidence?.(target, decision, context);
+            const evidence = params.commitIdleEvidence?.(target, decision, context, call);
             if ((params.commitIdleEvidence && !evidence) || context.signal.aborted) {
                 releaseOwned(); return refused();
             }
-            if (!probe) params.admissionDrain.beginUnusedStopDrain();
+            if (closing) params.admissionDrain.beginUnusedStopDrain();
             return evidence ? { ...decision, evidence } : decision;
         } catch (error) { releaseOwned(); throw error; }
         finally {
@@ -73,7 +77,7 @@ export function registerManagedActivityRpcHandlers(params: ManagedActivityRpcOwn
     params.rpcHandlerManager.registerHandler(MANAGED_ACTIVITY_READ_RPC_METHOD, async (raw: unknown, context) => {
         const parsed = ManagedActivityReadRequestV1Schema.safeParse(raw);
         if (!parsed.success || !await currentAdmission(context) || !context) return refused();
-        return await confirm(parsed.data, context, true);
+        return await decide(parsed.data, context, 'question');
     });
     params.rpcHandlerManager.registerHandler(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, async (raw: unknown, context) => {
         const parsed = ManagedAdmissionDrainConfirmRequestV1Schema.safeParse(raw);
@@ -85,6 +89,6 @@ export function registerManagedActivityRpcHandlers(params: ManagedActivityRpcOwn
             release(target);
             return await params.activity.readDecision();
         }
-        return await confirm(target, context, false);
+        return await decide(target, context, 'close');
     });
 }

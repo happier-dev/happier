@@ -227,7 +227,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
     bindAcpCatalog(reader: NonNullable<AgentInstallJobOwnerOptions['readAcpCatalog']>): void {
       readAcpCatalog = reader;
     },
-    /** Like a Session start, an install waits while the computer that manages this one asks what it does. A real stop still refuses it. */
+    /** Like a Session start, an install waits out a short closing: a plugin change, or a stop that finds work and lets go. A real stop still refuses it. */
     async waitForAdmission(signal?: AbortSignal): Promise<void> {
       if (admissionDrain) await waitForSessionSpawnAdmission(admissionDrain, signal);
     },

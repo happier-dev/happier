@@ -49,6 +49,9 @@ import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 // The in-memory RPC transport erases registered callback types; real handlers validate incoming request bodies.
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
+import { MANAGED_ACTIVITY_READ_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { registerManagedActivityRpcHandlers } from './rpcHandlers.managedActivity';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createProjectFiniteAction, type ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
@@ -1638,6 +1641,33 @@ describe('registerMachineTerminalRpcHandlers', () => {
       await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_RESTART)!(input, h.ingress)).resolves.toMatchObject({ ok: true, reused: false });
       expect(h.provider.spawned).toHaveLength(2);
     } finally { registration.dispose(); await h.dispose(); }
+  });
+
+  it('opens a terminal while the computer that manages this one asks whether it is busy', async () => {
+    const h = await finiteHarness({ observeInteractiveStop: true });
+    const admissionDrain = createDaemonAdmissionDrain();
+    let answer!: () => void;
+    const answering = new Promise<void>(resolve => { answer = resolve; });
+    let asked!: () => void;
+    const beingAsked = new Promise<void>(resolve => { asked = resolve; });
+    const activity = createManagedActivityInventory({ producers: [{
+      read: async () => { asked(); await answering; return { items: [], coverage: 'complete' as const }; }, subscribe: () => () => {},
+    }] });
+    const handlers = new Map<string, RpcHandler>();
+    const rpcHandlerManager = { registerHandler(method: string, handler: RpcHandler) { handlers.set(method, handler); } };
+    const registration = registerMachineTerminalRpcHandlers({ rpcHandlerManager,
+      deps: { serverId: 'home', env: {}, workingDirectory: h.root, sessionManager: h.sessionManager, admissionDrain,
+        accountReadRuntime: async () => h.runtime, projectFiniteRuntime: async () => h.runtime } });
+    registerManagedActivityRpcHandlers({ rpcHandlerManager, activity, admissionDrain });
+    try {
+      const question = handlers.get(MANAGED_ACTIVITY_READ_RPC_METHOD)!({ homeId: 'home', managedId: 'managed', expectedRevision: 1 },
+        { ...h.ingress, verifyMachineAdmissionCurrent: async () => true });
+      await beingAsked;
+      await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_ENSURE)!({ terminalKey: 'fresh',
+        workspace: { serverId: 'home', workspaceId: 'accepted', machineId: 'machine', rootPath: h.root } }, h.ingress)).resolves.toMatchObject({ ok: true });
+      answer();
+      await question;
+    } finally { answer(); activity.dispose(); registration.dispose(); await h.dispose(); }
   });
 
   it.each(['credentials', 'root', 'drain'] as const)('does not respawn a Project terminal when %s authority retires during observed process stop', async loss => {

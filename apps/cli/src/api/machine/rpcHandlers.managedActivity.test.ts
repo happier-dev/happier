@@ -20,10 +20,11 @@ function setup(commitIdleEvidence?: ManagedActivityRpcOwner['commitIdleEvidence'
     let accessCurrent = true;
     let admissionReads = 0;
     let duringRead: (() => void) | undefined;
+    let changed: (() => void) | undefined;
     const drain = createDaemonAdmissionDrain();
     const inventory = createManagedActivityInventory({ producers: [{
         read: () => { duringRead?.(); return { items, coverage: 'complete' }; },
-        subscribe: () => () => {},
+        subscribe: listener => { changed = listener; return () => {}; },
     }], now: () => 100 });
     const handlers = new Map<string, RpcHandler<unknown, unknown>>();
     registerManagedActivityRpcHandlers({ rpcHandlerManager: {
@@ -48,6 +49,7 @@ function setup(commitIdleEvidence?: ManagedActivityRpcOwner['commitIdleEvidence'
             return handlers.get(method)!(input, ingress);
         },
         setItems: (next: typeof items) => { items = next; },
+        startWork: (next: typeof items) => { items = next; changed?.(); },
         setAccess: (next: boolean) => { accessCurrent = next; },
         setTarget: (next: boolean) => { targetCurrent = next; },
         duringRead: (callback: () => void) => { duringRead = callback; },
@@ -87,10 +89,12 @@ describe('managed guest activity bridge', () => {
             expect(drain.isQuiescing()).toBe(false);
         } finally { activity.dispose(); }
     });
-    it('commits signed guest-clock evidence only for fresh idle under the actual closed drain', async () => {
+    it('signs the guest-clock evidence of a question with admission open, and of a close only with it closed', async () => {
         const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
-        const owner = setup((managedTarget, idle, context) => {
-            if (!owner.drain.isQuiescing() || !context.machineAdmission) return null;
+        const closed: [string, boolean][] = [];
+        const owner = setup((managedTarget, idle, context, call) => {
+            closed.push([call, owner.drain.isQuiescing()]);
+            if (!context.machineAdmission) return null;
             const method = `guest:${MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD}`;
             const decision = { ...idle, confirmedAt: 200 };
             return { context: context.machineAdmission, method, managedTarget, decision,
@@ -103,6 +107,7 @@ describe('managed guest activity bridge', () => {
             evidence: { decision: { kind: 'idle', since: 100, confirmedAt: 200 } } });
         expect(owner.drain.isQuiescing()).toBe(false);
         const result = await owner.call(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...target, action: 'begin' });
+        expect(closed).toEqual([['question', false], ['close', true]]);
         expect(result).toMatchObject({ kind: 'idle', since: 100, evidence: { decision: { kind: 'idle', since: 100, confirmedAt: 200 } } });
         const evidence = ManagedCommittedIdleEvidenceV1Schema.parse((result as { evidence?: unknown }).evidence);
         expect(verifyMachineInstallationProof({ publicKey: key.publicKey, proof: evidence.proof, payload: {
@@ -110,6 +115,27 @@ describe('managed guest activity bridge', () => {
             rpcAdmission: { context: evidence.context, method: evidence.method, managedTarget: evidence.managedTarget, managedIdleDecision: evidence.decision },
         } })).toBe(true);
         owner.inventory.dispose();
+    });
+    it('leaves admission open while a question is answered, and closes it for a confirmation', async () => {
+        const owner = setup();
+        const admission: unknown[] = [];
+        owner.duringRead(() => { admission.push(owner.drain.readSessionSpawnAdmission() ?? 'open'); });
+        try {
+            expect(await owner.call(MANAGED_ACTIVITY_READ_RPC_METHOD, target)).toMatchObject({ kind: 'idle' });
+            expect(await owner.call(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...target, action: 'begin' })).toMatchObject({ kind: 'idle' });
+            expect(admission).toEqual(['open', 'wait']);
+        } finally { owner.inventory.dispose(); }
+    });
+    it('never answers idle when work starts while the question is read', async () => {
+        const owner = setup();
+        const work = [{ category: 'service', ownerRef: 'private-service', attribution: { kind: 'unknown' }, state: 'active' }] as const;
+        let started = false;
+        // The owner has answered "nothing" already when the work begins.
+        owner.duringRead(() => { if (!started) { started = true; queueMicrotask(() => owner.startWork(work)); } });
+        try {
+            expect(await owner.call(MANAGED_ACTIVITY_READ_RPC_METHOD, target)).toMatchObject({ kind: 'unknown' });
+            expect(await owner.call(MANAGED_ACTIVITY_READ_RPC_METHOD, target)).toEqual({ kind: 'busy', reasons: ['service'] });
+        } finally { owner.inventory.dispose(); }
     });
     it('fresh drain confirmation sees work arriving after idle read and reopens admission', async () => {
         const owner = setup();
@@ -174,12 +200,15 @@ describe('managed guest activity bridge', () => {
         } finally { owner.inventory.dispose(); }
     });
 
-    it('releases a probe when its transport is aborted during the actual inventory read', async () => {
+    it.each([
+        ['question', MANAGED_ACTIVITY_READ_RPC_METHOD, target],
+        ['close', MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...target, action: 'begin' }],
+    ] as const)('leaves admission open after a %s whose transport is aborted during the actual inventory read', async (_call, method, input) => {
         const owner = setup();
         const request = new AbortController();
         owner.duringRead(() => request.abort());
         try {
-            expect(await owner.call(MANAGED_ACTIVITY_READ_RPC_METHOD, target, { ...owner.context, signal: request.signal }))
+            expect(await owner.call(method, input, { ...owner.context, signal: request.signal }))
                 .toMatchObject({ kind: 'refused' });
             expect(owner.drain.isQuiescing()).toBe(false);
         } finally { owner.inventory.dispose(); }

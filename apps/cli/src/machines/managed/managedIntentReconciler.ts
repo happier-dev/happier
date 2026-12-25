@@ -163,8 +163,8 @@ async function waitForIdle(params: Readonly<{
             await params.onLostCoverage?.();
             throw new ManagedMachineControllerError(activity.code);
         }
-        // The guest read commits evidence under a reversible local probe and
-        // releases it before replying. Waiting never retains guest admission.
+        // A question leaves the guest open for new work, so its evidence proves
+        // idleness only up to its answer. The confirmation before the effect closes it.
         params.onActivity(activity.kind === 'idle' ? 'waiting' : activity.kind);
         if (activity.kind === 'unknown') {
             // Existing vendor renewals can keep the resource available while

@@ -2895,7 +2895,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
         } finally { await runtime.stop(); }
     });
     it.each(['idle', 'configured-stop', 'configured-suspend', 'busy', 'unknown', 'activity-unavailable', 'missing-confirmation', 'approval-held', 'approval-approved', 'approval-rejected', 'approval-observation-failed',
-        'within-window', 'refused-reopen', 'lost-probe-reply', 'aborted-probe'] as const)(
+        'within-window', 'refused-reopen', 'lost-probe-reply', 'aborted-probe', 'busy-while-asked'] as const)(
         'settles retention power with configured consent or its required review (%s)', async disposition => {
         vi.useFakeTimers({ toFake: disposition === 'unknown' ? ['Date', 'setTimeout', 'clearTimeout'] : ['Date'] });
         vi.setSystemTime(1_790_000_000_000);
@@ -2925,7 +2925,15 @@ describe('unused Stop through guest drain and controller operation custody', () 
         const drain = createDaemonAdmissionDrain();
         const guestOperations = createActionOperationStore();
         let missingCoverage = false;
-        const guestOperationProducer = { read: guestOperations.readLiveWork, subscribe: guestOperations.subscribe };
+        const beginGuestWork = () => { guestOperations.create({ operationId: 'accepted-work', actionId: 'projects.compute.exec', title: 'Accepted work',
+            scope: { accountId: 'owner', machineId: 'guest' }, cancellation: 'supported', inputIdentity: '{}' }); };
+        let beginsOnQuestion = false;
+        const guestOperationProducer = { read: () => {
+            const answer = guestOperations.readLiveWork();
+            // This owner has said "nothing" when the work begins; the question is still open.
+            if (beginsOnQuestion) { beginsOnQuestion = false; queueMicrotask(beginGuestWork); }
+            return answer;
+        }, subscribe: guestOperations.subscribe };
         const guestWork = createLiveWorkProducerGroup(() => missingCoverage ? null
             : [guestOperationProducer]);
         const sessions = createSessionLiveWorkProducer({ readSessions: () => [], readActivity: async () => {
@@ -2950,7 +2958,11 @@ describe('unused Stop through guest drain and controller operation custody', () 
                 ...(action ? { action } : {}) }, context));
         };
         const readGuestActivity = vi.fn((current: typeof machine) => call(current, MANAGED_ACTIVITY_READ_RPC_METHOD));
+        // Like the real connection, a change during a question is kept until somebody waits for it.
+        let changedSinceQuestion = false;
+        inventory.subscribe(() => { changedSinceQuestion = true; });
         const bridge = { read: async (current: typeof machine) => {
+                changedSinceQuestion = false;
                 if (disposition === 'activity-unavailable') throw new RpcError('Guest offline', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
                 const result = await readGuestActivity(current);
                 if (disposition === 'lost-probe-reply') throw new Error('RPC response lost');
@@ -2963,6 +2975,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
                 : call(current, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, 'resume'),
             waitForChange: async (signal?: AbortSignal) => {
                 signal?.throwIfAborted();
+                if (changedSinceQuestion) { changedSinceQuestion = false; return; }
                 await new Promise<void>((resolve, reject) => {
                     const cleanup = () => { unsubscribe(); signal?.removeEventListener('abort', abort); };
                     const abort = () => { cleanup(); reject(signal?.reason); };
@@ -2984,8 +2997,9 @@ describe('unused Stop through guest drain and controller operation custody', () 
             expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: Date.now() });
             vi.setSystemTime(Date.now() + (insideWindow ? 1_000 : 3_600_000));
             if (disposition === 'busy') {
-                guestOperations.create({ operationId: 'accepted-work', actionId: 'projects.compute.exec', title: 'Accepted work',
-                    scope: { accountId: 'owner', machineId: 'guest' }, cancellation: 'supported', inputIdentity: '{}' });
+                beginGuestWork();
+            } else if (disposition === 'busy-while-asked') {
+                beginsOnQuestion = true;
             } else if (disposition === 'unknown') {
                 missingCoverage = true;
                 guestWork.notifyChanged();
@@ -3042,7 +3056,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
             while (!settled) {
                 if ((disposition.startsWith('approval-') || disposition.startsWith('configured-')) && storedApproval) break;
                 const result = await controller.handlers.getV2({ operationId: 'unused-stop' });
-                const expected = disposition === 'busy' ? 'managed.intent.busy' : 'managed.intent.activity-unknown';
+                const expected = disposition.startsWith('busy') ? 'managed.intent.busy' : 'managed.intent.activity-unknown';
                 if (result.kind === 'found' && result.operation.progress?.kind === 'phase'
                     && (result.operation.progress.phase === expected || insideWindow
                         && result.operation.progress.phase === 'managed.intent.waiting-idle')) {
@@ -3160,7 +3174,8 @@ describe('unused Stop through guest drain and controller operation custody', () 
                 expect(test.effects).toEqual([]);
                 expect(test.post.mock.calls.some(([url]) => String(url).endsWith('/admit-policy'))).toBe(false);
                 await observed;
-            } else if (disposition === 'busy') {
+            } else if (disposition === 'busy' || disposition === 'busy-while-asked') {
+                if (disposition === 'busy-while-asked') expect(readGuestActivity.mock.calls.length).toBeGreaterThan(1);
                 await expect(controller.handlers.getV2({ operationId: 'unused-stop' })).resolves.toMatchObject({ kind: 'found', operation: {
                     state: 'running', progress: { phase: 'managed.intent.busy' } } });
                 expect(test.effects).toEqual([]);

@@ -3991,8 +3991,8 @@ describe('managed catalog original Account transport', () => {
     const controllerRpc = createMachineRpc(controller.machineId, controller.installationId, installation.secretKey);
     const guestRpc = createMachineRpc(guestId, guestInstallationId, guestInstallation.secretKey);
     registerManagedActivityRpcHandlers({ activity: inventory, admissionDrain: drain, rpcHandlerManager: guestRpc,
-      commitIdleEvidence: (managedTarget, idle, context) => {
-        if (!context.machineAdmission || !drain.isQuiescing()) return null;
+      commitIdleEvidence: (managedTarget, idle, context, call) => {
+        if (!context.machineAdmission || call === 'close' && !drain.isQuiescing()) return null;
         const method = `${guestId}:${MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD}`;
         const decision = { ...idle, confirmedAt: Date.now() };
         return { context: context.machineAdmission, method, managedTarget, decision,

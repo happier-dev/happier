@@ -2963,14 +2963,16 @@ export class ApiMachineClient {
                 ...(this.lifecycleDependencies.managedActivity ? {
                     managedActivity: {
                         ...this.lifecycleDependencies.managedActivity,
-                        commitIdleEvidence: (managedTarget, idle, context) => {
+                        commitIdleEvidence: (managedTarget, idle, context, call) => {
                             const installation = readInstallationIdentityIfExistsSync();
                             if (!context.machineAdmission || !installation
                                 || context.signal.aborted
                                 || installation.installationId !== context.machineAdmission.installationId
                                 || context.machineAdmission.machineId !== this.machine.id
-                                || !this.lifecycleDependencies.managedActivity?.admissionDrain.isQuiescing()
+                                || !this.lifecycleDependencies.managedActivity
+                                || call === 'close' && !this.lifecycleDependencies.managedActivity.admissionDrain.isQuiescing()
                                 || this.lifecycleDependencies.managedActivity.admissionDrain.isFinalShutdown()) return null;
+                            // The Home accepts this one name for both calls; only the close before the effect allows the stop.
                             const method = `${this.machine.id}:${MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD}`;
                             const decision = { ...idle, confirmedAt: Date.now() };
                             return { context: context.machineAdmission, method, managedTarget, decision,
