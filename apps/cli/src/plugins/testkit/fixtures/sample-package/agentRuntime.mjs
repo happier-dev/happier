@@ -10,6 +10,10 @@ export const sampleAgentRuntimeFactory = () => ({
                     });
                     return { status: 'admitted' };
                 },
+                async cancel(input) {
+                    listener?.({ kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
+                    return { status: 'requested', turnId: input.turnId };
+                },
                 watch(nextListener) {
                     listener = nextListener;
                     return {

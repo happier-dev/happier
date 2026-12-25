@@ -8,9 +8,10 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
-import { createPluginStateStore } from '@/plugins/store/state.testkit';
-import { createEphemeralPluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
-import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
+import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import {
   SAMPLE_PLUGIN_BACKEND_ID,
   SAMPLE_PLUGIN_ID,
@@ -26,6 +27,7 @@ import { createCurrentSessionPresentationHost } from '@/session/presentation/cur
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { resolveHostSessionRuntimeFactoryResult } from '@/agent/runtime/session/loop/factoryResult';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { DEFAULT_PROVIDER_SETTINGS_V1, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -36,6 +38,11 @@ import { openSessionTeamCredentialProviderBinding } from '@/providers/broker/ses
 import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
+
+const sampleAgentId = buildQualifiedPluginContributionKey({
+  pluginId: SAMPLE_PLUGIN_ID,
+  localId: SAMPLE_PLUGIN_BACKEND_ID,
+});
 
 const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH']);
 
@@ -52,27 +59,35 @@ async function installSample(params: Readonly<{
   trustPolicy: 'local_trusted' | 'prompt';
 }>): Promise<void> {
   await materializeSamplePluginFixture(params.pluginRoot);
-  await createPluginStateStore({ happyHomeDir: params.happyHomeDir }).write({
-    t: 'happier_plugin_state_v1',
-    schemaVersion: 1,
-    plugins: {
-      [SAMPLE_PLUGIN_ID]: {
-        source: {
-          kind: 'path',
-          locator: params.pluginRoot,
-          trustPolicy: params.trustPolicy,
-          installPolicy: 'link',
-          resolvedPath: params.pluginRoot,
-          manifestPath: join(params.pluginRoot, '.happier-plugin', 'plugin.json'),
-        },
-        compatibility: { status: 'unknown', diagnostics: [] },
-        install: {
-          mode: 'link',
-          manifestVersion: '1.0.0',
-          installedPath: null,
-        },
-        state: { enabled: true },
+  if (params.trustPolicy === 'local_trusted') {
+    await seedCurrentLocalPathPluginFixture({
+      happyHomeDir: params.happyHomeDir,
+      pluginRoot: params.pluginRoot,
+      pluginId: SAMPLE_PLUGIN_ID,
+      manifestVersion: '1.0.0',
+    });
+    return;
+  }
+  await writeCommittedLocalPathPluginFixture({
+    happyHomeDir: params.happyHomeDir,
+    pluginId: SAMPLE_PLUGIN_ID,
+    sourceRootPath: params.pluginRoot,
+    plugin: {
+      source: {
+        kind: 'archive',
+        locator: 'https://example.test/acme-sample.tar.gz',
+        trustPolicy: 'prompt',
+        installPolicy: 'managed_install',
+        resolvedPath: params.pluginRoot,
+        manifestPath: join(params.pluginRoot, '.happier-plugin', 'plugin.json'),
       },
+      compatibility: { status: 'unknown', diagnostics: [] },
+      install: {
+        mode: 'managed_install',
+        manifestVersion: '1.0.0',
+        installedPath: params.pluginRoot,
+      },
+      state: { enabled: true },
     },
   });
 }
@@ -88,23 +103,24 @@ describe('SessionHostBridge current custom Agent (integration)', () => {
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-session-bridge-runner-plugin-'));
     try {
       await installSample({ happyHomeDir, pluginRoot, trustPolicy: 'local_trusted' });
-      const lease = createEphemeralPluginRuntimeRegistryLease(
-        await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, generation: 1 }),
-      );
+      const fixture = await createAdmittedPluginRuntimeFixture({
+        happyHomeDir,
+        runtimeOptions: { pluginIds: [SAMPLE_PLUGIN_ID] },
+      });
       try {
         const plan = await new SessionHostBridge().createSessionRuntime(
-          SAMPLE_PLUGIN_BACKEND_ID,
+          sampleAgentId,
           {
             credentials: createTestCredentials(),
             directory: pluginRoot,
             happyHomeDir,
           },
-          { pluginRuntimeRegistryLease: lease },
+          { pluginRuntimeRegistryLease: fixture.lease },
         );
-        expect(plan.agentId).toBe(SAMPLE_PLUGIN_BACKEND_ID);
+        expect(plan.agentId).toBe(sampleAgentId);
         expect(plan.config.createSessionRuntime).toBeTypeOf('function');
       } finally {
-        await lease.release();
+        await fixture.dispose();
       }
     } finally {
       await rm(happyHomeDir, { recursive: true, force: true });
@@ -120,33 +136,50 @@ describe('SessionHostBridge current custom Agent (integration)', () => {
       envScope.patch({ HAPPIER_HOME_DIR: happyHomeDir, PATH: process.env.PATH ?? '' });
       reloadConfiguration();
 
-      const plan = await new SessionHostBridge().createSessionRuntime(SAMPLE_PLUGIN_BACKEND_ID, {
-        credentials: createTestCredentials(),
-        directory: pluginRoot,
+      const fixture = await createAdmittedPluginRuntimeFixture({
         happyHomeDir,
+        controller: pluginReloadController,
+        runtimeOptions: { pluginIds: [SAMPLE_PLUGIN_ID] },
       });
-      expect(plan.agentId).toBe(SAMPLE_PLUGIN_BACKEND_ID);
-      expect(plan.config.createSessionRuntime).toBeTypeOf('function');
+      const presentationLifetime = new AbortController();
+      let disposeRuntime: (() => Promise<void>) | undefined;
+      try {
+        const plan = await new SessionHostBridge().createSessionRuntime(sampleAgentId, {
+          credentials: createTestCredentials(),
+          directory: pluginRoot,
+          happyHomeDir,
+        });
+        expect(plan.agentId).toBe(sampleAgentId);
+        const session = createNativeSessionClientTestPort('happy-session-1');
+        const presentation = createCurrentSessionPresentationHost({ session, signal: presentationLifetime.signal });
 
-      const runtime = await plan.config.createSessionRuntime?.({
-        directory: pluginRoot,
-        metadata: {},
-        machineId: 'machine-plugin',
-        session: { sessionId: 'happy-session-1' },
-        transcriptSession: {},
-        messageBuffer: {},
-        mcpServers: {},
-        permissionHandler: {},
-        getPermissionMode: () => 'default',
-        memoryRecallGuidanceEnabled: false,
-      } as never);
-      expect(runtime).toMatchObject({
-        operations: {
-          sendTurnPrompt: expect.any(Function),
-          subscribeRuntimeEvents: expect.any(Function),
-          resetOrDisposeRuntime: expect.any(Function),
-        },
-      });
+        const runtime = await plan.config.createSessionRuntime?.({
+          directory: pluginRoot,
+          metadata: {},
+          machineId: 'machine-plugin',
+          session,
+          currentSessionPresentation: presentation.bindCurrentSession,
+          transcriptSession: {},
+          messageBuffer: {},
+          mcpServers: {},
+          permissionHandler: { cancelByPluginTurn: async () => undefined },
+          getPermissionMode: () => 'default',
+          memoryRecallGuidanceEnabled: false,
+        } as never);
+        if (!runtime) throw new Error('Expected native runtime');
+        disposeRuntime = runtime.operations.resetOrDisposeRuntime;
+        expect(runtime).toMatchObject({
+          operations: {
+            sendTurnPrompt: expect.any(Function),
+            subscribeRuntimeEvents: expect.any(Function),
+            resetOrDisposeRuntime: expect.any(Function),
+          },
+        });
+      } finally {
+        await disposeRuntime?.();
+        presentationLifetime.abort();
+        await fixture.dispose();
+      }
     } finally {
       await rm(happyHomeDir, { recursive: true, force: true });
       await rm(pluginRoot, { recursive: true, force: true });
@@ -328,11 +361,10 @@ describe('SessionHostBridge current custom Agent (integration)', () => {
           },
           materialization: { v: 1 as const, kind: 'spawnEnv' as const },
         },
-        environmentOverlay: [{
-          name: 'RUN_PROVIDER_TOKEN',
-          value: 'synthetic-consumer-token',
-          source: 'provider' as const,
-        }],
+        environmentOverlay: [
+          { name: 'RUN_PROVIDER_TOKEN', value: 'synthetic-consumer-token', source: 'provider' as const },
+          { name: 'RUN_PROVIDER_URL', value: upstreamUrl, source: 'provider' as const },
+        ],
         additionalRedactionValues: ['synthetic-consumer-token'],
         cleanup: async () => {},
       }));
@@ -498,11 +530,20 @@ describe('SessionHostBridge current custom Agent (integration)', () => {
       envScope.patch({ HAPPIER_HOME_DIR: happyHomeDir, PATH: process.env.PATH ?? '' });
       reloadConfiguration();
 
-      await expect(new SessionHostBridge().createSessionRuntime(SAMPLE_PLUGIN_BACKEND_ID, {
-        credentials: createTestCredentials(),
-        directory: pluginRoot,
+      const fixture = await createAdmittedPluginRuntimeFixture({
         happyHomeDir,
-      })).rejects.toThrow(/trust approval/i);
+        controller: pluginReloadController,
+        runtimeOptions: { pluginIds: [SAMPLE_PLUGIN_ID] },
+      });
+      try {
+        await expect(new SessionHostBridge().createSessionRuntime(sampleAgentId, {
+          credentials: createTestCredentials(),
+          directory: pluginRoot,
+          happyHomeDir,
+        })).rejects.toMatchObject({ code: 'plugin_trust_approval_required' });
+      } finally {
+        await fixture.dispose();
+      }
     } finally {
       await rm(happyHomeDir, { recursive: true, force: true });
       await rm(pluginRoot, { recursive: true, force: true });
