@@ -2539,6 +2539,58 @@ describe('Happier SDK client', () => {
     }
   });
 
+  describe('a token that may create Sessions but not list Agents', () => {
+    const refusal = { reason: 'action_not_granted' };
+    const listAnswers = {
+      'the Home refuses': (init?: RequestInit) => responseForRequest(init, { error: 'credential_scope_denied', details: refusal }, 403),
+      'the computer refuses': (init?: RequestInit) => responseForRequest(init, { v: 1, actionId: 'agents.backends.list',
+        execution: { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: refusal } }),
+      'the list fails otherwise': (init?: RequestInit) => responseForRequest(init, { v: 1, actionId: 'agents.backends.list',
+        execution: { ok: false, errorCode: 'settings_unavailable', error: 'settings_unavailable' } }),
+    } as const;
+    const spawnWith = (listAnswer: keyof typeof listAnswers, agent: string) => {
+      const spawnedIdentities: unknown[] = [];
+      vi.stubGlobal('fetch', vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+        const actionId = decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1) ?? '');
+        if (actionId === 'agents.backends.list') return listAnswers[listAnswer](init);
+        spawnedIdentities.push(JSON.parse(String(init?.body)).input.agentTarget.identity);
+        return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: {
+          type: 'success', disposition: 'created', sessionId: 'session-1',
+          executionTarget: { serverId: 'server-1', machineId: 'machine-7' },
+          organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+        } } });
+      }));
+      const spawned = connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN }).machine('machine-7')
+        .sessions.spawn({ directory: { kind: 'path', path: '/repo' }, agent });
+      return { spawned, spawnedIdentities };
+    };
+
+    it.each([
+      ['the Home refuses', 'opencode', { pluginId: 'happier.agent.opencode', localId: 'opencode' }],
+      ['the computer refuses', 'codex', { pluginId: 'happier.agent.codex', localId: 'codex' }],
+      ['the computer refuses', 'acme.tools/writer', { pluginId: 'acme.tools', localId: 'writer' }],
+    ] as const)('still starts the named Agent when %s the list (%s)', async (listAnswer, agent, identity) => {
+      const { spawned, spawnedIdentities } = spawnWith(listAnswer, agent);
+      expect((await spawned).id).toBe('session-1');
+      expect(spawnedIdentities).toEqual([identity]);
+    });
+
+    it.each(['writer', 'acme:configured:writer'])('says that the token cannot look up the unknown name %s', async (agent) => {
+      const { spawned, spawnedIdentities } = spawnWith('the Home refuses', agent);
+      await expect(spawned).rejects.toMatchObject({
+        name: 'HappierActionError', code: 'credential_scope_denied', details: { details: refusal },
+        message: expect.stringContaining('look up Agent names'), requestId: undefined,
+      });
+      expect(spawnedIdentities).toEqual([]);
+    });
+
+    it('does not guess the Agent when the list fails for another reason', async () => {
+      const { spawned, spawnedIdentities } = spawnWith('the list fails otherwise', 'opencode');
+      await expect(spawned).rejects.toMatchObject({ code: 'settings_unavailable' });
+      expect(spawnedIdentities).toEqual([]);
+    });
+  });
+
   it.each([
     ['rejected', { status: 'rejected', code: 'session_input_target_update_required' }],
     ['outcome unknown', {

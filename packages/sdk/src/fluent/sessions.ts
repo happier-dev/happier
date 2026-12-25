@@ -3,6 +3,7 @@ import type { SessionListQueryV1 } from '@happier-dev/protocol';
 import type { FollowTranscriptOptions, HappierTranscriptItem } from '../subscriptions.js';
 import type { HappierSessionController, HappierSessionLiveOptions } from '../live/types.js';
 import type { ActionExecute, ActionExecutionOptions, ActionTarget } from '../types.js';
+import { HappierActionError, HappierTransportError } from '../errors.js';
 import { loadSdkActionSpec } from '../actions/loadPublicActionSpec.js';
 import { bindPublicActionInput, correspondenceOptions } from './boundActionCall.js';
 import { createSessionExecutionRuns, type HappierSessionExecutionRuns } from './sessionExecutionRuns.js';
@@ -201,6 +202,29 @@ function resolveAgentIdentity(
   return candidate.identity;
 }
 
+/**
+ * A token may allow creating Sessions without allowing the Agent list. Names
+ * with one fixed meaning still work: a bundled Agent's short name and an
+ * installed Agent's `<plugin>/<agent>` name. The spawn owner checks whether
+ * the Agent can be used on this Machine.
+ */
+async function resolveAgentIdentityWithoutInventory(agentId: string, refusal: unknown): Promise<AgentIdentity> {
+  if (!(refusal instanceof HappierActionError || refusal instanceof HappierTransportError)
+    || refusal.code !== 'credential_scope_denied') throw refusal;
+  const { normalizeBackendTargetKeyV2Input, parseBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+  const key = normalizeBackendTargetKeyV2Input(`backend:${agentId}`);
+  const target = typeof key === 'string' && key.startsWith('agent:') ? parseBackendTargetKeyV2(key) : null;
+  if (target?.kind === 'agent' && target.definitionId === undefined) return target.identity;
+  const error = new HappierActionError(
+    refusal.code,
+    `This token is not allowed to look up Agent names, so ${JSON.stringify(agentId)} cannot be resolved. Use the Agent's full target key (agent:<plugin>/<agent>), or allow agents.backends.list for the token.`,
+    refusal.details,
+    refusal.requestId,
+  );
+  error.cause = refusal;
+  throw error;
+}
+
 function hasInitialInputFailure(
   result: SessionSpawnSuccessResult,
 ): result is SessionSpawnSuccessWithInitialInputFailure {
@@ -292,12 +316,14 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
         // spawn owner checks this qualified Agent's current availability.
         identity = target.identity;
       } else {
-        const inventory = await params.execute(
+        identity = await params.execute(
           'agents.backends.list',
           { includeDisabled: true },
           correspondenceOptions(options),
+        ).then(
+          (inventory) => resolveAgentIdentity(inventory.items, agent),
+          (refusal: unknown) => resolveAgentIdentityWithoutInventory(agent, refusal),
         );
-        identity = resolveAgentIdentity(inventory.items, agent);
       }
       const { result, requestId } = await params.spawn(await bindPublicActionInput('session.spawn_new', {
         ...actionInput,

@@ -240,7 +240,10 @@ Session, and closes the client.
    ```
 
    The example uses `codex` unless you set `HAPPIER_AGENT_ID` to one of the
-   ids this prints.
+   ids this prints. In 0.3 development builds, a limited token that may create
+   Sessions but not list Agents can still use the short name of an Agent that
+   comes with Happier, such as `codex`. For an Agent from a plugin you installed,
+   use the `<plugin>/<agent>` id this prints.
 4. From the repository root, run:
 
 ```bash
