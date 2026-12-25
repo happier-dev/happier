@@ -409,7 +409,11 @@ it('stores the worktree database agent level on this Machine: Read & write (asks
             const read = (who: typeof identity) => kit.invokeAction(databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1), { target }, who);
             const set = (agentAccess: string, who: typeof identity = identity) =>
                 kit.invokeAction(databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1), { target, agentAccess }, who);
-            expect(await read(agent)).toEqual({ setBy: 'machine', agentAccess: 'readWriteAsk', access: { canRead: true, canWrite: true } });
+            const access = { canRead: true, canWrite: true };
+            expect(await read(agent)).toEqual({ setBy: 'machine', agentAccess: 'readWriteAsk', agentAccessIsDefault: true, access });
+            // Choosing "asks first" makes it the person's own rule for this database.
+            expect(await set('readWriteAsk')).toEqual({ ok: true, agentAccess: 'readWriteAsk' });
+            expect(await read(agent)).toEqual({ setBy: 'machine', agentAccess: 'readWriteAsk', access });
             expect(await set('readWriteNoApproval')).toEqual({ ok: true, agentAccess: 'readWriteNoApproval' });
             expect(await read(agent)).toMatchObject({ agentAccess: 'readWriteNoApproval' });
             expect(await set('none')).toEqual({ ok: true, agentAccess: 'none' });

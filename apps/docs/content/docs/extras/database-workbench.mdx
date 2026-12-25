@@ -226,7 +226,10 @@ the table. Stage it again only if it’s missing.
 ## Set access for Agents
 
 Open **Read only** or **Can edit**, choose an **Agents** level and save. A
-discovered worktree database starts at **Read and write (asks first)**. A private
+discovered worktree database starts at **Read and write (asks first)**. Until you
+choose a level for it yourself, your own Action approvals decide: if you set
+**Apply database changes** to run without asking, Agents don't ask here either. A
+level you choose takes priority over that. A private
 connection starts at **Read**. Worktree databases keep this setting on the
 Machine, and saved connections keep it in the Account.
 

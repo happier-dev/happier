@@ -8,6 +8,8 @@ const accessReadResult = z.discriminatedUnion('setBy', [
     z.strictObject({
         setBy: z.literal('machine'),
         agentAccess: DatabaseAgentAccessV1Schema,
+        /** Nobody has chosen a level for this database, so the person's own Action approvals apply. */
+        agentAccessIsDefault: z.optional(z.literal(true)),
         access: DatabaseAccessSummaryV1Schema,
     }),
     z.strictObject({

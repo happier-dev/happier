@@ -281,6 +281,19 @@ describe('Machine-local database agent level at the approval scope (F10, D13)', 
       targetApproval: admitted.targetApproval })).toMatchObject({ required: true });
   });
 
+  it('leaves the starting level to the person\'s own Action approval: their Allow counts, and without one an Agent asks', async () => {
+    const resolve = withMachineLocalDatabaseAgentLevelV1(async () => { throw new Error('No Environment read expected'); },
+      async () => ({ agentAccess: 'readWriteAsk', agentAccessIsDefault: true, access: { canRead: true, canWrite: true } }));
+    const admitted = await resolve({ actionId: editsApply, input: { operation: 'edits.apply', target: worktreeTarget }, context: agent, phase: 'prepare' });
+    if ('ok' in admitted) throw new Error('expected an admission');
+    // Routed as the daemon routes a plugin Action: its own declared question is the default.
+    const route = (settings: typeof allow) => resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: editsApply,
+      spec: getActionSpec('action.invoke'), defaultConfirmation: true, contributedActionWrites: true,
+      settings, context: agent, targetApproval: admitted.targetApproval });
+    expect(route(ActionsSettingsV1Schema.parse({ v: 1 }))).toMatchObject({ required: true });
+    expect(route(ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [editsApply]: ['agent'] } }))).toMatchObject({ required: false });
+  });
+
   it('waives the Ask when the Machine explicitly allows a delegated write without approval', async () => {
     const resolve = withMachineLocalDatabaseAgentLevelV1(async () => { throw new Error('No Environment read expected'); },
       async () => ({ agentAccess: 'readWriteNoApproval', access: { canRead: true, canWrite: true } }));

@@ -81,8 +81,8 @@ function accessFacts(target: DatabaseWorktreeTargetV1, requester: Request['reque
     const editingOff = target.source.kind === 'sqlite_file' && target.source.readOnly === true;
     return { person: { mayWrite: !editingOff, editingOff }, agentAccess, requester };
 }
-/** P3 A1: a worktree database starts at Read & write (asks first); the executing daemon hands this level to
- * the approval applier (F10), so agent writes ask even over the person's Allow. Its owner changes it. */
+/** P3 A1: a worktree database starts at Read & write (asks first). Until its owner chooses a level, the person's own
+ * Action approvals decide; a chosen level goes to the approval applier (F10) and holds over their Allow. */
 const DEFAULT_WORKTREE_AGENT_ACCESS: DatabaseAgentAccessV1 = 'readWriteAsk';
 export function worktreeAccessKey(target: DatabaseWorktreeTargetV1): string {
     // Both openings honor the same Machine preference for this file.
@@ -96,12 +96,11 @@ function levelStore<T extends LevelStore>(request: Readonly<{ storage: T | undef
     if (!request.storage) throw new PluginError({ code: 'plugin_service_unavailable' });
     return request.storage;
 }
-function agentLevel(value: unknown): DatabaseAgentAccessV1 {
-    const stored = DatabaseAgentAccessV1Schema.safeParse(value);
-    return stored.success ? stored.data : DEFAULT_WORKTREE_AGENT_ACCESS;
+function chosenLevel(value: unknown): DatabaseAgentAccessV1 | undefined {
+    return DatabaseAgentAccessV1Schema.safeParse(value).data;
 }
-async function readLevel(request: Request, target: DatabaseWorktreeTargetV1): Promise<DatabaseAgentAccessV1> {
-    return agentLevel(await levelStore(request).get(worktreeAccessKey(target), { signal: request.signal }));
+async function readChosenLevel(request: Request, target: DatabaseWorktreeTargetV1): Promise<DatabaseAgentAccessV1 | undefined> {
+    return chosenLevel(await levelStore(request).get(worktreeAccessKey(target), { signal: request.signal }));
 }
 function worktreeTarget(target: DatabaseOperationInputV1['target']): DatabaseWorktreeTargetV1 {
     return target.kind === 'worktree' ? target : unavailable();
@@ -113,7 +112,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
     list(request: ListRequest): Promise<DatabaseTargetsListResultV1>;
     admit(request: AdmissionRequest): Promise<Readonly<{ access: ReturnType<typeof summarizeDatabaseAccessV1> }>>;
     readAccess(request: AdmissionRequest): Promise<Readonly<{
-        agentAccess: DatabaseAgentAccessV1; access: ReturnType<typeof summarizeDatabaseAccessV1>;
+        agentAccess: DatabaseAgentAccessV1; agentAccessIsDefault?: true; access: ReturnType<typeof summarizeDatabaseAccessV1>;
     }>>;
     /** The one writer of a worktree database's agent level, admitted for the worktree's own Account. */
     setAccess(request: Request & Readonly<{ target: DatabaseWorktreeTargetV1; agentAccess: DatabaseAgentAccessV1 }>): Promise<boolean>;
@@ -133,11 +132,13 @@ export function createWorktreeDatabaseTargets(): Readonly<{
         if (source.kind === 'service' && !entry) throw new PluginError({ code: 'database_service_stopped',
             message: 'The dev server that provides this database is stopped. Start it, then try again.' });
         if (source.kind === 'service' && !entry?.variables.includes(source.variable)) return unavailable();
-        const agentAccess = readsAgentLevel || request.requester === 'agent' ? await readLevel(request, target) : DEFAULT_WORKTREE_AGENT_ACCESS;
+        const chosen = readsAgentLevel || request.requester === 'agent' ? await readChosenLevel(request, target) : undefined;
+        const agentAccess = chosen ?? DEFAULT_WORKTREE_AGENT_ACCESS;
+        const level = { agentAccess, ...(chosen ? {} : { agentAccessIsDefault: true as const }) };
         const decision = decideDatabaseAccessV1({ ...accessFacts(target, request.requester, agentAccess), operation: request.access });
         if (!decision.ok) throw new PluginError({ code: decision.refusal, message: databaseAccessRefusalMessageV1(decision.refusal) });
         if (source.kind === 'sqlite_file') {
-            return { target, agentAccess, async readConnectionString() {
+            return { target, level, async readConnectionString() {
                 const file = await request.worktreeEnvironment?.resolveExistingFile?.({
                     workspace: target.workspace, projectKey: target.projectKey, path: source.path,
                 });
@@ -151,7 +152,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             } };
         }
         if (source.kind === 'env_file') {
-            return { target, agentAccess, async readConnectionString() {
+            return { target, level, async readConnectionString() {
                 const value = await request.worktreeEnvironment?.readDotenv({
                     workspace: target.workspace, projectKey: target.projectKey, path: source.path, variable: source.variable,
                 });
@@ -159,7 +160,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             } };
         }
         if (!entry) return unavailable();
-        return { target, agentAccess, async readConnectionString() {
+        return { target, level, async readConnectionString() {
             return (await entry.readEnvironment()).projectedEnvironment[source.variable];
         } };
     }
@@ -192,12 +193,12 @@ export function createWorktreeDatabaseTargets(): Readonly<{
         }
     };
     async function admitOperation(request: AdmissionRequest, readsAgentLevel: boolean) {
-        const { agentAccess, target, readConnectionString } = await admitTarget(request, readsAgentLevel);
+        const { level, target, readConnectionString } = await admitTarget(request, readsAgentLevel);
         // A held demand already owns its credential and validates its captured target.
         if (target.source.kind !== 'service' && request.input.subscriptionId === undefined) {
             await readConnectionString();
         }
-        return { agentAccess, access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, agentAccess)) };
+        return { ...level, access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, level.agentAccess)) };
     }
     return {
         launch: { providesWorktreeDatabaseMembers: true, async prepare(input) {
@@ -273,7 +274,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                 : [];
             return { targets: candidates.map((candidate, index) => ({ ...candidate,
                 access: summarizeDatabaseAccessV1(accessFacts(candidate.target, request.requester,
-                    request.requester === 'agent' ? agentLevel(levels[index]) : DEFAULT_WORKTREE_AGENT_ACCESS)),
+                    chosenLevel(levels[index]) ?? DEFAULT_WORKTREE_AGENT_ACCESS)),
             })),
                 ...(dotenvScan?.unavailable?.length ? {
                     completeness: { complete: false as const, reason: 'transport_unproven' as const },
@@ -293,12 +294,12 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             request.signal?.throwIfAborted();
             const { source: _source, ...targetScope } = request.target;
             admittedScope({ ...targetScope, kind: 'worktree' }, request.identity);
-            if (await readLevel(request, request.target) === request.agentAccess) return false;
+            if (await readChosenLevel(request, request.target) === request.agentAccess) return false;
             await levelStore(request).set(worktreeAccessKey(request.target), request.agentAccess, { signal: request.signal });
             return true;
         },
         async resolve(request) {
-            const { target, readConnectionString, agentAccess } = await admitTarget(request);
+            const { target, readConnectionString, level } = await admitTarget(request);
             const connectionString = await readConnectionString();
             if (connectionString === undefined) return unavailable();
             try {
@@ -307,7 +308,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                 const connection = await openDatabaseConnection({ connectionString, access: request.access,
                     signal: request.signal, databaseEngines: request.databaseEngines });
                 return { descriptor: { ...selected, ...(connection.engineVersion ? { engineVersion: connection.engineVersion } : {}),
-                    access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, agentAccess)) }, connection };
+                    access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, level.agentAccess)) }, connection };
             } catch (error) {
                 if (target.source.kind === 'service') throw error;
                 request.signal?.throwIfAborted();

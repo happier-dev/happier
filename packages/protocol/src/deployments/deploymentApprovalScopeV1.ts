@@ -150,8 +150,10 @@ function readMachineLocalDatabaseTarget(input: unknown): DatabaseMachineLocalTar
   return target.success && (target.data.kind === 'worktree' || target.data.kind === 'connection') ? target.data : null;
 }
 
-/** The database plugin's own answer for the asking Agent: the level a person set, and what it allows. */
-export type DatabaseMachineLocalAgentAccessV1 = Readonly<{ agentAccess: DatabaseAgentLevelV1; access: DatabaseAccessSummaryV1 }>;
+/** The database plugin's own answer for the asking Agent: the level, whether a person chose it, and what it allows. */
+export type DatabaseMachineLocalAgentAccessV1 = Readonly<{
+  agentAccess: DatabaseAgentLevelV1; agentAccessIsDefault?: true; access: DatabaseAccessSummaryV1;
+}>;
 
 /**
  * The executing Machine's approval scope (F10, D13). A Machine-local database keeps its agent level in that
@@ -175,6 +177,8 @@ export function withMachineLocalDatabaseAgentLevelV1(
     if (!level) return failure('database_target_unavailable');
     if ('ok' in level) return level;
     if (!level.access.canWrite) return databaseAccessFailure(level.access.reason, 'database_target_unavailable');
+    // A starting level nobody chose is no rule of theirs: the person's own Action approval decides.
+    if (level.agentAccessIsDefault) return { scope: null };
     return { scope: null, targetApproval: { databaseAgentLevel: level.agentAccess } };
   };
 }

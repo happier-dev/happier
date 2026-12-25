@@ -244,7 +244,7 @@ export const plugin = definePlugin({
             }
             if (input.target.kind === 'worktree') {
                 const admitted = await worktreeTargets.readAccess({ input: { operation: 'describe', target: input.target }, access: 'read', ...worktreeRequest(context) });
-                return { setBy: 'machine', agentAccess: admitted.agentAccess, access: admitted.access };
+                return { setBy: 'machine', ...admitted };
             }
             const admitted = await admitConnection(input.target, 'read', connectionActionContext(context));
             return { setBy: admitted.canSetAgentAccess ? 'machine' : 'connectionOwner',
