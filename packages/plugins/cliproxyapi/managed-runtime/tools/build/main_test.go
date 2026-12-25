@@ -2,6 +2,7 @@ package main
 
 import (
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -97,7 +98,7 @@ func TestExecuteBuildVerifiesCheckedInNoticesAgainstExactBuiltTarget(t *testing.
 				context.BuildEnv["GOARCH"] != "arm64" {
 				t.Fatalf("notice build env = %#v", context.BuildEnv)
 			}
-			if expectedPath != "/repo/managed-runtime/licenses/THIRD-PARTY-NOTICES" {
+			if filepath.ToSlash(expectedPath) != "/repo/managed-runtime/licenses/THIRD-PARTY-NOTICES" {
 				t.Fatalf("notice path = %q", expectedPath)
 			}
 			return nil
