@@ -157,8 +157,8 @@ describe('AgentInputPermissionRequests', () => {
         const screen = await renderScreen(<AgentInputPermissionRequests sessionId="s1" serverId="home" permissionRequests={[]} questionRequests={ids}
             permissionLocationsById={new Map()} metadata={null} canApprovePermissions maxHeightPx={400}
             onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />);
-        const askerOf = (id: string) => (capturedUserActionPromptCardProps.findLast(props => (props.request as { id: string }).id === id)
-            ?.waits as { askerName: string | null }).askerName;
+        const askerOf = (id: string) => (capturedUserActionPromptCardProps.filter(props => (props.request as { id: string }).id === id)
+            .at(-1)?.waits as { askerName: string | null }).askerName;
         await vi.waitFor(() => expect(askerOf(ids[0]!.id)).toBe('Check the login page'));
         expect(askerOf(ids[1]!.id)).toBe(resolveExecutionRunTitle({ intent: 'delegate' }));
         expect(askerOf(ids[2]!.id)).toBe('Release week');
