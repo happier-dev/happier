@@ -64,11 +64,11 @@ describe('composed UI Action client Account lifecycle', () => {
             .then(value => { client = value; returned = true; return value; });
         try {
             await authenticatedRequest.promise;
-            await vi.waitFor(() => expect(h.storage.getState().isDataReady).toBe(true));
             await flushHookEffects();
             await new Promise<void>(resolve => setImmediate(resolve));
             await flushHookEffects();
             expect(returned, 'authenticated Home discovery still owns client readiness').toBe(false);
+            expect(h.storage.getState().isDataReady, 'Account data waits for the Home discovery that can replace its connection').toBe(false);
         } finally {
             authenticatedResponse.resolve();
             await connecting;
