@@ -28,7 +28,7 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@hap
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
@@ -788,10 +788,9 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
             events.push('birth');
             const input = SessionSpawnNewMachineActionInputV2Schema.parse(envelope.input);
             const bornMetadata = buildCommittedLaunchMetadata({ options: { machineId: 'offline-template-machine', identity: input.identity,
-                memoryEnabled: input.memoryEnabled, promptStack: input.promptStack, capabilitySelection: input.capabilitySelection, initialTitle: input.title,
-                agentTarget: input.agentTarget },
-                directory: '/home/bot', accountSettings: {}, materializationIdentity: { v: 1, id: 'born-there', createdAtMs: 1 } });
-            await createSessionCreateOrLoad({ credentials, accountMode: 'plain', encryption: null, accountOwnerContent: { mode: 'plain' },
+                memoryEnabled: input.memoryEnabled, promptStack: input.promptStack, capabilitySelection: input.capabilitySelection, initialTitle: input.title },
+                directory: '/home/bot', accountSettings: {}, materializationIdentity: { v: 1, id: 'born-there', createdAt: 1 } });
+            await createSessionCreateOrLoad({ credentials, accountMode: 'plain', encryption: null, accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', credentials),
                 tag: 'born-there', metadata: { ...bornMetadata, profileId: input.profileId }, randomBytes: tweetnacl.randomBytes, recipientHomeId: 'srv_template_birth',
                 request: async (_path, init) => boundary.createSessionFromPost('browser-template-bot', init!), assertCurrent: () => {} });
             const started = { type: 'success', sessionId: 'browser-template-bot', executionTarget: input.executionTarget,
@@ -804,8 +803,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
                 const material = openManagedControllerActionCodecV1({ authorization, machineId: operation.machineId, installationId: 'asleep-installation',
                     serverIdentityId: operation.serverId, installationPrivateKey: installationKeys.secretKey });
                 if (request.v !== 2 || !material) throw new Error('Expected a read sealed to this computer');
-                return { body: prepareExternalActionResponseV2({ binding: { actionId: 'action.operations.get', target: request.target,
-                    accountId: 'recipient', requestId: request.requestId, serverIdentityId: operation.serverId, authentication: { kind: 'account', tokenEpoch: 0 } },
+                return { body: prepareExternalActionResponseV2({ binding: projectExternalActionEncryptionBindingV2(authorization.binding),
                 request, material, randomBytes: tweetnacl.randomBytes, executedMachineId: operation.machineId,
                 execution: { ok: true, result: { kind: 'found', operation: {
                     version: 1, operationId: operation.operationId, actionId: 'session.spawn_new', scope: { accountId: 'recipient', machineId: operation.machineId },
