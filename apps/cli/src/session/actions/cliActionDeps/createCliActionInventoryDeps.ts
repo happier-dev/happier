@@ -433,6 +433,16 @@ export function createCliActionInventoryDeps(params: Readonly<{
     const operation = params.savedSecretOperationContext;
     const credentials = params.credentials ?? operation?.credentials;
     if (!credentials) throw await acpSnapshotUnavailable('not-authenticated');
+    if (operation?.settingsWithheld) {
+      // This computer can't open the person's Settings or their own Agent definitions. Its built-in Agents still answer.
+      const { createWithheldRequesterAccountSettings } = await import("@/settings/accountSettings/withheldRequesterAccountSettings");
+      const assertCurrent = async () => {
+        if (!await operation.isCurrent(signal)) throw await acpSnapshotUnavailable('scope-retired');
+      };
+      await assertCurrent();
+      return { account: createWithheldRequesterAccountSettings(credentials, 0), assertCurrent,
+        catalog: { status: 'unavailable', reason: 'encryption-material-unavailable' } satisfies AcpCatalogSnapshotV1 };
+    }
     await readAccountSettings();
     const [{ refreshActiveAcpCatalog }, { getActiveAccountSettingsSnapshotLifetimeToken, getActiveAccountSettingsSnapshot }, { resolveAccountSettingsScopeKey }] = await Promise.all([import("@/agent/acp/catalog/hydrateAcpCatalog"), import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/accountSettings/accountSettingsScopeKey")]);
     const scopeKey = resolveAccountSettingsScopeKey(credentials);

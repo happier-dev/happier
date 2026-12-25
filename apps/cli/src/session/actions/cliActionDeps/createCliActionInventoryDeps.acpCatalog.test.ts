@@ -133,6 +133,19 @@ describe('ACP Action inventory row authority', () => {
     return () => runtime.dispose();
   });
 
+  it("lists the review engines of a computer that can't open its requester's Settings", async () => {
+    const credentials = { token: 'guest', encryption: null } as const;
+    const isCurrent = { value: true };
+    const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, settingsWithheld: true,
+      serverHttpBaseUrl: 'http://127.0.0.1:9', isCurrent: async () => isCurrent.value });
+    const deps = createCliActionInventoryDeps({ token: credentials.token, credentials, savedSecretOperationContext,
+      sessionId: null, mode: 'plain', ctx: null });
+    const read = () => deps.reviewEnginesList!({ sessionId: null, includeDisabled: true, engineIds: ['claude'] });
+    expect(await read()).toMatchObject({ items: [expect.objectContaining({ value: 'agent:happier.agent.claude/claude', enabled: true })] });
+    isCurrent.value = false;
+    await expect(read()).rejects.toMatchObject({ reason: 'scope-retired' });
+  });
+
   it('keeps complete backend discovery and honors a deliberate 201-row projection', async () => {
     const initialRecord = { v: 1, definitions: Array.from({ length: 202 }, (_, index) => ({
       ...record.definitions[0], id: `backend-${index}`, name: `backend-${index}`, title: `Backend ${index}`,

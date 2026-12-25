@@ -144,6 +144,13 @@ async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee', level:
       randomBytes: nacl.randomBytes, credentialIsCurrent: async () => true,
       mutate: async payload => AccountPqEnrollmentMutationResponseV1Schema.parse((await axios.patch(
         `${home.baseUrl}/v1/account/encryption`, payload, { headers: { Authorization: `Bearer ${token}` } })).data) });
+    // They saved Settings on their own device, which the owner's computer can't open.
+    const device: StoredCredentials = { token, encryption: { type: 'legacy', secret } };
+    const { version, writePolicy } = await runWithServerHttpBaseUrl(home.baseUrl, () => readAccountSettingsV2Raw({ credentials: device }));
+    const saved = await axios.post(`${home.baseUrl}/v2/account/settings`, { expectedVersion: version, content: sealAccountSettingsV2RawContent({
+      writePolicy, credentials: device, envelopeKind: 'encrypted', randomBytes, raw: {} }) }, { headers: { Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json', ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() } });
+    expect(AccountSettingsV2UpdateResponseSchema.parse(saved.data)).toMatchObject({ success: true });
   }
   expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: home.accountId, machineId: home.machineId,
     principal: { kind: 'account', accountId }, level }))).toMatchObject({ kind: 'saved' });
@@ -444,6 +451,14 @@ it.each(['plain', 'e2ee'] as const)("reads the %s guest's own Sessions and compu
   expect(machines).toMatchObject({ ok: true, result: { items: expect.arrayContaining([expect.objectContaining({ id: guest.machineId })]) } });
   expect(JSON.stringify(machines)).not.toContain(ownersOther.id);
   expect(fixture.signatures).toEqual([]);
+}, 180_000);
+
+it("lists an encrypted guest's own Sessions to their Agent although the owner's computer can't open their Settings", async () => {
+  const { guest, ownId, unsharedId, sessionId, run } = await openGuestJourney('e2ee');
+  const listed = await run('session.list', { limit: 10 });
+  expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { sessions: expect.arrayContaining([
+    expect.objectContaining({ id: ownId, machineId: guest.machineId }), expect.objectContaining({ id: sessionId })]) } });
+  expect(JSON.stringify(listed)).not.toContain(unsharedId);
 }, 180_000);
 
 it.each(['plain', 'e2ee'] as const)("never changes by itself who may open the %s guest's Sessions or computers", async encryptionMode => {

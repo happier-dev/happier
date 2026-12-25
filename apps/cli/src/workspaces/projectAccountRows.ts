@@ -294,7 +294,8 @@ async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' 
   if (result.kind === 'http_error') throw createHttpStatusError(result.status, 'Project Account mode is unavailable',
     result.status >= 500 ? 'project_account_rows_unavailable' : 'project_account_mode_unavailable');
   if (result.kind !== 'resolved') throw rowError('project_account_mode_unavailable');
-  if (result.mode === 'e2ee' && !hasUsableAccountSettingsEncryptionMaterial(input.credentials)) throw new AccountSettingsEncryptionMaterialUnavailableError();
+  if (result.mode === 'e2ee' && !hasUsableAccountSettingsEncryptionMaterial(input.credentials)) throw new AccountSettingsEncryptionMaterialUnavailableError(
+    'These Projects are encrypted, and this computer does not have the key to open them.');
   return result.mode;
 }
 async function prepareRowReader(input: ReadInput, mode: 'plain' | 'e2ee') {

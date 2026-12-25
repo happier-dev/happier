@@ -59,6 +59,7 @@ import {
   type ActiveAccountSettingsSnapshot,
 } from './activeAccountSettingsSnapshot';
 import { resolveAccountSettingsHttpBaseUrl } from './resolveAccountSettingsHttpBaseUrl';
+import { createWithheldRequesterAccountSettings } from './withheldRequesterAccountSettings';
 import { AccountSettingsContentInvalidError, AccountSettingsStaleError, isAccountSettingsContentInvalidError } from './accountSettingsRefreshError';
 import {
   assertAccountEncryptionModeAllowedByEffectiveClientRequirement,
@@ -460,7 +461,7 @@ type BootstrapDeps = Readonly<{
 type RequesterSettingsRead = Readonly<{
   settingsContent: AccountSettingsContentEnvelope | null;
   settingsVersion: number;
-  parsed: Readonly<{ rawSettings: Readonly<Record<string, unknown>>; settings: AccountSettings }>;
+  parsed: Readonly<{ rawSettings?: Readonly<Record<string, unknown>>; settings: AccountSettings }>;
 }>;
 
 // Only outstanding reads live here. Each requester still admits its own
@@ -899,7 +900,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     && (expectedAccountEncryptionMode === 'plain' || readAccountE2eeCustody(params.credentials) !== 'active');
 
   const parseFromContent = async (content: AccountSettingsContentEnvelope | null): Promise<Readonly<{
-    rawSettings: Readonly<Record<string, unknown>>;
+    rawSettings?: Readonly<Record<string, unknown>>;
     settings: AccountSettings;
   }>> => {
     const parseSettings = (raw: Readonly<Record<string, unknown>>): AccountSettings => {
@@ -932,6 +933,10 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
         rawSettings,
         settings,
       };
+    }
+    // A Session on another person's computer has its person's sign-in and no key: it knows only what their App told it.
+    if (!params.credentials.encryption && params.credentials.requesterSessionCredentialScope) {
+      return { settings: createWithheldRequesterAccountSettings(params.credentials, 0).settings };
     }
     const ciphertext = typeof content.c === 'string' ? content.c : '';
     const encryptionCredentials = requireAccountSettingsEncryptionCredentials(params.credentials);
