@@ -120,6 +120,17 @@ describe('workflow Action refusal classification', () => {
     expect(diagnostics).toContainEqual(expect.objectContaining({ errorCode: 'storage_unavailable',
       originalCode: 'ECONNRESET', operation: 'workflow.run.wait' }));
   });
+  it('preserves unavailable Artifact encryption material through the Workflow list Action', async () => {
+    const code = 'artifact_encryption_material_unavailable';
+    const workflowAction = executor(false, undefined, () => true, {
+      list: async () => { throw Object.assign(new Error('Artifact encryption material is unavailable'), { code }); },
+    });
+    const actions = createActionExecutor({ workflowAction } as unknown as ActionExecutorDeps);
+    const result = await actions.execute('workflow.definition.list', {}, { surface: 'ui' });
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({
+      ok: false, errorCode: code, failureCause: { phase: 'workflow.definition.list', errorCode: code },
+    });
+  });
   it('preserves the missing daemon runtime cause through the strict Workflow failure consumer', async () => {
     const actions = executor(false, Object.assign(new Error('Daemon runtime unavailable'), {
       code: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE',

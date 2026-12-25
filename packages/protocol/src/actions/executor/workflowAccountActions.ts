@@ -111,7 +111,9 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : error !== null && typeof error === 'object' && 'details' in error ? error.details : undefined;
   const sourceCause = thrown && 'failureCause' in thrown && thrown.failureCause !== undefined
     ? readActionFailureCauseV1(thrown.failureCause) : undefined;
-  const projectedCause = sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: rawCode === 'automation_create_conflict' });
+  const projectedCause = sourceCause ?? projectActionFailureCauseV1(error, phase, {
+    allowUnknownErrorCode: rawCode === 'automation_create_conflict' || rawCode === 'artifact_encryption_material_unavailable',
+  });
   // Codeless failures still identify their class and failing boundary. In
   // particular, an internal schema failure must not lose that cause merely
   // because it has no native code or HTTP response.
@@ -141,7 +143,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : { ok: false, errorCode: 'storage_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.storage_unavailable.text,
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
   if (result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
-    || result.errorCode === 'saved_secret_unavailable') return result;
+    || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable') return result;
   if (result.errorCode === 'github_webhook_home_unreachable' || result.error === result.errorCode || result.error === rawCode) {
     result.error = result.errorCode === 'cancelled' ? 'The Workflow request was cancelled.'
       : readWorkflowOperationProblemCopyV1(result.errorCode, 'details' in result ? result.details : undefined).text;

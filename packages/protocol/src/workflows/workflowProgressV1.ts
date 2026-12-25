@@ -1418,6 +1418,9 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.strictObject({ name: z.string(), reason: z.string() }),
   }),
   z.extend(envelope, {
+    errorCode: z.literal('artifact_encryption_material_unavailable'),
+  }),
+  z.extend(envelope, {
     errorCode: z.literal('workflow_http_error'),
     details: WorkflowHttpErrorDetailsV1Schema,
   }),
