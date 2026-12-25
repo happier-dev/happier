@@ -7,6 +7,7 @@ import { isUnqualifiedSharedAgentIsolationStatus, projectMemberNativeOperationSn
   type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot, type HostRequesterExecutionIdentity } from './agentIsolationLaunchPolicy';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readAgentIsolationNativeIdentity } from './agentIsolationNativeIdentity';
+import { invalidateVerifiedAgentIsolationMemberReadiness } from './ensureAgentIsolationMember';
 import type { AgentIsolationMemberRequester, AgentIsolationDaemonObservation } from './provisioning';
 import type { AgentIsolationMemberNativeIdentity } from './agentIsolationNativeIdentity';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -45,6 +46,7 @@ function memberLaunchFailureRecovery(input: Readonly<{
   if (!prepareMember) return undefined;
   return async () => {
     if (input.signal?.aborted || input.rpcContext?.signal.aborted) return undefined;
+    invalidateVerifiedAgentIsolationMemberReadiness({ accountId: input.requesterIdentity.requester.accountId });
     try {
       const result = await prepareMember({ requesterIdentity: input.requesterIdentity,
         rpcContext: input.rpcContext, signal: input.signal });
