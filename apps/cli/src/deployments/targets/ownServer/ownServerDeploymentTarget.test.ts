@@ -109,6 +109,7 @@ import { buildDeploymentBackupActionInputV1, DeploymentBackupRunResultV1Schema,
 import { nativeRestic0191 } from '@/daemon/local/services/launch/nativeResticRegistry.testkit';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import { connectNativeCaddyNetworks } from '@happier-dev/cli-common/machineSetup';
 import { createNativeCaddyRoutes } from '@/machines/reachability/nativeCaddyRoutes';
 import { createNativeCaddyStartFirstRoutes } from '@/machines/reachability/nativeCaddyStartFirst';
 import type { NativeComposeStartFirstRoutes } from '@/daemon/local/services/launch/nativeComposeLifecycle';
@@ -357,7 +358,7 @@ describe('own-server target at the Action host boundary', () => {
         ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'adopted_other_environment', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_unverified', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
-        ...(['stop_first_route_direct', 'stop_first_route_tunnel', 'stop_first_replaces_start_first'] as const)
+        ...(['stop_first_route_direct', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'candidate_start_first_network_refused'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         { scenario: 'standalone_public_restore_legacy_vault_over_quota' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure' as const, sourceKind: 'repository' as const },
@@ -394,8 +395,10 @@ describe('own-server target at the Action host boundary', () => {
         const promotionScenario = exactProductionPromotion || rebuildProductionPromotion || scenario === 'promote_source_demoted' || scenario === 'promote_destination_demoted'
             || scenario === 'promote_build_refused' || scenario === 'promote_archive_custody' || scenario === 'promote_cleanup_refused';
         const startFirst = scenario.startsWith('candidate_start_first');
-        const replacesStartFirst = scenario === 'stop_first_replaces_start_first';
-        const replaceRoute = replacesStartFirst || scenario === 'stop_first_route_direct' || scenario === 'stop_first_route_tunnel';
+        const replacesStartFirst = scenario.startsWith('stop_first_replaces_start_first');
+        const replaceRoute = replacesStartFirst || scenario.startsWith('stop_first_route');
+        const networkRefused = scenario.endsWith('_network_refused');
+        let networkAttempts = 0;
         const storedPrivatePublication = sourceKind === 'stored';
         const migrationBackup = scenario.startsWith('candidate_backup_configured') || scenario.startsWith('public_backup');
         const reverseStartFirst = scenario.startsWith('candidate_start_first_restore');
@@ -912,6 +915,13 @@ describe('own-server target at the Action host boundary', () => {
                         if (routeGenerations.length === 1) forwardNativeIds = input.candidate.services.flatMap(service => service.replicas.map(replica => replica.id));
                         caddyState ??= installFixtureRoute(incumbent.services.find(service => service.service === 'app')!.replicas.map(replica => replica.name));
                     }
+                    // Docker refuses to connect Caddy to the new version's network, before any route write.
+                    if (networkRefused && networkAttempts++ === 0) {
+                        const connected = await connectNativeCaddyNetworks({ containerId: 'c'.repeat(64), observedNetworkNames: [],
+                            networkNames: input.candidate.services.flatMap(service => service.replicas.flatMap(replica => replica.networks)) },
+                            { run: async () => ({ code: 1, stdout: '', stderr: 'network refused' }) });
+                        if (connected.status !== 'ready') return { kind: 'unavailable', reason: connected.reason, details: connected.details };
+                    }
                     if (!caddyState) throw new Error('Expected a route for the serving replicas');
                     const { route, server, http } = caddyState;
                     const replace = (value: unknown, id: string, next: unknown): boolean => {
@@ -936,10 +946,10 @@ describe('own-server target at the Action host boundary', () => {
                             if (request.method !== 'PATCH' || request.etag !== etag) return { status: 412 };
                             const before = await docker.readInvocations();
                             if (!replaceRoute) expect(before.filter(call => call.args[0] === 'container' && call.args[1] === 'stop')).toHaveLength(routeWrites.length);
-                            expect(before.filter(call => call.args.includes('up'))).toHaveLength(2 + routeWrites.length);
+                            expect(before.filter(call => call.args.includes('up'))).toHaveLength(2 + routeWrites.length + networkAttempts - Number(networkAttempts > 0));
                             if (!replace(server, decodeURIComponent(request.path.slice('/id/'.length)), request.value)) return { status: 404 };
                             routeWrites.push(before.length);
-                            if (scenario === 'candidate_start_first_unknown'
+                            if (scenario === 'candidate_start_first_unknown' || scenario === 'stop_first_route_unknown'
                                 || scenario === 'candidate_start_first_restore_unknown' && routeWrites.length === 2)
                                 throw new Error('Native Caddy reply lost after write');
                             return { status: 200 };
@@ -4936,6 +4946,43 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 }
                 return;
             }
+            if (networkRefused || scenario === 'stop_first_route_unknown') {
+                receipt.content.ownServer = { approvedInputBasis: review.inputBasis };
+                receipt.content.onFailure = 'rollbackAll';
+                receipt.content.machineResults = [{ ...serving.content.machineResults[0]!, activation: 'pending', steps: [] }];
+                const previous = await docker.readContainerIds();
+                const before = (await docker.readInvocations()).length;
+                const result = await target.execute(request);
+                const native = (await docker.readInvocations()).slice(before);
+                const current = await docker.readContainerIds();
+                if (!networkRefused) {
+                    expect(result).toMatchObject({ state: 'outcome_unknown' });
+                    // The reply was lost after the write: nobody knows where the address points, so nothing is moved back.
+                    expect(routeWrites).toHaveLength(1);
+                    expect(native.filter(call => call.args.includes('up'))).toHaveLength(1);
+                    expect(receipt.content.machineResults).toEqual([expect.objectContaining({ activation: 'outcome_unknown' })]);
+                    expect(receipt.content.machineResults[0]!.restoration).toBeUndefined();
+                    return;
+                }
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'native_effect_failed' });
+                expect(receipt.deployment.state).toBe('failed');
+                expect(receipt.content.failure).toMatchObject({ code: 'native_effect_failed', phase: 'activate' });
+                expect(receipt.content.machineResults).toEqual([expect.objectContaining({ activation: 'failed',
+                    restoration: 'succeeded', currentDeploymentId: serving.deployment.id })]);
+                if (startFirst || replacesStartFirst) {
+                    // The serving version was never touched, and the new one doesn't stay beside it.
+                    expect(routeWrites).toEqual([]);
+                    expect(native.some(call => call.args.includes('stop') && previous.some(id => call.args.includes(id)))).toBe(false);
+                    expect(current).toEqual(previous);
+                } else {
+                    // The old version's images run again, and the address points at them.
+                    expect(native.filter(call => call.args.includes('up'))).toHaveLength(2);
+                    expect(current).toHaveLength(previous.length);
+                    const route = JSON.stringify(caddyState?.server ?? null);
+                    for (const id of current) expect(route).toContain(`${id.slice(0, 12)}:3000`);
+                }
+                return;
+            }
             if (replaceRoute) {
                 receipt.deployment.state = 'running';
                 receipt.content.ownServer = { approvedInputBasis: review.inputBasis };
@@ -5888,7 +5935,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
     }, scenario === 'public_restore_drill' ? 0 : scenario === 'private_network_cross_host' ? 4 * 60_000
         : scenario === 'public_backup_restore' || scenario === 'public_backup_restore_unverified' ? 6 * 60_000
         : scenario === 'runtime_stage' || scenario === 'private_publication_forward_withdrawal' || scenario === 'public_restore' || scenario.startsWith('standalone_public_restore') || scenario === 'public_copy' || scenario === 'public_preview_copy' || scenario === 'public_preview_copy_failure' || scenario === 'public_preview_configure_failure' || scenario.startsWith('public_preview_companion_') || scenario.startsWith('public_backup') || scenario.startsWith('candidate_start_first_restore') ? 3 * 60_000
-        : scenario.startsWith('candidate_start_first') || scenario === 'member_health' || scenario.startsWith('candidate_backup_configured') ? 2 * 60_000 : scenario === 'runtime_reads' || scenario === 'runtime_health'
+        : scenario.startsWith('candidate_start_first') || scenario.startsWith('stop_first') || scenario === 'member_health' || scenario.startsWith('candidate_backup_configured') ? 2 * 60_000 : scenario === 'runtime_reads' || scenario === 'runtime_health'
         || scenario.startsWith('telemetry_') || scenario.startsWith('retained_health') || scenario.startsWith('candidate_') || scenario.startsWith('cleanup_') || scenario.startsWith('native_preview_cleanup') ? 60_000 : undefined);
     it('reviews the prepared candidate before receipt admission without requiring an accepted operation', async () => {
         const { target, request, receipt, receiptReads, effects } = fixture();

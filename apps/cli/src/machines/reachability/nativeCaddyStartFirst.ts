@@ -1,4 +1,4 @@
-import type { NativeComposeRoutingGeneration, NativeComposeStartFirstRoutes } from '@/daemon/local/services/launch/nativeComposeStartFirst';
+import type { NativeComposeRouteSwitchResult, NativeComposeRoutingGeneration, NativeComposeStartFirstRoutes } from '@/daemon/local/services/launch/nativeComposeStartFirst';
 import type { createNativeCaddyRoutes, NativeCaddyStartFirstLeg } from './nativeCaddyRoutes';
 export type { NativeCaddyStartFirstLeg } from './nativeCaddyRoutes';
 
@@ -14,15 +14,25 @@ export function createNativeCaddyStartFirstRoutes(input: Readonly<{
         return [first, ...rest];
     };
     return { async switch({ candidate, incumbent, signal }) {
+        const moved: Parameters<typeof input.routes.switchReplicas>[0][] = [];
+        // A refusal means that no address moved, so the earlier ones go back, also after a cancellation.
+        const refused = async (result: Exclude<NativeComposeRouteSwitchResult, { kind: 'switched' }>): Promise<NativeComposeRouteSwitchResult> => {
+            if (result.kind === 'unknown') return result;
+            for (const { placement, route, expectedReplicaNames, candidateReplicaNames } of moved) {
+                const back = await input.routes.switchReplicas({ placement, route,
+                    expectedReplicaNames: candidateReplicaNames, candidateReplicaNames: expectedReplicaNames });
+                if (back.kind !== 'active') return { ...result, kind: 'unknown' };
+            }
+            return result;
+        };
         for (const leg of input.legs) {
             const previous = incumbent ? replicasFor(leg, incumbent) : leg.observedReplicaNames;
             const route = replicasFor(leg, candidate);
-            if (!previous || !route) return { kind: 'unavailable', reason: 'native_route_unavailable' };
-            const result = await input.routes.switchReplicas({ placement: leg.placement, route: leg.route,
-                expectedReplicaNames: previous, candidateReplicaNames: route, ...(signal ? { signal } : {}) });
-            if (result.kind === 'active') continue;
-            if (result.kind === 'absent') return { kind: 'unavailable', reason: 'native_route_unavailable' };
-            return result;
+            if (!previous || !route) return refused({ kind: 'unavailable', reason: 'native_route_unavailable' });
+            const request = { placement: leg.placement, route: leg.route, expectedReplicaNames: previous, candidateReplicaNames: route };
+            const result = await input.routes.switchReplicas({ ...request, ...(signal ? { signal } : {}) });
+            if (result.kind === 'active') { moved.push(request); continue; }
+            return refused(result.kind === 'absent' ? { kind: 'unavailable', reason: 'native_route_unavailable' } : result);
         }
         return { kind: 'switched' };
     } };

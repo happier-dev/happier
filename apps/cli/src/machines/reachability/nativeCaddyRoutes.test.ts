@@ -482,6 +482,27 @@ describe('native Caddy start-first switch adapter', () => {
         expect((await native.owner.observe({ placement: apiPlacement, route: api })).kind).toBe('active');
     });
 
+    it.each([true, false])('puts an earlier address back when a later address is refused (reply to that arrives: %s)', async replied => {
+        const native = caddyBoundary();
+        await native.owner.activate({ placement, route: web });
+        await native.owner.activate({ placement: apiPlacement, route: api });
+        const adapter = createNativeCaddyStartFirstRoutes({ routes: { ...native.owner, async switchReplicas(request) {
+            const result = await native.owner.switchReplicas(request);
+            if (result.kind === 'conflict' && !replied) native.loseNextWrite();
+            return result;
+        } }, legs: [{ placement, route: web, observedReplicaNames: oldWeb },
+            { placement: apiPlacement, route: api, observedReplicaNames: ['not-the-incumbent'] }] });
+        expect(await adapter.switch({ candidate })).toMatchObject({ kind: replied ? 'conflict' : 'unknown', reason: 'route_conflict' });
+        if (replied) expect((await native.owner.observe({ placement, route: web })).kind).toBe('active');
+    });
+
+    it('answers unavailable when Caddy does not reply before anything is written', async () => {
+        const silent = createNativeCaddyRoutes({ machineId: placement.machineId, installationId: placement.installationId,
+            privateKey: new Uint8Array(64), async exchange() { throw new Error('No reply'); } });
+        expect(await createNativeCaddyStartFirstRoutes({ routes: silent, legs: [{ placement, route: web, observedReplicaNames: oldWeb }] })
+            .switch({ candidate })).toEqual({ kind: 'unavailable', reason: 'native_route_unavailable' });
+    });
+
     it('does not switch on missing candidate replicas, while an Environment with no affected legs does no native work', async () => {
         const native = caddyBoundary();
         const adapter = createNativeCaddyStartFirstRoutes({ routes: native.owner, legs: [{ placement, route: web, observedReplicaNames: oldWeb }] });

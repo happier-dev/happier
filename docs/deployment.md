@@ -5738,7 +5738,12 @@ names. `readDomainCaddyStartFirstLegs` at the existing Domain placement owner
 enumerates the canonical inventory and opens exact captured content; callers do
 not rebuild or independently filter that list. The adapter uses the same native
 owner's `switchReplicas` operation above. Only all-leg `active` yields `switched`; native unknown, conflict,
-unavailable or cancelled outcomes are returned without retiring either generation.
+unavailable or cancelled outcomes are returned without retiring the incumbent.
+Every outcome except `unknown` means that no route moved: the deployment fails with
+the owner's reason, a start-first candidate is retired, and the normal rollback runs.
+When a later leg is refused, the adapter first puts the earlier ones back; if that
+fails, the outcome is `unknown`. `unknown` settles as
+`outcome_unknown`: containers stay as they are and nothing is rolled back.
 An Environment with no affected route legs needs no Caddy work. Docker retirement
 remains with Plan 30, not a second ingress adapter or Caddy writer.
 

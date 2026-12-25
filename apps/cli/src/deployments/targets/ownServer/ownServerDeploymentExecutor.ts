@@ -30,6 +30,7 @@ import { createDeploymentSettlementNotices, createBackupSettlementNotices, readE
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import type { NativeComposeRouteSwitchResult } from '@/daemon/local/services/launch/nativeComposeStartFirst';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { resolveNativeBackupProjectKeys, withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
 import {
@@ -84,6 +85,12 @@ function refuse(reason: string | ActionExecuteFailure): never {
     throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { ...(typeof reason === 'string' ? undefined : { cause: reason }) });
 }
 const failure = projectDeploymentFailure;
+/** Only `unknown` leaves the address in doubt; every other answer means it still points where it did. */
+function refuseRouteSwitch({ kind, reason, details, failureCause }: Exclude<NativeComposeRouteSwitchResult, { kind: 'switched' }>): never {
+    if (kind === 'unknown') return refuse('outcome_unknown');
+    throw createActionExecuteFailureError({ ok: false, errorCode: reason, error: reason,
+        ...(details === undefined ? {} : { details }), ...(failureCause ? { failureCause } : {}) });
+}
 
 type NativeRestorePreparation = Awaited<ReturnType<typeof prepareOwnServerNativeRestore>>;
 type ProjectedRestorePreparation = Omit<NativeRestorePreparation, 'destination' | 'steps' | 'safetyBackup' | 'earlierCopies'>
@@ -1650,7 +1657,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     }
                     const observed = await activationProject.observe({ render: activationRender, signal: snapshot.signal });
                     if (observed.status === 'unknown') return failure('outcome_unknown');
-                    if (observed.status === 'matching' && previous?.currentDeploymentId === selected.deployment.id) {
+                    // A failed replacement in the same project can leave equal containers under new names, which the address doesn't know yet.
+                    const replacementBegan = input.phase === 'restore' && !startFirst && !candidate && previous?.steps.some(step => step.id === 'activate');
+                    if (observed.status === 'matching' && previous?.currentDeploymentId === selected.deployment.id && !replacementBegan) {
                         await prepared.assertCurrent();
                         if (settlePrivatePublications) return await machineNativeEffectAdmission.run(nativeEffectAdmission, async context => {
                             await settlePublications(context);
@@ -1931,8 +1940,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     } },
                                     signal: snapshot.signal });
                                 if (result.kind !== 'activated') {
+                                    // The new version serves nobody. A restored one may already have been running.
+                                    if (!restored && result.route.kind !== 'unknown') await settleCleanup('Start-first refused activation retire',
+                                        () => result.activation.retire({ context, signal: snapshot.signal }));
                                     await settleCleanup('Start-first failed activation dispose', () => result.activation.dispose());
-                                    return refuse('outcome_unknown');
+                                    return refuseRouteSwitch(result.route);
                                 }
                                 return result.activation;
                             } finally { await settleCleanup('Start-first activation launch release', () => launch.release()); }
@@ -1951,7 +1963,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             try {
                                 const route = await routes.switch({ candidate: replacement.routingGeneration(),
                                     ...(replacesDistinctProject && incumbent ? { incumbent: incumbent.routingGeneration() } : {}), signal: snapshot.signal });
-                                if (route.kind !== 'switched') return refuse('outcome_unknown');
+                                if (route.kind !== 'switched') {
+                                    // The version before runs in its own project and still serves.
+                                    if (!restored && replacesDistinctProject && incumbent && route.kind !== 'unknown') await settleCleanup(
+                                        'Refused replacement retire', () => replacement.retire({ context, signal: snapshot.signal }));
+                                    return refuseRouteSwitch(route);
+                                }
                                 return replacement;
                             } catch (error) {
                                 await settleCleanup('Replacement activation dispose', () => replacement.dispose());

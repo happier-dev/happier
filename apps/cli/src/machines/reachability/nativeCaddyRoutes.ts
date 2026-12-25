@@ -425,8 +425,14 @@ export function createNativeCaddyRoutes(host: Readonly<{
             catch (error) { if (!(error instanceof NativeRouteRefusal)) issued = true; throw error; }
             issued = true;
             snapshot.server = await readRoot(request, root.path);
-            return inspect(snapshot, desired, { ...request, route: material.observedRoute });
-        } catch (error) { return failure(error, request.signal, issued); }
+            // Written, but Caddy shows something else: nobody knows where the address points.
+            const written = inspect(snapshot, desired, { ...request, route: material.observedRoute });
+            return written.kind === 'active' ? written : { kind: 'unknown', reason: 'native_route_unavailable' };
+        } catch (error) {
+            const result = failure(error, request.signal, issued);
+            // Without a write the address still points where it did.
+            return !issued && result.kind === 'unknown' ? { ...result, kind: 'unavailable' } : result;
+        }
     };
     return { activate, observe, readExposure, checkDnsReadiness, remove, readStartFirstLeg, switchReplicas };
 }

@@ -1,5 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { NativeComposeActivatedProject, NativeComposeEnvironmentProject } from './nativeComposeLifecycle';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineNativeEffectContext } from './machineNativeEffectAdmission';
 
 export type NativeComposeRoutingGeneration = Readonly<{
@@ -14,8 +15,10 @@ export type NativeComposeRoutingGeneration = Readonly<{
     }>[];
 }>;
 
+/** Every kind except `switched` and `unknown` says that no route was moved. */
 export type NativeComposeRouteSwitchResult = Readonly<{ kind: 'switched' }>
-    | Readonly<{ kind: 'unknown' | 'conflict' | 'unavailable' | 'cancelled'; reason: string }>;
+    | Readonly<{ kind: 'unknown' | 'conflict' | 'unavailable' | 'cancelled'; reason: string;
+        details?: unknown; failureCause?: ActionFailureCauseV1 }>;
 
 /** The ingress owner acknowledges its exact route writes. No request counter,
  * wait, retained upstream or second route writer belongs to this native owner. */
