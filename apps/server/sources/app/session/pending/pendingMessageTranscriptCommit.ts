@@ -20,6 +20,7 @@ import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages
 import { notifySessionTranscriptMutationAfterCommit } from '../sessionTranscriptMutationObserver';
 import { isSessionTranscriptKeptOutsideHome, isSessionTranscriptWriteAuthorityAllowed, TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH } from '../sessionTranscriptMessageInsert';
 import { isDeepStrictEqual } from "node:util";
+import { isSameSessionInputAdmission } from '@/app/session/messages/sessionInputAdmission';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { UsageTimingBoundsV1Schema, mergeUsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { getActivePrismaRuntime } from '@/storage/db';
@@ -261,7 +262,7 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
             && existingInputAdmissionReceipt !== null
             && (
                 !existingInputAdmissionReceipt.success
-                || !isDeepStrictEqual(existingInputAdmissionReceipt.data, inputAdmissionReceipt.data)
+                || !isSameSessionInputAdmission(existingInputAdmissionReceipt.data, inputAdmissionReceipt.data)
             )
         ) {
             return { ok: false, error: "transcript-conflict", conflict: "input-admission" };

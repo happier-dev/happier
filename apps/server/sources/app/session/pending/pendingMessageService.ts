@@ -16,7 +16,7 @@ import { admitPendingResetWitness, canPendingResetEndOnMachine, pendingResetStar
 import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
-import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
+import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
@@ -3237,7 +3237,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
             // domain continuation asks for a current Account preference.
             const settledOriginal = committedAdmission !== null
                 && isDeepStrictEqual(committedAdmission.content, existing.content)
-                && isDeepStrictEqual(createStoredReadSchema(SessionInputAdmissionReceiptV1Schema)
+                && isSameSessionInputAdmission(createStoredReadSchema(SessionInputAdmissionReceiptV1Schema)
                     .safeParse(committedAdmission.inputAdmissionReceipt).data ?? null, admissionReceipt)
                 // Without a message row, what settlement wrote on this entry is that proof.
                 || repeatsStoredContent && keptOutsideHome && (existing.content.t === "encrypted"
@@ -3432,7 +3432,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 : null;
             const unchangedResendAuthority = admissionReceipt !== null && settledPredecessor !== null
                 && isDeepStrictEqual(settledPredecessor.content, requestContent)
-                && isDeepStrictEqual(readStoredSessionInputAdmissionReceipt(settledPredecessor.inputAdmissionReceipt), admissionReceipt);
+                && isSameSessionInputAdmission(readStoredSessionInputAdmissionReceipt(settledPredecessor.inputAdmissionReceipt) ?? null, admissionReceipt);
             if (
                 requestContent.t !== finalContent.t
                 || requestContent.t === "plain"

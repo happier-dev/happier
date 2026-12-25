@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { SESSION_INPUT_REQUEST_META_KEY, buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta,
+    settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { materializeNextPendingMessage } from './materializeNextPendingMessage';
+import { blockPendingDelivery, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from './pendingMessageService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -54,17 +59,17 @@ describe('a message from a person who may steer a stopped Session', () => {
             });
             return answer;
         };
-        const send = async (personId: string, ask: Readonly<{ resumeWhenAvailable?: boolean }> = { resumeWhenAvailable: true }) => {
+        const send = async (personId: string, ask: Readonly<{ resumeWhenAvailable?: boolean }> = { resumeWhenAvailable: true }, meta?: object) => {
             const localId = randomUUID();
             const answer = await request(personId, 'POST', '', { localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, ...ask,
-                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on' } } } });
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on' }, ...(meta ? { meta } : {}) } } });
             return { localId, ...answer };
         };
         const start = async () => {
             const row = await db.session.findUniqueOrThrow({ where: { id: session.id } });
             return row.pendingActivationStatus ? { status: row.pendingActivationStatus, message: row.pendingActivationRequestId } : null;
         };
-        return { owner, guest, session, request, send, start };
+        return { owner, guest, machine, session, request, send, start };
     }
 
     it('asks the owner\'s own computer for the start, for this person', async () => {
@@ -122,6 +127,47 @@ describe('a message from a person who may steer a stopped Session', () => {
         await press(chat.guest.id);
         expect(await chat.start()).toEqual({ status: 'waiting', message: localId });
         expect(await askedByOwner()).toBeUndefined();
+    });
+
+    it('delivers a guest\'s refused message once when the owner sends it again, and then the next one', async () => {
+        const chat = await shared();
+        const { request } = buildTrustedHostSessionInputAdmissionV1('ui');
+        const requested = { [SESSION_INPUT_REQUEST_META_KEY]: request };
+        const [refused, next] = [await chat.send(chat.guest.id, undefined, requested), await chat.send(chat.guest.id, undefined, requested)];
+        const actor = { actorUserId: chat.owner.id, sessionId: chat.session.id };
+        const binding = { accountId: chat.owner.id, sessionId: chat.session.id, machineId: chat.machine.id };
+        /** The Session's process on the owner's computer takes the next message and writes it into the conversation. */
+        const take = async () => {
+            const registered = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (registered.status !== 'registered') throw new Error(registered.status);
+            const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+            const claimed = await materializeNextPendingMessage({ ...actor, publisherAuthority, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+            if (!claimed.ok || !claimed.didMaterialize) throw new Error(JSON.stringify(claimed));
+            const input = { ...actor, publisherAuthority, localId: claimed.message.localId };
+            const { content, inputAdmissionReceipt } = claimed.message;
+            const written = content.t === 'plain' ? content.v as { meta: Record<string, unknown> } : null;
+            const finalContent = written && SESSION_INPUT_REQUEST_META_KEY in written.meta ? { t: 'plain' as const, v: { ...written,
+                meta: projectSettledSessionInputMeta({ meta: written.meta, request, inputAdmissionReceipt, authority: settleSessionInputRequest({
+                    request, currentSessionPermissionCeiling: 'yolo', inputAdmissionReceipt }) }) } } : content;
+            const settled = await settlePendingInputAdmission({ ...input, decision: { kind: 'admit', finalContent } });
+            return { ...input, settled };
+        };
+        const first = await take();
+        expect(first).toMatchObject({ localId: refused.localId, settled: { ok: true, result: { status: 'accepted' } } });
+        expect(await blockPendingDelivery({ ...first, reason: 'provider_rejected_before_acceptance' })).toMatchObject({ ok: true });
+        await db.session.update({ where: { id: chat.session.id }, data: { active: false } });
+
+        const pressed = await chat.request(chat.owner.id, 'PATCH', `/${refused.localId}/action`,
+            { requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: true });
+        expect(pressed.status, pressed.body).toBe(200);
+        const again = await take();
+        expect(again).toMatchObject({ localId: refused.localId, settled: { ok: true, result: { status: 'alreadyAccepted' } } });
+        expect(await resolveAcceptedPendingDelivery(again)).toMatchObject({ ok: true, didResolve: true });
+        expect(await take()).toMatchObject({ localId: next.localId, settled: { ok: true, result: { status: 'accepted' } } });
+        expect(await db.sessionMessage.findMany({ where: { sessionId: chat.session.id }, orderBy: { seq: 'asc' }, select: { localId: true, authorAccountId: true } }))
+            .toEqual([refused, next].map(({ localId }) => ({ localId, authorAccountId: chat.guest.id })));
     });
 
     it('starts nothing for somebody else\'s message, and leaves a start that is on its way', async () => {

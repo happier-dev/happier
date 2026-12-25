@@ -302,6 +302,12 @@ updated queue state. A reopened Home Cloud publisher retains the original
 requester when it rejoins a claim. Only a fresh Home claim allows a vendor
 dispatch.
 
+The admission receipt also notes who asked for a start. That note can change
+each time a person sends a waiting message again, so it isn't part of the
+comparison with the receipt in the conversation. If Home still can't confirm a
+claimed message, the runner gives it back as blocked: the person can send it
+again or remove it. Later messages wait until then.
+
 ## First-input admission and storage failures (development)
 
 Main-runner input is committed to the transcript at receiver admission, before

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
 import { HomeSessionLifecycleReasonSchema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from "@/app/session/access/sessionAccess";
@@ -454,6 +455,16 @@ export function projectSessionInputAdmissionReceipt(
         }
     }
     return { inputAdmissionReceipt: getStoredReceiptSchema().parse(publicReceipt) };
+}
+
+/**
+ * Whether two stored receipts are the same admission. Who asked for a start is written on a waiting message each time a
+ * person sends it again, so it can differ from what the conversation already keeps for that message.
+ */
+export function isSameSessionInputAdmission(existing: SessionInputAdmissionReceiptV1 | null, current: SessionInputAdmissionReceiptV1 | null): boolean {
+    const admitted = (receipt: SessionInputAdmissionReceiptV1 | null) => receipt
+        && { ...receipt, startAskedByOwner: undefined, embedVisitorMayStartComputer: undefined };
+    return isDeepStrictEqual(admitted(existing), admitted(current));
 }
 
 /** Relationship changes never change the identity of an already admitted input. */

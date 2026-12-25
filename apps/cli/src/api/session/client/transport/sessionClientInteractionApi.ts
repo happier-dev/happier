@@ -18,6 +18,7 @@ import type {
     UserMessage,
 } from '../../../types';
 import { projectNativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { UserMessageSchema } from '../../../types';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -633,6 +634,24 @@ export function createSessionClientInteractionApi(
     let pendingQueueStateReconcileInFlight: Promise<boolean> | null = null;
     let lastPendingQueueStateReconcileAt = 0;
 
+    /** Give a claimed input that this computer can't deliver back to the person, with its reason. */
+    const blockClaimedInput = async (localId: string, reason: PendingDeliveryBlockedReason): Promise<boolean> => {
+        try {
+            const blocked = await runWithServerHttpBaseUrl(serverUrl, () => blockPendingQueueV2Delivery({
+                token: deps.token, sessionId: deps.sessionId, localId, reason,
+                signal: deps.signal ?? metadataWaitAbortController.signal }));
+            if (blocked.pendingQueueState && deps.applyPendingQueueState(blocked.pendingQueueState)) {
+                deps.onPendingQueueStateChanged();
+            }
+            return true;
+        } catch (error) {
+            if (isAuthenticationError(error)) throw error;
+            logger.infoFile('[pendingQueue] claimed input block failed', { sessionId: deps.sessionId,
+                localId, reason, error: serializeEphemeralSendError(error) });
+            return false;
+        }
+    };
+
     const runMaterializeNextPendingMessageInner = async (opts: MaterializeNextPendingOptions = {}, target?: ExecutionRunPendingMaterialization): Promise<{
         didMaterialize: boolean;
         result: MaterializeNextPendingResult;
@@ -862,17 +881,7 @@ export function createSessionClientInteractionApi(
                     if (!target && localId) {
                         // The existing blocked-delivery presentation tells the person this message
                         // cannot be delivered and offers its row actions; the queue moves past it.
-                        try {
-                            const blocked = await runWithServerHttpBaseUrl(serverUrl, () => blockPendingQueueV2Delivery({
-                                token: deps.token, sessionId: deps.sessionId, localId, reason: 'invalid_prompt_text',
-                                signal: deps.signal ?? metadataWaitAbortController.signal }));
-                            if (blocked.pendingQueueState && deps.applyPendingQueueState(blocked.pendingQueueState)) {
-                                deps.onPendingQueueStateChanged();
-                            }
-                        } catch (error) {
-                            if (isAuthenticationError(error)) throw error;
-                            logger.infoFile('[pendingQueue] undecryptable input block failed', { sessionId: deps.sessionId,
-                                localId, error: serializeEphemeralSendError(error) });
+                        if (!await blockClaimedInput(localId, 'invalid_prompt_text')) {
                             return { didMaterialize: false, result: { type: 'retryable_transport' } };
                         }
                     }
@@ -888,6 +897,15 @@ export function createSessionClientInteractionApi(
                     didMaterialize: false,
                     result: { type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs },
                 };
+            }
+            if (reconciled.status === 'rejected' && reconciled.code === 'session_input_source_authority_mismatch'
+                && !target && materializedLocalId) {
+                // Home settled nothing and keeps the message claimed. Give it back, so the person can send it
+                // again or remove it; later messages wait until then.
+                logger.warn('[pendingQueue] Home could not confirm a claimed input', { sessionId: deps.sessionId, localId: materializedLocalId });
+                if (!await blockClaimedInput(materializedLocalId, 'provider_rejected_before_acceptance')) {
+                    return { didMaterialize: false, result: { type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs } };
+                }
             }
             if (reconciled.status === 'rejected' || reconciled.status === 'held') {
                 return { didMaterialize: false, result: { type: 'no_pending' } };

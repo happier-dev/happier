@@ -686,6 +686,32 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(undecryptableWarnings()).toHaveLength(2);
   });
 
+  it('gives a message the Home can\'t confirm back to the person, who can send it again or remove it', async () => {
+    const input = (localId: string) => ({ ok: true, didMaterialize: true, localId, didWrite: false, pendingCount: 1, pendingVersion: 2,
+      message: { id: null, seq: null, localId, messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on' } } },
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'person', sessionRelationship: 'owner' },
+        createdAt: 1_000, updatedAt: 1_000, providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true } } });
+    socketAckMock.mockResolvedValueOnce(input('unconfirmed'))
+      .mockResolvedValueOnce({ v: 1, result: { status: 'rejected', code: 'session_input_source_authority_mismatch' } });
+    axiosPostMock.mockResolvedValue({ data: { ok: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 3 } });
+    const deliver = vi.fn(() => true);
+    const socket = createSocketStub();
+    const contract = { mode: 'session_sync_v2_pending_input_v1' as const, runtimeActivity: 'v2' as const, pendingInput: 'v1' as const,
+      publisherAuthority: 'v1' as const, sessionConnectionEpoch: 1, socket };
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => ({ mode: 'plain' as const, ctx: null }),
+      getPendingQueueState: () => ({ known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+      deliverMaterializedUserMessageToAgentQueue: deliver,
+    } as any);
+    expect(await api.materializeNextPendingMessageSafely()).toEqual({ type: 'no_pending' });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(axiosPostMock.mock.calls.map(([url, body]) => [String(url).replace(/^.*\/v2\//, '/v2/'), body]))
+      .toEqual([['/v2/sessions/s1/pending/unconfirmed/delivery/block', { reason: 'provider_rejected_before_acceptance' }]]);
+  });
+
   it.each(['e2ee', 'plain'] as const)('ends a Resume without a message where it started: nothing reaches the transcript or the Agent (%s)', async mode => {
     const crypto = mode === 'plain' ? { mode, ctx: null }
       : { mode, ctx: { encryptionKey: new Uint8Array(32).fill(3), encryptionVariant: 'dataKey' as const } };
