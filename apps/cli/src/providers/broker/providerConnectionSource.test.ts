@@ -1118,7 +1118,7 @@ describe('Provider Connection Team broker source', () => {
     });
   });
 
-  it('selects the canonical Provider snapshot for direct preparation without a consumer endpoint choice', () => {
+  it('publishes every endpoint the shared key serves without a consumer endpoint choice', () => {
     const responses = definition.endpointTemplates[0]!;
     const multiEndpointDefinition = ProviderContributionV1Schema.parse({
       ...definition,
@@ -1153,7 +1153,10 @@ describe('Provider Connection Team broker source', () => {
       ok: true,
       snapshot: {
         machineId: 'machine-a',
-        endpoint: { endpointTemplateId: 'chat', protocol: 'openai-chat' },
+        directEndpoints: [
+          { endpointTemplateId: 'chat', protocol: 'openai-chat' },
+          { endpointTemplateId: 'default', protocol: 'openai-responses' },
+        ],
         credentialRef: { reference: { kind: 'apiKey', secretId: formatSharedSavedSecretRefV1('secret-a') } },
       },
     });

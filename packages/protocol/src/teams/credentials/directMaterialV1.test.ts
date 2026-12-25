@@ -197,14 +197,14 @@ describe('Team credential direct material v1', () => {
         kind: 'provider_api_key', value: 'private-key',
         runtimeBinding: {
           provider: { identity: { pluginId: 'happier.provider.openai', localId: 'openai' }, definitionRevision: 1 },
-          endpoint: {
+          endpoints: [{
             endpointTemplateId: 'responses', normalizedUrl: 'https://api.example.test/v1',
             protocol: 'openai-responses', publicHeaders: { 'X-Public': 'stable' },
-          },
-          credentialTransport: {
-            id: 'api-key', protocols: ['openai-responses'], uses: ['runtime'],
-            destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
-          },
+            credentialTransport: {
+              id: 'api-key', protocols: ['openai-responses'], uses: ['runtime'],
+              destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
+            },
+          }],
         },
       },
     };
@@ -217,6 +217,13 @@ describe('Team credential direct material v1', () => {
       },
       recipientMode: 'plain',
     })).toThrow();
+    // A copy without any address, or in the former single-address form, is unreadable rather than half usable.
+    const { provider, endpoints: [endpoint] } = providerPayload.material.runtimeBinding;
+    const { credentialTransport, ...address } = endpoint!;
+    for (const runtimeBinding of [{ provider, endpoints: [] }, { provider, endpoint: address, credentialTransport }]) {
+      expect(() => parseTeamCredentialDirectMaterialStoredV1({ t: 'plain', v: { ...providerPayload,
+        material: { ...providerPayload.material, runtimeBinding } } })).toThrow();
+    }
   });
 
   it('uses stable source identity independent of object key order', () => {

@@ -14,7 +14,7 @@ import { awaitWithinProviderOperation, type ProviderOperationLifetime } from '@/
 import { projectProviderCatalogContextRuntimeState, readProviderCatalogObserved, type RuntimeProviderServices, type RuntimeProviderOperationScope } from '@/providers/probe/runtimeServices';
 import { projectProviderBrokerApplication } from '@/providers/broker/applicationProjection';
 import { projectProviderConnectionBrokerApplication } from '@/providers/broker/providerConnectionBrokerApplication';
-import { selectProviderConnectionDirectEndpoint, supportsTeamProviderConnectionDeployment } from '@/providers/broker/providerConnectionSource';
+import { selectProviderConnectionDirectEndpoints, supportsTeamProviderConnectionDeployment } from '@/providers/broker/providerConnectionSource';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { createProviderSourceCatalogRevision, projectCurrentProviderSourceModelCatalogs, type ProviderSourceModelCatalog } from './sourceCatalog';
 import { readCurrentManagedSourceModelCatalogs } from './catalog';
@@ -169,11 +169,11 @@ export function projectProviderConnectionSourceModels(input: Readonly<{
   const record = context.connection;
   if (!record.authorization.authorized) return [];
   const publishDirect = input.delivery === 'direct' && supportsTeamProviderConnectionDeployment(record.deployment);
-  const direct = publishDirect ? selectProviderConnectionDirectEndpoint(record) : undefined;
-  if (publishDirect && !direct) return [];
   const facts = resolveProviderSourceFacts(record);
-  const protocols = direct ? [direct.endpoint.protocol] : [...new Set(facts.endpointTemplates.map(endpoint => endpoint.protocol))];
-  return protocols.flatMap(protocol => {
+  const routes = publishDirect
+    ? selectProviderConnectionDirectEndpoints(record).map(direct => ({ protocol: direct.endpoint.protocol, direct }))
+    : [...new Set(facts.endpointTemplates.map(endpoint => endpoint.protocol))].map(protocol => ({ protocol, direct: undefined }));
+  return routes.flatMap(({ protocol, direct }) => {
     if (input.application && input.application.protocol !== protocol) return [];
     const endpoint = facts.endpointTemplates.find(endpoint => endpoint.protocol === protocol
       && (!direct || endpoint.id === direct.endpoint.endpointTemplateId));

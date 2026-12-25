@@ -92,8 +92,8 @@ it.each([
       recipientAccountId: audience, sourceMember, sourceVersion,
       material: { kind: 'provider_api_key', value: 'fixture-direct-material',
         runtimeBinding: { provider: { identity: application.implementationIdentity, definitionRevision: 1 },
-          endpoint: { endpointTemplateId: application.endpointTemplateId, normalizedUrl: serverHttpBaseUrl,
-            protocol: application.protocol, publicHeaders: {} }, credentialTransport } },
+          endpoints: [{ endpointTemplateId: application.endpointTemplateId, normalizedUrl: serverHttpBaseUrl,
+            protocol: application.protocol, publicHeaders: {}, credentialTransport }] } },
     });
     material.mockImplementation(async (url, body, config) => {
       if (url !== `${serverHttpBaseUrl}/v2/teams/team/credential-resources/${selection.resourceId}/direct-material`

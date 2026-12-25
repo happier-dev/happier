@@ -69,7 +69,11 @@ type ProviderConnectionSourceSnapshot = Readonly<{
 }>;
 
 export type ProviderConnectionBrokerSourceSnapshot = ProviderConnectionSourceSnapshot;
-export type ProviderConnectionDirectSourceSnapshot = ProviderConnectionSourceSnapshot;
+export type ProviderConnectionDirectSourceSnapshot = ProviderConnectionSourceSnapshot & Readonly<{
+  /** Every address the shared key may be used for; at least one. */
+  directEndpoints: readonly (ProviderConnectionSourceSnapshot['endpoint']
+    & Readonly<{ credentialTransport: ProviderCredentialTransportV1 }>)[];
+}>;
 
 export type ResolveProviderConnectionBrokerSourceInput = Readonly<{
   source: ProviderConnectionSource;
@@ -85,8 +89,8 @@ export type ResolveProviderConnectionBrokerSourceInput = Readonly<{
   localCandidateUrlsByConnectionId?: Parameters<typeof resolveProviderConnectionForMachine>[0]['localCandidateUrlsByConnectionId'];
 }>;
 
-type ResolveResult =
-  | Readonly<{ ok: true; snapshot: ProviderConnectionSourceSnapshot }>
+type ResolveResult<Snapshot = ProviderConnectionSourceSnapshot> =
+  | Readonly<{ ok: true; snapshot: Snapshot }>
   | Readonly<{ ok: false; error: ProviderErrorV1 }>;
 
 type ProviderConnectionOpenInput = TeamCredentialBrokerSourceOpenInput & Readonly<{
@@ -281,8 +285,8 @@ function projectProviderConnectionBrokerSource(
   };
 }
 
-/** The endpoint carried by Direct API-key material, shared by publication and catalog projection. */
-export function selectProviderConnectionDirectEndpoint(record: ResolvedProviderConnectionRecord) {
+/** The endpoints carried by Direct API-key material, shared by publication and catalog projection. */
+export function selectProviderConnectionDirectEndpoints(record: ResolvedProviderConnectionRecord) {
   const candidates = record.endpoints.flatMap(endpoint => {
     const credential = selectCredential({ record, protocol: endpoint.protocol });
     // Direct delivers one API key. Companion sets stay with the custodian.
@@ -291,10 +295,10 @@ export function selectProviderConnectionDirectEndpoint(record: ResolvedProviderC
   return candidates.sort(({ endpoint: left }, { endpoint: right }) => compareProviderCanonicalStringsV1(
     [left.endpointTemplateId, left.protocol, left.normalizedUrl].join('\u0000'),
     [right.endpointTemplateId, right.protocol, right.normalizedUrl].join('\u0000'),
-  ))[0];
+  ));
 }
 
-/** Enters the existing exact Provider snapshot owner with the published endpoint. */
+/** Enters the existing exact Provider snapshot owner and adds every published endpoint. */
 export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
   source: ProviderConnectionSource;
   machineId: string;
@@ -303,7 +307,7 @@ export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
   savedSecretMaterializer: SavedSecretMaterializerV1;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
-}>): ResolveResult {
+}>): ResolveResult<ProviderConnectionDirectSourceSnapshot> {
   const resolution = resolveProviderConnectionForMachine({
     connectionId: input.source.connectionId,
     machineId: input.machineId,
@@ -320,16 +324,22 @@ export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
       input.machineId,
     );
   }
-  const candidate = selectProviderConnectionDirectEndpoint(resolution.record);
+  const candidates = selectProviderConnectionDirectEndpoints(resolution.record);
+  const candidate = candidates[0];
   if (!candidate || candidate.credential.slotId !== input.source.credentialSlotId) {
     return fail('provider_credential_transport_unavailable', input.source, input.machineId);
   }
   const { endpoint } = candidate;
-  return projectProviderConnectionBrokerSource({
+  const resolved = projectProviderConnectionBrokerSource({
     ...input,
     endpointTemplateId: endpoint.endpointTemplateId,
     protocol: endpoint.protocol,
   }, resolution.record);
+  return resolved.ok ? { ok: true, snapshot: { ...resolved.snapshot,
+    directEndpoints: candidates.map(({ endpoint, credential }) => ({
+      endpointTemplateId: endpoint.endpointTemplateId, normalizedUrl: endpoint.normalizedUrl, protocol: endpoint.protocol,
+      publicHeaders: endpoint.publicHeaders, resolvedAddresses: endpoint.resolvedAddresses, credentialTransport: credential.transport,
+    })) } } : resolved;
 }
 
 /**
@@ -348,14 +358,11 @@ export async function resolveAdmittedProviderConnectionDirectSourceSnapshot(inpu
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
   signal?: AbortSignal;
-}>): Promise<ResolveResult> {
+}>): Promise<ResolveResult<ProviderConnectionDirectSourceSnapshot>> {
   return resolveAdmittedProviderConnectionSourceSnapshot(input);
 }
 
-/** Source-only admission shared by direct export and native installation. An
- * exact selected endpoint/transport is supplied by native Provider admission;
- * direct export retains its canonical deterministic endpoint selection. */
-export async function resolveAdmittedProviderConnectionSourceSnapshot(input: Readonly<{
+type AdmittedProviderConnectionSourceInput = Readonly<{
   source: ProviderConnectionSource;
   machineId: string;
   expectedScopeKey: string;
@@ -363,9 +370,22 @@ export async function resolveAdmittedProviderConnectionSourceSnapshot(input: Rea
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
   operationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
-  endpoint?: Readonly<{ endpointTemplateId: string; protocol: ProviderWireProtocol; credentialTransport: ProviderCredentialTransportV1 }>;
   signal?: AbortSignal;
-}>): Promise<ResolveResult> {
+}>;
+type SelectedProviderSourceEndpoint = Readonly<{ endpointTemplateId: string; protocol: ProviderWireProtocol; credentialTransport: ProviderCredentialTransportV1 }>;
+
+/** Source-only admission shared by direct export and native installation. An
+ * exact selected endpoint/transport is supplied by native Provider admission;
+ * direct export carries every endpoint its key serves. */
+export async function resolveAdmittedProviderConnectionSourceSnapshot(
+  input: AdmittedProviderConnectionSourceInput & Readonly<{ endpoint: SelectedProviderSourceEndpoint }>,
+): Promise<ResolveResult>;
+export async function resolveAdmittedProviderConnectionSourceSnapshot(
+  input: AdmittedProviderConnectionSourceInput & Readonly<{ endpoint?: undefined }>,
+): Promise<ResolveResult<ProviderConnectionDirectSourceSnapshot>>;
+export async function resolveAdmittedProviderConnectionSourceSnapshot(
+  input: AdmittedProviderConnectionSourceInput & Readonly<{ endpoint?: SelectedProviderSourceEndpoint }>,
+): Promise<ResolveResult> {
   const resolveFrom = (snapshot: ActiveAccountSettingsSnapshot) => snapshot.providerConnectionsCatalog?.status !== 'ready'
     || snapshot.scopeKey !== input.expectedScopeKey || input.signal?.aborted
     ? fail('provider_authorization_changed', input.source, input.machineId) : (input.endpoint
@@ -475,7 +495,7 @@ async function projectBrokerSourceWithSavedSecretAdmission(input: Readonly<{
  * latest value for every request, a rotated direct credential must invalidate
  * the captured snapshot before it can be published. */
 export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
-  expected: ProviderConnectionDirectSourceSnapshot;
+  expected: ProviderConnectionSourceSnapshot;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   localCandidateUrlsByConnectionId?: ResolveProviderConnectionBrokerSourceInput['localCandidateUrlsByConnectionId'];
@@ -518,7 +538,7 @@ export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
  * the rendered, redaction-leased HTTP projection.
  */
 export async function materializeProviderConnectionDirectCredential(input: Readonly<{
-  expected: ProviderConnectionDirectSourceSnapshot;
+  expected: ProviderConnectionSourceSnapshot;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   localCandidateUrlsByConnectionId?: ResolveProviderConnectionBrokerSourceInput['localCandidateUrlsByConnectionId'];

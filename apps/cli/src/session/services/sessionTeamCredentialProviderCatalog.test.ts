@@ -200,11 +200,10 @@ describe('Session Team runtime catalog', () => {
         kind: 'provider_api_key', value: 'synthetic-provider-key',
         runtimeBinding: {
           provider: { identity: { pluginId: 'acme.managed-run', localId: 'gateway' }, definitionRevision: 1 },
-          endpoint: { endpointTemplateId: endpoint.id, protocol: endpoint.protocol, normalizedUrl: 'https://provider.test/v1', publicHeaders: {} },
-          credentialTransport: {
+          endpoints: [{ endpointTemplateId: endpoint.id, protocol: endpoint.protocol, normalizedUrl: 'https://provider.test/v1', publicHeaders: {}, credentialTransport: {
             id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
             destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
-          },
+          } }],
         },
       },
     });

@@ -3803,9 +3803,10 @@ deduplication. Connected Account declarations on that pre-execution route stay
 unverified and browsing does not initiate material delivery.
 
 For a saved external Provider connection, catalog discovery and launch include
-the Agent’s declared Direct API-key applications. The custodian projects the
-endpoint chosen by Direct material publication. The execution Machine qualifies
-that endpoint against its Agent adapter. An incompatible application reaches
+the Agent’s declared Direct API-key applications. The custodian projects every
+endpoint the shared key serves; an endpoint that needs a second key stays with the
+custodian. The execution Machine qualifies the chosen endpoint against its Agent
+adapter and opens that entry of the Direct material. An incompatible application reaches
 Session launch as `provider_incompatible_with_agent`.
 
 After Direct delivery, the running Session uses its execution Machine's accepted

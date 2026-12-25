@@ -240,7 +240,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     expect(await fixture.models.resolveTeamCredentialBrokerEligibility(input))
       .toEqual({ status: 'unavailable', reason: 'source_unavailable' });
   });
-  it('only offers the Direct application carried by the published API key', async () => {
+  it('offers every application the published API key carries', async () => {
     const fixture = await sourceFixture(machineId, false, false, 'openai-chat', 'contribution', true);
     const snapshot = fixture.snapshot();
     const direct = resolveProviderConnectionDirectSourceSnapshot({ source: fixture.source, machineId,
@@ -254,12 +254,11 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
       providerConnection: { connectionId, expectedConnectionSecurityFingerprint: fixture.source.connectionSecurityFingerprint },
       application: { agentTargetKey, implementationIdentity: identity, endpointTemplateId, protocol },
     });
-    await expect(project('cloudflare-chat', 'openai-chat')).resolves.toMatchObject({ status: 'success',
-      groups: [{ rows: [{ directMaterialization: { endpoint: { endpointTemplateId: 'cloudflare-chat', protocol: 'openai-chat' } } }] }],
-    });
-    await expect(project('cloudflare-responses', 'openai-responses')).resolves.toMatchObject({
-      status: 'error', error: { code: 'provider_incompatible_with_agent' },
-    });
+    for (const [endpointTemplateId, protocol] of [['cloudflare-chat', 'openai-chat'], ['cloudflare-responses', 'openai-responses']] as const) {
+      await expect(project(endpointTemplateId, protocol)).resolves.toMatchObject({ status: 'success',
+        groups: [{ rows: [{ directMaterialization: { endpoint: { endpointTemplateId, protocol } } }] }],
+      });
+    }
     expect(fixture.probeRequests()).toBe(0);
   });
   it('lists and routes one Messages source with two registered Agents and refuses its withdrawal', async () => {

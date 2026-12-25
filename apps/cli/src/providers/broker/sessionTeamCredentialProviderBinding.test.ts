@@ -806,16 +806,16 @@ describe('Session Team credential Provider binding', () => {
         value: 'recipient-secret',
         runtimeBinding: {
           provider: { identity: row.application.implementationIdentity, definitionRevision: 1 },
-          endpoint: {
+          endpoints: [{
             endpointTemplateId: 'responses',
             normalizedUrl: 'https://api.example.test/v1',
             protocol: 'openai-responses' as const,
             publicHeaders: { 'X-Public-Route': 'stable' },
-          },
-          credentialTransport: {
-            id: 'api-key', protocols: ['openai-responses' as const], uses: ['runtime' as const],
-            destination: { kind: 'httpHeader' as const, name: 'Authorization', format: 'bearer' as const },
-          },
+            credentialTransport: {
+              id: 'api-key', protocols: ['openai-responses' as const], uses: ['runtime' as const],
+              destination: { kind: 'httpHeader' as const, name: 'Authorization', format: 'bearer' as const },
+            },
+          }],
         },
         },
       }),

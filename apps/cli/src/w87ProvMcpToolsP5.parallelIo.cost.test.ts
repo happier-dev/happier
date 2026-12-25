@@ -271,18 +271,18 @@ describe("W87 CLI Parallel I/O P5 cost contracts", () => {
                         identity: Object.freeze({ pluginId: "provider.alpha", localId: "alpha" }),
                         definitionRevision: 1,
                     }),
-                    endpoint: Object.freeze({
+                    endpoints: [Object.freeze({
                         endpointTemplateId: "responses",
                         normalizedUrl: "https://api.example.test/v1",
                         protocol: "openai-responses" as const,
                         publicHeaders: Object.freeze({}),
-                    }),
-                    credentialTransport: ProviderCredentialTransportV1Schema.parse({
-                        id: "api-key",
-                        protocols: ["openai-responses"],
-                        uses: ["runtime"],
-                        destination: Object.freeze({ kind: "httpHeader" as const, name: "Authorization", format: "bearer" as const }),
-                    }),
+                        credentialTransport: ProviderCredentialTransportV1Schema.parse({
+                            id: "api-key",
+                            protocols: ["openai-responses"],
+                            uses: ["runtime"],
+                            destination: Object.freeze({ kind: "httpHeader" as const, name: "Authorization", format: "bearer" as const }),
+                        }),
+                    })],
                 }),
             }),
         });

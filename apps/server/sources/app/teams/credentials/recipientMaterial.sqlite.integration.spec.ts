@@ -911,14 +911,14 @@ describe("Team credential recipient material", () => {
                     kind: "provider_api_key", value,
                     runtimeBinding: {
                         provider: { identity: { pluginId: "happier.provider.test", localId: "test" }, definitionRevision: 1 },
-                        endpoint: {
+                        endpoints: [{
                             endpointTemplateId: "responses", normalizedUrl: "https://api.example.test/v1",
                             protocol: "openai-responses", publicHeaders: {},
-                        },
-                        credentialTransport: {
-                            id: "api-key", protocols: ["openai-responses"], uses: ["runtime"],
-                            destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
-                        },
+                            credentialTransport: {
+                                id: "api-key", protocols: ["openai-responses"], uses: ["runtime"],
+                                destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
+                            },
+                        }],
                     },
                 },
             },

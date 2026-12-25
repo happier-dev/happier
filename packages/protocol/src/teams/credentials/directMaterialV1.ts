@@ -171,13 +171,14 @@ const ProviderMaterialSchema = lazyZodSchema(() => z.strictObject({
       identity: asProtocolZod(PluginContributionIdentityV1Schema),
       definitionRevision: z.number().check(z.int(), z.nonnegative()),
     })),
-    endpoint: z.strictObject({
+    // Every address of the shared connection this one key serves; the start takes the chosen row's.
+    endpoints: z.array(z.strictObject({
       endpointTemplateId: BoundedIdentitySchema,
       normalizedUrl: ProviderEndpointUrlSyntaxSchema,
       protocol: ProviderWireProtocolSchema,
       publicHeaders: z.record(z.string(), z.string()),
-    }),
-    credentialTransport: ProviderCredentialTransportV1Schema,
+      credentialTransport: ProviderCredentialTransportV1Schema,
+    })).check(z.minLength(1)),
   }),
 }));
 

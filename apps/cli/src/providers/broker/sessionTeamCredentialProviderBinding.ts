@@ -604,15 +604,17 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
       throw new Error('team_credential_direct_material_invalid');
     }
     const runtimeBinding = privatePayload.data.material.runtimeBinding;
+    const sharedEndpoint = runtimeBinding.endpoints.find(endpoint => endpoint.endpointTemplateId === row.application.endpointTemplateId
+      && endpoint.protocol === row.application.protocol);
     if (
-      !runtimeBinding.provider
+      !sharedEndpoint
+      || !runtimeBinding.provider
       || runtimeBinding.provider.identity.pluginId !== row.application.implementationIdentity.pluginId
       || runtimeBinding.provider.identity.localId !== row.application.implementationIdentity.localId
-      || runtimeBinding.endpoint.endpointTemplateId !== row.application.endpointTemplateId
-      || runtimeBinding.endpoint.protocol !== row.application.protocol
     ) {
       throw new Error('team_credential_provider_selection_changed');
     }
+    const { credentialTransport, ...endpoint } = sharedEndpoint;
 
     input.signal.throwIfAborted();
 
@@ -630,14 +632,14 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
         agentTargetKey: row.selection.agentTargetKey,
         selection: { bindingKey, model: descriptor },
         contributionKey: null,
-        endpoint: runtimeBinding.endpoint,
-        runtimeCredentialTransport: runtimeBinding.credentialTransport,
+        endpoint,
+        runtimeCredentialTransport: credentialTransport,
         compatibilityFingerprint: row.sourceRevision,
       },
       prepared,
       credential: {
         kind: 'apiKey',
-        transport: runtimeBinding.credentialTransport,
+        transport: credentialTransport,
         value: resolved.credential.value,
       },
     });
@@ -658,8 +660,8 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
         },
         model: descriptor,
         upstream: {
-          protocol: runtimeBinding.endpoint.protocol,
-          normalizedUrl: runtimeBinding.endpoint.normalizedUrl,
+          protocol: endpoint.protocol,
+          normalizedUrl: endpoint.normalizedUrl,
           credential: 'apiKey',
         },
         materialization: composed.launchMaterialization,
@@ -667,7 +669,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
       environmentOverlay: composed.providerEnvironmentOverlay,
       ...(composed.memberNativeConfig ? { memberNativeConfig: composed.memberNativeConfig } : {}),
       additionalRedactionValues: Object.freeze([
-        ...readProviderLaunchCredentialRedactionValues(resolved.credential.value, runtimeBinding.credentialTransport),
+        ...readProviderLaunchCredentialRedactionValues(resolved.credential.value, credentialTransport),
         ...composed.additionalRedactionValues,
       ]),
       async cleanup() {

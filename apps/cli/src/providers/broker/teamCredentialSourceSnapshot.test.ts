@@ -6,7 +6,7 @@ import {
   createConnectedPoolMemberTeamCredentialSourceSnapshot,
   createProviderConnectionTeamCredentialSourceSnapshot,
 } from './teamCredentialSourceSnapshot';
-import type { ProviderConnectionBrokerSourceSnapshot } from './providerConnectionSource';
+import type { ProviderConnectionDirectSourceSnapshot } from './providerConnectionSource';
 
 const service = Object.freeze({ pluginId: 'acme.accounts', localId: 'service' });
 const account = Object.freeze({ service, accountId: 'account-1' });
@@ -221,6 +221,16 @@ describe('Team credential source snapshots', () => {
     });
     if (parsedSource.kind !== 'provider_connection') throw new Error('expected Provider source');
     const source = parsedSource;
+    const transport = Object.freeze({
+      id: 'bearer', protocols: ['openai-responses' as const], uses: ['runtime' as const],
+      destination: Object.freeze({ kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const }),
+    });
+    const endpoint = Object.freeze({
+      endpointTemplateId: 'responses', normalizedUrl: 'https://example.test/v1',
+      protocol: 'openai-responses' as const,
+      publicHeaders: Object.freeze({ 'x-default': 'standard', 'x-chat': 'talk' }),
+      resolvedAddresses: Object.freeze(['203.0.113.10']),
+    });
     const expected = {
       source,
       machineId: 'machine-1',
@@ -232,23 +242,16 @@ describe('Team credential source snapshots', () => {
       endpointSetFingerprint: 'endpoint-set:v1:one',
       grantFingerprint: 'grant:v1:one',
       activationOccurrenceId: 'gateway-occurrence-9',
-      endpoint: Object.freeze({
-        endpointTemplateId: 'responses', normalizedUrl: 'https://example.test/v1',
-        protocol: 'openai-responses' as const,
-        publicHeaders: Object.freeze({ 'x-default': 'standard', 'x-chat': 'talk' }),
-        resolvedAddresses: Object.freeze(['203.0.113.10']),
-      }),
+      endpoint,
+      directEndpoints: [{ ...endpoint, credentialTransport: transport }],
       credentialRef: Object.freeze({
         connectionId: source.connectionId,
         machineId: 'machine-1',
         protocol: 'openai-responses' as const,
-        transport: Object.freeze({
-          id: 'bearer', protocols: ['openai-responses' as const], uses: ['runtime' as const],
-          destination: Object.freeze({ kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const }),
-        }),
+        transport,
         reference: Object.freeze({ kind: 'apiKey' as const, secretId: 'secret-1', secretRecordFingerprint: 'secret:v1:one' }),
       }),
-    } satisfies ProviderConnectionBrokerSourceSnapshot;
+    } satisfies ProviderConnectionDirectSourceSnapshot;
     const snapshot = createProviderConnectionTeamCredentialSourceSnapshot({
       sourceAccountId: 'owner-account',
       expected,
@@ -259,8 +262,8 @@ describe('Team credential source snapshots', () => {
     expect(snapshot).toMatchObject({
       currentness: {
         sourceMember: { kind: 'provider_credential_slot', connectionId: 'pc_source', credentialSlotId: 'apiKey' },
-        // The published V1 digest with headers in canonical code-unit order.
-        sourceVersion: 'cNU48xewIG3CJ96s6jNp7KUbKPtKNOAjMxCaole9UZY',
+        // The published digest, over every endpoint with headers in canonical code-unit order.
+        sourceVersion: '5fOdeb52DoisepS1NxIBlDOHqTSImE40K3vs5sjBv3Q',
       },
       material: { kind: 'provider_api_key', value: 'provider-secret' },
     });

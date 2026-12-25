@@ -3287,18 +3287,18 @@ describe("Team credential resource routes (SQLite integration)", () => {
                         value: "direct-secret",
                         runtimeBinding: {
                             provider: { identity: application.implementationIdentity, definitionRevision: 1 },
-                            endpoint: {
+                            endpoints: [{
                                 endpointTemplateId: "responses",
                                 normalizedUrl: "https://api.example.test/v1",
                                 protocol: "openai-responses",
                                 publicHeaders: {},
-                            },
-                            credentialTransport: {
-                                id: "api-key",
-                                protocols: ["openai-responses"],
-                                uses: ["runtime"],
-                                destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
-                            },
+                                credentialTransport: {
+                                    id: "api-key",
+                                    protocols: ["openai-responses"],
+                                    uses: ["runtime"],
+                                    destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
+                                },
+                            }],
                         },
                     },
                 },
@@ -3347,18 +3347,18 @@ describe("Team credential resource routes (SQLite integration)", () => {
                         value: "combined-secret",
                         runtimeBinding: {
                             provider: { identity: application.implementationIdentity, definitionRevision: 1 },
-                            endpoint: {
+                            endpoints: [{
                                 endpointTemplateId: "responses",
                                 normalizedUrl: "https://api.example.test/v1",
                                 protocol: "openai-responses",
                                 publicHeaders: {},
-                            },
-                            credentialTransport: {
-                                id: "api-key",
-                                protocols: ["openai-responses"],
-                                uses: ["runtime"],
-                                destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
-                            },
+                                credentialTransport: {
+                                    id: "api-key",
+                                    protocols: ["openai-responses"],
+                                    uses: ["runtime"],
+                                    destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
+                                },
+                            }],
                         },
                     },
                 },

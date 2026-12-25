@@ -145,8 +145,7 @@ describe('daemonTeamCredentialDirectMaterialReconciler concurrency cost contract
                     value: 'source-secret',
                     runtimeBinding: {
                         provider: { identity: { pluginId: 'provider.test', localId: 'test' }, definitionRevision: 1 },
-                        endpoint: { endpointTemplateId: 'responses', normalizedUrl: 'https://api.example.test/v1', protocol: 'openai-responses', publicHeaders: {} },
-                        credentialTransport: { id: 'api-key', protocols: ['openai-responses'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
+                        endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://api.example.test/v1', protocol: 'openai-responses', publicHeaders: {}, credentialTransport: { id: 'api-key', protocols: ['openai-responses'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } }],
                     },
                 },
             } as unknown as NonNullable<Awaited<ReturnType<Parameters<typeof createDaemonTeamCredentialDirectMaterialReconciler>[0]['resolveProviderSource']>>>),

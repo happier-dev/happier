@@ -57,14 +57,14 @@ describe('Provider credential team-direct materialization', () => {
           kind: 'provider_api_key' as const, value: 'team-secret',
           runtimeBinding: {
             provider: { identity: { pluginId: 'provider.test', localId: 'test' }, definitionRevision: 1 },
-            endpoint: {
+            endpoints: [{
               endpointTemplateId: 'responses', normalizedUrl: 'https://api.example.test/v1',
               protocol: 'openai-responses' as const, publicHeaders: {},
-            },
-            credentialTransport: {
-              id: 'api-key', protocols: ['openai-responses' as const], uses: ['runtime' as const],
-              destination: { kind: 'httpHeader' as const, name: 'Authorization', format: 'bearer' as const },
-            },
+              credentialTransport: {
+                id: 'api-key', protocols: ['openai-responses' as const], uses: ['runtime' as const],
+                destination: { kind: 'httpHeader' as const, name: 'Authorization', format: 'bearer' as const },
+              },
+            }],
           },
         },
       }),

@@ -247,11 +247,8 @@ export function createProviderConnectionTeamCredentialSourceSnapshot(input: Read
       input.expected.endpointSetFingerprint,
       input.expected.grantFingerprint,
       input.expected.activationOccurrenceId ?? 'no-activation-occurrence',
-      input.expected.endpoint.endpointTemplateId,
-      input.expected.endpoint.normalizedUrl,
-      input.expected.endpoint.protocol,
-      stableHeaders(input.expected.endpoint.publicHeaders),
-      input.expected.credentialRef.transport.id,
+      JSON.stringify(input.expected.directEndpoints.map(endpoint => [endpoint.endpointTemplateId, endpoint.normalizedUrl,
+        endpoint.protocol, stableHeaders(endpoint.publicHeaders), endpoint.credentialTransport.id])),
     ],
   );
   const currentness = Object.freeze({
@@ -279,13 +276,13 @@ export function createProviderConnectionTeamCredentialSourceSnapshot(input: Read
       value: input.resolvedCredential.value,
       runtimeBinding: Object.freeze({
         provider: input.expected.provider,
-        endpoint: Object.freeze({
-          endpointTemplateId: input.expected.endpoint.endpointTemplateId,
-          normalizedUrl: input.expected.endpoint.normalizedUrl,
-          protocol: input.expected.endpoint.protocol,
-          publicHeaders: input.expected.endpoint.publicHeaders,
-        }),
-        credentialTransport: input.expected.credentialRef.transport,
+        endpoints: input.expected.directEndpoints.map(endpoint => ({
+          endpointTemplateId: endpoint.endpointTemplateId,
+          normalizedUrl: endpoint.normalizedUrl,
+          protocol: endpoint.protocol,
+          publicHeaders: endpoint.publicHeaders,
+          credentialTransport: endpoint.credentialTransport,
+        })),
       }),
     }),
   });

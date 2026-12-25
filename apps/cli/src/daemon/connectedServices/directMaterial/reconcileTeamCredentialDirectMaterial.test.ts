@@ -40,14 +40,14 @@ const sourceSnapshot: TeamCredentialSourceSnapshot = Object.freeze({
     value: 'source-secret',
     runtimeBinding: Object.freeze({
       provider: Object.freeze({ identity: Object.freeze({ pluginId: 'provider.test', localId: 'test' }), definitionRevision: 1 }),
-      endpoint: Object.freeze({
+      endpoints: [Object.freeze({
         endpointTemplateId: 'responses', normalizedUrl: 'https://api.example.test/v1',
         protocol: 'openai-responses' as const, publicHeaders: Object.freeze({}),
-      }),
-      credentialTransport: ProviderCredentialTransportV1Schema.parse({
-        id: 'api-key', protocols: ['openai-responses'], uses: ['runtime'],
-        destination: Object.freeze({ kind: 'httpHeader' as const, name: 'Authorization', format: 'bearer' as const }),
-      }),
+        credentialTransport: ProviderCredentialTransportV1Schema.parse({
+          id: 'api-key', protocols: ['openai-responses'], uses: ['runtime'],
+          destination: Object.freeze({ kind: 'httpHeader' as const, name: 'Authorization', format: 'bearer' as const }),
+        }),
+      })],
     }),
   }),
 });
