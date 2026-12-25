@@ -176,6 +176,7 @@ type Fixtures = {
   rawAgentOutput?: (value: JsonValue) => string;
   agentResult?: JsonValue;
   opinion?: 'agree' | 'disagree' | 'uncertain';
+  recentSessionTurn?: string;
   usage?: number; budget?: number;
   session?: (id: string, input: Parameters<WorkflowStepExecutor>[0]['input']) => JsonValue | Promise<JsonValue>;
   reply?: (sessionId: string, stepId: string) => SessionMessageReplyOutcomeV1;
@@ -616,7 +617,12 @@ function harness(fixtures: Fixtures = {}) {
       }),
     } }),
     sessionContext: {
-      resolveSessionContext: async () => ({ usage: { kind: 'unavailable' }, turns: [], truncated: false }),
+      resolveSessionContext: async (recentTurns) => ({
+        usage: { kind: 'unavailable' },
+        turns: recentTurns > 0 && fixtures.recentSessionTurn
+          ? [{ initiator: 'user', text: fixtures.recentSessionTurn }] : [],
+        truncated: false,
+      }),
       resolveSessionContextField: async (field) => {
         const value = field === 'usage.tokensUsed' ? fixtures.usage : fixtures.budget;
         if (value === undefined) throw new WorkflowInputResolutionError('missing_reference');
@@ -2208,6 +2214,26 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       rawAgentOutput: (value) => encoding === 'fenced' ? `\`\`\`json\n${JSON.stringify(value)}\n\`\`\`` : JSON.stringify(value) });
     expect(await h.run(builtin('keep-going'))).toMatchObject({ state: 'succeeded', finalOutput: { kind: 'stop_condition', arm: 0 } });
     expect(h.events).toEqual(['check', 'continue', 'check']);
+    expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }]);
+  });
+  it('lets the independent Keep Going checker verify the recent turn before completing the goal', async () => {
+    const evidence = 'The session replied LOOKS3-READY as requested.';
+    const checkerPrompts: string[] = [];
+    const h = harness({
+      checks: [{ verdict: 'done' }],
+      recentSessionTurn: evidence,
+      observeNativeStart: async (_sessionId, request) => {
+        if (typeof request.instructions === 'string' && request.instructions.includes('Before this goal')) {
+          checkerPrompts.push(request.instructions);
+        }
+      },
+    });
+    const run = await h.run(builtin('keep-going'), { secondOpinion: true });
+    expect(checkerPrompts).toEqual([expect.stringContaining(evidence)]);
+    expect(run).toMatchObject({
+      state: 'succeeded', finalOutput: { kind: 'stop_condition', arm: 0 },
+    });
+    expect(h.events).toContain('second-opinion');
     expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }]);
   });
   it.each(['disagree', 'uncertain'] as const)('notifies without completing or parking on second-opinion %s', async (opinion) => {

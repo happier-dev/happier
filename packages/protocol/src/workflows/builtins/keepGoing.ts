@@ -47,7 +47,7 @@ export const KEEP_GOING_WORKFLOW_V1: WorkflowDefinitionV1 = {
       then: [
         {
           ...agent('second-opinion', 'Ask for a second opinion', 'second_opinion', 'Before this goal is marked complete, check whether it is really met.',
-            [{ kind: 'session_context', recentTurns: 0 }], true),
+            [{ kind: 'session_context', recentTurns: 1 }], true),
           onlyWhen: { kind: 'compare', operator: 'eq', left: input('secondOpinion'), right: literal(true) },
           execution: { roleId: 'second_opinion', executionTarget: { kind: 'detached_run' },
             conversation: { kind: 'fresh' }, permissionMode: 'read-only' }, result: SECOND_OPINION_RESULT_V1,
