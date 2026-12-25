@@ -10,7 +10,7 @@ async function* findBlockingMachineReadersInTx(
     tx: Tx,
     accountId: string,
     legacySignInsRevoked: boolean,
-    { binding }: AccountPqEnrollmentV1,
+    { binding }: Readonly<{ binding: Parameters<typeof isMachineContentRootUpgradeReady>[1] }>,
 ): AsyncGenerator<string> {
     const { ownPersistentMachinePredecessorWhere } = await import("@/app/machines/machinePredecessorInstallations");
     const readers = await tx.machine.findMany({

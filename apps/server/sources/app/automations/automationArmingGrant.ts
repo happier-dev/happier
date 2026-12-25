@@ -34,6 +34,7 @@ import {
     type AutomationArmingGrantV1,
     type AutomationCloudDataViewTarget,
     type AutomationDefinitionDetail,
+    type AutomationTeamArmedWorkflowStartV1,
     type HostedRestrictedRunDeliveryV2,
     type MachineAutomationRunSecretGrantV1,
 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -69,7 +70,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { prismaRuntime } from '@/storage/prisma';
 import type { Prisma } from '@prisma/client';
-import { AutomationTriggerInstallationOccurrenceV1Schema, type AutomationTriggerInstallationOccurrenceV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
+import { AutomationTriggerInstallationOccurrenceV1Schema } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 
 import { fetchAutomationAccountCurrentnessWitnessTx } from './automationAccountCurrentness';
 import { hasExplicitAutomationRunTarget, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
@@ -876,15 +877,7 @@ export type AutomationArmingRunPinV1 = Readonly<{
     controllerInstallationId: string;
 }>;
 
-type FrozenArmedWorkflowRunInputs = Readonly<{
-    runId: string;
-    automationRunId: string;
-    definitionEnvelope: string;
-    triggerEvidenceEnvelope: string | null;
-    triggerDefinitionEnvelope: string | null;
-    accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-    triggerOccurrence?: AutomationTriggerInstallationOccurrenceV1;
-}>;
+type FrozenArmedWorkflowRunInputs = Readonly<AutomationTeamArmedWorkflowStartV1['frozenInputs']>;
 
 type ArmedWorkflowStartPlacement = Readonly<{
     homeId: string;
@@ -1082,7 +1075,7 @@ export async function readArmedWorkflowStartForRunInTx(
         });
     if (accountCurrentness?.mode !== 'e2ee' || (run.triggerId !== null && trigger === null)) return rearmRequired;
 
-    let triggerOccurrence: AutomationTriggerInstallationOccurrenceV1 | undefined;
+    let triggerOccurrence: FrozenArmedWorkflowRunInputs['triggerOccurrence'];
     if (teamController && trigger) {
         if (!trigger.enabled || run.causeKind !== 'trigger' || trigger.kind !== run.causeTriggerKind) return rearmRequired;
         if (trigger.kind === 'pluginEvent' || trigger.kind === 'prComment' || trigger.kind === 'ciFailed') {
