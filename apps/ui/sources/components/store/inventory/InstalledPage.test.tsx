@@ -34,6 +34,64 @@ function Boundary({ children }: React.PropsWithChildren) { return <InboxArtifact
 
 afterEach(async () => { standardCleanup(); routeMock.resetParams(); await account.reset(); rpc.reset(); });
 
+it.each(['machine group', 'machine filter'])('opens an Installed plugin in Settings on the viewed machine from a %s', async mode => {
+    const { router } = await import('expo-router');
+    const { buildPluginDetailRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+    const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+    const { createInstalledPluginCapabilityFixture } = await import('@/dev/testkit/fixtures/pluginCapabilityFixtures');
+    const { inventoryMachineKey } = await import('./inventoryRows');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { PluginDetailRoute } = await import('@/components/settings/plugins/detail/PluginDetailRoute');
+    const { MachineAdministrationContextBar } = await import('@/components/settings/machines/MachineAdministrationContextBar');
+    const serverIdentityId = 'srv_installed_plugin_entry';
+    const machines = ['looked-at', 'remembered'].map((id, index) => createMachineFixture({
+        id, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, displayName: index === 0 ? 'Viewed computer' : 'Remembered computer' },
+    }));
+    await account.restore({ serverIdentityId, machines });
+    const scope = storage.getState().settingsScope!;
+    const viewed = { serverId: serverIdentityId, machineId: machines[0]!.id };
+    const viewedKey = inventoryMachineKey(scope, { serverIdentityId, machineId: viewed.machineId });
+    const plugin = createInstalledPluginCapabilityFixture({ pluginId: 'example.installed', title: 'Installed plugin' });
+    rpc.intercept('capabilities.detect', () => ({ protocolVersion: 1, results: {
+        'tool.plugins': { ok: true, checkedAt: 1, data: { installedPlugins: [plugin] } },
+    } }));
+    await act(async () => {
+        await account.selectMachine(scope.serverId, machines[1]!.id, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins);
+        if (mode === 'machine group') router.setParams({ group: 'machine' });
+        else router.setParams({ filters: JSON.stringify({ machine: { include: [viewedKey], exclude: [] } }) });
+        storage.setState({ isDataReady: true });
+    });
+    const inventory = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true }), { wrapper: Boundary });
+    await vi.waitFor(() => expect(inventory.getCurrent().families.plugin.coverage).toBe('available'));
+    await act(async () => { replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 2,
+        intentReads: [], snapshots: [], inventoryComplete: true,
+        materializations: machines.map(machine => ({
+            serverIdentityId, machineId: machine.id, materializationId: machine.id, pluginId: plugin.pluginId,
+            version: '1.0.0', sourceClass: 'localPath', portableRelease: false, uiArtifacts: [], enabled: true,
+            trustState: 'trusted', observedAt: 1,
+        })) } }); });
+    const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    const section = mode === 'machine group' ? viewedKey : 'plugin';
+    const row = `store.installed.section.${section}.row.${serverAccountScopedResourceKey(scope, 'plugin', plugin.pluginId)}`;
+    await waitForHomeGovernance(() => expect(page.findHostByTestId(row)).not.toBeNull());
+    await page.pressByTestIdAsync(row);
+    const href = routeMock.push.mock.calls.at(-1)?.[0];
+    expect(href).toEqual(buildPluginDetailRoute('settings', plugin.pluginId, null, undefined, viewed));
+    await page.unmount();
+    await inventory.unmount();
+    const settings = await renderScreen(<DestinationInstanceHost tabId="installed-plugin" ref={{ kind: 'plugins', params: href.params }}
+        pathname={href.pathname} focused visible navigation={{ push: () => {}, pushRetainingCurrent: () => {}, replace: () => {}, back: () => {}, setParams: () => {} }}>
+        <PluginDetailRoute />
+    </DestinationInstanceHost>);
+    await waitForHomeGovernance(() => {
+        expect(settings.getTextContent()).toContain('Installed plugin');
+        const bar = settings.findAllByType(MachineAdministrationContextBar)
+            .find(node => node.props.testIDPrefix === 'settings.plugins.detail.administration.target');
+        expect(bar?.props.selection.selectedTarget).toEqual({ serverIdentityId, machineId: viewed.machineId });
+    });
+});
+
 it('keeps desktop Installed visibly loading while an inventory family is unresolved', async () => {
     const gate = createDeferred<void>();
     onTestFinished(() => gate.resolve());

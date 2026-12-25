@@ -61,6 +61,21 @@ export function inventoryMachineKey(scope: ServerAccountScope, machine: MachineA
     return serverAccountScopedResourceKey({ serverId: machine.serverIdentityId, accountId: scope.accountId }, 'machine', machine.machineId);
 }
 
+function inventoryPluginHomeHref(pluginId: string, machine: MachineAdministrationTargetV1 | null) {
+    return buildPluginDetailRoute('settings', pluginId, null, undefined,
+        machine && { serverId: machine.serverIdentityId, machineId: machine.machineId });
+}
+
+/** A row in a Machine group opens its plugin on that group's Machine. */
+export function inventoryRowHomeHref(presentation: ManagedInventoryRowPresentation, machineGroupKey?: string) {
+    const { row } = presentation;
+    if (row.kind === 'plugin' && machineGroupKey) {
+        const machine = presentation.machines?.find(candidate => inventoryMachineKey(row.scope, candidate) === machineGroupKey);
+        if (machine) return inventoryPluginHomeHref(row.native.pluginId, machine);
+    }
+    return presentation.home.href;
+}
+
 /** The Account's Machine display names, by membership key and by id (the Reach presentation owner's). */
 export type InventoryMachineNames = Readonly<{
     byKey: ReadonlyMap<string, string>;
@@ -291,8 +306,7 @@ function presentInventoryRowInternal(
                 machineId: installation.materialization.machineId }));
             // The page opens on the Machine being looked at, or on the only one that has it; several name none.
             const shown = input.machine ?? (machines.length === 1 ? machines[0]! : null);
-            href = buildPluginDetailRoute('settings', row.native.pluginId, null, undefined,
-                shown && { serverId: shown.serverIdentityId, machineId: shown.machineId });
+            href = inventoryPluginHomeHref(row.native.pluginId, shown);
             // Recorded Account compatibility is unknown; it cannot become an incompatibility or review status.
             break;
         }

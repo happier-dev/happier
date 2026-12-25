@@ -43,6 +43,7 @@ import { groupManagedInventoryAttention, type ManagedInventoryAttention, type Ma
 import {
   inventoryMachineKey,
   inventoryKindTitle,
+  inventoryRowHomeHref,
   inventoryWhereWords,
   type InventoryMachineNames,
   inventoryKindWord,
@@ -71,6 +72,7 @@ type Section = Readonly<{
   title: string;
   description?: string;
   descriptionPlacement?: 'below' | 'inline';
+  machineGroupKey?: string;
   rows: readonly InstalledRow[];
   /** Native family facts for a kind section; Machine/Project groups mix families and carry none. */
   family?: ManagedInventorySectionsState['families'][number];
@@ -237,6 +239,7 @@ function ManagedInventoryDirectoryContent(
               title: groupBy === 'project'
                 ? projectNames.get(group.key) ?? t('storeInstalled.noProjectGroup')
                 : names.byKey.get(group.key) ?? t('storeInstalled.machineFallback'),
+              ...(groupBy === 'machine' ? { machineGroupKey: group.key } : {}),
               rows: group.rows,
               families: group.families,
             },
@@ -513,7 +516,6 @@ function InventorySection(
   const renderRow = (row: InstalledRow) => {
     const presentation = state.presentations.get(row.key);
     const title = presentation?.facts.title ?? row.key;
-    const home = presentation?.home.href;
     return (
       <CapabilityRow
         key={row.key}
@@ -528,7 +530,7 @@ function InventorySection(
         action={row.kind === 'software' && row.subject === 'recipe' ? (
           <SoftwareRecipeRemovalAction row={row} name={title} testID={`${props.testID}.row.${row.key}`} />
         ) : undefined}
-        onPress={home ? () => props.go(home) : undefined}
+        onPress={presentation?.home.href ? () => props.go(inventoryRowHomeHref(presentation, section.machineGroupKey)) : undefined}
       />
     );
   };
