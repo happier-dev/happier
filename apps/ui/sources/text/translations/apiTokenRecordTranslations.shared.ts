@@ -15,6 +15,7 @@ export type ApiTokenRecordCopy = Readonly<{
     youAnswerDetail: string;
     itAnswers: string;
     itAnswersDetail: string;
+    itAnswersDetailWithBackgroundRuns: string;
     more: string;
     connection: string;
     token: string;
@@ -57,6 +58,7 @@ export function createApiTokenRecordTranslations(copy: ApiTokenRecordCopy) {
             youAnswerDetail: fillTranslation<{ label: string }>(copy.youAnswerDetail),
             itAnswers: fillTranslation<{ label: string }>(copy.itAnswers),
             itAnswersDetail: fillTranslation<{ label: string }>(copy.itAnswersDetail),
+            itAnswersDetailWithBackgroundRuns: fillTranslation<{ label: string }>(copy.itAnswersDetailWithBackgroundRuns),
             more: fillTranslation<{ count: number }>(copy.more),
             expiredTitle: fillTranslation<{ date: string }>(copy.expiredTitle),
             expiredTokenTitle: fillTranslation<{ date: string }>(copy.expiredTokenTitle),

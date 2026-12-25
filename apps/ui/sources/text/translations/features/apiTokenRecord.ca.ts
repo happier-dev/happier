@@ -13,6 +13,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     youAnswerDetail: "{label} no pot aprovar l’ús d’eines a les teves sessions. Les sol·licituds t’esperen a Happier.",
     itAnswers: "{label} les pot respondre",
     itAnswersDetail: "{label} pot aprovar l’ús d’eines a les teves sessions sense esperar-te.",
+    itAnswersDetailWithBackgroundRuns: "{label} pot aprovar l’ús d’eines a les teves sessions i execucions en segon pla sense esperar-te.",
     more: "+{count} més",
     connection: "Connexió",
     token: "Token",

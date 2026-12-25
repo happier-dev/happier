@@ -13,6 +13,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     youAnswerDetail: "{label} kann keine Werkzeugnutzung in deinen Sessions genehmigen. Anfragen warten in Happier auf dich.",
     itAnswers: "{label} kann sie beantworten",
     itAnswersDetail: "{label} kann Werkzeugnutzung in deinen Sessions genehmigen, ohne auf dich zu warten.",
+    itAnswersDetailWithBackgroundRuns: "{label} kann Werkzeugnutzung in deinen Sessions und Hintergrundläufen genehmigen, ohne auf dich zu warten.",
     more: "+{count} weitere",
     connection: "Verbindung",
     token: "Token",

@@ -13,6 +13,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     youAnswerDetail: "{label} ne peut pas approuver l’usage d’outils dans vos sessions. Les demandes vous attendent dans Happier.",
     itAnswers: "{label} peut y répondre",
     itAnswersDetail: "{label} peut approuver l’usage d’outils dans vos sessions sans vous attendre.",
+    itAnswersDetailWithBackgroundRuns: "{label} peut approuver l’usage d’outils dans vos sessions et vos exécutions en arrière-plan sans vous attendre.",
     more: "+{count} de plus",
     connection: "Connexion",
     token: "Jeton",

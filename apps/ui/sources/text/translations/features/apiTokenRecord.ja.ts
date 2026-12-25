@@ -13,6 +13,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     youAnswerDetail: "{label} はセッションでのツール使用を承認できません。リクエストは Happier であなたを待ちます。",
     itAnswers: "{label} が回答できます",
     itAnswersDetail: "{label} は、あなたを待たずにセッションでのツール使用を承認できます。",
+    itAnswersDetailWithBackgroundRuns: "{label} は、あなたを待たずにセッションとバックグラウンド実行でのツール使用を承認できます。",
     more: "ほか {count} 件",
     connection: "接続",
     token: "トークン",

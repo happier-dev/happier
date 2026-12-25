@@ -141,6 +141,15 @@ describe('a key’s record', () => {
         expect(router.push).toHaveBeenCalledWith('/settings/actions/profiles/builtin%3Aread_only');
     });
 
+    it.each([
+        ['without limits', {}, 'apiTokenRecord.itAnswersDetailWithBackgroundRuns'],
+        ['with limits', { targets: { sessions: [], machines: ['devbox'] } }, 'apiTokenRecord.itAnswersDetail'],
+    ] as const)('says where a key %s can answer', async (_kind, limits, detail) => {
+        const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, approve: true, ...limits } as ApiTokenGrantV1);
+        expect(screen.findByTestId('settings-api-token-detail-approve')).not.toBeNull();
+        expect(screen.getTextContent().match(/apiTokenRecord\.itAnswersDetail\w*/g)).toEqual([detail]);
+    });
+
     it('names a limited key’s Actions and shows a key’s own facts instead of a connection’s', async () => {
         const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } });
         expect(screen.getTextContent()).toContain('actionPresentation.titles.session_list');

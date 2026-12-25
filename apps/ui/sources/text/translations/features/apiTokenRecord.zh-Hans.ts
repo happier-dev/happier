@@ -13,6 +13,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     youAnswerDetail: "{label} 无法批准你的会话中的工具使用。请求会在 Happier 中等你处理。",
     itAnswers: "{label} 可以回应",
     itAnswersDetail: "{label} 可以批准你的会话中的工具使用，无需等待你。",
+    itAnswersDetailWithBackgroundRuns: "{label} 可以批准你的会话和后台运行中的工具使用，无需等待你。",
     more: "另外 {count} 个",
     connection: "连接",
     token: "令牌",
