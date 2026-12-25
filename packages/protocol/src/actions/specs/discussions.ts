@@ -96,7 +96,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   {
     id: 'discussion.second_opinion.start',
     title: 'Get a second opinion',
-    description: 'Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. Retry retains the original create, quote, question and participant identities. Multiple reviewers run the ordinary Fresh opinions Workflow with the accepted participants and source context.',
+    description: 'Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. The preview shares nothing. To Ask, send the same input with intent ask and the returned preview as confirmedPreview. For an answer in a Session, messageId is the id of its item in session.transcript.get. Retry retains the original create, quote, question and participant identities. Multiple reviewers run the ordinary Fresh opinions Workflow with the accepted participants and source context.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: (input: unknown) => readRecord(input).intent === 'ask', executionPlacement: 'account',
     safetyForInput: (input: unknown) => {
       const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].safeParse(input);
