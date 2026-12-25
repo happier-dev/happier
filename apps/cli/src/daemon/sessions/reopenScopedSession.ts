@@ -16,6 +16,7 @@ import { buildSpawnSessionOptionsFromRespawnDescriptorV1 } from '../processSuper
 import { forgetStoppedScopedSession, listStoppedScopedSessions, readKeptScopedSession, type StoppedScopedSession } from '../sessionRegistry';
 import { readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { answeredSinceMove } from './moveRecap';
+import { readKeptStartRole } from './scopedSessionRole';
 import { classifyPendingActivationSpawnResult, type PendingSessionResumePort } from './activatePendingInactiveSession';
 
 type ScopedSessionHost = Readonly<{
@@ -184,11 +185,13 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   // The kept start values hold the Preset this Session started on. One the start didn't name itself was its Crew row's.
   const { limits } = requester;
   const keptPresetId = requester.startValues?.launchProfile?.id;
+  const role = readKeptStartRole(requester);
   const options: SpawnSessionOptions = {
     ...restored, ...requester.picks,
     ...(limits ? { allowedTools: limits.allowedTools ?? undefined, unlistedTools: limits.unlistedTools ?? undefined,
       nativeSandbox: limits.nativeSandbox ?? undefined, workspaceWrites: limits.workspaceWrites ?? undefined,
       approvalProfileId: limits.approvalProfileId, approvalProfileTeamOrGroupDerived: limits.approvalProfileTeamOrGroupDerived ?? undefined } : {}),
+    ...(role ? { initialSessionRolesV1: role } : {}),
     ...(resume ? { resume } : {}),
     spawnNonce: `scoped-reopen:${sessionId}:${request.requestId}:${request.requestedAt}`,
     approvedNewDirectoryCreation: false,

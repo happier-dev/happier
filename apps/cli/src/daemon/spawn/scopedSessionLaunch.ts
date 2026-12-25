@@ -3,6 +3,7 @@ import { matchesInstalledRestrictedSpawnBinding, matchesInstalledRestrictedSpawn
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { keepStartRole } from '../sessions/scopedSessionRole';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
@@ -10,6 +11,7 @@ import { readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessio
 import { readRestrictedSessionBirthCarrier, readRestrictedSessionKeyDigest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -36,6 +38,8 @@ export type ScopedSessionRequester = Readonly<{
   /** Kept so this Machine can run the Session again: the signed start, the start values, and references to its picks. */
   start?: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding'>;
   startValues?: RestrictedSessionStartValuesV1;
+  /** The Role the start chose. Only the start brings its text; a change while the Session runs removes it. */
+  role?: SessionRolesV1;
   /** Names the encrypted Session's key, which the Machine doesn't keep. */
   sessionKeyDigest?: string;
   picks?: Pick<SpawnSessionOptions, 'secretReferenceOverlay' | 'teamCredentialBindings'>;
@@ -67,7 +71,7 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
   const { v, token, binding } = authorization;
   const { serverIdentityId, accountId, machineId, installationId } = binding;
   const opened = readRestrictedSessionBirthCarrier(authorization);
-  // Without that person's sign-in only the start itself reads their Role; its text isn't kept on this Machine.
+  // Without that person's sign-in the start brings only the Role it runs as, which is kept below.
   const startValues = opened?.startValues && (opened.birth.credentials ? opened.startValues : { ...opened.startValues, roles: undefined });
   const sessionKeyDigest = readRestrictedSessionKeyDigest(authorization);
   const { secretReferenceOverlay, teamCredentialBindings, allowedTools, unlistedTools, nativeSandbox, approvalProfileId, approvalProfileTeamOrGroupDerived } = options;
@@ -78,6 +82,7 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
     ...(sessionKeyDigest ? { sessionKeyDigest } : {}),
     // A started Review has its own owner, which starts it again.
     ...(binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { start: { v, token, binding }, ...(startValues ? { startValues } : {}),
+      ...(options.initialSessionRolesV1 ? { role: keepStartRole(options.initialSessionRolesV1, startValues) } : {}),
       ...(secretReferenceOverlay || teamCredentialBindings ? { picks: { ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
         ...(teamCredentialBindings ? { teamCredentialBindings } : {}) } } : {}) } : {}),
     limits: { allowedTools: allowedTools ?? null, unlistedTools: unlistedTools ?? null, nativeSandbox: nativeSandbox ?? null,

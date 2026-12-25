@@ -144,7 +144,8 @@ export function readScopedRequesterSessionCustody(input: Readonly<{
     attribution: input.attribution, homeServerIdentityId: scoped.homeServerIdentityId,
     serverHttpBaseUrl: input.serverHttpBaseUrl, getBoundSessionId: () => sessionId,
     isCurrent: async () => isCurrentTrackedSession(input.trackedSessions, tracked)
-      && tracked.scopedSessionRequester === scoped && !tracked.requesterSessionRuntimeContext && await input.isCurrent(),
+      // A changed Role replaces the kept object; the start it runs on stays the same one.
+      && tracked.scopedSessionRequester?.attribution === scoped.attribution && !tracked.requesterSessionRuntimeContext && await input.isCurrent(),
     release: async () => {},
   });
 }

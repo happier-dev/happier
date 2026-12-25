@@ -241,7 +241,9 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
     });
 
     it.each(cases)('keeps the limits of its start after its own write, and writes none of them, for $name', async guest => {
-        const limits = { allowedTools: ['Read'], unlistedTools: 'deny' as const, workspaceWrites: 'deny' as const };
+        // Everybody in the Session reads what this process writes, so its person's Role and notes must not be in it.
+        const limits = { allowedTools: ['Read'], unlistedTools: 'deny' as const, workspaceWrites: 'deny' as const,
+            work: { sessionRolesV1: { roleId: 'own-guide', overrides: {}, sessionRoles: {}, notes: 'own notes' } } };
         fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
         const { client, tuplePatches } = createGuestClient({ ...guest, session: () => {
             const session = guest.session();
@@ -265,6 +267,24 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(tuplePatches()).toEqual([]);
         await client.updateAgentState((state) => ({ ...state, thinking: true } as never));
         expect(client.getMetadataSnapshot()?.work?.sessionRolesV1?.roleId).toBe('builder');
+    });
+
+    // The computer keeps the Role its person started with. After a change that one is out of date, so the daemon must drop it.
+    it.each(['before', 'after'] as const)('tells its daemon about a Role changed %s the Agent opened', async changed => {
+        const { client } = createGuestClient(cases[0]!, []);
+        const told: unknown[] = [];
+        const open = () => client.bindOwnerRuntimeFactsPublisher(async facts => { told.push(facts); });
+        if (changed === 'after') open();
+        await expect(client.enqueueRegisteredSessionStateFieldMutation(role('ui'))).rejects.toMatchObject({ code: 'session_role_saved_by_requester' });
+        if (changed === 'before') open();
+        await vi.waitFor(() => expect(told).toEqual([{ sessionRoles: { edit: { actionId: 'session.role.set', input: { sessionId: SESSION_ID, roleId: 'builder' } } } }]));
+    });
+
+    it('keeps its Role when the daemon could not drop the one it keeps', async () => {
+        const { client } = createGuestClient(cases[0]!, []);
+        client.bindOwnerRuntimeFactsPublisher(async () => { throw new Error('daemon away'); });
+        await expect(client.enqueueRegisteredSessionStateFieldMutation(role('ui'))).rejects.toMatchObject({ code: 'session_role_not_saved' });
+        expect(client.getMetadataSnapshot()?.work?.sessionRolesV1).toBeUndefined();
     });
 
     it('changes nothing for a program, which could not save the Role', async () => {

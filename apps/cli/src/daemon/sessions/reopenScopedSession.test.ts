@@ -6,12 +6,17 @@ import { join } from 'node:path';
 
 import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { AiLaunchProfileV1Schema } from '@happier-dev/protocol/profiles/read';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { projectRequesterRolesV1, readRequesterRoleSourcesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
@@ -73,7 +78,8 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
-  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false }: { exiting?: boolean; movedAtSeq?: number; copies?: boolean; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement' | 'profileId' | 'permissionMode'> } = {}) {
+  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false, role, startValues }: { exiting?: boolean; movedAtSeq?: number; copies?: boolean;
+    role?: ScopedSessionRequester['role']; startValues?: ScopedSessionRequester['startValues']; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement' | 'profileId' | 'permissionMode'> } = {}) {
     const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
     const { installationId } = readOrCreateInstallationIdentitySync();
@@ -86,7 +92,8 @@ describe('reopening a stopped Session of another person', () => {
         scopedSessionRequester: { homeServerIdentityId: 'home', attribution,
           sessionKeyDigest: 'c'.repeat(64),
           startValues: { ...(copies ? { recap: { copies: { sessionId: 'source', upToSeqInclusive: 40, sessionKeyDigest: 'd'.repeat(64) } } } : {}), launchProfile: AiLaunchProfileV1Schema.parse({ id: 'preset', name: 'Preset',
-            environmentVariables: [{ name: 'NOTE', value: typedPresetValue }] }) },
+            environmentVariables: [{ name: 'NOTE', value: typedPresetValue }] }), ...startValues },
+          ...(role ? { role } : {}),
           picks: { secretReferenceOverlay: { v: 1, bindings: { PROJECT_KEY: { ref: 'happier:shared-secret:v1:project-key', revision: 2 } } } },
           start: { v: 1, token: 'signed-start', binding: {
             actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
@@ -134,6 +141,26 @@ describe('reopening a stopped Session of another person', () => {
       // Whatever their own App then says is newer.
       if (startsIn !== permissionMode) expect(started[0]?.permissionModeUpdatedAt).toBe(0);
     });
+
+  // With their sign-in the start already keeps the text of all their Roles, so it isn't stored a second time.
+  it.each(['without their sign-in', 'with their sign-in'] as const)('starts it with the Role and notes its person started it with, %s', async sent => {
+    const brought = projectRequesterRolesV1({ overrides: { status: 'ready', overrides: { 'own-guide': { roleId: 'own-guide', secondOpinion: 'encouraged' } } },
+      inventory: { status: 'ready', diagnostics: [], entries: [{ roleId: 'own-guide', shared: false, viewOnly: false, migratedFromV0_2: false,
+        role: RoleArtifactV1Schema.parse({ ...BUILT_IN_ROLES_V1.scout, name: 'Own Guide',
+          instructions: [{ kind: 'inline', id: 'intro', scope: 'session', text: 'own-role-text' }] }) }] } });
+    const sessionRoles = resolveRolesSnapshotV1({ roleSourceInventory: readRequesterRoleSourcesV1(brought),
+      settingsOverrides: { 'own-guide': { roleId: 'own-guide', secondOpinion: 'encouraged' } } });
+    const role = { roleId: 'own-guide', overrides: {}, notes: 'own notes' };
+    const withSignIn = sent === 'with their sign-in';
+    const { installationId } = await stopGuestSession({ role: { ...role, sessionRoles: withSignIn ? {} : sessionRoles },
+      ...(withSignIn ? { startValues: { roles: brought } } : {}) });
+    answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+      admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+    await (await machine()).reconnect();
+    expect(started).toHaveLength(1);
+    expect(started[0]?.initialSessionRolesV1).toEqual({ ...role, sessionRoles });
+    expect(JSON.stringify(started[0]?.initialSessionRolesV1)).toContain('own-role-text');
+  });
 
   it('starts it from what this Machine stored, whatever else the Home answers', async () => {
     // The start owner decides about a sandbox, so a Session that names one is never handed over as one of the Machine itself.

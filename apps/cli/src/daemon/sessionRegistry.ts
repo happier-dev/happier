@@ -14,6 +14,7 @@ import * as z from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -80,6 +81,8 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   // The start the Home signed for this person and this installation.
   start: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   startValues: z.optional(RestrictedSessionStartValuesV1Schema),
+  // The Role the start chose, with its text and notes. A change while the Session runs removes it.
+  role: z.optional(SessionRolesV1Schema),
   // Which key the person's device sealed for the Session; not the key.
   sessionKeyDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
   // References to what the start picked. Each launch reads the values from the Session's own grants.
@@ -1485,6 +1488,16 @@ export async function updateSessionMarkerModelBinding(params: Readonly<{
     const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, ...rest } = existing;
     await writeSessionMarkerUnlocked({ ...rest, respawn });
     return true;
+  });
+}
+
+/** Drops the Role the start of a scoped Session chose, which its running Session no longer has. */
+export async function forgetSessionMarkerRole(params: Readonly<{ trackingKey: SessionTrackingKey; sessionId: string }>): Promise<void> {
+  await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
+    const existing = await readSessionMarker(params.trackingKey);
+    if (!existing?.scopedSessionRequester?.role || existing.happySessionId !== params.sessionId) return;
+    const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, scopedSessionRequester: { role: _role, ...scopedSessionRequester }, ...rest } = existing;
+    await writeSessionMarkerUnlocked({ ...rest, scopedSessionRequester });
   });
 }
 

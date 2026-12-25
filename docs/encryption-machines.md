@@ -1606,7 +1606,8 @@ own messages. The Home passes it on only for the Session's owner, and the Sessio
 from the person, never from an Agent, a Workflow, somebody who may steer or a paired terminal.
 Known limits: a Session that starts again after a stop runs at no more than `default` until that
 call arrives, and a change made while the computer can't be reached waits for the person's next
-message.
+message. A Session whose Role was changed while it ran starts again without a Role, until the
+person picks one.
 
 For a Run pinned by an armed Always-On Automation enrollment, the installation
 can sign a Workflow claim, resolve the accepted snapshot, and initialize that

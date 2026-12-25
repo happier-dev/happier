@@ -529,9 +529,16 @@ open the Account. `projectRequesterRolesV1` copies name,
 instructions, Agent, model, effort and what the Role may do. A Role that uses a
 library document, a plugin or a saved provider connection stays behind, and a Run
 that needs it is refused with that reason. The box also says when the Roles couldn't
-be read; then a Run with a Role is refused. A start that brings no sign-in brings no
-Roles. The Machine keeps them only with that Session's or Workflow Run's private
-start record.
+be read; then a Run with a Role is refused. A start that brings no sign-in brings only the
+Role it runs as. The Machine keeps them only with that Session's or Workflow Run's
+private start record.
+
+For another person's Session that record also names the Role the start chose, with its
+notes, so the Session starts again with it (`apps/cli/src/daemon/sessions/scopedSessionRole.ts`).
+It takes a Role's text only from the person's own start. A change while the Session runs
+removes the Role from the record, whoever sent it, because the call proves no more than
+that its sender may write in the Session. What the start limits, such as writing files,
+is kept beside it and is never read again from that text.
 
 A start by the person's own API key goes the same way without a token. The Home checks
 the key, then signs the start under that same sign-in row; the binding names the key in

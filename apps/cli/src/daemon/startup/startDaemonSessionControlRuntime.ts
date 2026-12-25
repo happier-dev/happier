@@ -637,6 +637,7 @@ import { sendSessionContinuationMessage } from '@/daemon/connectedServices/conti
 import type { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
 import { isScopedSessionLaunch, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
+import { forgetStartRole } from '../sessions/scopedSessionRole';
 import { prepareRunnerProviderTransition } from '../spawn/prepareRunnerProviderTransition';
 import { normalizeDaemonBackendTargetV2Input } from '../backendTargetRouting';
 import { createSpawnConcurrencyGate } from '../spawn/createSpawnConcurrencyGate';
@@ -15247,6 +15248,11 @@ export async function startDaemonSessionControlRuntime(
               return publication;
             };
             if (operation.ownerRuntimeFacts) {
+              // Only its person's own device can save the Role of such a Session, so nothing is published here.
+              if (operation.ownerRuntimeFacts.sessionRoles && tracked.scopedSessionRequester && operation.request.sessionId === sessionId) {
+                await forgetStartRole(tracked);
+                return { ok: true as const, result: { kind: 'session.open.attestation' as const, status: 'recorded' as const } };
+              }
               const opened = tracked.agentRuntimeDaemonServiceSessionOpenAttestation;
               const mayPublish = tracked.hostedSession && operation.request.sessionId === sessionId
                 && opened?.request.sessionId === sessionId && !opened.refusal && !opened.failure;

@@ -43,7 +43,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { reloadConfiguration } from '@/configuration';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
-import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { readKeptScopedSession, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { createDeferred } from '@/testkit/async/deferred';
 import turnHttp from '@/api/client/credentialAxios';
@@ -520,6 +520,25 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   expect(await fixture.dispatch({ ...opening, requestId: 'own-choices', ownerRuntimeFacts: { actionChoices: sendOff(3) } }))
     .toMatchObject({ ok: true, result: { status: 'recorded' } });
   expect(readRequesterActionChoices(accountId)).toMatchObject(sendOff(3));
+  // Their Role changed while the Session ran. After it ends, the one it was started with doesn't come back; its limits stay.
+  const limits = { allowedTools: null, unlistedTools: null, nativeSandbox: null, workspaceWrites: 'deny' as const, approvalProfileId: null, approvalProfileTeamOrGroupDerived: null };
+  tracked.scopedSessionRequester = { ...tracked.scopedSessionRequester, limits,
+    role: { roleId: 'own-guide', overrides: {}, sessionRoles: {}, notes: 'earlier-role-notes' },
+    start: { v: 1, token: 'signed-start', binding: ExternalActionExecutionAuthorizationV1Schema.shape.binding.parse({ actionId: 'session.spawn_new',
+      authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', accountId, custodianAccountId: 'custodian',
+      serverIdentityId: 'srv_open_attestation', machineId: 'machine', installationId: 'installation', requestId: 'start',
+      requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId: 'machine' } }) } };
+  const kept = { trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId, processStartTimeMs: runner.processStartTimeMs,
+    respawn: { version: 1 as const, directory: '/repo' } };
+  await writeSessionMarker({ ...kept, scopedSessionRequester: tracked.scopedSessionRequester });
+  expect(await fixture.dispatch({ ...opening, requestId: 'own-role', ownerRuntimeFacts: { sessionRoles: { edit: {
+    actionId: 'session.role.set', input: { sessionId, roleId: 'builder' } } } } })).toMatchObject({ ok: true, result: { status: 'recorded' } });
+  expect(tracked.scopedSessionRequester).toMatchObject({ limits });
+  expect(tracked.scopedSessionRequester).not.toHaveProperty('role');
+  await removeSessionMarker(tracked.trackingKey);
+  const stopped = await readKeptScopedSession(sessionId);
+  expect(stopped?.scopedSessionRequester.limits).toEqual(limits);
+  expect(JSON.stringify(stopped)).not.toContain('earlier-role-notes');
   tracked.scopedSessionRequester = undefined;
   tracked.requesterWorkAttributionV1 = attribution;
   row = { ...row, share: null, ownerMetadata: ownerLeaf };

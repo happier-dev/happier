@@ -863,6 +863,8 @@ export class ApiSessionClient extends EventEmitter {
     private sessionRuntimeControlsSettled = false;
     private readonly usageLimitRecoveryRuntime: ReturnType<typeof createSessionUsageLimitRecoveryRuntime>;
     private ownerRuntimeFactsPublisher: PublishSessionOwnerRuntimeFacts | undefined;
+    /** A Role change from before the daemon could be told; it still keeps the Role of the start. */
+    private roleChangedBeforeAgentOpen: SessionOwnerRuntimeFacts['sessionRoles'];
     private nativeUsageLimitReadiness: SessionRuntimeControls['checkUsageLimitRecoveryNow'] | null = null;
     readonly executionRuns: HappyMcpExecutionRunService;
     /** Existing native runtime accessor installed by applyRunnerMcpSessionContext. */
@@ -3058,6 +3060,10 @@ export class ApiSessionClient extends EventEmitter {
     /** The daemon route for owner facts this runner can't write itself; the runtime host provides it once the Agent is open. */
     bindOwnerRuntimeFactsPublisher(publish: PublishSessionOwnerRuntimeFacts): void {
         this.ownerRuntimeFactsPublisher = publish;
+        const changed = this.roleChangedBeforeAgentOpen;
+        this.roleChangedBeforeAgentOpen = undefined;
+        if (changed) void publish({ sessionRoles: changed }).catch(error => logger.warn(
+            '[API] The daemon could not drop the Role this Session started with', { sessionId: this.sessionId, error: serializeAxiosErrorForLog(error) }));
     }
 
     getStopReason(): SessionLifecycleStateReason | null {
@@ -5513,6 +5519,13 @@ export class ApiSessionClient extends EventEmitter {
         } else if (source !== 'ui') {
             // Only a person's call comes from a device that can save it.
             throw new RoleActionRefusalV1(SESSION_ROLE_NOT_SAVED_V1);
+        } else if (this.isSessionKeyRuntime()) {
+            // The daemon keeps the Role of the start, to start the Session again. It must not come back after this change.
+            if (!this.ownerRuntimeFactsPublisher) this.roleChangedBeforeAgentOpen = change;
+            else await this.ownerRuntimeFactsPublisher({ sessionRoles: change }).catch((error: unknown) => {
+                logger.warn('[API] The daemon could not drop the Role this Session started with', { sessionId: this.sessionId, error: serializeAxiosErrorForLog(error) });
+                throw new RoleActionRefusalV1(SESSION_ROLE_NOT_SAVED_V1);
+            });
         }
         await this.metadataLock.inLock(async () => {
             if (this.metadata) this.metadata = applySessionRoleChange(this.metadata, change);

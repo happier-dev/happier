@@ -56,7 +56,7 @@ import { encryptStoredSessionPayload } from '@/session/transport/encryption/sess
 
 import { SessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
-import { SessionInitialTriggerAdmissionV1Schema, snapshotSessionRolesAtSpawnV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol';
+import { ResolvedRoleV1Schema, SessionInitialTriggerAdmissionV1Schema, snapshotSessionRolesAtSpawnV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -662,6 +662,10 @@ describe('commitDaemonLaunchSession', () => {
         try {
           // The runner can't open the settings its person sealed, so what limits the start comes with its launch.
           const startLimits = { allowedTools: ['Read'], unlistedTools: 'deny', nativeSandbox: 'on', workspaceWrites: 'deny', permissionMode: 'read-only' } as const;
+          // Whom the start runs as. This Role allows writing, so the file limit below is the start's own.
+          const startRole = { roleId: 'helper', overrides: {}, notes: 'private-role-notes', sessionRoles: { helper: ResolvedRoleV1Schema.parse({ roleId: 'helper',
+            name: 'Helper', instructions: [{ kind: 'inline', id: 'intro', scope: 'session', text: 'private-role-text' }], runsAs: { kind: 'session' },
+            workspaceWrites: 'allow', secondOpinion: 'off', enabled: true }) } };
           const runnerSettings = async (attachPayload: SessionAttachFilePayload) => (await createBaseSessionForAttach({
             existingSessionId: sessionId, metadata: { path: '/repo', host: 'host', flavor: 'claude' } as Metadata, state: { controlledByUser: false },
             sessionAttachFilePath: (await createSessionAttachFile({ happySessionId: sessionId, payload: attachPayload })).filePath,
@@ -688,7 +692,7 @@ describe('commitDaemonLaunchSession', () => {
               spawnActionContext: { externalActionExecutionAuthorization: authorization },
               ...(fixture === 'admitted Automation' ? { initialTriggers: admittedReviewAutomation() } : {}),
               secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } },
-              ...startLimits,
+              ...startLimits, initialSessionRolesV1: startRole,
               ...(connected ? { connectedServices: { v: 2, bindingsByServiceId: {
                 [serviceId]: { source: 'connected', selection: 'profile', profileId: 'member-work' } } } } : {}),
             },
@@ -776,6 +780,10 @@ describe('commitDaemonLaunchSession', () => {
             const settings = await runnerSettings(result.session.attachPayload);
             expect(settings).toMatchObject(startLimits);
             expect(settings).not.toHaveProperty('sessionCreationCorrespondenceV1');
+            // Encrypted or not, the computer keeps the Role with the start.
+            expect(settings.work?.sessionRolesV1).toEqual(startRole);
+            expect(readScopedSessionRequester({ token, options: { initialSessionRolesV1: startRole,
+              spawnActionContext: { externalActionExecutionAuthorization: authorization } } })?.role).toEqual(startRole);
             // The Session process reads its queue with what the launch handed it. Without that it sees no waiting message.
             const runtime = result.session.attachPayload.restrictedSessionRuntime;
             const readSession = (sessionDetailProof?: Readonly<Record<string, string>>) => fetchSessionById({ token, sessionId,
@@ -792,12 +800,15 @@ describe('commitDaemonLaunchSession', () => {
               const ownKey = sessionDataKey;
               // The Home says a message waits. Only one the person's device sealed for this Session starts its Agent again.
               const requester = readScopedSessionRequester({ token, options: { spawnActionContext: { externalActionExecutionAuthorization: authorization },
-                secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } }, ...startLimits } });
+                secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } }, ...startLimits, initialSessionRolesV1: startRole } });
               if (!requester) throw new Error('Expected the kept start');
               expect(JSON.stringify(requester)).not.toContain('typed-into-the-preset');
               expect(JSON.stringify(requester)).not.toContain(startSkill.files[0]!.contentBase64);
               expect(JSON.stringify([requester, result.session])).not.toContain('project-value');
-              expect(JSON.stringify(requester)).not.toContain('private-role-text');
+              // The computer needs the Role to start the Session again, and what limits the start stays its own.
+              expect(requester.role).toEqual(startRole);
+              expect(requester.limits?.workspaceWrites).toBe('deny');
+              expect(JSON.stringify(requester).split('private-role-text')).toHaveLength(2);
               const trackingKey = legacyPidSessionTrackingKey(12_351);
               await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
                 respawn: { version: 1, directory: '/repo', permissionMode: startLimits.permissionMode }, scopedSessionRequester: requester });
@@ -816,6 +827,7 @@ describe('commitDaemonLaunchSession', () => {
                 }
                 expect(failedStarts).toHaveLength(5);
                 const reopened = await reopen(seal(ownKey));
+                if (reopened?.ok) expect((await runnerSettings(reopened.session.attachPayload)).work?.sessionRolesV1).toEqual(startRole);
                 expect(reopened).toMatchObject({ ok: true, session: { sessionId, created: false,
                   restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value', ...startSecret }, restrictedStartSkills: broughtSkills } });
                 if (reopened?.ok) expect(await runnerSettings(reopened.session.attachPayload)).toMatchObject(startLimits);
