@@ -5,13 +5,16 @@ import { mkdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
-import { createCompactSessionListRowFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createCompactSessionListRowFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { Credentials, StoredCredentials } from '@/persistence';
-import nacl from 'tweetnacl';
-import { encodeBase64, encryptLegacy } from '@/api/encryption';
+import { createRequire } from 'node:module';
+import type nacl from 'tweetnacl';
+
+// Account ciphertext is opened with Protocol's own copy of this library.
+const protocolNacl: typeof nacl = createRequire(createRequire(import.meta.url).resolve('@happier-dev/protocol'))('tweetnacl');
 
 // Transform the shared API graph outside the per-operation workload deadline.
 await import('@/api/api');
@@ -24,33 +27,92 @@ function setDaemonProcess(configuration: { readonly isDaemonProcess: boolean }, 
 }
 
 describe('memoryWorker', () => {
-  it('wakes selected native-source observation only for its declared Account keys', async () => {
-    const { accountSettingsParse } = await import('@happier-dev/protocol/account/settings/accountSettings');
-    const { normalizeMemorySettings } = await import('@happier-dev/protocol/memory/memorySettings');
-    const account = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+  /** Pi's sources with their Account settings record answered by a Home that can be away. */
+  async function admitPiSources(home: { readonly away: boolean }) {
     const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
     const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
     const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
     const { resolveBuiltInContributions } = await import('@/plugins/projection/registry/resolveBuiltInContributions');
+    const { createAccountPluginSettingsRecordStorage } = await import('@/plugins/runtime/context/accountPluginSettingsRecordStorage');
+    const accountSettingsRecordAdapter = createAccountPluginSettingsRecordStorage({
+      readCredentials: async () => ({ token: 'fixture', encryption: null }),
+      isCurrentAccount: () => true,
+      resolveBaseUrl: () => 'https://memory-sources.test',
+      http: {
+        get: vi.fn(async (url: string) => {
+          if (home.away) throw Object.assign(new Error('Home is away'), { code: 'ECONNREFUSED' });
+          return { status: 200, data: url.endsWith('/encryption') ? { mode: 'plain', updatedAt: 1 } : { status: 'absent' } };
+        }),
+        post: vi.fn(),
+      },
+    });
+    return await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: {
+      contributes: createResolvedContributionRegistry(resolveBuiltInContributions()), pluginIds: ['happier.agent.pi'], accountSettingsRecordAdapter } });
+  }
+  async function piAccountSnapshot(rawSettings: Readonly<Record<string, unknown>>, settingsVersion: number) {
+    const { accountSettingsParse } = await import('@happier-dev/protocol/account/settings/accountSettings');
+    return { source: 'network' as const, scopeKey: 'memory-native-account', settingsVersion, loadedAtMs: 1,
+      rawSettings, settings: accountSettingsParse(rawSettings), settingsSecretsReadKeys: [] };
+  }
+  const indexPiSources = { indexExternal: { enabled: true, agents: ['pi'] } };
+
+  it('wakes selected native-source observation only for its declared Account keys', async () => {
+    const { normalizeMemorySettings } = await import('@happier-dev/protocol/memory/memorySettings');
+    const account = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
     const { createMemoryExternalTranscriptObservation } = await import('./externalTranscriptObservation');
     account.resetActiveAccountSettingsSnapshotForTests();
-    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { contributes: createResolvedContributionRegistry(resolveBuiltInContributions()), pluginIds: ['happier.agent.pi'] } });
-    const base = { source: 'network' as const, scopeKey: 'memory-native-account', settingsVersion: 1,
-      loadedAtMs: 1, settings: accountSettingsParse({}), settingsSecretsReadKeys: [] };
-    account.setActiveAccountSettingsSnapshot(base);
+    const runtime = await admitPiSources({ away: false });
+    account.setActiveAccountSettingsSnapshot(await piAccountSnapshot({}, 1));
     const changed = vi.fn();
     const observation = createMemoryExternalTranscriptObservation({ credentials: { token: 'fixture', encryption: null }, onChange: changed });
     try {
-      await observation.configure(normalizeMemorySettings({ v: 1, enabled: true,
-        conversationSearch: { indexExternal: { enabled: true, agents: ['pi'] } } }), normalizeMemorySettings({ v: 1 }));
-      for (let index = 0; index < 25; index++) account.setActiveAccountSettingsSnapshot({ ...base,
-        settingsVersion: index + 2, settings: accountSettingsParse({ analyticsOptOut: index % 2 === 0 }) });
+      await observation.configure(normalizeMemorySettings({ v: 1, enabled: true, conversationSearch: indexPiSources }), normalizeMemorySettings({ v: 1 }));
+      for (let index = 0; index < 25; index++) {
+        account.setActiveAccountSettingsSnapshot(await piAccountSnapshot({ analyticsOptOut: index % 2 === 0 }, index + 2));
+      }
+      await new Promise<void>(resolve => setImmediate(resolve));
       expect(changed).not.toHaveBeenCalled();
-      account.setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 27,
-        settings: accountSettingsParse({ piAgentDir: '/memory-native-source' }) });
-      expect(changed).toHaveBeenCalledOnce();
+      account.setActiveAccountSettingsSnapshot(await piAccountSnapshot({ piAgentDir: '/memory-native-source' }, 27));
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
     } finally { await observation.dispose(); await runtime.dispose(); account.resetActiveAccountSettingsSnapshotForTests(); }
+  });
+  it('starts Memory while the Home is away and reads the native sources once it is back', async () => {
+    const account = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { publishPluginAccountSettingsWatchInvalidation } = await import('@/plugins/runtime/context/pluginAccountSettingsChangeBroker');
+    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const { startMemoryWorker } = await import('./memoryWorker');
+    const { connectInProcessMemoryIndexer } = await import('./testkit/inProcessMemoryIndexer');
+    account.resetActiveAccountSettingsSnapshotForTests();
+    vi.mocked((await import('axios')).default.get).mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === '/v2/sessions') return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+      throw new Error(`Unexpected memory test HTTP path: ${String(url)}`);
+    });
+    const home = { away: true };
+    const runtime = await admitPiSources(home);
+    // The settings this Machine kept from the last time it saw its Home.
+    account.setActiveAccountSettingsSnapshot({ ...await piAccountSnapshot({ piAgentDir: '/memory-native-source' }, 1), source: 'cache' });
+    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', conversationSearch: indexPiSources });
+    const credentials: StoredCredentials = { token: 'fixture', encryption: null };
+    let sourceReads = 0;
+    const { configuration } = await import('@/configuration');
+    const daemonBefore = configuration.isDaemonProcess;
+    setDaemonProcess(configuration, true);
+    const worker = await startMemoryWorker({ credentials, machineId: 'machine_1', deps: {
+      connectIndexer: host => connectInProcessMemoryIndexer({ credentials, machineId: 'machine_1', host: { ...host,
+        readExternalSources: async (refresh, signal) => { sourceReads++; return await host.readExternalSources(refresh, signal); } } }),
+    } });
+    try {
+      await worker.waitForReady();
+      expect(worker.getSettings().enabled).toBe(true);
+      expect(worker.getDeepDbPath()).not.toBeNull();
+      await vi.waitFor(() => expect(worker.getWorkerStatus().state).toBe('idle'));
+      const before = sourceReads;
+      home.away = false;
+      publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
+      await vi.waitFor(() => expect(sourceReads).toBeGreaterThan(before));
+    } finally { await worker.stop(); setDaemonProcess(configuration, daemonBefore); await runtime.dispose(); account.resetActiveAccountSettingsSnapshotForTests(); }
   });
   it('does not send indexer work for 25 unrelated Account preference writes', async () => {
     const { accountSettingsParse } = await import('@happier-dev/protocol/account/settings/accountSettings');
@@ -700,12 +762,17 @@ describe('memoryWorker', () => {
   it('observes locality once per metadata row without retaining a daemon locality memo', async () => {
     vi.useFakeTimers();
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
+    const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
     const secret = new Uint8Array(32).fill(19);
-    const sessions = ['machine_1', 'elsewhere'].map((machineId, index) => ({
-      id: `locality-${index}`, seq: 0, createdAt: 1000, updatedAt: 1000, active: false, activeAt: 0,
-      archivedAt: null, encryptionMode: 'e2ee', share: null,
-      metadata: encodeBase64(encryptLegacy(createTestMetadata({ machineId }), secret)),
-    }));
+    const credentials = { token: 't', encryption: { type: 'legacy' as const, secret } };
+    const sessions = ['machine_1', 'elsewhere'].map((machineId, index) => {
+      const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials,
+        accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy',
+        metadata: createTestMetadata({ machineId }), agentState: null });
+      return { id: `locality-${index}`, seq: 0, createdAt: 1000, updatedAt: 1000, active: false, activeAt: 0,
+        archivedAt: null, encryptionMode: 'e2ee', share: null, metadataLayoutVersion: fields.metadataLayoutVersion,
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata };
+    });
     const fetchSessionsPage = vi.fn(async () => ({ sessions, nextCursor: null, hasNext: false }));
     vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionListPage: fetchMemorySessionListVisibilityFixture,
       fetchSessionsPage,
@@ -717,17 +784,17 @@ describe('memoryWorker', () => {
     const { configuration } = await import('@/configuration');
     const daemonBefore = configuration.isDaemonProcess;
     setDaemonProcess(configuration, true);
-    const worker = await startMemoryWorker({ credentials: { token: 't', encryption: { type: 'legacy', secret } },
+    const worker = await startMemoryWorker({ credentials,
       machineId: 'machine_1', deps: { fetchDecryptedTranscriptPageAfterSeq: async () => [] } });
-    const opens = vi.spyOn(nacl.secretbox, 'open');
+    const opens = vi.spyOn(protocolNacl.secretbox, 'open');
     try {
       await vi.waitFor(() => expect(fetchSessionsPage.mock.calls.length).toBeGreaterThan(0));
       await vi.advanceTimersByTimeAsync(0);
       await vi.waitFor(() => expect(worker.getWorkerStatus()).toMatchObject({ state: 'idle', activeOperations: [] }));
       const previousReads = fetchSessionsPage.mock.calls.length;
       opens.mockClear();
-      const ownerBodies = sessions.map(session => Buffer.from(session.metadata, 'base64').subarray(nacl.secretbox.nonceLength));
-      const localityOpens = () => opens.mock.calls.filter(([body]) => ownerBodies.some(expected => expected.equals(Buffer.from(body))));
+      const ownerMetadata = sessions.flatMap(({ ownerMetadata: sealed }) => sealed.t === 'encrypted' ? [Buffer.from(sealed.c, 'base64')] : []);
+      const localityOpens = () => opens.mock.calls.filter(([box]) => ownerMetadata.some(sealed => sealed.subarray(-box.length).equals(Buffer.from(box))));
       await vi.advanceTimersByTimeAsync(worker.getSettings().worker.inventoryRefreshIntervalMs * 2);
       expect(fetchSessionsPage.mock.calls.length).toBe(previousReads);
       expect(localityOpens()).toHaveLength(0);

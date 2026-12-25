@@ -1,3 +1,4 @@
+import { logger } from '@/ui/logger';
 import { isDeepStrictEqual } from 'node:util';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 import type { MemorySettingsV1 } from '@happier-dev/protocol/memory/memorySettings';
@@ -163,7 +164,15 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
         onChange,
       });
       unsubscribeAccountSources = () => { unsubscribeLegacy(); pluginSettings.dispose(); };
-      pluginSettings.observe(await readConfiguredExternalSessionSettings({ agents, registry: lease.registry, signal: lifetime.signal }));
+      try {
+        pluginSettings.observe(await readConfiguredExternalSessionSettings({ agents, registry: lease.registry, signal: lifetime.signal }));
+      } catch (error) {
+        lifetime.signal.throwIfAborted();
+        // The Home can be away while this Machine starts. Memory and its search do not wait for
+        // it: the subscription above reads these settings again when the Home is back.
+        logger.warn('[memoryWorker] Settings of external conversation sources could not be read; Memory starts without them', {
+          message: error instanceof Error ? error.message : String(error) });
+      }
     } finally { await lease.release(); }
   };
 

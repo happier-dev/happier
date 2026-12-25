@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { createRequire } from 'node:module';
+import type nacl from 'tweetnacl';
 
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
@@ -11,6 +13,9 @@ import type { SessionListPageV1 } from '@/session/transport/http/sessionsHttp';
 import type { MemorySettingsV1 } from '@/settings/memorySettings';
 import type { StoredCredentials } from '@/persistence';
 import type { SessionLaunchActivity } from '@/daemon/spawn/spawnRequestCoalescer';
+
+// Account ciphertext is opened with Protocol's own copy of this library.
+const protocolNacl: typeof nacl = createRequire(createRequire(import.meta.url).resolve('@happier-dev/protocol'))('tweetnacl');
 
 // Transform the source host graph outside the operation's deadline.
 await import('./memoryWorker');
@@ -204,21 +209,20 @@ describe('Memory daemon/indexer boundary', () => {
   it('opens no owner metadata and reads no inventory pages over 15 settled minutes, admitting only changed local identities', async () => {
     const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
     const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
-    const cipher = await import('@happier-dev/protocol/crypto/accountScopedCipher');
     const secret = new Uint8Array(32).fill(19);
+    const ownerMetadata: Buffer[] = [];
     const credentials: StoredCredentials = { token: 'fixture', encryption: { type: 'legacy', secret } };
     const session = (id: string, machineId: string, seq = 1) => {
       const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
         encryptionKey: secret, encryptionVariant: 'legacy', metadata: { machineId, path: '/workspace' }, agentState: null });
+      if (fields.ownerMetadata.t === 'encrypted') ownerMetadata.push(Buffer.from(fields.ownerMetadata.c, 'base64'));
       return createSessionRecordFixture({ id, seq, createdAt: Date.now(), updatedAt: Date.now(), encryptionMode: 'e2ee',
         share: null, metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata });
     };
     const sessions = new Map(Array.from({ length: 1_024 }, (_, index) => [`session-${index}`, session(`session-${index}`, 'machine_1')]));
     let pages = 0;
     const exactReads: string[] = [];
-    // Sessions holding a row Memory indexes (user/agent); every other row (events) is never indexed.
-    const indexable = new Set(['new-local']);
-    const probes: string[] = [];
+    let transcriptPages = 0;
     const axios = (await import('axios')).default;
     vi.mocked(axios.get).mockImplementation(async url => {
       const parsed = new URL(String(url));
@@ -226,10 +230,8 @@ describe('Memory daemon/indexer boundary', () => {
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
       if (path === '/v2/sessions') { pages++; return { status: 200, data: { sessions: [...sessions.values()], hasNext: false, nextCursor: null } }; }
       if (path.endsWith('/messages')) {
-        const id = decodeURIComponent(path.split('/')[3]!);
-        probes.push(`${id}:${parsed.searchParams.get('roles')}`);
-        return { status: 200, data: { hasMore: false, messages: indexable.has(id)
-          ? [{ id: 'm1', seq: 1, messageRole: 'user', content: { t: 'encrypted', c: 'AAAA' }, createdAt: 1 }] : [] } };
+        transcriptPages++;
+        return { status: 200, data: { hasMore: false, messages: [] } };
       }
       const id = decodeURIComponent(path.slice('/v2/sessions/'.length));
       exactReads.push(id);
@@ -243,24 +245,26 @@ describe('Memory daemon/indexer boundary', () => {
     const previous = configuration.isDaemonProcess;
     Object.assign(configuration, { isDaemonProcess: true });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    const opens = vi.spyOn(cipher, 'openAccountScopedBlobCiphertext');
+    const boxes = vi.spyOn(protocolNacl.secretbox, 'open');
+    const opens = () => boxes.mock.calls.filter(([box]) =>
+      ownerMetadata.some(sealed => sealed.subarray(-box.length).equals(Buffer.from(box)))).length;
     try {
       await enable({ backfillPolicy: 'all_history' });
       await vi.advanceTimersByTimeAsync(0);
-      pages = 0; opens.mockClear(); admitted.length = 0;
+      pages = 0; boxes.mockClear(); admitted.length = 0;
       await vi.advanceTimersByTimeAsync(15 * 60_000);
-      expect({ pages, opens: opens.mock.calls.length }).toEqual({ pages: 0, opens: 0 });
+      expect({ pages, opens: opens() }).toEqual({ pages: 0, opens: 0 });
       sessions.set('new-local', session('new-local', 'machine_1', 2));
       await worker.noteSessionChanged?.({ sessionId: 'new-local' });
       await vi.advanceTimersByTimeAsync(0);
-      expect(admitted).toEqual([[{ sessionId: 'new-local', eligibility: expect.objectContaining({ sessionId: 'new-local', observedSeq: 2 }) }]]);
+      expect(admitted).toEqual([[expect.objectContaining({ sessionId: 'new-local', eligibility: expect.objectContaining({ sessionId: 'new-local', observedSeq: 2 }) })]]);
       expect(exactReads).toEqual(['new-local']);
-      expect(opens).toHaveBeenCalledTimes(1);
+      expect(opens()).toBe(1);
       publish('idle', true, [], { candidateSessionIds: ['new-local'], observedSeqBySessionId: [['new-local', 2]] });
       sessions.set('new-local', session('new-local', 'machine_1', 3));
       await worker.noteSessionChanged?.({ sessionId: 'new-local' });
       await vi.advanceTimersByTimeAsync(0);
-      expect(admitted.at(-1)).toEqual([{ sessionId: 'new-local', eligibility: expect.objectContaining({ sessionId: 'new-local', observedSeq: 3 }) }]);
+      expect(admitted.at(-1)).toEqual([expect.objectContaining({ sessionId: 'new-local', eligibility: expect.objectContaining({ sessionId: 'new-local', observedSeq: 3 }) })]);
       sessions.set('foreign', session('foreign', 'elsewhere'));
       const count = admitted.length;
       await worker.noteSessionChanged?.({ sessionId: 'foreign' });
@@ -271,21 +275,9 @@ describe('Memory daemon/indexer boundary', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(admitted.at(-1)).toEqual([{ sessionId: 'new-local', eligibility: null }]);
       expect(pages).toBe(0);
-      expect(opens).toHaveBeenCalledTimes(4);
-      // A brand-new local Session wakes no indexer child until it holds a row Memory indexes.
-      const before = admitted.length;
-      sessions.set('empty-local', session('empty-local', 'machine_1', 0));
-      await worker.noteSessionChanged?.({ sessionId: 'empty-local' });
-      sessions.set('event-only', session('event-only', 'machine_1', 1));
-      await worker.noteSessionChanged?.({ sessionId: 'event-only' });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(admitted).toHaveLength(before);
-      indexable.add('event-only');
-      sessions.set('event-only', session('event-only', 'machine_1', 2));
-      await worker.noteSessionChanged?.({ sessionId: 'event-only' });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(admitted.at(-1)).toEqual([{ sessionId: 'event-only', eligibility: expect.objectContaining({ sessionId: 'event-only', observedSeq: 2 }) }]);
-      expect(probes.filter(probe => probe.startsWith('event-only'))).toEqual(['event-only:user,agent', 'event-only:user,agent']);
+      expect(opens()).toBe(4);
+      // Eligibility comes from the Session record: it costs no transcript page.
+      expect(transcriptPages).toBe(0);
     } finally { await worker.stop(); Object.assign(configuration, { isDaemonProcess: previous }); }
   });
 
@@ -484,43 +476,55 @@ export function activate(api) { api.agents.register('fixture', createFixtureAgen
     const previous = configuration.isDaemonProcess;
     Object.assign(configuration, { isDaemonProcess: true });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    // A changed setting is read back through the plugin's settings before it wakes Memory.
+    const settle = async () => {
+      for (let turn = 0; turn < 10; turn++) {
+        await new Promise<void>(resolve => { setImmediate(resolve); });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    };
     try {
       await enable({ conversationSearch: { ...DEFAULT_MEMORY_SETTINGS.conversationSearch,
         indexExternal: { ...DEFAULT_MEMORY_SETTINGS.conversationSearch.indexExternal, enabled: true, agents: [agentId] } } });
-      await vi.advanceTimersByTimeAsync(0);
+      await settle();
       demands.length = 0;
+      const accountSettings = (rawSettings: Readonly<Record<string, unknown>>) => ({ rawSettings, settings: accountSettingsParse(rawSettings) });
       const account = { source: 'network' as const, scopeKey: 'memory-consumer-account',
-        settings: accountSettingsParse({ piAgentDir: '/native/first', sessionPendingQueueDeliveryTiming: 'after_runtime_idle' }),
+        ...accountSettings({ piAgentDir: '/native/first', sessionPendingQueueDeliveryTiming: 'after_runtime_idle' }),
         settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [] };
       setActiveAccountSettingsSnapshot(account);
-      await vi.advanceTimersByTimeAsync(0);
+      await settle();
       demands.length = 0;
       setActiveAccountSettingsSnapshot({ ...account, settingsVersion: 2,
-        settings: accountSettingsParse({ piAgentDir: '/native/first', sessionPendingQueueDeliveryTiming: 'after_foreground_ready' }) });
-      await vi.advanceTimersByTimeAsync(0);
+        ...accountSettings({ piAgentDir: '/native/first', sessionPendingQueueDeliveryTiming: 'after_foreground_ready' }) });
+      await settle();
       expect(demands).toEqual([]);
       setActiveAccountSettingsSnapshot({ ...account, settingsVersion: 3,
-        settings: accountSettingsParse({ piAgentDir: '/native/second' }) });
-      await vi.advanceTimersByTimeAsync(0);
+        ...accountSettings({ piAgentDir: '/native/second' }) });
+      await settle();
       expect(demands).toEqual(['tick']);
       const accountSnapshots = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
       const current = accountSnapshots.getActiveAccountSettingsSnapshot()!;
       demands.length = 0;
       setActiveAccountSettingsSnapshot({ ...current, source: 'cache', settingsVersion: 4 });
       accountSnapshots.notifyActiveAccountConnectedServicesProjection(account.scopeKey);
-      await vi.advanceTimersByTimeAsync(0);
+      await settle();
       expect(demands).toEqual([]);
       const expectNativeDemand = async (update: () => void) => {
         demands.length = 0;
         update();
-        await vi.advanceTimersByTimeAsync(0);
+        await settle();
         expect(demands).toEqual(['tick']);
       };
       await expectNativeDemand(() => setActiveAccountSettingsSnapshot({ ...current, source: 'none', settingsVersion: 5 }));
       await expectNativeDemand(() => setActiveAccountSettingsSnapshot({ ...current, settingsVersion: 6 }));
       await expectNativeDemand(() => setActiveAccountSettingsSnapshot({ ...current, settingsVersion: 7,
         settingsSecretsReadKeys: [new Uint8Array([1])] }));
-      await expectNativeDemand(accountSnapshots.clearActiveAccountSettingsSnapshot);
+      // Leaving the Account withdraws both the Account and its setting; each may wake Memory.
+      demands.length = 0;
+      accountSnapshots.clearActiveAccountSettingsSnapshot();
+      await settle();
+      expect([...new Set(demands)]).toEqual(['tick']);
     } finally {
       await worker.stop(); Object.assign(configuration, { isDaemonProcess: previous });
       resetActiveAccountSettingsSnapshotForTests();
@@ -637,6 +641,7 @@ export function activate(api) { api.agents.register('fixture', createFixtureAgen
     const session = createSessionRecordFixture({ id: 'observed', seq: 4, createdAt: 500, updatedAt: 3000,
       encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
     const foreign = { ...session, id: 'foreign', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_2' })) };
+    let duringRead: (() => void) | undefined;
     // The eligible Session lives beyond the head page, including when it
     // predates enablement but has current activity under new_only.
     readInventory = url => url.searchParams.has('cursor')
@@ -652,7 +657,9 @@ export function activate(api) { api.agents.register('fixture', createFixtureAgen
         return { status: 200, data: readInventory(parsed) };
       }
       const id = decodeURIComponent(parsed.pathname.slice('/v2/sessions/'.length));
-      return { status: 200, data: { session: id === session.id ? session : foreign } };
+      const answer = { status: 200, data: { session: { ...(id === session.id ? session : foreign) } } };
+      duringRead?.();
+      return answer;
     });
     let inventoryDemands = 0;
     let settle!: () => void;
@@ -679,12 +686,18 @@ export function activate(api) { api.agents.register('fixture', createFixtureAgen
       expect(inventoryDemands).toBe(1);
       await vi.advanceTimersByTimeAsync(15 * 60_000);
       expect(inventoryDemands).toBe(1);
-      // An archive fact can arrive after authorization but before the work
-      // pump delivers that admitted observation to a child.
+      // The Home answered with the Session still open, and the archive fact arrives
+      // before that answer reaches a child.
       session.seq++;
+      let archiving: Promise<void> | undefined;
+      duringRead = () => {
+        duringRead = undefined;
+        session.archivedAt = Date.now();
+        archiving = worker.applySessionArchivedState({ sessionId: session.id, archived: true });
+      };
       await worker.noteSessionChanged!({ sessionId: session.id });
-      session.archivedAt = Date.now();
-      await worker.applySessionArchivedState({ sessionId: session.id, archived: true });
+      expect(archiving).toBeDefined();
+      await archiving;
       await vi.advanceTimersByTimeAsync(0);
       expect(inventoryDemands).toBe(includeArchivedSessions ? 2 : 1);
     } finally { await worker.stop(); Object.assign(configuration, { isDaemonProcess: previous }); }

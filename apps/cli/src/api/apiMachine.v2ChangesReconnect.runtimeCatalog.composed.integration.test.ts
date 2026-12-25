@@ -49,6 +49,7 @@ import { encodeBase64, encrypt } from '@/api/encryption';
 import { configuration } from '@/configuration';
 import { readProjectAccountRows, getActiveProjectAccountRowsSnapshot, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
     clearActiveAccountSettingsSnapshot,
@@ -1994,8 +1995,9 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
         });
         try {
-            // Bootstrap's real Plain Account reader must admit before Profile migration;
+            // The daemon reads the Account's settings when it starts, with the real Plain Account reader;
             // no daemon-only content key or synthetic empty snapshot substitutes for it.
+            await warmActiveAccountSettingsSnapshotBestEffort({ credentials, notificationChannels: 'skip' });
             await vi.waitFor(() => expect(getActiveAccountSettingsSnapshot()).toMatchObject({
                 source: 'network', settingsVersion: 7, scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
             }));
