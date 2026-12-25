@@ -38,6 +38,7 @@ export function registerDaemonMachineVitalsRpcHandlers(
             }
             await admitted.assertCurrent();
         }
+        await options.sampler.minuteStored();
         return options.sampler.history(request.range, request.serviceId);
     };
     registerActionSpecRpcHandlers({

@@ -427,6 +427,30 @@ describe('Machine vitals Machine admission', () => {
         expect(sampler.minutes(initialTime)).toHaveLength(2);
     });
 
+    it('answers a history read asked for by the newest live point with its minute already stored', async () => {
+        const { sampler, handlers, historyStore } = await sampledSetup();
+        const admitted = context('owner', 'manage');
+        let storeNow!: () => void;
+        const held = new Promise<void>(resolve => { storeNow = resolve; });
+        const append = historyStore.append.bind(historyStore);
+        // Hold the native journal write; the store itself stays real.
+        vi.spyOn(historyStore, 'append').mockImplementation(async record => { await held; return append(record); });
+        let answer: Promise<unknown> | undefined;
+        let answered = false;
+        sampler.subscribeLive(point => {
+            if (point.sampledAt < initialTime + 60_000 || answer) return;
+            answer = Promise.resolve(handlers.get(RPC_METHODS.MACHINES_VITALS_HISTORY_GET)!({ machineId: 'm', range: '24h' }, admitted))
+                .finally(() => { answered = true; });
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(answer).toBeDefined();
+        expect(answered).toBe(false);
+        storeNow();
+        const history = MachineVitalsHistoryV1Schema.parse(await answer);
+        expect(history.points.some(point => point?.cpu === 25)).toBe(true);
+        expect(history.today.rxBytes).toBeGreaterThan(0);
+    });
+
     it('does not acquire sampling demand for immediate get or history reads', async () => {
         const { sampler, handlers, reads } = await sampledSetup(undefined, { mode: 'while_viewing' });
         const admitted = context('recipient', 'use');

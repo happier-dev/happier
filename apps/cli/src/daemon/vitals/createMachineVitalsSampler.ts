@@ -62,6 +62,8 @@ export interface MachineVitalsSampler {
     /** A successful parked reply can resume its accounting from the delivered cursor. */
     demandWatch(view: MachineVitalsWatchView, cursor: number): (rearming: boolean) => void;
     hasMinutes(): boolean;
+    /** Settles once the minute the newest live point closes is in history; live points go out before that write. */
+    minuteStored(): Promise<void>;
     minutes(sinceMs: number): readonly MachineVitalsMinuteRecordV1[];
     samplesSince(cursor: number, view?: MachineVitalsWatchView): readonly MachineVitalsSampleV1[];
     history(range: MachineVitalsHistoryV1['range'], serviceId?: string): MachineVitalsHistoryV1;
@@ -88,6 +90,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     let host: MachineVitalsHostFactsV1 | null = null;
     let timer: TimerHandle | null = null;
     let reading: Promise<void> | null = null;
+    let minutePending = false;
     let lastReadStartedAt: number | null = null;
     let lastReadSampledAt = 0;
     let lastReadIntervalMs: number = MACHINE_VITALS_LIVE_INTERVAL_MS;
@@ -251,6 +254,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             if (!isDeepStrictEqual(host, result.host)) host = result.host;
             ring.push({ sample: point, monotonicAt });
             while (ring.length && ring[0].monotonicAt <= monotonicAt - HOUR_MS) ring.shift();
+            minutePending = observedBoundary !== undefined && !firstReading;
             for (const listener of liveListeners) {
                 try { listener(point); } catch (error) { onError(error); }
             }
@@ -287,6 +291,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         };
         reading = run().catch(onError).finally(() => {
             reading = null;
+            minutePending = false;
             try {
                 if (samplingAllowed()) {
                     for (const listener of listeners) {
@@ -386,6 +391,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         demand,
         demandOverview: includeInotify => demand(includeInotify ? 'overview_details' : 'overview'),
         demandWatch: demand,
+        minuteStored: async () => { if (minutePending) await reading; },
         hasMinutes: () => input.historyStore.hasMinutes(),
         minutes: (sinceMs: number) => input.historyStore.minutes(sinceMs),
         samplesSince: (cursor: number, view?: MachineVitalsWatchView): readonly MachineVitalsSampleV1[] => {
