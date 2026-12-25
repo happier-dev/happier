@@ -87,6 +87,6 @@ it.each((['captured', 'resolved'] as const).flatMap(identity =>
         const stored = decodePlainArtifactStoredContent(artifacts.read(artifactId)!.body);
         if (!stored || typeof stored !== 'object' || !('body' in stored) || typeof stored.body !== 'string') throw new Error('Missing approval body');
         expect(ApprovalRequestV2Schema.parse(JSON.parse(stored.body))).toMatchObject({ status: 'executed',
-            actionArgs: input, executionOriginV1: { serverId: creatorProfile, serverIdentityId: homeId, machineId } });
+            actionArgs: null, executionOriginV1: { serverId: creatorProfile, serverIdentityId: homeId, machineId } });
     } finally { restore(); await app.close(); }
 }));

@@ -53,7 +53,7 @@ it.each(['current', 'retired'] as const)('hydrates the daemon usage-alert catalo
     } else {
       await expect(dispatchActiveAccountMachineVitalsAlertNotificationAsync(input)).resolves.toMatchObject({ deliveredChannels: 1 });
       expect(getActiveAccountSettingsSnapshot()?.notificationChannelCatalog?.status).toBe('ready');
-      expect(deliveries[0]?.[2]).toMatchObject({ machineVitals: { topic: 'resource_limit', phase: 'started', machineId: 'vitals-machine' } });
+      expect(deliveries[0]?.[2]).toMatchObject({ topic: 'resource_limit', phase: 'started', machineId: 'vitals-machine' });
       const reads = channelReads;
       await dispatchActiveAccountMachineVitalsAlertNotificationAsync({ ...input,
         transition: { ...input.transition, episode: { ...input.transition.episode, state: 'recovered', at: 120_000 } } });

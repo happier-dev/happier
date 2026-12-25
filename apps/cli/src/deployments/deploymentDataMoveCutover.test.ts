@@ -77,7 +77,7 @@ describe('Data Move cutover review', () => {
         const healthy = conditionBlock('destinationHealthSucceeded');
         await expect(evaluateWorkflowCondition(healthy.when, runtime)).resolves.toBe(true);
         const [review, cutover] = healthy.then;
-        expect(review).toMatchObject({ kind: 'wait', document: { text: expect.stringMatching(/amcheck.*missing|missing.*amcheck/i) } });
+        expect(review).toMatchObject({ kind: 'wait', document: { text: expect.stringMatching(/skipped because the amcheck extension isn.t installed/i) } });
         expect(cutover).toMatchObject({ kind: 'action', id: 'cutover' });
         if (review?.kind !== 'wait' || !review.onlyWhen) throw new Error('Missing conditional human review');
         await expect(evaluateWorkflowCondition(review.onlyWhen, runtime)).resolves.toBe(true);
@@ -88,7 +88,10 @@ describe('Data Move cutover review', () => {
         const failed = DeploymentBackupRestoreResultV1Schema.parse({ kind, verified: false, nextAction: 'inspect', evidence: {} });
         const restore = conditionBlock('restoreSucceeded');
         await expect(evaluateWorkflowCondition(restore.when, observations(failed))).resolves.toBe(false);
-        expect(restore.otherwise[0]).toMatchObject({ kind: 'wait', id: 'restoreRecovery' });
+        const returned = restore.otherwise[0];
+        if (returned?.kind !== 'if') throw new Error('Missing the check for a returned result');
+        await expect(evaluateWorkflowCondition(returned.when, observations(failed))).resolves.toBe(true);
+        expect(returned.then[0]).toMatchObject({ kind: 'wait', id: 'restoreRecovery' });
         expect(walkWorkflowBlocks(restore.otherwise).some(block => block.id === 'cutover')).toBe(false);
     });
 

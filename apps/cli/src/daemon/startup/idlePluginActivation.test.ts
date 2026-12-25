@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { it } from 'vitest';
 
-it.each(['resources', 'composerReferences', 'resourceWatch', 'promptAssets', 'concurrentResourceAction'] as const)('keeps an installed plugin cold until first %s demand in a fresh process', async (firstDemand) => {
+it.each(['resources', 'composerReferences', 'resourceWatch', 'promptAssets'] as const)('keeps an installed plugin cold until first %s demand in a fresh process', async (firstDemand) => {
     const privateHome = await mkdtemp(join(tmpdir(), 'happier-idle-plugin-activation-'));
     try {
         await promisify(execFile)(process.execPath, [

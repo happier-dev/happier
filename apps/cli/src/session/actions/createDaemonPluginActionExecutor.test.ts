@@ -24,8 +24,9 @@ describe('createDaemonPluginActionExecutor', () => {
     const result = await executor.execute('action.spec.search', { query: 'test.complete', limit: null }, { surface: 'cli' });
     expect(result).toMatchObject({ ok: true });
     if (!result.ok) return;
-    expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(result.result).actionSpecs.map(row => row.id).sort())
-      .toEqual(remote.map(row => row.id).sort());
+    // The words of the query also find local Actions; none of the daemon's may be cut off.
+    expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(result.result).actionSpecs.map(row => row.id)
+      .filter(id => id.startsWith('test.complete/')).sort()).toEqual(remote.map(row => row.id).sort());
   });
 
   it('finds what this computer offers beside the Account catalog when the daemon answers itself', async () => {

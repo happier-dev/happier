@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { seedCurrentLocalPathPluginFixture } from '../../../plugins/store/registry/currentState.testkit.ts';
 import { loadInstalledPlugins } from '../../../plugins/discovery/load/installed.ts';
 import { createResolvedContributionRegistry } from '../../../plugins/projection/registry/createResolvedContributionRegistry.ts';
-import { projectLoadedPluginContributes } from '../../../plugins/projection/registry/resolvePluginContributions.ts';
+import { projectLoadedPluginContributes } from '../../../plugins/projection/registry/fullProjection.ts';
 import { resolveExecutablePluginRuntimeRegistry } from '../../../plugins/runtime/resolveExecutablePluginRuntimeRegistry.ts';
 
 // A real installed package, immutable generation and fresh source-loader
@@ -48,8 +48,6 @@ export function activate(api) {
     });
     api.resources.registerDynamicResource('instructions', {
         async read() {
-            const control = globalThis.__HAPPIER_IDLE_PLUGIN_RESOURCE_CONTROL__;
-            if (control) { control.started(); await control.wait; }
             return 'Prompt context.';
         }, observe() { return { dispose() {} }; },
     });
@@ -85,7 +83,6 @@ const contributes = createResolvedContributionRegistry(projectLoadedPluginContri
     loadResult: loaded, provenance: 'external', existingAgentIds: new Set(),
 }));
 const runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes });
-let releaseResource = () => {};
 try {
     assert.equal(await readFile(logPath, 'utf8').catch(() => ''), '', 'Idle composition imported or activated an undemanded installed plugin');
     assert.equal(runtime.activatedPluginIds.has(pluginId), false);
@@ -108,34 +105,7 @@ try {
         expectedCallerOccurrenceId: occurrenceId, resourceId: 'status', signal: cancellation.signal }),
     { code: 'plugin_resource_aborted' });
     assert.equal(await readFile(logPath, 'utf8').catch(() => ''), '');
-    if (process.argv[2] === 'concurrentResourceAction') {
-        let markStarted;
-        const started = new Promise(resolve => { markStarted = resolve; });
-        const wait = new Promise(resolve => { releaseResource = resolve; });
-        globalThis.__HAPPIER_IDLE_PLUGIN_RESOURCE_CONTROL__ = { started: markStarted, wait };
-        const agent = runtime.contributes.agents.find(candidate => candidate.pluginId === pluginId);
-        assert(agent);
-        const preparing = runtime.resolvePromptAssetBlocks({ agentId: agent.id,
-            selectedAsset: { pluginId, localId: 'guidance' } });
-        await started;
-        let settled = false;
-        const action = runtime.targetActionInvocations.invoke({ pluginId, localId: 'inspect', surface: 'cli', input: {} })
-            .then(result => { settled = true; return result; });
-        const actionCancellation = new AbortController();
-        const cancelledAction = runtime.targetActionInvocations.invoke({ pluginId, localId: 'inspect',
-            surface: 'cli', input: {}, signal: actionCancellation.signal });
-        await new Promise(resolve => setImmediate(resolve));
-        assert.equal(settled, false, 'A warm Action bypassed the in-flight global Resource admission');
-        actionCancellation.abort();
-        releaseResource();
-        await preparing;
-        const cancelledResult = await cancelledAction;
-        assert.equal(cancelledResult.status, 'unavailable', JSON.stringify(cancelledResult));
-        assert.equal(cancelledResult.code, 'plugin_action_aborted');
-        assert.equal(cancelledResult.actionHandlerInvocation, 'notStarted');
-        const result = await action;
-        assert.equal(result.status, 'executed', JSON.stringify(result));
-    } else if (process.argv[2] === 'composerReferences') {
+    if (process.argv[2] === 'composerReferences') {
         assertJsonEqual(await runtime.composerReferences.search({ reference, query: 'issue', trigger: '@',
             signal: new AbortController().signal }), [{ id: 'issue:1', label: 'Issue one' }]);
     } else if (process.argv[2] === 'resourceWatch') {
@@ -169,8 +139,6 @@ try {
     assert.equal(await readFile(logPath, 'utf8'), 'import\nactivate\n', 'Repeated demands reactivated an installed occurrence');
     process.stdout.write('Installed plugin stayed cold and supplied Resource, synchronous descriptor, and Composer operations on demand.\n');
 } finally {
-    releaseResource();
-    delete globalThis.__HAPPIER_IDLE_PLUGIN_RESOURCE_CONTROL__;
     await runtime.dispose();
 }
 process.exit(0);

@@ -17,8 +17,8 @@ function context(accountId: string, role: 'use' | 'manage' = 'use'): ComputerAct
 describe('Computer requester desktop admission', () => {
   it('preserves owner and Manage display authority while personal ingress cannot borrow it', async () => {
     // A Manage grantee's owner-display selection records whose access it relies on.
-    for (const [caller, scope] of [[context('owner'), { kind: 'owner' }],
-      [context('guest', 'manage'), { kind: 'owner', holder: { accountId: 'guest', role: 'manage' } }]] as const) {
+    for (const [caller, scope] of [[context('owner'), { kind: 'owner', requesterAccountId: 'owner' }],
+      [context('guest', 'manage'), { kind: 'owner', requesterAccountId: 'guest', holder: { accountId: 'guest', role: 'manage' } }]] as const) {
       expect(await resolveComputerRequesterScope({ machineId: 'machine', host, context: caller })).toEqual(scope);
       await expect(resolveComputerRequesterScope({ machineId: 'machine', host,
         context: { ...caller, ownDesktopOnly: true } })).rejects.toMatchObject({ code: 'access_denied' });

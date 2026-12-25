@@ -221,8 +221,8 @@ describe('P40 aggregate to one C1 Environment health condition', () => {
             expect(partial.artifact.artifactId).toBe(opened.artifact.artifactId);
             const unknown = await publish('up', 'unknown', 'up');
             expect(unknown.notice).toMatchObject({ type: protection === 'production' ? 'blocked' : 'update', healthPhase: 'open' });
-            // In Production a member that cannot be reached still counts as down, so its notice names the new reason.
-            if (protection === 'production') expect(unknown.notice.body).toContain('machine_unavailable');
+            // In Production a member that cannot be reached still counts as down, so its notice says why.
+            if (protection === 'production') expect(unknown.notice.body).toContain("can't be read right now");
             else expect(unknown.artifact.revision).toStrictEqual(partial.artifact.revision);
             const edge = await publish('up', 'up', 'down');
             expect(edge.artifact.artifactId).toBe(opened.artifact.artifactId);
