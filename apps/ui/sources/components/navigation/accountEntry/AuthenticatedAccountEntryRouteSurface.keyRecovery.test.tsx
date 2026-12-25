@@ -492,7 +492,7 @@ it.each(['route', 'wizard', 'cancel'])('%s retains service-key continuation unti
     await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: fixture.home.homeServerIdentityId })).toEqual({
         token: fixture.token,
         // The key typed for an unencrypted Account is kept as an earlier key: it still opens what 0.2 encrypted.
-        ...(surface === 'wizard' ? { secret: encodeBase64(fixture.homeRecoverySecret, 'base64url') } : { secret: 'A'.repeat(43), custody: 'historical' }),
+        ...(surface === 'wizard' ? { secret: encodeBase64(fixture.homeRecoverySecret, 'base64url'), encryptionOffAtMs: expect.any(Number) } : { secret: 'A'.repeat(43), custody: 'historical' }),
     }));
     await vi.waitFor(() => expect(onExit).toHaveBeenCalledWith('/', ...(surface === 'wizard' ? [] : [{
         kind: 'home_entered', homeServerIdentityId: fixture.home.homeServerIdentityId, selection: 'explicit',

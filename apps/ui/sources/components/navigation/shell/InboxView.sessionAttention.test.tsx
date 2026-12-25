@@ -336,10 +336,10 @@ describe('InboxView session attention', () => {
             const paneSession = { serverId: 'server-a', sessionId: 'session-1' };
             await renderer.act(async () => { markSessionPendingAnswer(paneSession, 'pane-request'); });
             expect(next).toHaveBeenCalledTimes(1);
-            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession, openItem: expect.any(Function) });
+            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession, afterAnswer: true, openItem: expect.any(Function) });
             await renderer.act(async () => { markSessionAttentionSettled(paneSession); });
             expect(next).toHaveBeenCalledTimes(2);
-            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession, openItem: expect.any(Function) });
+            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession, afterAnswer: true, openItem: expect.any(Function) });
             // The next row opens in this pane, beside the list, rather than on its own page.
             const nextItem = { kind: 'session', serverId: 'server-a', id: 'session-2' } as const;
             await renderer.act(async () => { next.mock.lastCall![0].openItem!(nextItem); });

@@ -65,9 +65,10 @@ it('names the app\'s own audience, and what the default is only where the reques
     };
     const useDefault = t('settingsActions.modes.useDefault');
     expect(read({ actionId: 'review.start', audience: 'ui', mode: 'allowed' }, 'audience')).toBe('In the app');
-    // A read is allowed and changing an Action rule asks: each default names its own answer.
+    // A read is allowed; changing an Action rule asks when an Agent wants it, while a typed command is the person's own yes.
     expect(read({ actionId: 'actions.policy.get', audience: 'cli', mode: 'default' }, 'mode')).toBe(joinHappierFacts(useDefault, t('settingsActions.modes.allowed')));
-    expect(read({ actionId: 'actions.policy.set', audience: 'cli', mode: 'default' }, 'mode')).toBe(joinHappierFacts(useDefault, t('settingsActions.modes.askFirst')));
+    expect(read({ actionId: 'actions.policy.set', audience: 'cli', mode: 'default' }, 'mode')).toBe(joinHappierFacts(useDefault, t('settingsActions.modes.allowed')));
+    expect(read({ actionId: 'actions.policy.set', audience: 'mcp', mode: 'default' }, 'mode')).toBe(joinHappierFacts(useDefault, t('settingsActions.modes.askFirst')));
     // A Session rule inherits the Account's answer, and a plugin's Action or an unnamed audience has none here.
     expect(read({ actionId: 'actions.policy.get', audience: 'cli', mode: 'default', session: { sessionId: 's1' } }, 'mode')).toBe(useDefault);
     expect(read({ actionId: 'acme.tools/deploy', audience: 'cli', mode: 'default' }, 'mode')).toBe(useDefault);
