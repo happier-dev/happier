@@ -107,16 +107,19 @@ test('without the generated clients it needs a package is not run, whatever its 
   write('packages/cli/src/composed.test.ts', "import { service } from '../../server/src/service';\n");
   write('packages/other/package.json', JSON.stringify({ name: 'other', scripts: { typecheck: 'true' } }));
   start();
-  const types = () => {
-    const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'types'], { cwd: repo, encoding: 'utf8' });
-    return JSON.parse(run.stdout.trim().split('\n').at(-1)).state.types;
+  const step = name => {
+    const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', name], { cwd: repo, encoding: 'utf8' });
+    return JSON.parse(run.stdout.trim().split('\n').at(-1)).state[name];
   };
+  const types = () => step('types');
+  step('tests');
   const without = types();
   assert.deepEqual(Object.entries(without.packages).filter(([, { sha }]) => sha).map(([folder]) => folder), ['packages/other']);
   assert.match(render({ types: without }, { restart: 'R' }), /NOT COMPLETE[\s\S]*not run: types of packages\/cli: the generated clients of packages\/server are missing.*no engine/u);
   write('packages/server/package.json', JSON.stringify({ name: 'server', scripts: scripts('true') }));
   commit('fix: succeed without output', 'ONE');
   assert.match(types().packages['packages/cli'].reason, /are missing/u, 'a generator that made nothing did not succeed');
+  assert.match(step('tests').stopped, /clients of packages\/server are missing/u, 'tests need them too');
   write('packages/server/package.json', JSON.stringify({ name: 'server', scripts: scripts('touch client') }));
   commit('fix: make the client', 'ONE');
   assert.deepEqual(Object.values(types().packages).map(({ reason }) => reason), [undefined, undefined, undefined]);

@@ -132,7 +132,12 @@ async function generated({ entry, sha, tell }) {
   tell({ events, patches });
 }
 
-const tail = output => lines(output.replace(/\u001b\[[\d;]*m/gu, '')).filter(line => !/^\s*at |ELIFECYCLE|^\[typescript\]/u.test(line)).slice(-3).join(' | ').slice(0, 400);
+/** Why something failed: its first line that names an error, and how it ended. */
+function tail(output) {
+  const told = lines(output.replace(/\u001b\[[\d;]*m/gu, '')).filter(line => !/^\s*at |ELIFECYCLE|^\[typescript\]/u.test(line));
+  const cause = told.find(line => /(?:^|\s)\[?\w*Error\]?: |Cannot find |ERR_/u.test(line));
+  return [...new Set([...cause ? [cause.trim().slice(0, 250)] : [], ...told.slice(-3)])].join(' | ').slice(0, 400);
+}
 const DIAGNOSTIC = /^(?:(.+?)\((\d+),\d+\): )?error (TS\d+): (.*)$/u;
 
 /** The compiler's messages in one output; file names become repository paths, line numbers stay out of the key. */
@@ -173,6 +178,22 @@ export function packagesToCheck(packages, changed, importers = new Map()) {
   return new Set(packages.map(({ folder }) => folder).filter(folder => found.has(folder) || whole.has(folder)));
 }
 
+/** Makes the generated files that types and tests read but Git doesn't have. Without them both report errors that are none. */
+async function prepare(folders) {
+  // The packages' own scripts want these few to be current. They take seconds; the generated step does the rest.
+  const { writeGenerated } = await import('./generated.mjs');
+  const { failed } = existsSync(join(root, 'packages/protocol/scripts')) ? await writeGenerated({ groups: 2 }) : { failed: [] };
+  const needed = failed.find(({ writes }) => !writes.length);
+  if (needed) throw new Error(`${needed.name}: ${needed.reason}`);
+  // The install leaves out the database clients. A package makes its own.
+  const missing = [];
+  for (const folder of folders) {
+    const run = await sh('pnpm --silent run generate:providers && pnpm --silent run generate:providers:check', { cwd: join(root, folder) });
+    if (run.code !== 0) missing.push({ folder, reason: run.reason });
+  }
+  return missing;
+}
+
 async function types({ entry, sha, tell }) {
   const packages = lines(git('ls-files', ...['apps/*', 'packages/*', 'packages/plugins/*'].map(path => `:(glob)${path}/package.json`))).map(path => {
     const manifest = JSON.parse(readFileSync(join(root, path), 'utf8'));
@@ -205,16 +226,9 @@ async function types({ entry, sha, tell }) {
   if (!due.length) return;
   const place = ({ folder }) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
   due.sort((a, b) => b.changed - a.changed || place(a) - place(b));
-  // The packages' own scripts want these few to be current. They take seconds; the generated step does the rest.
-  const { writeGenerated } = await import('./generated.mjs');
-  if (existsSync(join(root, 'packages/protocol/scripts'))) await writeGenerated({ groups: 2 });
-  // The install leaves out the database clients. A package makes its own, and others read its sources too: without the
-  // clients they would report errors that are none.
-  for (const { folder } of packages.filter(one => one.generates)) {
-    const run = await sh('pnpm --silent run generate:providers && pnpm --silent run generate:providers:check', { cwd: join(root, folder) });
-    if (run.code === 0) continue;
+  for (const { folder, reason } of await prepare(packages.filter(one => one.generates).map(one => one.folder))) {
     const readers = packagesToCheck(packages, [`${folder}/package.json`], importersOf(sourceFiles(), textOf));
-    for (const one of due.filter(one => readers.has(one.folder))) Object.assign(entry.packages[one.folder], { tried: sha, reason: `the generated clients of ${folder} are missing, ${run.reason}` });
+    for (const one of due.filter(one => readers.has(one.folder))) Object.assign(entry.packages[one.folder], { tried: sha, reason: `the generated clients of ${folder} are missing, ${reason}` });
   }
   due = due.filter(({ folder }) => entry.packages[folder].tried !== sha);
   const active = new Set();
@@ -306,6 +320,10 @@ async function tests({ entry, sha, tell }) {
   const ran = new Set();
   const skipped = new Set();
   const groups = Map.groupBy(chosen, packageOf);
+  const generates = lines(git('ls-files', ...['apps/*', 'packages/*'].map(path => `:(glob)${path}/package.json`)))
+    .filter(path => JSON.parse(readFileSync(join(root, path), 'utf8')).scripts?.['generate:providers']).map(path => posix.dirname(path));
+  const [missing] = await prepare(generates);
+  if (missing) throw new Error(`the generated clients of ${missing.folder} are missing, ${missing.reason}`);
   const out = mkdtempSync(join(tmpdir(), 'landed-tests-'));
   for (const [folder, group] of groups) {
     tell({ now: [folder] });
