@@ -366,7 +366,8 @@ describe('client Action reverse delivery', () => {
 
   it('routes Side Chat window Actions to the requester’s App and refuses another requester before delivery', async () => {
     const sessionId = 'shared-session';
-    const target = { serverId: 'home', sessionId: 'target' };
+    // Another person's request about any other Session is refused before the App rule is asked.
+    const target = { serverId: 'home', sessionId };
     const record = { kind: 'workflow', id: 'workflow' };
     const cases = [
       { actionId: SIDE_CHAT_ACTION_IDS.open, input: { target, clientId: 'chosen-app' }, result: { status: 'applied' } },
