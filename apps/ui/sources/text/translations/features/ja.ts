@@ -24529,7 +24529,7 @@ const ja: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `ステップ「${step}」があるため、このトリガーはここではオンにできません。`,
         olderVersion: "このワークフロー、またはその中のワークフローの古いバージョンを実行しています。最新のものを使うには、このトリガーをもう一度保存してください。",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} が「${account}」を使うには、あなたの許可が必要です。許可すると、${home} はこのサインイン情報を読み取り、これらのステップとクラウドセッションに使います。どのワークフローが使うかも分かります。アカウントのページで取り消せます。`,
-        accountCannotBeHeld: "このステップの AI アカウントは、コンピューターがオフラインの間は使えません。キーでサインインする自分のアカウントを選んでください。",
+        accountCannotBeHeld: "このステップの AI アカウントは、コンピューターがオフラインの間は使えません。キーでサインインする自分のアカウントか、エージェント独自のサインインを選んでください。",
         stepWithoutAccount: ({ step }: { step: string }) => `ステップ「${step}」には、そこで使える AI アカウントがありません。プリセットのセットアップでエージェントがサインインしない場合は、アカウントを選んでください。`,
         hostedUnavailable: "この Home では利用できません",
         hostedUnavailableDescription: "この Home は、コンピューターがオフラインの間、暗号化されたワークフローを保管できません。自分のコンピューターから管理されているプリセットを選んでください。",

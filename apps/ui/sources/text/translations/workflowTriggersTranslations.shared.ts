@@ -600,7 +600,7 @@ export const en = {
         stepCannotRun: ({ step }: { step: string }) => `This trigger can’t be turned on here because of the step “${step}”.`,
         olderVersion: "Runs an older version of this workflow or of one inside it. Save this trigger again to use the newest.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} needs your Allow for “${account}”. It can then read this sign-in, uses it for these steps and your cloud Sessions, and sees which workflows use it. You can withdraw this on the account’s page.`,
-        accountCannotBeHeld: "Its AI account can’t be used while your computers are offline. Choose one of your own accounts that signs in with a key.",
+        accountCannotBeHeld: "Its AI account can’t be used while your computers are offline. Choose one of your own accounts that signs in with a key, or its agent’s own sign-in.",
         stepWithoutAccount: ({ step }: { step: string }) => `The step “${step}” has no AI account there. Choose one, unless the preset’s setup signs its agent in.`,
         hostedUnavailable: "Not available on this Home",
         hostedUnavailableDescription: "This Home can’t hold encrypted workflows while your computers are offline. Choose a preset that’s managed from one of your computers.",

@@ -24610,7 +24610,7 @@ const ca: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `Aquest activador no es pot activar aquí a causa del pas «${step}».`,
         olderVersion: "Executa una versió anterior d’aquest flux de treball o d’un que conté. Torna a desar aquest activador per fer servir la més nova.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} necessita el teu permís per a «${account}». Podrà llegir aquest inici de sessió, l’utilitzarà per a aquests passos i les teves sessions al núvol, i veurà quins fluxos de treball l’utilitzen. Ho pots retirar a la pàgina del compte.`,
-        accountCannotBeHeld: "El seu compte d’IA no es pot utilitzar mentre els teus ordinadors estan desconnectats. Tria un dels teus propis comptes que iniciï sessió amb una clau.",
+        accountCannotBeHeld: "El seu compte d’IA no es pot utilitzar mentre els teus ordinadors estan desconnectats. Tria un dels teus propis comptes que iniciï sessió amb una clau, o la sessió pròpia de l’agent.",
         stepWithoutAccount: ({ step }: { step: string }) => `El pas «${step}» no hi té cap compte d’IA. Tria’n un, tret que la configuració del preajust iniciï la sessió del seu agent.`,
         hostedUnavailable: "No disponible en aquesta Home",
         hostedUnavailableDescription: "Aquesta Home no pot guardar workflows xifrats mentre els teus ordinadors estan fora de línia. Tria un preajust gestionat des d’un dels teus ordinadors.",

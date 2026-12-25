@@ -46,7 +46,8 @@ export function useHeldWorkflowSignIns(scope: ServerAccountScope | null, stepsKe
       const account = await captureLazyActionAccountContext(binding.scope.serverId, signal, undefined, binding.scope);
       try {
         const choices = await readSignInChoicesInContext(account, {
-          agentTargets: new Map(steps.flatMap(({ agentTarget }) => agentTarget?.kind === 'agent' ? [[buildBackendTargetKeyV2(agentTarget), agentTarget] as const] : [])),
+          // A default counts only where the step chose nothing, not even the Agent's own sign-in.
+          agentTargets: new Map(steps.flatMap(({ agentTarget, connectedServices }) => connectedServices === undefined && agentTarget?.kind === 'agent' ? [[buildBackendTargetKeyV2(agentTarget), agentTarget] as const] : [])),
           connectedServices: steps.flatMap(({ connectedServices }) => connectedServices ? [connectedServices] : []),
         }, '', signal);
         if (!signal.aborted) setRead({ steps, choices });

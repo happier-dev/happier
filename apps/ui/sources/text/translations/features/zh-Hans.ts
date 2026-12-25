@@ -24469,7 +24469,7 @@ const zhHans: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `由于步骤“${step}”，无法在此处开启此触发器。`,
         olderVersion: "当前运行的是此工作流或其中某个工作流的旧版本。再次保存此触发器即可使用最新版本。",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} 需要你允许使用“${account}”。允许后，它可以读取此登录信息，将其用于这些步骤和你的云会话，并能看到哪些工作流使用它。你可以在该账号的页面撤回。`,
-        accountCannotBeHeld: "你的电脑离线时，无法使用该步骤的 AI 账号。请选择一个用密钥登录的自有账号。",
+        accountCannotBeHeld: "你的电脑离线时，无法使用该步骤的 AI 账号。请选择一个用密钥登录的自有账号，或代理自己的登录。",
         stepWithoutAccount: ({ step }: { step: string }) => `步骤“${step}”在那里没有 AI 账号。请选择一个，除非预设的设置会为其代理登录。`,
         hostedUnavailable: "此 Home 不可用",
         hostedUnavailableDescription: "你的电脑离线时，此 Home 无法保管加密的工作流。请选择由你的某台电脑管理的预设。",

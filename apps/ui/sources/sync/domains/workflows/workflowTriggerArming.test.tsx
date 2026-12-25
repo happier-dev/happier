@@ -484,11 +484,15 @@ describe('letting this Home read and keep encrypted Workflows', () => {
                 expect(refused.findByTestId(toggle)?.props.disabled).toBe(true);
                 expect(refused.findByTestId(allow)).toBeNull();
             }
-            // Without any account the preset's setup may still sign the Agent in, so this only says it.
+            // Without any account the preset's setup may still sign the Agent in, so this only says it. It asks for no default the step doesn't use.
+            home.defaults.replace(writeAgentConnectedAccountPurposeDefault({ consumer: claude, purpose: 'model_upstream_api_key',
+                target: { kind: 'account', account: { service, accountId: 'other' } } }).connectedAccountPurposeBindingsV1);
+            allowed.length = 0;
             const without = await open(using({ source: 'native' }), true);
             await vi.waitFor(() => expect(without.getTextContent()).toContain(t('workflows.triggers.custody.stepWithoutAccount', { step: 'Write the report' })));
             expect(without.findByTestId(toggle)?.props.disabled).toBe(false);
-            expect(allowed).toHaveLength(1);
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+            expect(without.findByTestId(allow)).toBeNull();
         } finally {
             home.encryption.retireAccountMaterial();
         }

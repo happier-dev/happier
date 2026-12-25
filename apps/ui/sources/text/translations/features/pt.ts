@@ -24578,7 +24578,7 @@ const pt: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `Este gatilho não pode ser ativado aqui por causa do passo “${step}”.`,
         olderVersion: "Executa uma versão anterior deste fluxo de trabalho ou de um que ele contém. Guarde novamente este acionador para usar a mais recente.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} precisa da sua permissão para “${account}”. Poderá ler este início de sessão, vai usá-lo nestes passos e nas suas sessões na nuvem, e verá quais fluxos de trabalho o usam. Pode revogar isto na página da conta.`,
-        accountCannotBeHeld: "A conta de IA dele não pode ser usada enquanto os seus computadores estão offline. Escolha uma das suas próprias contas que inicie sessão com uma chave.",
+        accountCannotBeHeld: "A conta de IA dele não pode ser usada enquanto os seus computadores estão offline. Escolha uma das suas próprias contas que inicie sessão com uma chave, ou o próprio login do agente.",
         stepWithoutAccount: ({ step }: { step: string }) => `O passo “${step}” não tem lá nenhuma conta de IA. Escolha uma, a não ser que a configuração da predefinição inicie a sessão do agente.`,
         hostedUnavailable: "Indisponível neste Home",
         hostedUnavailableDescription: "Este Home não pode guardar workflows criptografados enquanto seus computadores estão offline. Escolha uma predefinição gerenciada a partir de um dos seus computadores.",

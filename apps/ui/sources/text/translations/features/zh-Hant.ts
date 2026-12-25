@@ -24489,7 +24489,7 @@ const zhHant: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `由於步驟「${step}」，無法在此處開啟此觸發器。`,
         olderVersion: "目前執行的是此工作流程或其中某個工作流程的舊版本。再次儲存此觸發器即可使用最新版本。",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} 需要你允許使用「${account}」。允許後，它可以讀取此登入資訊，將其用於這些步驟和你的雲端工作階段，並能看到哪些工作流程使用它。你可以在該帳號的頁面撤回。`,
-        accountCannotBeHeld: "你的電腦離線時，無法使用該步驟的 AI 帳號。請選擇一個用金鑰登入的自有帳號。",
+        accountCannotBeHeld: "你的電腦離線時，無法使用該步驟的 AI 帳號。請選擇一個用金鑰登入的自有帳號，或代理自己的登入。",
         stepWithoutAccount: ({ step }: { step: string }) => `步驟「${step}」在那裡沒有 AI 帳號。請選擇一個，除非預設集的設定會為其代理登入。`,
         hostedUnavailable: "此 Home 無法使用",
         hostedUnavailableDescription: "你的電腦離線時，此 Home 無法保管加密的工作流程。請選擇由你的某台電腦管理的預設。",

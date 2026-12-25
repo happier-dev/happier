@@ -24109,7 +24109,7 @@ const de: WorkflowTriggersCopy = {
         stepCannotRun: ({ step }: { step: string }) => `Dieser Auslöser lässt sich hier wegen des Schritts „${step}“ nicht einschalten.`,
         olderVersion: "Führt eine ältere Version dieses Workflows oder eines darin enthaltenen aus. Speichere diesen Auslöser erneut, um die neueste zu verwenden.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} braucht deine Erlaubnis für „${account}“. Es kann diese Anmeldung dann lesen, verwendet sie für diese Schritte und deine Cloud-Sessions und sieht, welche Workflows sie nutzen. Du kannst das auf der Seite des Kontos widerrufen.`,
-        accountCannotBeHeld: "Sein KI-Konto lässt sich nicht verwenden, während deine Computer offline sind. Wähle eines deiner eigenen Konten, das sich mit einem Schlüssel anmeldet.",
+        accountCannotBeHeld: "Sein KI-Konto lässt sich nicht verwenden, während deine Computer offline sind. Wähle eines deiner eigenen Konten, das sich mit einem Schlüssel anmeldet, oder die eigene Anmeldung des Agenten.",
         stepWithoutAccount: ({ step }: { step: string }) => `Der Schritt „${step}“ hat dort kein KI-Konto. Wähle eines, außer die Einrichtung der Vorlage meldet seinen Agenten an.`,
         hostedUnavailable: "Auf diesem Home nicht verfügbar",
         hostedUnavailableDescription: "Dieses Home kann keine verschlüsselten Workflows verwahren, während deine Computer offline sind. Wähle eine Vorlage, die von einem deiner Computer verwaltet wird.",
