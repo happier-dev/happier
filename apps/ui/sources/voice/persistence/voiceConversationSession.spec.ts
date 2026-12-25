@@ -1408,6 +1408,35 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     }
   });
 
+  it('speaks with the person’s own Agent when Voice starts in a Session a colleague shared', async () => {
+    enableCodexStartupInstructionsV1();
+    state.sessions['colleague-codex'] = { id: 'colleague-codex', serverId: homeId, active: true, updatedAt: 1,
+      accessLevel: 'edit', metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null };
+    trustedSpawnResponse.mockImplementation(async params => {
+      state.sessions['own-realtime'] = { id: 'own-realtime', active: true, updatedAt: 1,
+        metadata: { machineId: params.machineId, path: params.directory,
+          runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} }, connectedServices: params.connectedServices } };
+      return { type: 'success', sessionId: 'own-realtime' };
+    });
+    sessionRpcResponse.mockResolvedValue(AgentSessionRealtimeInspectResultV1Schema.parse({
+      ok: true, status: 'available', transport: 'webrtc',
+    }));
+    await loadConversationSession();
+    const lease = createBundledConversationRuntimeHostLease();
+    const target = { serverId: homeId, sessionId: 'colleague-codex' };
+    try {
+      const resolveBinding = lease.host.resolveAgentRealtimeVoiceConversationBinding;
+      if (!resolveBinding) throw new Error('Agent realtime binding resolver is unavailable');
+      await expect(resolveBinding({ provider: { pluginId: 'acme.voice', localId: 'realtime' },
+        agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+        controlSessionId: target.sessionId, requestedTargetSessionAddress: target,
+        settings: state.settings, connectedServices: { v: 2, bindingsByServiceId: {} },
+      })).resolves.toMatchObject({ conversationSessionAddress: { sessionId: 'own-realtime' }, targetSessionAddress: target });
+      expect(spawnRequests).toHaveBeenCalledWith(expect.objectContaining({ executionTarget: { serverId: homeId, machineId: 'machine-1' } }));
+      expect(sessionRpcResponse.mock.calls.map(([request]) => request.sessionId)).toEqual(['own-realtime']);
+    } finally { lease.revoke(); }
+  });
+
   it('passes the selected Voice model through Home realtime composition', async () => {
     enableCodexStartupInstructionsV1();
     const agent = state.settings.voice.providers.local_conversation.config.agent;

@@ -1,5 +1,6 @@
 import { storage } from '@/sync/domains/state/storage';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -10,10 +11,11 @@ import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversat
 /** Called at Start admission, before preparation awaits or preferences can move. */
 export function captureVoiceAttemptRecoveryTarget(
   capabilities: VoiceAdapterSurfaceCapabilities | null,
-  target: SessionAddress | null,
+  targetSessionAddress: SessionAddress | null,
   selectedAgent?: Parameters<VoiceAgentSelectionObserver>[0],
 ): VoiceAttemptRecoveryTarget | null {
   const state = storage.getState();
+  const target = resolveVoiceExecutionRoot(targetSessionAddress);
   const serverId = selectedAgent?.serverId ?? target?.serverId ?? state.profileScope?.serverId;
   if (!serverId) return null;
   const session = target ? state.sessions[target.sessionId] : null;

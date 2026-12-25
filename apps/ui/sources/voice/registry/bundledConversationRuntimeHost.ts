@@ -56,6 +56,7 @@ import {
   captureServerRequestAuthorityForServerAccountScope,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
 import { applyVoiceSessionTargetSelection } from '@/voice/binding/applyVoiceSessionTargetSelection';
 import { resolveToolSessionAddress } from '@/voice/tools/resolveToolSessionId';
 import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
@@ -897,15 +898,17 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             input.requestedTargetSessionAddress.sessionId,
           )
         : null;
+      // What is said about a Session somebody else shared stays in the person's own Voice History.
+      const targetCarrierAddress = resolveVoiceExecutionRoot(requestedTargetSessionAddress);
       const { continuationSessionAddress } = input;
-      const exactCarrierAddress = continuationSessionAddress ?? requestedTargetSessionAddress;
+      const exactCarrierAddress = continuationSessionAddress ?? targetCarrierAddress;
       if (continuationSessionAddress && (continuationSessionAddress.serverId !== getActiveServerAccountScope()?.serverId
-        || (requestedTargetSessionAddress && !areSessionAddressesEqual(continuationSessionAddress, requestedTargetSessionAddress)))) {
+        || (targetCarrierAddress && !areSessionAddressesEqual(continuationSessionAddress, targetCarrierAddress)))) {
         throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
       }
       const ownsCarrier = (address: SessionAddress): boolean => {
         if (exactCarrierAddress && !areSessionAddressesEqual(address, exactCarrierAddress)) return false;
-        if (requestedTargetSessionAddress) return true;
+        if (targetCarrierAddress) return true;
         const session = storage.getState().sessions[address.sessionId];
         return isVoiceTranscriptHistorySession(session ? {
           active: session.active,
@@ -963,8 +966,8 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             });
           }
           if (continuationSessionAddress) throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
-          if (requestedTargetSessionAddress) {
-            throw new Error(`Voice transcript target session ${requestedTargetSessionAddress.sessionId} could not be hydrated`);
+          if (targetCarrierAddress) {
+            throw new Error(`Voice transcript target session ${targetCarrierAddress.sessionId} could not be hydrated`);
           }
         }
         const conversationSessionId = await resolveDirectMediaTranscriptSession({
@@ -1024,7 +1027,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           targetSessionAddress: requestedTargetSessionAddress,
         });
       };
-      return requestedTargetSessionAddress
+      return targetCarrierAddress
         ? await acquire()
         : await runVoiceTranscriptHistoryCarrierOperation(acquire);
     },
@@ -1170,12 +1173,13 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       connectedServices?: ConnectedServiceBindingsV2;
       signal?: AbortSignal;
     }>) {
+      const rootSessionAddress = resolveVoiceExecutionRoot(input.requestedTargetSessionAddress);
       return await resolveAgentRealtimeVoiceConversationBinding({
         ...input,
+        // The Agent of a Session somebody else shared runs on their computer: the person's own speaks, as from Home.
+        ...(input.requestedTargetSessionAddress && !rootSessionAddress ? { controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID } : {}),
         globalSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-        globalConversationServerId:
-          input.requestedTargetSessionAddress?.serverId
-          ?? getActiveServerSnapshot().serverId,
+        globalConversationServerId: rootSessionAddress?.serverId ?? getActiveServerSnapshot().serverId,
         inspect: async (inspection) => {
           const lifetime = mergeAbortSignals([input.signal, generation.signal]);
           try { return await inspectAgentRealtimeSession({ ...inspection, signal: lifetime.signal }); }

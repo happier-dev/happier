@@ -8,7 +8,7 @@ vi.mock('react-native', async () => (
 vi.mock('expo-audio', async () => (
   await import('@/dev/testkit/mocks/expoAudio')
 ).expoAudioModuleMock());
-import { createSessionFixture } from "@/dev/testkit/fixtures/sessionFixtures";
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from "@/dev/testkit/fixtures/sessionFixtures";
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
 import { getActiveServerSnapshot } from "@/sync/domains/server/serverRuntime";
@@ -24,10 +24,14 @@ import { readCanonicalVoiceTranscriptSnapshot } from "@/voice/transcript/voiceCo
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 
 let environment: XaiVoiceRuntimeEnvironment;
+let answerHome: ((path: string, init?: RequestInit) => Response | null) | null = null;
 
 describe('realtime_grok source-composed direct-media persistence gate', () => {
   beforeEach(async () => {
-    environment = await createXaiVoiceRuntimeEnvironment();
+    answerHome = null;
+    environment = await createXaiVoiceRuntimeEnvironment({
+      accountRequest: (input, init) => answerHome?.(new URL(String(input)).pathname, init) ?? null,
+    });
   });
 
   afterEach(async () => {
@@ -418,6 +422,76 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       await composed.runtime.dispose();
       composed.hostLease.revoke();
     }
+  });
+
+  /** Presses Start in a Session a colleague shared with edit access; `owned` makes it the person's own, not loaded yet. */
+  async function startInListedSession(owned = false) {
+    await environment.installSettings(true);
+    const serverId = getActiveServerSnapshot().serverId;
+    const address = { serverId, sessionId: 'colleague-session' };
+    // The Home gives the owner part, with computer, folder and choices, to the Session's owner only.
+    const listed = createSessionFixture({ id: address.sessionId, serverId, active: true, presence: 'online', encryptionMode: 'plain',
+      metadataLayoutVersion: 1, metadata: { summary: { text: 'Fix the login page', updatedAt: 1 } }, ownerMetadataView: null,
+      ...(owned ? {} : { accessLevel: 'edit' as const, canApprovePermissions: false }) });
+    storage.getState().applySessions([...Object.values(storage.getState().sessions), listed]);
+    const messages: Array<{ path: string; body: string }> = [];
+    answerHome = (path, init) => {
+      if (init?.method === 'POST' && /\/sessions\/[^/]+\//.test(path)) messages.push({ path, body: String(init.body) });
+      const record = createPlainSessionByIdResponseFixture(owned ? listed : { ...listed, ownerMetadataView: listed.metadata });
+      if (path === '/v2/sessions') return Response.json({ sessions: [record.session], hasNext: false, nextCursor: null });
+      return path === `/v2/sessions/${address.sessionId}` ? Response.json(record) : null;
+    };
+    const composed = await environment.createRuntime();
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const lifecycle = createVoiceSessionLifecycleController();
+    lifecycle.setConfiguredProviderId(environment.xaiEntry().providerId);
+    await lifecycle.toggle(address);
+    return { address, composed, lifecycle, messages, async dispose() {
+      await lifecycle.dispose();
+      await composed.dispose();
+    } };
+  }
+
+  it('talks in a Session a colleague shared, and keeps what is said out of the colleague’s Session', async () => {
+    const call = await startInListedSession();
+    try {
+      expect(call.lifecycle.getSnapshot()).toMatchObject({ status: 'connected' });
+      const socket = FakeWebSocket.instances[0]!;
+      expect(voiceSessionBindingStore.getState().getByControlSessionId(call.address.sessionId)).toMatchObject({
+        conversationSessionId: XAI_HISTORY_SESSION_ID, targetSessionAddress: call.address });
+      socket.emit('message', { data: JSON.stringify({ type: 'input_audio_buffer.committed', event_id: 'spoken', item_id: 'heard-item' }) });
+      socket.emit('message', { data: JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed',
+        event_id: 'heard', item_id: 'heard-item', transcript: 'my own private question' }) });
+      await waitForTestEvent(environment.subscribeNetwork, () => expect(call.messages.length).toBeGreaterThan(0));
+      expect(call.messages.map(message => message.path)).toEqual([`/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`]);
+      const useTool = async (name: string, input: Readonly<Record<string, unknown>>) => {
+        socket.emit('message', { data: JSON.stringify({ type: 'response.created', event_id: `${name}-created`,
+          response: { id: `${name}-response`, status: 'in_progress' } }) });
+        socket.emit('message', { data: JSON.stringify({ type: 'response.function_call_arguments.done', event_id: `${name}-arguments`,
+          response_id: `${name}-response`, call_id: name, name, arguments: JSON.stringify(input) }) });
+        socket.emit('message', { data: JSON.stringify({ type: 'response.done', event_id: `${name}-done`,
+          response: { id: `${name}-response`, status: 'completed' } }) });
+        const answer = () => socket.sent.map(value => JSON.parse(value)).find(event => event.item?.call_id === name)?.item.output;
+        await waitForTestEvent(FakeWebSocket.subscribe, () => expect(answer()).toBeDefined());
+        return JSON.parse(answer());
+      };
+      const { address } = call;
+      await useTool('sendSessionMessage', { message: 'Add a test' });
+      expect(storage.getState().sessionPending[address.sessionId]?.messages).toEqual([expect.objectContaining({ text: 'Add a test' })]);
+      expect(await useTool('getSessionActivity', { sessionId: address.sessionId })).toMatchObject({ ok: true, active: true });
+      expect(await useTool('getSessionRecentMessages', { sessionId: address.sessionId })).toMatchObject({ ok: true });
+      expect(await useTool('listSessions', {})).toMatchObject({ ok: true, sessions: [{ address, title: 'Fix the login page' }] });
+      expect(await useTool('openSession', { sessionId: address.sessionId })).toMatchObject({ ok: true, status: 'opened', address });
+      expect(call.messages).toHaveLength(1);
+    } finally { await call.dispose(); }
+  });
+
+  it('waits for the owner part of the person’s own Session instead of taking it for a shared one', async () => {
+    const call = await startInListedSession(true);
+    try {
+      expect(call.lifecycle.getSnapshot().status).not.toBe('connected');
+      expect(FakeWebSocket.instances).toHaveLength(0);
+    } finally { await call.dispose(); }
   });
 
   it('persists and resumes the provider conversation on the durable history carrier', async () => {

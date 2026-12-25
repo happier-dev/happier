@@ -6,8 +6,7 @@ import { captureLazyActionAccountContext, type LazyActionAccountContext } from '
 import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { storage } from '@/sync/domains/state/storage';
-import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+import { readVoiceTargetOwnerPart } from '@/voice/agent/voiceAgentRunState';
 import { readUiSessionProjectPromptStack } from '@/sync/ops/actions/readUiMemoryInheritedContext';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { migrateRetainedSessionWorkContextV1, SessionPromptStackV1Schema, SessionDisabledInheritedEntryIdsV1Schema,
@@ -89,12 +88,12 @@ export async function resolveUiVoicePromptStackPreparation(args?: UiVoicePromptS
     if (borrowed && !areServerProfileIdentifiersEquivalent(serverId, borrowed.serverId))
       throw new PromptStackPreparationError('unavailable');
     const context = borrowed ?? (owned = await captureLazyActionAccountContext(serverId, args?.signal));
-    const metadata = target ? readVoiceSessionOwnerMetadataFromState(storage.getState(), target) : null;
-    if (target && !metadata) throw new PromptStackPreparationError('unavailable');
+    const { metadata, missing } = readVoiceTargetOwnerPart(target ?? null);
+    if (missing) throw new PromptStackPreparationError('unavailable');
     const assertCurrent = () => {
       args?.signal?.throwIfAborted();
       context.assertCurrent();
-      if (target && !readVoiceSessionOwnerMetadataFromState(storage.getState(), target)) throw new PromptStackPreparationError('unavailable');
+      if (readVoiceTargetOwnerPart(target ?? null).missing) throw new PromptStackPreparationError('unavailable');
     };
     assertCurrent();
     const projection = await readPromptLibraryCatalogProjectionInContext(context, args?.signal);
@@ -119,7 +118,7 @@ export async function resolveUiVoicePromptStackPreparation(args?: UiVoicePromptS
       if (!selected.ok) throw new PromptStackPreparationError('unavailable');
       role = selected.selection;
     }
-    const work = target ? migrateRetainedSessionWorkContextV1(metadata?.work) : null;
+    const work = metadata ? migrateRetainedSessionWorkContextV1(metadata.work) : null;
     const projectEntries = metadata ? await readUiSessionProjectPromptStack(context, { metadata, revision: 0 },
       { surface: 'voice', signal: args?.signal }) : args?.projectEntries;
     assertCurrent();

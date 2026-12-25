@@ -1969,6 +1969,42 @@ describe('external Voice provider host composition', () => {
       .rejects.toMatchObject({ code: 'plugin_ui_action_host_unavailable' });
   });
 
+  it.each([
+    ['a colleague shared', true, { accessLevel: 'view', canApprovePermissions: false }],
+    ['of the person’s own whose owner part is not loaded yet', false, {}],
+  ] as const)('asks a plugin provider to start in a Session %s: %s', async (_whose, starts, access) => {
+    const session = createSessionFixture({ id: 'listed-only', serverId: preparationHome.home.id, active: true,
+      metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null, ...access });
+    const previousSessions = storage.getState().sessions;
+    onTestFinished(() => storage.setState({ sessions: previousSessions }));
+    storage.setState({ sessions: { ...previousSessions, [session.id]: session } });
+    const lifecycleEvents: string[] = [];
+    const prepare = vi.fn(async (_input: Parameters<RealtimeVoiceProviderRuntime['protocol']['prepare']>[0]) => (
+      { kind: 'prepared' as const, session: { config: {}, safeMetadata: null } }));
+    const runtime = createExternalVoiceProviderRuntimeContribution({
+      host: createHostFixture({ transcriptEvents: [], lifecycleEvents, readProviderConfig: () => ({ mode: 'my-own' }) }),
+      platform: 'web', providerId, declaration,
+      runtime: {
+        kind: 'conversation',
+        protocol: { prepare, decodeControl: () => [], encodeTurnControl: () => null },
+        createConnection: async () => ({
+          kind: 'sdk_handle' as const, async connect() {}, async sendControl() {},
+          controlEvents: () => ({ async *[Symbol.asyncIterator]() {} }),
+          transportEvents: () => ({ async *[Symbol.asyncIterator]() {} }), async close() {},
+          state: () => 'closed' as const, currentProviderSessionId: () => null, playbackCursorMs: () => null,
+          beginOutputInterruptionCandidate: () => 'unsupported' as const, resolveOutputInterruptionCandidate() {},
+        }),
+        encodeToolResults: () => [], encodeToolContinuation: () => null,
+        encodeContextUpdate: () => [], encodeTextTurn: () => [], microphoneMode: 'provider_managed', setInputMuted: () => {},
+      },
+    });
+    await runtime.adapter.start({ sessionId: session.id,
+      requestedTargetSessionAddress: { serverId: preparationHome.home.id, sessionId: session.id } }).catch(() => {});
+    expect(prepare.mock.calls.map(([input]) => input.providerConfig)).toEqual(starts ? [{ mode: 'my-own' }] : []);
+    expect(lifecycleEvents.includes('connected')).toBe(starts);
+    await runtime.dispose();
+  });
+
   it('lets an external public runtime compose canonical raw-PCM capture and connection ownership', async () => {
     const lifecycleEvents: string[] = [];
     const pcmStart = vi.fn(async (_signal: AbortSignal) => {});

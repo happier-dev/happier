@@ -82,6 +82,31 @@ describe('qualified UI Voice prompt preparation', () => {
         } finally { account.dispose(); }
     });
 
+    it('gives a Session a colleague shared the person’s own Voice prompts, and waits for one of their own that is not loaded', async () => {
+        fixture = await createPlainArtifactHomeFixture('https://shared-voice-stack.example', { handleRequest: async path =>
+            path === PROMPT_LIBRARY_ROWS_ROUTE_V1 ? Response.json({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+                content: key === 'voice' ? { t: 'plain', v: { key, value: { v: 1, scope: { kind: 'voice' }, entries: [entry('my-voice')] } } } : null })) })
+                : path === '/v2/account/settings' ? Response.json({ version: 1, content: { t: 'plain', v: {} } }) : null });
+        const account = await captureLazyActionAccountContext(fixture.home.id);
+        const previousSessions = storage.getState().sessions;
+        try {
+            for (const id of ['my-voice', 'colleagues']) await account.createArtifactDocument({ artifactId: id,
+                header: { v: 1, kind: 'prompt_doc.v2', title: id }, body: JSON.stringify({ v: 1, markdown: id, createdAtMs: 1, updatedAtMs: 1 }) });
+            const shared = { serverId: account.serverId, accessLevel: 'edit' as const, canApprovePermissions: false };
+            storage.setState({ sessions: { ...previousSessions,
+                current: createSessionFixture({ ...shared, id: 'current', metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null }),
+                // An older shared Session still shows a guest everything its owner chose.
+                older: createSessionFixture({ ...shared, id: 'older', metadata: { ...fixtureSessionMetadata, work: { promptStack: [entry('colleagues')] },
+                    sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: 'The colleague’s notes.' } } }),
+                mine: createSessionFixture({ id: 'mine', serverId: account.serverId, metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null }) } });
+            const prepare = (sessionId: string) => resolveUiVoicePromptStackBlocks({ accountContext: account,
+                targetSessionAddress: { serverId: account.serverId, sessionId } });
+            expect(await prepare('current')).toEqual(['my-voice']);
+            expect(await prepare('older')).toEqual(['my-voice']);
+            await expect(prepare('mine')).rejects.toMatchObject({ reason: 'unavailable' });
+        } finally { storage.setState({ sessions: previousSessions }); account.dispose(); }
+    });
+
     it('withdraws partial admitted document facts when the captured Account retires during a failed body read', async () => {
         let retireOnFailure = false;
         let retirementObserved = false;

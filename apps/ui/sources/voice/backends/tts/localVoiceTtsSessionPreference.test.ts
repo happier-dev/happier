@@ -121,7 +121,7 @@ describe('local model Session voice consumption', () => {
     return result;
   }
 
-  it.each(['direct', 'bound', 'global', 'inherit', 'foreign_home'] as const)(
+  it.each(['direct', 'bound', 'global', 'inherit', 'foreign_home', 'shared'] as const)(
     'resolves %s Session selection through the real TTS entry point before its first synthesis', async mode => {
       const homeId = account.homes.voice!.id;
       const target = createSessionFixture({ id: 'speech-target', serverId: mode === 'foreign_home' ? 'other-home' : homeId, metadata: {
@@ -131,18 +131,22 @@ describe('local model Session voice consumption', () => {
       } });
       const carrier = createSessionFixture({ id: 'speech-carrier', serverId: homeId, metadata: target.metadata });
       storage.setState({ sessions: { ...initialSessions, [target.id]: target, [carrier.id]: carrier } });
-      if (mode === 'bound' || mode === 'global') voiceSessionBindingStore.getState().bind({
+      if (mode === 'bound' || mode === 'global' || mode === 'shared') voiceSessionBindingStore.getState().bind({
         adapterId: 'local_conversation', controlSessionId: carrier.id, conversationSessionId: carrier.id,
         conversationSessionAddress: { serverId: homeId, sessionId: carrier.id }, transcriptMode: 'synthetic',
-        targetSessionAddress: mode === 'bound' ? { serverId: homeId, sessionId: target.id } : null, updatedAt: 1,
+        targetSessionAddress: mode === 'bound' || mode === 'shared' ? { serverId: homeId, sessionId: target.id } : null, updatedAt: 1,
       });
       if (mode === 'inherit') storage.setState({ sessions: { ...storage.getState().sessions,
         [target.id]: createSessionFixture({ ...target, metadata: { path: '/speech-target', host: 'voice.test' } }),
       } });
+      if (mode === 'shared') storage.setState({ sessions: { ...storage.getState().sessions,
+        [target.id]: createSessionFixture({ id: target.id, serverId: homeId, accessLevel: 'view', canApprovePermissions: false,
+          metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null }),
+      } });
       const cfg = readLocalConversationVoiceSettings(voiceSettingsParse({ providerId: 'local_conversation' }));
       const failed = vi.fn();
       await createLocalVoiceTtsController().speak({
-        sessionId: mode === 'bound' || mode === 'global' ? carrier.id : target.id,
+        sessionId: mode === 'bound' || mode === 'global' || mode === 'shared' ? carrier.id : target.id,
         text: 'first spoken reply', settings: storage.getState().settings,
         tts: { ...cfg.tts, provider: 'local_neural', localNeural: { ...cfg.tts.localNeural,
           assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', execution: 'daemon', voiceId: 'af_heart', speed: 1.2 } },

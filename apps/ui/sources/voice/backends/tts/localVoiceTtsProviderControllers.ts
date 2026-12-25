@@ -22,7 +22,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { areSessionAddressesEqual } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
-import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+import { readVoiceTargetOwnerPart } from '@/voice/agent/voiceAgentRunState';
 import { BUILT_IN_LOCAL_NEURAL_VOICE_DECLARATION, BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID, readSessionVoicePreferenceV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
@@ -274,34 +274,35 @@ export async function prepareLocalVoiceTtsRequest(ctx: LocalVoiceTtsRequest): Pr
             : ctx.sessionId ? resolveSessionAddressFromLocalState(storage.getState(), ctx.sessionId) : null;
     };
     const target = resolveTarget();
-    let metadata = target ? readVoiceSessionOwnerMetadataFromState(storage.getState(), target, { activeServerId: serverId }) : null;
+    const readOwnerPart = () => readVoiceTargetOwnerPart(target, { activeServerId: serverId });
+    let ownerPart = readOwnerPart();
     const isCurrent = () => {
         if (!accountLifetime.isCurrent() || getVoiceSessionAttemptId() !== attemptId
             || !areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId)) return false;
         const current = resolveBinding();
         if (!binding) return current === null && (target === null ? resolveTarget() === null
             : areSessionAddressesEqual(resolveTarget(), target)
-                && (metadata === null || readVoiceSessionOwnerMetadataFromState(storage.getState(), target, { activeServerId: serverId }) !== null));
+                && (ownerPart.missing || !readOwnerPart().missing));
         return current?.controlSessionId === binding.controlSessionId
             && current.conversationSessionId === binding.conversationSessionId
             && current.updatedAt === binding.updatedAt
             && areSessionAddressesEqual(current.conversationSessionAddress, binding.conversationSessionAddress)
             && (target === null ? current.targetSessionAddress === null : areSessionAddressesEqual(current.targetSessionAddress, target))
-            && (!target || metadata === null || readVoiceSessionOwnerMetadataFromState(storage.getState(), target, { activeServerId: serverId }) !== null);
+            && (ownerPart.missing || !readOwnerPart().missing);
     };
     if (!isCurrent()) return null;
-    if (target && !metadata && areServerProfileIdentifiersEquivalent(target.serverId, serverId)) {
+    if (target && ownerPart.missing && areServerProfileIdentifiersEquivalent(target.serverId, serverId)) {
         await sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId: target.serverId, hydrateMessages: false });
         if (!isCurrent()) return null;
-        metadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), target, { activeServerId: serverId });
+        ownerPart = readOwnerPart();
     }
     // The incumbent speech Machine chooser is Home-local. An inactive Home's
     // retained Session cannot authorize speech on the active Home's daemon.
-    if (target && (!metadata || !areServerProfileIdentifiersEquivalent(target.serverId, serverId))) {
+    if (target && (ownerPart.missing || !areServerProfileIdentifiersEquivalent(target.serverId, serverId))) {
         reportTtsFailure(ctx, new Error('session_metadata_unavailable'));
         return null;
     }
-    const work = metadata?.work;
+    const work = ownerPart.metadata?.work;
     const preference = readSessionVoicePreferenceV1(work && typeof work === 'object' && 'voicePreference' in work
         ? work.voicePreference : undefined);
     return Object.freeze({

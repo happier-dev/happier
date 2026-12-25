@@ -75,7 +75,7 @@ import {
 import { subscribeBundledConversationRuntimeGeneration } from './bundledConversationRuntimeGeneration';
 import { createBundledRealtimeProviderRuntime, readRequestedTargetSessionAddress } from './createBundledRealtimeProviderRuntime';
 import { storage } from '@/sync/domains/state/storage';
-import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+import { readVoiceTargetOwnerPart, resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readSessionVoicePreferenceV1, readSessionVoiceSettingFieldV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import { resolveSessionVoicePreference } from '@/voice/settings/resolveSessionVoicePreference';
@@ -567,7 +567,7 @@ export function createExternalProtocol(
     inUseVoice: VoiceConversationInUseVoice | null;
     targetDisplayName: string | null;
     targetSessionAddress: SessionAddress | null;
-    sessionMetadata: ReturnType<typeof readVoiceSessionOwnerMetadataFromState>;
+    sessionMetadata: ReturnType<typeof readVoiceTargetOwnerPart>['metadata'];
     voiceHomeServerId: string | null;
     voiceHomeScope: ServerAccountScope | null;
     isCurrent(): boolean;
@@ -584,8 +584,8 @@ export function createExternalProtocol(
     const parsed = VoiceRealtimeJsonValueSchema.safeParse(projection.providerConfig);
     if (!parsed.success) return { kind: 'declined' as const, code: 'invalid_provider_settings' };
     const target = readRequestedTargetSessionAddress(request);
-    const metadata = target ? readVoiceSessionOwnerMetadataFromState(storage.getState(), target) : null;
-    if (target && !metadata) return { kind: 'declined' as const, code: 'session_metadata_unavailable' };
+    const { metadata, missing } = readVoiceTargetOwnerPart(target);
+    if (missing) return { kind: 'declined' as const, code: 'session_metadata_unavailable' };
     const targetDisplayName = target ? readSessionDisplayTitle(target) : null;
     const work = metadata?.work;
     const preference = readSessionVoicePreferenceV1(work && typeof work === 'object' && 'voicePreference' in work
@@ -601,7 +601,7 @@ export function createExternalProtocol(
     }
     signal.throwIfAborted();
     if (!accountLifetime.isCurrent()) return { kind: 'declined' as const, code: 'voice_account_operation_cancelled' };
-    if (target && !readVoiceSessionOwnerMetadataFromState(storage.getState(), target)) {
+    if (readVoiceTargetOwnerPart(target).missing) {
       return { kind: 'declined' as const, code: 'session_metadata_unavailable' };
     }
     const resolved = resolveSessionVoicePreference({ providerContributionId: providerId, declaration,
@@ -610,7 +610,7 @@ export function createExternalProtocol(
     return { kind: 'ready' as const, snapshot: Object.freeze({ providerConfig: deepFreeze(resolved.providerConfig), inUseVoice: resolved.inUseVoice,
       targetDisplayName, targetSessionAddress: target, sessionMetadata: metadata, voiceHomeServerId, voiceHomeScope,
       isCurrent: () => accountLifetime.isCurrent()
-        && (!target || readVoiceSessionOwnerMetadataFromState(storage.getState(), target) !== null) }) };
+        && !readVoiceTargetOwnerPart(target).missing }) };
   };
   return Object.freeze({
     ...leaf,
@@ -971,7 +971,8 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
             if (!resolveBinding) {
               throw activationError('agent_realtime_voice_binding_host_unavailable');
             }
-            if (bindingInput.controlSessionId !== input.host.globalVoiceSessionId) {
+            if (bindingInput.controlSessionId !== input.host.globalVoiceSessionId
+              && resolveVoiceExecutionRoot(bindingInput.requestedTargetSessionAddress)) {
               return await resolveBinding({
                 ...bindingInput,
                 provider: execution.provider,

@@ -82,6 +82,20 @@ export function resolveVoiceExecutionRoot(target: SessionAddress | null): Sessio
     return session && isSessionAccessRecipient(session.access, session.accessLevel) ? null : target;
 }
 
+/**
+ * What only the owner of the target Session has: its voice preference, roles, folder and Project.
+ * A shared Session has none for this person, so nothing is missing and their own choices apply.
+ * `missing` means the owner part of the person's own Session is not loaded, or access has ended.
+ */
+export function readVoiceTargetOwnerPart(
+    target: SessionAddress | null,
+    options?: Readonly<{ activeServerId?: string | null }>,
+): Readonly<{ metadata: ReturnType<typeof readVoiceSessionOwnerMetadataFromState>; missing: boolean }> {
+    const root = resolveVoiceExecutionRoot(target);
+    const metadata = root ? readVoiceSessionOwnerMetadataFromState(storage.getState(), root, options) : null;
+    return { metadata, missing: root !== null && metadata === null };
+}
+
 export async function assertActiveDaemonTargetSession(target: SessionAddress | string, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     const sessionId = typeof target === 'string' ? target : target.sessionId;
