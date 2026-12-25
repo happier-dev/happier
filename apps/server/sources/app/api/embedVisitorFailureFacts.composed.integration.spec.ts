@@ -6,12 +6,15 @@ import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from "@happier-dev/protocol/embed";
+import { SESSION_OWNER_DISPLAY_PURPOSE_V1, SESSION_SHARED_DISPLAY_PURPOSE_V1 } from "@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1";
 import type { SessionRuntimeIssueV1 } from "@happier-dev/protocol/sessions/control/runtimeIssueV1";
+import { readSharedMetadataActionConfirmationState } from "@happier-dev/session-core/pending";
 
 import { auth } from "@/app/auth/auth";
 import { eventRouter } from "@/app/events/eventRouter";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
+import { publishSessionCurrentViewUpdates } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
 import { publishSessionTurnMutationUpdate } from "@/app/session/turns/publishSessionTurnMutationUpdate";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -28,7 +31,7 @@ import { projectRuntimeIssueForServer } from "../../../../cli/src/api/session/cl
 
 /** Every fact of the owner in the failure below, each with its own marker. */
 const issue = projectRuntimeIssueForServer({
-    v: 1, scope: "primary_session", status: "failed", code: "usage_limit", source: "usage_limit", occurredAt: 1_000, agentId: "codex",
+    v: 1, scope: "primary_session", status: "failed", code: "usage_limit", source: "usage_limit", occurredAt: 1_000, agentId: "claude",
     agentTurnId: "native-turn-1", sanitizedPreview: "MARK-PREVIEW on MARK-MACHINE in /MARK-PATH",
     usageLimit: { v: 1, resetAtMs: 9_000, retryAfterMs: null, quotaScope: "account", recoverability: "switch_account",
         providerLimitId: "MARK-LIMIT", planType: "MARK-PLAN", utilization: 97,
@@ -64,24 +67,41 @@ describe("what an Embed's visitor reads about a failed answer", () => {
         const endpoint = await app.listen({ port: 0, host: "127.0.0.1" });
         const sockets: ReturnType<typeof ioClient>[] = [];
         try {
+            // The page builds its model and permission controls from the runtime part; the rest is the owner's.
+            const runtime = { permissionMode: "default", permissionModeUpdatedAt: 5, sessionModelsV1: {
+                v: 1, agentId: "codex", updatedAt: 1, currentModelId: "example-model",
+                availableModels: [{ id: "example-model", name: "Example model" }],
+            } };
+            const initialSharedMetadata = JSON.stringify({ v: 1, summary: { text: "Embed chat", updatedAt: 1 } });
+            const ownerMetadata = { t: "plain" as const, v: { v: 1 as const, workspace: { path: "/MARK-OWNERPATH", host: "MARK-OWNERHOST" }, runtime } };
+            const agentState = JSON.stringify({ note: "MARK-OWNERSTATE" });
+            const sharedDisplay = { t: "plain", v: { v: 1, audience: "shared", purpose: SESSION_SHARED_DISPLAY_PURPOSE_V1,
+                display: { v: 1, summaryText: "Embed chat" } } };
+            const displayProjectionV1 = { v: 1, sourceMetadataVersion: 0, metadataLayoutVersion: 1, shared: sharedDisplay,
+                owner: { t: "plain", v: { v: 1, audience: "owner", purpose: SESSION_OWNER_DISPLAY_PURPOSE_V1,
+                    display: { v: 1, path: "/MARK-DISPLAYPATH", host: "MARK-DISPLAYHOST" } } } };
             const written = await app.inject({ method: "POST", url: "/v1/sessions", headers: headers(signed),
-                payload: { tag: randomUUID(), encryptionMode: "plain", metadataLayoutVersion: 1, sharedMetadata: { ciphertext: '{"v":1}' },
-                    ownerMetadata: { t: "plain", v: { v: 1, workspace: { path: "/MARK-OWNERPATH", host: "MARK-OWNERHOST" } } },
-                    agentState: null, dataEncryptionKey: null } });
+                payload: { tag: randomUUID(), encryptionMode: "plain", metadataLayoutVersion: 1, sharedMetadata: { ciphertext: initialSharedMetadata },
+                    ownerMetadata, displayProjectionV1, agentState, dataEncryptionKey: null } });
             expect(written.statusCode, written.body).toBe(200);
             const sessionId = written.json().session.id as string;
 
             const embedConfig = EmbedConfigV1Schema.parse({ v: 1, ui: { attachments: false }, newChat: null,
                 organization: { folderId: null, tagIds: [] }, style: null });
-            const parent = await auth.createApiToken({ accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, "Embed"),
-                embedConfig, grant: buildEmbedParentGrantV1({ send: true, approve: false, changeModel: false, models: null,
-                    permissionModes: null, sites: ["https://embed.test"], create: null }, embedConfig) });
             const { connect } = await import("../../../../../packages/sdk/src/connect");
-            const sdk = connect({ endpoint, token: parent.token });
-            const visitor = await sdk.embed.createCredential({ sessionId, expiresInSeconds: 600,
-                embedPublicKey: Buffer.from(tweetnacl.box.keyPair().publicKey).toString("base64url") }).finally(() => sdk.close());
+            const createVisitor = async (send: boolean, approve: boolean, targetSessionId = sessionId, changeModel = false) => {
+                const parent = await auth.createApiToken({ accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, "Embed"),
+                    embedConfig, grant: buildEmbedParentGrantV1({ send, approve, changeModel, models: null,
+                        permissionModes: null, sites: ["https://embed.test"], create: null }, embedConfig) });
+                const sdk = connect({ endpoint, token: parent.token });
+                return sdk.embed.createCredential({ sessionId: targetSessionId, expiresInSeconds: 600,
+                    embedPublicKey: Buffer.from(tweetnacl.box.keyPair().publicKey).toString("base64url") }).finally(() => sdk.close());
+            };
+            const visitor = await createVisitor(true, false);
+            const approver = await createVisitor(false, true);
+            const chooser = await createVisitor(true, false, sessionId, true);
 
-            const listen = async (auth_: Record<string, unknown>) => {
+            const listen = async (auth_: Record<string, unknown>, targetSessionId = sessionId) => {
                 const socket = ioClient(endpoint, { path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
                     ...(auth_.token === signed ? {} : { extraHeaders: { origin: "https://embed.test" } }), auth: auth_ });
                 sockets.push(socket);
@@ -89,10 +109,12 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                 socket.on("update", update => updates.push(update));
                 socket.on("ephemeral", update => updates.push(update));
                 await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("connect_error", reject); socket.connect(); });
-                await vi.waitFor(() => expect(io.sockets.sockets.get(socket.id!)?.rooms.has(`session:${sessionId}:${owner.id}`)).toBe(true));
+                await vi.waitFor(() => expect(io.sockets.sockets.get(socket.id!)?.rooms.has(`session:${targetSessionId}:${owner.id}`)).toBe(true));
                 return updates;
             };
             const visitorUpdates = await listen({ token: visitor.token, clientType: "session-scoped", sessionId, clientPurpose: "sync" });
+            const approverUpdates = await listen({ token: approver.token, clientType: "session-scoped", sessionId, clientPurpose: "sync" });
+            const chooserUpdates = await listen({ token: chooser.token, clientType: "session-scoped", sessionId, clientPurpose: "sync" });
             const ownerUpdates = await listen({ token: signed, clientType: "session-scoped", sessionId, clientPurpose: "sync" });
 
             const content = (value: unknown) => ({ t: "plain", v: value });
@@ -110,6 +132,20 @@ describe("what an Embed's visitor reads about a failed answer", () => {
             expect(blocked.statusCode, blocked.body).toBe(200);
             const authentication = createPresentUserSessionAccessAuthentication();
             const turnId = randomUUID();
+            const requestId = "action:embed-approval";
+            const actionId = "session.activity.get";
+            const approval = { tool: "Happier Action confirmation", kind: "user_action", createdAt: 1_000,
+                source: "happier_action", turnId, arguments: { actionId, sessionId, turnId, preview: {} },
+                responseTarget: { kind: "happier_action_confirmation_v1", requestId, actionId,
+                    inputDigestV1: `sha256:${"0".repeat(64)}`, runtimeAccountId: owner.id, sessionId, turnId } };
+            const sharedMetadata = JSON.stringify({ v: 1, summary: { text: "Embed chat", updatedAt: 1 },
+                actionConfirmationsV1: { v: 1, requests: { [requestId]: approval }, completedRequests: {} } });
+            const publication = await publishSessionCurrentViewUpdates({ sessionId, recipientCursors: [{ accountId: owner.id, cursor: 1 }], source: {
+                kind: "envelope_tuple_v1", sessionOwnerId: owner.id, ownerAccountMode: "plain",
+                sessionPlacement: { encryptionMode: "plain", runtimeMachineTarget: null },
+                sharedMetadata: { version: 1, value: sharedMetadata },
+                ownerMetadata: { value: JSON.stringify(ownerMetadata) }, agentState: { version: 1, value: agentState } } });
+            expect(publication).toEqual({ ok: true });
             for (const mutation of [{ action: "begin" as const }, { action: "fail" as const, issue }]) {
                 const result = await applySessionTurnMutation({ actorUserId: owner.id, authentication,
                     mutation: { v: 1, sessionId, turnId, mutationId: randomUUID(), observedAt: Date.now(), ...mutation } });
@@ -117,7 +153,9 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                 await publishSessionTurnMutationUpdate({ sessionId, actorUserId: owner.id, result });
             }
             eventRouter.emitEphemeral({ userId: owner.id, recipientFilter: { type: "all-interested-in-session", sessionId }, payload: {
-                type: "execution-run-updated", sessionId, run: { runId: "run-1", status: "failed", error: { code: issue.code, runtimeIssueV1: issue } } as never } });
+                type: "execution-run-updated", sessionId, run: { runId: "run-1", status: "failed", profileId: "MARK-RUNPROFILE",
+                    resolvedSelection: { source: "explicit", modelId: "MARK-RUNMODEL" },
+                    requestedConfiguration: { modelId: "MARK-RUNMODEL" }, sideQuestionEffectiveModelId: "MARK-RUNMODEL", usageLimitRecovery: { planType: "pro" }, error: { code: issue.code, runtimeIssueV1: issue } } as never } });
             await vi.waitFor(() => { for (const seen of [ownerUpdates, visitorUpdates]) expect(JSON.stringify(seen)).toContain('"run-1"'); });
             await vi.waitFor(() => { for (const seen of [ownerUpdates, visitorUpdates]) expect(JSON.stringify(seen)).toContain('"latestTurnStatus":"failed"'); });
             const read = async (url: string, token = visitor.token, known?: string) => {
@@ -129,8 +167,7 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                 messages: `/v1/sessions/${sessionId}/messages`, messageByLocalId: `/v2/sessions/${sessionId}/messages/by-local-id/failure-row`,
                 pending: `/v2/sessions/${sessionId}/pending?includeDiscarded=true`,
             };
-            // The owner's folder and computer in the Session's own metadata (MARK-OWNER…) are not part of the failure.
-            const facts = (body: string) => [...new Set(body.match(/MARK-(?!OWNER)[A-Z]+|"agentId":"codex"|"planType"|"quotaScope"/g) ?? [])].sort();
+            const facts = (body: string) => [...new Set(body.match(/MARK-[A-Z]+|"agentId":"claude"|"planType"|"quotaScope"/g) ?? [])].sort();
             const factsOf = async (token: string, updates: unknown[]) => {
                 const found: Record<string, string[]> = { live: facts(JSON.stringify(updates)) };
                 for (const [name, url] of Object.entries(urls)) {
@@ -141,8 +178,27 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                 return found;
             };
             const none = { live: [], session: [], turns: [], messages: [], messageByLocalId: [], pending: [] };
-            for (const found of Object.values(await factsOf(signed, ownerUpdates))) expect(found).toContain("MARK-PROVIDERCODE");
-            expect(await factsOf(visitor.token, visitorUpdates)).toEqual(none);
+            const owned = await factsOf(signed, ownerUpdates);
+            for (const found of Object.values(owned)) expect(found).toContain("MARK-PROVIDERCODE");
+            expect(owned.live).toEqual(expect.arrayContaining(["MARK-OWNERHOST", "MARK-OWNERPATH", "MARK-OWNERSTATE", "MARK-RUNMODEL", "MARK-RUNPROFILE"]));
+            expect(owned.session).toEqual(expect.arrayContaining(["MARK-OWNERHOST", "MARK-OWNERPATH", "MARK-OWNERSTATE",
+                "MARK-DISPLAYHOST", "MARK-DISPLAYPATH"]));
+            const list = await read("/v2/sessions", signed);
+            expect(list.status).toBe(200);
+            expect(facts(list.body)).toEqual(expect.arrayContaining(["MARK-DISPLAYHOST", "MARK-DISPLAYPATH"]));
+            const visitorList = await read("/v2/sessions");
+            expect(visitorList.status).toBe(403);
+            expect(facts(visitorList.body)).toEqual([]);
+            await vi.waitFor(() => {
+                const approvalUpdate = approverUpdates.map(update => (update as { body?: { t?: string; metadata?: { value: string } } }).body)
+                    .find(body => body?.t === "update-session" && body.metadata?.value.includes(requestId));
+                expect(approvalUpdate?.metadata).toBeDefined();
+                const state = readSharedMetadataActionConfirmationState(JSON.parse(approvalUpdate!.metadata!.value), 1);
+                expect(state?.requests[requestId]).toEqual(approval);
+            });
+            const visitorFacts = await factsOf(visitor.token, visitorUpdates);
+
+            expect.soft(visitorFacts).toEqual(none);
 
             // The visitor still learns that the answer failed, and that writing again doesn't help now.
             const reduced = { v: 1, scope: "primary_session", status: "failed", source: "unknown", occurredAt: 1_000,
@@ -158,8 +214,20 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                 expect(message.content.v.content.data.message).toBe("The answer failed.");
                 expect(message.content.v.meta).toEqual({ source: "runtime", runtimeIssueCode: "answer_failed_for_now", runtimeIssueV1: reduced });
             }
+            const visitorSession = (await asVisitor(urls.session)).session;
+            expect(visitorSession.metadata).toBe(initialSharedMetadata);
+            // Only a visitor who may change the model learns which ones the owner has, in the answer and live.
+            expect.soft(visitorSession.ownerMetadata).toEqual({ t: "plain", v: { v: 1, runtime: {} } });
+            const chooserSession = JSON.parse((await read(urls.session, chooser.token)).body).session;
+            expect.soft(chooserSession.ownerMetadata.v.runtime.sessionModelsV1).toEqual(runtime.sessionModelsV1);
+            expect.soft(JSON.stringify(chooserUpdates)).toContain("example-model");
+            expect.soft(JSON.stringify(visitorUpdates)).not.toContain("example-model");
+            expect.soft(facts(JSON.stringify(chooserUpdates))).toEqual([]);
+            expect.soft(visitorSession.agentState).toBeNull();
+            expect.soft(visitorSession.displayProjectionV1).toEqual({ v: 1, sourceMetadataVersion: 0, metadataLayoutVersion: 1, shared: sharedDisplay });
             const live = (type: string) => visitorUpdates.map(update => (update as { body?: Record<string, any> }).body).filter(body => body?.t === type);
             expect(live("update-session").map(body => body?.lastRuntimeIssue).filter(Boolean)).toEqual([reduced]);
+            expect.soft(live("update-session").map(body => body?.ownerMetadata).filter(Boolean)).toEqual([{ value: { t: "plain", v: { v: 1, runtime: {} } } }]);
             expect(live("new-message").find(body => body?.message.localId === "failure-row")?.message.content.v.meta.runtimeIssueV1).toEqual(reduced);
 
             // A kept answer never crosses between the two, while each finds their own again.
@@ -181,6 +249,36 @@ describe("what an Embed's visitor reads about a failed answer", () => {
             expect(missed.status, missed.body).toBe(200);
             expect(missed.body).toContain("answer_failed_for_now");
             expect(facts(JSON.stringify(visitorAgain) + changes.body + missed.body)).toEqual([]);
+
+            // Retained plain Sessions still have their original approval ledger.
+            const legacyMetadata = JSON.stringify({ name: "Retained chat", flavor: "codex", path: "/MARK-LEGACYPATH", host: "MARK-LEGACYHOST",
+                ...runtime, sessionModelsV1: { ...runtime.sessionModelsV1, provider: "codex" } });
+            const legacyState = JSON.stringify({ note: "MARK-LEGACYSTATE",
+                requests: { request: { kind: "permission", tool: "Bash", arguments: { command: "pwd" } } } });
+            const retained = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: "plain",
+                currentStorageState: "hosted", metadataLayoutVersion: 0, metadata: legacyMetadata, agentState: legacyState } });
+            const retainedApprover = await createVisitor(false, true, retained.id, true);
+            const retainedUrl = `/v2/sessions/${retained.id}?accessProjectionVersion=1`;
+            const retainedOwnerRead = await read(retainedUrl, signed);
+            expect(retainedOwnerRead.status).toBe(200);
+            expect(facts(retainedOwnerRead.body)).toEqual(["MARK-LEGACYHOST", "MARK-LEGACYPATH", "MARK-LEGACYSTATE"]);
+            const retainedUpdates = await listen({ token: retainedApprover.token, clientType: "session-scoped", sessionId: retained.id, clientPurpose: "sync" }, retained.id);
+            expect(await publishSessionCurrentViewUpdates({ sessionId: retained.id, recipientCursors: [{ accountId: owner.id, cursor: 1 }],
+                source: { kind: "legacy_v0", sessionOwnerId: owner.id,
+                    metadata: { version: 1, value: legacyMetadata }, agentState: { version: 1, value: legacyState } } })).toEqual({ ok: true });
+            const retainedRead = await read(retainedUrl, retainedApprover.token);
+            expect(retainedRead.status).toBe(200);
+            expect(facts(retainedRead.body)).toEqual([]);
+            const retainedSession = JSON.parse(retainedRead.body).session;
+            expect(JSON.parse(retainedSession.metadata)).toMatchObject({ summary: { text: "Retained chat" }, sessionModelsV1: runtime.sessionModelsV1 });
+            expect(JSON.parse(retainedSession.agentState).requests.request).toMatchObject({ kind: "permission", tool: "Bash" });
+            await vi.waitFor(() => {
+                const update = JSON.stringify(retainedUpdates);
+                expect(update).toContain("Retained chat");
+                expect(update).toContain("Example model");
+                expect(update).toContain("permission");
+                expect(facts(update)).toEqual([]);
+            });
         } finally {
             for (const socket of sockets) socket.close();
             await io.close();

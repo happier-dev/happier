@@ -1,11 +1,17 @@
 import type { FastifyRequest } from 'fastify';
+import { normalizeLegacyAgentVocabularySessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isApiTokenGrantActionAllowedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ComposerOptionsInputV1Schema, projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { projectSessionRuntimeIssueForVisitorV1 } from '@happier-dev/protocol/sessions/control/visitorRuntimeIssueV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readEmbedVisitorSender } from './sessionAccessAuthentication';
 
 /**
- * What an Embed's visitor reads about a failure. A visitor's credential reads the owner's Session as its owner, so
- * the two places where an answer or a live update leaves Home reduce the failure in it. Only the shapes below carry one.
+ * The Session view that Home sends to an Embed visitor in HTTP answers and live updates.
  */
 type Row = Readonly<Record<string, unknown>>;
 
@@ -29,9 +35,67 @@ function projectIssue(value: unknown): unknown {
 
 const projectTurn = (turn: Row): Row => at(turn, 'lastRuntimeIssue', projectIssue);
 
+/** The model and permission choices leave Home only for a visitor who may change them, as the page itself keeps them. */
+const projectOwnerMetadata = (grant: ApiTokenGrantV1) => within(envelope => envelope.t === 'plain' && isRow(envelope.v)
+    ? { t: 'plain', v: { v: envelope.v.v, runtime: projectComposerOptionsInputV1(envelope.v.runtime, grant) } }
+    : envelope);
+
+const projectDisplay = within(display => {
+    if (!isRow(display.owner) || display.owner.t !== 'plain') return display;
+    const { owner: _owner, ...shared } = display;
+    return shared;
+});
+
+/** A live document wraps its value and revision. An HTTP Session carries the value directly. */
+function projectDocument(value: unknown, projectValue: (value: unknown) => unknown): unknown {
+    return isRow(value) && 'value' in value ? { ...value, value: projectValue(value.value) } : projectValue(value);
+}
+
+/** Retained layout-0 plaintext documents are JSON objects. Ciphertext stays opaque. */
+function projectLegacyPlainDocument(value: unknown, project: (row: Row) => Row): unknown {
+    if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return value;
+    let decoded: unknown;
+    try {
+        decoded = JSON.parse(value);
+    } catch {
+        return value;
+    }
+    return isRow(decoded) ? JSON.stringify(project(decoded)) : value;
+}
+
+const StoredComposerOptionsInputV1Schema = createStoredReadSchema(ComposerOptionsInputV1Schema);
+
+const projectLegacyMetadata = (grant: ApiTokenGrantV1) => (row: Row): Row => {
+    const metadata = normalizeLegacyAgentVocabularySessionMetadata(row);
+    const composer = StoredComposerOptionsInputV1Schema.safeParse(metadata);
+    return {
+        ...projectSessionSharedMetadataV1({ metadata, sourceMetadataLayoutVersion: 0 }),
+        ...projectComposerOptionsInputV1(composer.data, grant),
+    };
+};
+
+function projectLegacyAgentState(row: Row): Row {
+    const state = AgentStateSchema.safeParse(row);
+    if (!state.success) return {};
+    // The retained layout still uses its permission ledger and live composer state.
+    const { requests, completedRequests, controlledByUser, localControl, capabilities, workStatus, nativeCatalogChangesV1 } = state.data;
+    return { requests, completedRequests, controlledByUser, localControl, capabilities, workStatus, nativeCatalogChangesV1 };
+}
+
 /** Also the body of a live Session or Pending update, which carries the same fields. */
-const projectSession = (session: Row): Row => at(at(session, 'lastRuntimeIssue', projectIssue),
-    'pendingActivationFailureDetails', within(({ reason }) => ({ reason })));
+const projectSession = (grant: ApiTokenGrantV1) => (session: Row): Row => {
+    const projected = at(at(session, 'lastRuntimeIssue', projectIssue),
+        'pendingActivationFailureDetails', within(({ reason }) => ({ reason })));
+    if (session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
+        const owner = at(projected, 'ownerMetadata', value => projectDocument(value, projectOwnerMetadata(grant)));
+        const display = at(owner, 'displayProjectionV1', projectDisplay);
+        // Current-layout Embed approvals come from shared metadata and the transcript.
+        return at(display, 'agentState', value => projectDocument(value, () => null));
+    }
+    if (session.encryptionMode === 'e2ee' || (session.metadataLayoutVersion !== undefined && session.metadataLayoutVersion !== 0)) return projected;
+    return at(at(projected, 'metadata', value => projectDocument(value, plain => projectLegacyPlainDocument(plain, projectLegacyMetadata(grant)))),
+        'agentState', value => projectDocument(value, plain => projectLegacyPlainDocument(plain, projectLegacyAgentState)));
+};
 
 const projectReplyProgress = (progress: Row): Row => at(progress, 'outcome', within(outcome => at(outcome, 'runtimeIssueV1', projectIssue)));
 
@@ -67,8 +131,8 @@ function projectPending(row: Row): Row {
 export function projectHttpAnswerForRequester<T>(request: Partial<Pick<FastifyRequest, 'apiTokenPrincipal'>>, answer: T): T {
     if (!request.apiTokenPrincipal || !readEmbedVisitorSender(request.apiTokenPrincipal) || !isRow(answer)) return answer;
     let projected: Row = answer;
-    projected = at(projected, 'session', within(projectSession));
-    projected = at(projected, 'sessions', each(projectSession));
+    projected = at(projected, 'session', within(projectSession(request.apiTokenPrincipal.grant)));
+    projected = at(projected, 'sessions', each(projectSession(request.apiTokenPrincipal.grant)));
     projected = at(projected, 'turns', each(projectTurn));
     projected = at(projected, 'message', within(projectMessage));
     projected = at(projected, 'messages', each(projectMessage));
@@ -80,21 +144,27 @@ export function projectHttpAnswerForRequester<T>(request: Partial<Pick<FastifyRe
     return projected as T;
 }
 
-/** A live Run in the Session. Its error's own code can name the owner's limit too. */
+/** A live Run in the Session, without the owner's accounts, limits and profile. Its error's own code can name a limit too. */
 export function projectExecutionRunUpdateForVisitor(payload: Row): Row {
-    return at(payload, 'run', within(run => at(run, 'error', within(error => {
+    return at(payload, 'run', within(({ resolvedSelection: _selection, requestedConfiguration: _requested, sideQuestionEffectiveModelId: _sideModel,
+        connectedServicesDefaultWarning: _warning, usageLimitRecovery: _limit,
+        profileId: _profile, profileSourceCustody: _custody, launchOrigin: _origin, ...run }) => at(run, 'error', within(error => {
         const issue = SessionRuntimeIssueV1Schema.safeParse(error.runtimeIssueV1);
         const reduced = issue.success ? projectSessionRuntimeIssueForVisitorV1(issue.data) : undefined;
         return { code: reduced?.code ?? 'answer_failed', ...(reduced ? { runtimeIssueV1: reduced } : {}) };
     }))));
 }
 
+/** Visitors with the same choices read the same live update. */
+export const readVisitorChoicesKey = (grant: ApiTokenGrantV1): string => JSON.stringify(
+    [SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1].map(action => isApiTokenGrantActionAllowedV1(grant, action)));
+
 /** The body of a live Session update for an Embed's visitor. */
-export function projectSessionUpdateBodyForVisitor(body: Row): Row {
+export function projectSessionUpdateBodyForVisitor(body: Row, grant: ApiTokenGrantV1): Row {
     switch (body.t) {
         case 'update-session':
         case 'pending-changed':
-            return projectSession(body);
+            return projectSession(grant)(body);
         case 'new-message':
         case 'message-updated':
             return at(body, 'message', within(projectMessage));

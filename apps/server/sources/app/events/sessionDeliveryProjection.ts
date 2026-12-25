@@ -8,7 +8,7 @@ import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@h
 import { appliesDurableMessageAppends, consumesSessionLatestMessage, consumesSessionPersonalEvents, readSessionSocketConsumption } from '@/app/api/socket/sessionConsumption';
 import { readAccountStoredContentCompatibilityForSocketData } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
-import { projectExecutionRunUpdateForVisitor, projectSessionUpdateBodyForVisitor } from '@/app/session/access/embedVisitorFailureProjection';
+import { projectExecutionRunUpdateForVisitor, projectSessionUpdateBodyForVisitor, readVisitorChoicesKey } from '@/app/session/access/embedVisitorFailureProjection';
 import { readEmbedVisitorSender } from '@/app/session/access/sessionAccessAuthentication';
 import { log } from '@/utils/logging/log';
 import type { SocketRoomEventName } from './socketRoomEmitter';
@@ -56,8 +56,12 @@ function projectPayloadForSocket(data: Socket['data'], payload: unknown): unknow
             return { ...container, body: viewerBody };
         }) as typeof container;
     if (!readEmbedVisitorSender(data.apiTokenPrincipal)) return viewed;
-    return projectOncePerDelivery(embedVisitorProjectionByDelivery, viewed, () =>
-        ({ ...viewed, body: projectSessionUpdateBodyForVisitor(viewed.body as Readonly<Record<string, unknown>>) }));
+    const { grant } = data.apiTokenPrincipal;
+    const byChoices = projectOncePerDelivery(embedVisitorProjectionByDelivery, viewed, () => new Map()) as Map<string, unknown>;
+    const choices = readVisitorChoicesKey(grant);
+    if (!byChoices.has(choices)) byChoices.set(choices,
+        { ...viewed, body: projectSessionUpdateBodyForVisitor(viewed.body as Readonly<Record<string, unknown>>, grant) });
+    return byChoices.get(choices);
 }
 
 /** Live transcript segments: delivered to UI consumers only through admitted live demand. */

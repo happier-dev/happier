@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { buildEmbedParentGrantV1 } from './buildEmbedParentGrantV1.js';
+import { EmbedConfigV1Schema } from './embedConfigV1.js';
 import { applyComposerControlAcknowledgementV1, ComposerOptionsInputV1Schema, projectComposerOptionsInputV1 } from './embedSessionOptionsV1.js';
 
 describe('bounded composer options projection', () => {
@@ -35,6 +37,25 @@ describe('bounded composer options projection', () => {
             result: { ok: true, sessionId: 's', modelId: 'requested', status: 'armed', activeSelection,
                 requestedSelection: { ...activeSelection, modelId: 'requested' } },
         })).toEqual({ ...options, modelSelectionIntentV1: { v: 1, selection: activeSelection, updatedAt: 0 } });
+    });
+    it("leaves an Agent's own model picker to visitors who may change the model", () => {
+        const select = (id: string, extra = {}) => ({ id, name: id, type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }], ...extra });
+        const catalog = (configOptions: unknown[], extra = {}) => ({ v: 1, agentId: 'agent', updatedAt: 1, configOptions, ...extra });
+        const overrides = (...ids: string[]) => ({ v: 1, updatedAt: 1, overrides: Object.fromEntries(ids.map(id => [id, { updatedAt: 1, value: 'a' }])) });
+        const metadata = {
+            sessionConfigOptionsV1: catalog([select('engine'), select('effort')], { modelConfigOptionId: 'engine' }),
+            acpConfigOptionsV1: catalog([select('model'), select('picker', { category: 'model' }), select('effort')]),
+            sessionConfigOptionOverridesV1: overrides('engine', 'effort'),
+            acpConfigOptionOverridesV1: overrides('model', 'picker', 'effort'),
+        };
+        const config = EmbedConfigV1Schema.parse({ v: 1, ui: { attachments: true }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null });
+        const visitor = (changeModel: boolean) => projectComposerOptionsInputV1(metadata, buildEmbedParentGrantV1({
+            send: true, approve: false, changeModel, models: null, permissionModes: null, sites: ['https://example.com'], create: null }, config));
+        expect(visitor(true)).toEqual(metadata);
+        expect(visitor(false)).toEqual({
+            sessionConfigOptionsV1: catalog([select('effort')]), acpConfigOptionsV1: catalog([select('effort')]),
+            sessionConfigOptionOverridesV1: overrides('effort'), acpConfigOptionOverridesV1: overrides('effort'),
+        });
     });
     it('retains existing alias inputs without exporting the complete owner view', () => {
         const override = { v: 1, updatedAt: 10, overrides: { thinking: { value: true, updatedAt: 10 } } };

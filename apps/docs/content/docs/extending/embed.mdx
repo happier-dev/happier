@@ -153,6 +153,11 @@ In 0.3 development, your Happier app gives an embed the key of each encrypted Se
 you allow. It does this when the app starts, reconnects, or saves the embed. Until then the
 SDK answers `session_key_pending`; forward it so your user can see that the Session isn't ready.
 
+A visitor can read the allowed Session's conversation, title and status, along with approval prompts and the
+model and permission options available to the embed. The Account-wide Session list requires Account access.
+The visitor view omits private Session metadata such as the owner's workspace path and computer name.
+Conversation text and approval prompts can still mention these details.
+
 In an encrypted Session, a visitor's browser holds the chat's key, so an error message
 written into the chat can be read there, although the frame shows only a short sentence.
 

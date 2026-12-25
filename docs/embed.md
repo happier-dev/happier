@@ -177,6 +177,14 @@ you trust the dashboard backend and page code to access.
 Revocation ends future credential access and cascades to
 children; it cannot recall keys or content already disclosed.
 
+A visitor's credential reads the allowed Session and its transcript. The frame uses its shared title and status,
+approval prompts, and the model and permission options available to its grant. The Account-wide Session list is
+reserved for Account access. For current-layout Sessions, Home sends the shared metadata and display, the plain
+composer projection where available, and opaque Account-encrypted owner envelopes where present. The visitor
+response omits the owner's workspace path, computer name and unneeded agent state. Retained plain Sessions
+also carry the approval ledger their frame uses. Chat messages and approval prompts can themselves mention
+the workspace or computer.
+
 A visitor's credential reads the owner's Session. Where an HTTP answer or a live update leaves Home for it, Home reduces
 every failure in a Session, turn, message or Pending row to whether writing again can help
 (`projectSessionRuntimeIssueForVisitorV1`, applied by `embedVisitorFailureProjection.ts`): no Provider, account, plan or computer.

@@ -23,6 +23,25 @@ export const ComposerOptionsInputV1Schema = lazyZodSchema(() => (<T extends z.Zo
 
 export type ComposerOptionsInputV1 = z.infer<typeof ComposerOptionsInputV1Schema>;
 
+/** Some Agents offer their models as an ordinary option. It belongs to the model choice, and so does what was picked in it. */
+function omitModelConfigOptions(options: ComposerOptionsInputV1): ComposerOptionsInputV1 {
+    const { sessionConfigOptionsV1, acpConfigOptionsV1, sessionConfigOptionOverridesV1, acpConfigOptionOverridesV1, ...rest } = options;
+    const modelIds = new Set(['model']);
+    for (const catalog of [sessionConfigOptionsV1, acpConfigOptionsV1]) for (const { id, name, category } of catalog?.configOptions ?? []) {
+        if (id === catalog?.modelConfigOptionId || category === 'model' || id.toLowerCase() === 'model' || name.toLowerCase() === 'model') modelIds.add(id);
+    }
+    const withoutModel = ({ modelConfigOptionId: _model, ...catalog }: NonNullable<typeof sessionConfigOptionsV1>) =>
+        ({ ...catalog, configOptions: catalog.configOptions.filter(({ id }) => !modelIds.has(id)) });
+    const withoutPick = (saved: NonNullable<typeof sessionConfigOptionOverridesV1>) =>
+        ({ ...saved, overrides: Object.fromEntries(Object.entries(saved.overrides).filter(([id]) => !modelIds.has(id))) });
+    return { ...rest,
+        ...(sessionConfigOptionsV1 && { sessionConfigOptionsV1: withoutModel(sessionConfigOptionsV1) }),
+        ...(acpConfigOptionsV1 && { acpConfigOptionsV1: withoutModel(acpConfigOptionsV1) }),
+        ...(sessionConfigOptionOverridesV1 && { sessionConfigOptionOverridesV1: withoutPick(sessionConfigOptionOverridesV1) }),
+        ...(acpConfigOptionOverridesV1 && { acpConfigOptionOverridesV1: withoutPick(acpConfigOptionOverridesV1) }),
+    };
+}
+
 /** Select before parsing: unrelated owner metadata never enters the transported projection. */
 export function projectComposerOptionsInputV1(metadata: unknown, grant?: ApiTokenGrantV1 | null): ComposerOptionsInputV1 {
     const record = metadata !== null && typeof metadata === 'object' && !Array.isArray(metadata)
@@ -38,7 +57,8 @@ export function projectComposerOptionsInputV1(metadata: unknown, grant?: ApiToke
         }
         if (record[key] !== undefined) projected[key] = record[key];
     }
-    return ComposerOptionsInputV1Schema.parse(projected);
+    const options = ComposerOptionsInputV1Schema.parse(projected);
+    return grant === undefined || (grant && isApiTokenGrantActionAllowedV1(grant, 'session.model.set')) ? options : omitModelConfigOptions(options);
 }
 
 /** Acknowledged control facts replace only this bound Session's in-memory projection. */
