@@ -394,7 +394,7 @@ describe('a message send after Stop', () => {
     const startTimeouts: (number | undefined)[] = [];
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'daemon-global',
       mode: 'plain', ctx: null,
-      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async (_method, _request, options) => {
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async (_method, _request, options?: Readonly<{ signal?: AbortSignal; timeoutMs?: number | null }>) => {
         startTimeouts.push(options?.timeoutMs ?? undefined);
         observer.abort();
         return { type: 'success', sessionId };
