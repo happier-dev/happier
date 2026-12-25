@@ -69,7 +69,7 @@ describe('Machine census membership through public Sync and real stores', () => 
         it.each([0, 1])('person restore %i publishes the retained Home Machine and follows descriptor adoption', async attempt => {
             if (attempt === 1) expect(firstRestoreCompleted).toBe(true);
             const credentials = { token: `e30.${btoa(JSON.stringify({ sub: accountId, attempt }))}.signature`,
-                secret: encodeBase64(secret, 'base64') };
+                secret: encodeBase64(secret, 'base64url') };
             const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
             const { ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
             const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
@@ -100,6 +100,7 @@ describe('Machine census membership through public Sync and real stores', () => 
                 if (path === '/v1/auth') return Response.json({ token: credentials.token });
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+                if (path === '/v1/account/profile') return Response.json({ id: accountId });
                 if (path === '/v1/machines') return Response.json([row]);
                 if (path === '/v1/account/project-rows/list') return Response.json({ status: 'listed', coverage: 'complete', rows: workspaceRows });
                 if (path === '/v1/account/project-rows/read') {
@@ -158,7 +159,7 @@ describe('Machine census membership through public Sync and real stores', () => 
                 serverId: selected.serverId, generation: selected.generation,
             }));
             const { apiSocket } = await import('@/sync/api/session/apiSocket');
-            expect(apiSocket.getAccountEncryptionObservationBinding(credentials)).not.toBeNull();
+            await vi.waitFor(() => expect(apiSocket.getAccountEncryptionObservationBinding(credentials)).not.toBeNull());
             const openedRef = { ...workspaceRef, id: `${workspaceRef.id}-opened`, rootPath: `${workspaceRef.rootPath}/opened` };
             const openedKey = { ...workspaceKey, id: openedRef.id };
             workspaceRows = [...workspaceRows, { key: openedKey, revision: 1,
@@ -397,7 +398,7 @@ describe('Machine census membership through public Sync and real stores', () => 
         const { useMachinePageTarget } = await import('@/components/machines/page/useMachinePageTarget');
         selections.length = 0;
         const page = await renderScreen(createElement(function MachinePageProbe() {
-            const pageTarget = useMachinePageTarget();
+            const pageTarget = useMachinePageTarget('full', { captureLastSeenOnOpen: true });
             expect(pageTarget.machine?.id).toBe(neverPublishedId);
             return null;
         }));
