@@ -380,7 +380,7 @@ describe('transcript approval hydration', () => {
             accountId: 'session-account', currentAccount: true }], route: async request => {
             if (request.path === '/v1/artifacts' && request.method === 'GET') { listReads++; return createArtifactListHttpResponse(request.url, []); }
             if (request.path === `/v1/artifacts/${artifactId}` && request.method === 'POST') {
-                expect(request.body).toEqual({ kind: 'prompt', expectedHeaderVersion: 1 });
+                expect(request.body).toEqual({ kind: 'prompt', expectedHeaderVersion: 1, updateOperationId: expect.any(String) });
                 kind = 'prompt';
                 writes++;
                 return Response.json({ success: true });
@@ -549,7 +549,7 @@ describe('transcript approval hydration', () => {
             });
         } });
         const disconnect = await home.restoreActiveConnection();
-        const { storage, useTranscriptApprovalArtifactsForSession, useOpenApprovalSessionReferences } = await import('@/sync/domains/state/storage');
+        const { storage, useTranscriptApprovalArtifactsForSession } = await import('@/sync/domains/state/storage');
         const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
         const { INBOX_ARTIFACT_KINDS } = await import('@/sync/domains/artifacts/inboxArtifacts');
         const shell = await renderHook(() => null, { wrapper: InboxSummaryProvider });
@@ -564,10 +564,7 @@ describe('transcript approval hydration', () => {
             const { decryptArtifactListItems } = await import('@/sync/engine/artifacts/syncArtifacts');
             const observed = await decryptArtifactListItems({ artifacts: inventory, encryption: null, artifactDataKeys: new Map() });
             await act(async () => { storage.getState().applyArtifacts(observed.filter((row): row is NonNullable<typeof row> => row !== null)); });
-            const hook = await renderHook(() => ({
-                approvals: useTranscriptApprovalArtifactsForSession({ serverId: home.serverId, sessionId: 's1' }, presents),
-                open: useOpenApprovalSessionReferences(),
-            }));
+            const hook = await renderHook(() => useTranscriptApprovalArtifactsForSession({ serverId: home.serverId, sessionId: 's1' }, presents));
             const duplicate = await renderHook(() => useTranscriptApprovalArtifactsForSession({ serverId: home.serverId, sessionId: 's1' }, presents));
             await act(async () => { await vi.waitFor(() => expect(reads).toHaveLength(1)); });
             const { sync } = await import('@/sync/sync');
@@ -584,12 +581,12 @@ describe('transcript approval hydration', () => {
                 }); });
             }
             await act(async () => { responseReady.resolve(); await inFlight; });
-            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().approvals).toHaveLength(1)); });
-            expect(hook.getCurrent().approvals[0]?.approval.status).toBe('executed');
-            expect(hook.getCurrent().open).toEqual(scenario === 'settled-during-read'
-                ? [{ kind: 'exact', address: { serverId: 'srv_other_home', sessionId: 's1' } }] : []);
+            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent()).toHaveLength(1)); });
+            expect(hook.getCurrent()[0]?.approval.status).toBe('executed');
+            // The settled request leaves the open list; the other Home's still waits there, listed from its header alone.
+            expect(Object.keys(storage.getState().artifactListedOpenApprovals)).toEqual(scenario === 'settled-during-read' ? ['other'] : []);
             expect(duplicate.getCurrent()[0]?.approval.status).toBe('executed');
-            expect(reads).toEqual([{ artifactIds: scenario === 'settled-during-read' ? [artifactId, 'other'] : [artifactId] }]);
+            expect(reads).toEqual([{ artifactIds: [artifactId] }]);
             expect(storage.getState().artifactInventoryKindsLoaded).toEqual([]);
             expect(listSelections[0]).toBe(JSON.stringify(INBOX_ARTIFACT_KINDS));
             expect(listSelections.every(selection => selection === null || selection === JSON.stringify(INBOX_ARTIFACT_KINDS))).toBe(true);
