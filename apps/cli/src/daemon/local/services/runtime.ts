@@ -680,7 +680,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     };
     const defaultRunTargetsProvider: LocalServiceRunTargetsProvider = async (roots, options) => {
         // A guest's own Session without their sign-in here: only its folder, which this Machine recorded.
-        if (options?.projectDefinitionAccount === null) return await discoverLocalServiceRunTargets({ ...options, roots: roots ?? [], acceptedWorkspaceRefs: [] });
+        if (options?.projectDefinitionAccount === null) return await discoverLocalServiceRunTargets({ acceptedWorkspaceRefs: [], ...options, roots: roots ?? [] });
         // A requester's own Session read names its Account; every other read is the daemon's.
         const account = options?.projectDefinitionAccount ?? params.projectDefinitionAccount;
         const source = await readWorkspaceFacts(options?.projectDefinitionAccount);

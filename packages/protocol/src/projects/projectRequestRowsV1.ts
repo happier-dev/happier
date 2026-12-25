@@ -13,8 +13,8 @@ import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
  * folders they have on that computer, with those Projects' saved setup, inside the sealed request. It saves what an Open changed.
  */
 export function readsProjectRequestRowsV1(actionId: string): boolean {
-  return isProjectWorkspaceSyncOpenActionV1(actionId) || actionId === 'machines.terminal.list' || actionId === 'execution.run.start'
-    || isMachineTerminalOpenOrRestartActionIdV1(actionId);
+  return isProjectWorkspaceSyncOpenActionV1(actionId) || actionId === 'machines.terminal.list'
+    || actionId === 'localServices.launcher.start' || actionId === 'execution.run.start' || isMachineTerminalOpenOrRestartActionIdV1(actionId);
 }
 
 /** Only this computer's folders, without the names the person gave them, and what a start in those Projects uses. */

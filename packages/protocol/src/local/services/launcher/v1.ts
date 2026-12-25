@@ -238,6 +238,8 @@ export const DaemonLocalServiceLauncherSnapshotRequestV1Schema = lazyZodSchema((
     scope: z.optional(z.enum(['workspace', 'machine'])),
     // Session-less project scoping: a project surface can scope by its repo root with no session.
     workspaceRoot: z.optional(WorkspaceRefV1WriteSchema.shape.rootPath),
+    /** Which of the caller's own Projects the Session's folder is, for a computer that can't open them. */
+    workspaceRef: z.optional(z.pick(WorkspaceRefV1WriteSchema, { id: true, serverId: true })),
     /** Read-only native review for the ordinary Start approval, never execution. */
     startReview: z.optional(z.strictObject({ request: DaemonLocalServiceLauncherStartRequestV1Schema,
         surface: z.keyof(ActionSurfaceSchema) })),
@@ -380,7 +382,7 @@ export type DaemonLocalServiceLauncherStartResponseV1 = z.infer<
 // shared leaf request; responses are lean and carry the post-action snapshot where relevant.
 // ---------------------------------------------------------------------------
 
-export const DaemonLocalServiceLauncherLeafRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(DaemonLocalServiceLauncherSnapshotRequestV1Schema, { projection: true }), {
+export const DaemonLocalServiceLauncherLeafRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(DaemonLocalServiceLauncherSnapshotRequestV1Schema, { projection: true, workspaceRef: true }), {
     targetId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
   })));
 export type DaemonLocalServiceLauncherLeafRequestV1 = z.infer<

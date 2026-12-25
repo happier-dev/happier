@@ -100,6 +100,8 @@ details; this list is the overview.
   uses there.** Your own device opens them and sends their text with the start, sealed
   to that computer. The Home can't read it. Memory stays out when it is off for the
   Session.
+- **The services a Project declares, on somebody else's computer.** The Home can see their
+  names and whether they run, not their commands.
 - **Which triggers are renewed after you replace a cloud key is the Home's answer.** With
   "Allow" on for encrypted Workflows, the App saves again every trigger the Home lists as
   held by Happier for that key, so a dishonest Home could have a trigger of your own saved

@@ -332,7 +332,7 @@ export const DaemonLocalServiceInventoryWatchRequestV1Schema = lazyZodSchema(() 
   /** Compare only this admitted launcher projection; no Machine inventory facts leave this watch. */
   launcherProjection: z.optional(z.strictObject({
     request: z.pick(DaemonLocalServiceLauncherSnapshotRequestV1Schema, {
-      sessionId: true, scope: true, workspaceRoot: true, projection: true,
+      sessionId: true, scope: true, workspaceRoot: true, workspaceRef: true, projection: true,
     }),
     // The caller already holds these targets. Echoing them closes the read/watch gap
     // without introducing a retained cursor or exposing unrelated inventory changes.

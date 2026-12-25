@@ -251,7 +251,7 @@ describe("Services ingress read of a guest's own Session", () => {
         machineAdmission: { actorAccountId, custodianAccountId: 'custodian', machineId: 'machine_1',
           installationId: 'installation_1', role: 'use', encryptionMode: 'plain' },
       }));
-    return { snapshot, ownerRoot, definitionAccounts };
+    return { snapshot, guestRoot, ownerRoot, definitionAccounts };
   };
   const otherPersonsFacts = ['owner-app', 'owner-private', 'owner-listener', 'owner-starting', '5173', '5174'];
 
@@ -283,6 +283,25 @@ describe("Services ingress read of a guest's own Session", () => {
     expect(read).toContain('starting-here');
     // Told explicitly that no Account opens the Project's definition: the Machine owner's never does.
     expect(definitionAccounts).toEqual([null]);
+  });
+
+  it("lists what the files in their folder declare, under the id their own Projects have for it, without its command", async () => {
+    const { snapshot, guestRoot, ownerRoot } = await setup({});
+    for (const [root, name] of [[guestRoot, 'guest-api'], [ownerRoot, 'owner-api']] as const) {
+      await mkdir(join(root, '.happier'), { recursive: true });
+      await writeFile(join(root, '.happier', 'project.json'), JSON.stringify({ version: 1, services: {
+        [name]: { source: { kind: 'command', command: `${name}-command --token hidden` }, port: 4400 } } }));
+    }
+    type Listed = { snapshot: { targets: { title: string; declaration?: { workspaceRefId: string }; workspace?: unknown; actions: string[]; serviceState?: string }[] } };
+    const workspaceRef = { id: 'guest-folder', serverId: 'home-identity' };
+    const read = await snapshot({ sessionId: 'guest-session', workspaceRoot: ownerRoot, workspaceRef });
+    const declared = (JSON.parse(read) as Listed).snapshot.targets.find(target => target.title === 'guest-api');
+    expect(declared).toMatchObject({ declaration: { workspaceRefId: 'guest-folder' }, serviceState: 'stopped', actions: ['start'],
+      workspace: { workspaceId: 'guest-folder', serverId: 'home-identity', machineId: 'machine_1', rootPath: guestRoot } });
+    expect(read).toContain('guest-app:dev');
+    for (const fact of ['guest-api-command', 'hidden', ...otherPersonsFacts, 'owner-api']) expect(read).not.toContain(fact);
+    // Without that id there is no Project of theirs to start it in.
+    expect(await snapshot({ sessionId: 'guest-session' })).not.toContain('guest-api');
   });
 
   it("lets a guest open their own program from the list, and only the Machine owner stop a found one", async () => {

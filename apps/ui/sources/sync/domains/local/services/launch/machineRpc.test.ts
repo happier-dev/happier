@@ -265,6 +265,32 @@ describe('local service launcher machine RPC client', () => {
         await expect(fetchLocalServiceLauncherSnapshotViaMachineRpc(input)).resolves.toEqual({ ok: true, snapshot });
     });
 
+    it('tells another person\'s computer which of the caller\'s own Projects the Session\'s folder is', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { fetchLocalServiceLauncherSnapshotViaMachineRpc, watchLocalServiceLauncherSnapshotViaMachineRpc } = await import('./machineRpc');
+        const scope = { serverId: 'server_1', accountId: 'guest' };
+        const machine = (id: string, isShared: boolean) => createMachineFixture({ id, isShared });
+        const previous = storage.getState();
+        storage.setState({ profileScope: scope, projectAccountRows: createProjectAccountRowsFixture(scope, {
+            workspaceRefs: ['shared', 'own'].map(machineId => ({ id: `ref-${machineId}`, serverId: 'server_1', machineId, rootPath: '/work', createdAtMs: 1 })) }),
+            machineListByServerId: { server_1: [machine('shared', true), machine('own', false)] } });
+        try {
+            const sent = async (machineId: string, workspaceRoot: string) => {
+                machineRpcWithServerScopeMock.mockReset().mockResolvedValue({});
+                const input = { machineId, serverId: 'server_1', accountId: 'guest', sessionId: 'session_1', workspaceRoot };
+                await fetchLocalServiceLauncherSnapshotViaMachineRpc(input);
+                await watchLocalServiceLauncherSnapshotViaMachineRpc({ ...input, targets: [] });
+                return machineRpcWithServerScopeMock.mock.calls.map(([{ payload }]) => (payload.launcherProjection?.request ?? payload).workspaceRef);
+            };
+            const project = { id: 'ref-shared', serverId: 'server_1' };
+            expect(await sent('shared', '/work')).toEqual([project, project]);
+            expect(await sent('shared', '/elsewhere')).toEqual([undefined, undefined]);
+            expect(await sent('own', '/work')).toEqual([undefined, undefined]);
+        } finally { storage.setState(previous, true); }
+    });
+
     it('fails closed for unavailable and mismatched daemon launcher responses', async () => {
         machineRpcWithServerScopeMock
             .mockResolvedValueOnce({

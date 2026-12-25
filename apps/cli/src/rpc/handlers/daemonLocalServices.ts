@@ -284,6 +284,7 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
                     ...(request.sessionId ? { sessionId: request.sessionId } : {}),
                     ...(request.scope ? { scope: request.scope } : {}),
                     ...(request.workspaceRoot ? { workspaceRoot: request.workspaceRoot } : {}),
+                    ...(request.workspaceRef ? { workspaceRef: request.workspaceRef } : {}),
                 };
                 const snapshot = await reader.getSnapshot(
                     Object.keys(feedRequest).length > 0 ? feedRequest : undefined,

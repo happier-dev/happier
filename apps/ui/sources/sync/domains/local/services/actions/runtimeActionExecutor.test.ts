@@ -502,6 +502,22 @@ describe('UI local-services runtime action executor', () => {
         });
     });
 
+    it('starts a service on another person\'s computer as the caller\'s own signed Action and reads the lists again', async () => {
+        const { createLocalServicesRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const startLauncherTarget = vi.fn();
+        const onLauncherSnapshot = vi.fn();
+        const executeOnMachine = vi.fn(async () => launcherStartResponse);
+        const execute = createLocalServicesRuntimeActionExecutor({ startLauncherTarget, onLauncherSnapshot, executeOnMachine,
+            isForeignMachine: machineId => machineId === 'machine_1' });
+        const request = { machineId: 'machine_1', targetId: 'target_1', sessionId: 'session_1' };
+        await expect(execute(runtimeArgs({ actionId: 'localServices.launcher.start', input: request,
+            context: { serverId: 'server_1' } }))).resolves.toEqual(launcherStartResponse);
+        expect(executeOnMachine).toHaveBeenCalledWith(expect.objectContaining({ input: request,
+            context: expect.objectContaining({ externalActionTarget: { kind: 'machine', machineId: 'machine_1' } }) }));
+        expect(startLauncherTarget).not.toHaveBeenCalled();
+        expect(onLauncherSnapshot).not.toHaveBeenCalled();
+    });
+
     it('fails launcher start closed when route is missing or input is invalid', async () => {
         const mod = await import('./runtimeActionExecutor').catch(() => null);
 

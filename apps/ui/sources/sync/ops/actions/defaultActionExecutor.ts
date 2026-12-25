@@ -1133,11 +1133,12 @@ function deferActionPort<T>(create: () => T): () => T {
   const runtimeActionExecute = createDefaultRuntimeActionExecutor({ ...opts?.runtimeActions,
     localServices: { ...opts?.runtimeActions?.localServices,
       ...(accountContext ? { catalogBinding: { lifetime: accountContext.accountLifetime,
-        credentialKey: resolveAuthCredentialsScopeKey(accountContext.credentials) } } : {}),
+        credentialKey: resolveAuthCredentialsScopeKey(accountContext.credentials) },
+        isForeignMachine: (machineId: string) => isUiAccountActionForeignMachine(accountContext, machineId) } : {}),
     },
   }, accountContext?.accountLifetime, async (args) => {
     if ((isComputerRuntimeActionId(args.actionId) || Object.hasOwn(LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION, args.actionId)
-      || resolveLocalServiceDomainActionRpcBinding(args.actionId)) && accountContext) {
+      || resolveLocalServiceDomainActionRpcBinding(args.actionId) || args.actionId === 'localServices.launcher.start') && accountContext) {
       return await createUiAccountAction({ account: accountContext })({ ...args,
         context: { ...args.context, actionCaller: args.context.actionCaller ?? { kind: 'host' } } });
     }

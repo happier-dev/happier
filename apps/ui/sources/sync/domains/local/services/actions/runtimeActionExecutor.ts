@@ -7,7 +7,7 @@ import { projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { fetchLocalServiceInventorySummaryViaMachineRpc } from '../inventory/machineRpc';
 import type { LocalServiceRpcFailureMetadata } from '../rpcFailure';
-import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema, type DaemonLocalServiceLauncherLeafRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherStartResponseV1Schema, type DaemonLocalServiceLauncherLeafRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { parseLocalServiceDomainActionRpcRequest, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import type { RuntimeActionExecute, RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
@@ -75,6 +75,7 @@ export type CreateLocalServicesRuntimeActionExecutorInput = Readonly<{
     /** Captured by the existing UI Action Account owner, never resolved from ambient state on reply. */
     catalogBinding?: Readonly<{ lifetime: ServerAccountScopeLifetime; credentialKey: string }>;
     executeOnMachine?: RuntimeActionExecute;
+    isForeignMachine?: (machineId: string) => boolean;
     resolveMachineId?: (args: RuntimeActionExecuteArgs) => string | null | undefined;
     readWorkspaceRefs?: () => Readonly<{ serverId: string; accountId: string; refs: readonly WorkspaceRefV1[] }> | null;
     request?: LocalServiceInventorySnapshotRequest
@@ -432,8 +433,17 @@ export function createLocalServicesRuntimeActionExecutor(
             if (!machineId) return disabledResult('local_services_machine_unavailable');
             const targetId = readTargetIdFromInput(parsed.input);
             if (!targetId) return invalidParametersResult;
-            if (!startLauncherTarget) return routeFailureResult(args.context, 'launcher', 'unavailable');
             const request = DaemonLocalServiceLauncherStartRequestV1Schema.parse(parsed.input);
+            // Another person's computer starts it for the caller, with the folders and saved setup their device sends along.
+            if (input.isForeignMachine?.(machineId) && input.executeOnMachine) {
+                const result = await input.executeOnMachine({ ...args, input: request, context: {
+                    ...args.context, externalActionTarget: args.context.externalActionTarget ?? { kind: 'machine', machineId },
+                } });
+                const response = DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(result);
+                if (response.success && response.data.status === 'succeeded') invalidateServiceStores({ machineId, serverId });
+                return result;
+            }
+            if (!startLauncherTarget) return routeFailureResult(args.context, 'launcher', 'unavailable');
             const result = await startLauncherTarget({
                 machineId,
                 targetId,

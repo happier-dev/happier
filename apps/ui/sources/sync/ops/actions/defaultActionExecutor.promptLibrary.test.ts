@@ -2074,6 +2074,25 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(homes.artifacts(focusedServerId).read(artifactId)).toBeNull();
         for (const { input } of updates) expect(input).toMatchObject({ expectedHeaderVersion: expect.any(Number), expectedBodyVersion: expect.any(Number) });
     });
+    it('starts a service on another person\'s computer with the caller\'s own signed Action', async () => {
+        const response = { protocolVersion: 1 as const, machineId: 'machine_1', targetId: 'target_1', status: 'succeeded' as const,
+            snapshot: { v: 1 as const, machineId: 'machine_1', sessionId: 'session_1', updatedAt: 1, targets: [] } };
+        const received: unknown[] = [];
+        const hosted = await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine_1',
+            installationId: 'runtime-installation', actionId: 'localServices.launcher.start', tokenEpoch: 0,
+            custodian: { accountId: 'owner', displayName: 'Owner' }, sharedMachineRole: 'manage',
+            execute: input => { received.push(input); return response; } });
+        homes.answer(serverId, '/v1/machines', { body: [hosted.machine] });
+        const machine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'owner', machine: hosted.machineProjection });
+        storage.setState({ machines: { machine_1: machine }, machineListByServerId: { [serverId]: [machine] } });
+        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        const input = { machineId: 'machine_1', targetId: 'target_1', sessionId: 'session_1' };
+        await expect(executeRuntime(createDefaultActionExecutor(), { actionId: 'localServices.launcher.start', input,
+            context: { defaultSessionId: 'session_1', serverId } })).resolves.toEqual(response);
+        expect(received).toEqual([input]);
+        expect(rpc.machine.mock.calls.map(([request]) => request.method)).not.toContain('daemon.localServices.launcher.start');
+    });
+
     it('routes simulator runtime actions through the canonical host bridge and keeps other families fail-closed', async () => {
         seedSession(true);
         const snapshot = {

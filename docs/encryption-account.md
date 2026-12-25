@@ -2420,7 +2420,13 @@ Account. It returns the opened folder (`accountRows`), and the person's device
 saves it, only for that Machine. Without these rows an Open is refused before
 anything is cloned or created. An Agent on that Machine sends none, so it can't
 open a Project for the person yet. The person who owns that Machine can see what
-was sent.
+was sent. A service whose Project has setup steps can't start there yet: the
+person's earlier consent to those steps is encrypted for their own devices.
+
+The list of declared services there is a plain read. It names the Session and the
+id of the person's own Project for its folder (`workspaceRef`); the Machine takes
+the folder from the Session's record and answers without the commands. A service
+that is only in the saved Project setup, not in the folder's files, isn't listed.
 
 Same-Account Actions continue to use the Account's current frame. The SDK reads currentness
 with its API token when it seals using Account custody. Machine, Runner and independent invocation keys keep their existing

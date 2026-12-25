@@ -1,6 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionOperationSnapshotV1, LocalServiceLauncherSnapshotV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol';
-import { hasUncertainLocalServiceNativeCustodyV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { hasUncertainLocalServiceNativeCustodyV1, type DaemonLocalServiceLauncherSnapshotRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 
 import { getHostWorktreePortsOwner, type WorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
 import { canonicalAbsolutePathsEqual, expandHomeDirPath } from '../../../../utils/path/expandHomeDirPath';
@@ -39,6 +40,8 @@ export type LocalServiceLauncherFeedSnapshotRequest = Readonly<{
     scope?: 'workspace' | 'machine';
     /** Session-less project scoping by repo root (canonicalized at this daemon boundary). */
     workspaceRoot?: string;
+    /** Names only the folder of the requester's own Session, where no Account here opens their Projects. */
+    workspaceRef?: DaemonLocalServiceLauncherSnapshotRequestV1['workspaceRef'];
 }>;
 
 export type LocalServiceLauncherFeed = Readonly<{
@@ -46,8 +49,9 @@ export type LocalServiceLauncherFeed = Readonly<{
         inventoryEntries?: readonly NormalizedLocalServiceInventoryEntry[]): Promise<LocalServiceLauncherSnapshotV1>;
 }>;
 
+type LocalServiceRunTargetsProviderOptions = LocalServiceRunTargetDiscoveryOptions & Readonly<{ acceptedWorkspaceRefs?: readonly MachineWorkspaceRefV1[] }>;
 export type LocalServiceRunTargetsProvider =
-    (workspaceRoots?: readonly string[], options?: LocalServiceRunTargetDiscoveryOptions) => LocalServiceRunTargetDiscovery | Promise<LocalServiceRunTargetDiscovery>;
+    (workspaceRoots?: readonly string[], options?: LocalServiceRunTargetsProviderOptions) => LocalServiceRunTargetDiscovery | Promise<LocalServiceRunTargetDiscovery>;
 
 /**
  * Resolves the workspace PATH(s) a session id is anchored to. The feed turns a
@@ -171,7 +175,7 @@ async function resolveRunTargets(
     value: CreateLocalServiceLauncherFeedInput['runTargets'],
     onError: CreateLocalServiceLauncherFeedInput['onRunTargetsError'],
     workspaceRoots?: readonly string[],
-    options?: LocalServiceRunTargetDiscoveryOptions,
+    options?: LocalServiceRunTargetsProviderOptions,
 ): Promise<LocalServiceRunTargetDiscovery | undefined> {
     if (!value) return { targets: [], worktreePortDefinitions: [] };
     if (typeof value !== 'function') return { targets: value, worktreePortDefinitions: [] };
@@ -298,7 +302,10 @@ export function createLocalServiceLauncherFeed(
             // The requester's own discovery stays private to this read: their Account qualifies its
             // Projects, and the Machine's shared observation is neither read nor replaced.
             const own = ownSession ? await resolveRunTargets(input.runTargets, input.onRunTargetsError, workspaceScopePaths,
-                { includePackageScripts, projectDefinitionAccount: ownSession.account }) : undefined;
+                { includePackageScripts, projectDefinitionAccount: ownSession.account,
+                    // The folder comes from this Machine's own record of the Session, never from the request.
+                    ...(ownSession.account === null && request?.workspaceRef && workspaceScopePaths?.[0] ? { acceptedWorkspaceRefs: [{
+                        ...request.workspaceRef, machineId: input.machineId, rootPath: workspaceScopePaths[0], createdAtMs: 0 }] } : {}) }) : undefined;
             if (!bindingsOnly && !ownSession && request?.discovery !== 'cached') {
                 await refreshRunTargets(workspaceScopePaths, request?.signal, { includePackageScripts }, true);
             }
@@ -422,7 +429,10 @@ export function createLocalServiceLauncherFeed(
                         actions: [...target.actions, 'start' as const] };
                 }), (input.startOperations?.() ?? []).filter(operation => ownSessionId === undefined || operation.scope.sessionId === ownSessionId),
                     input.machineId, workspaceScopePaths))
-                    .filter(target => target.declaration !== undefined || !input.history?.isDismissed(target.id))],
+                    .filter(target => target.declaration !== undefined || !input.history?.isDismissed(target.id))
+                    // Here a declared Service shows its name and state, not its command.
+                    .map(target => ownSession?.account === null && target.declaration && target.source === 'managed_service'
+                        ? { ...target, commandPreview: undefined } : target)],
             };
         },
     };

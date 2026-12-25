@@ -2424,6 +2424,47 @@ describe('accepted Project Service declaration starter', () => {
         await handle.stop();
     });
 
+    it('starts a Service for an encrypted guest from the folders and saved setup their own device sent', async () => {
+        const h = await fixture();
+        const channel = await createRequesterCurrentnessSocketHarness();
+        cleanups.push(() => channel.close());
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+            accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId: 'owner', accountEncryptionMode: 'e2ee',
+            serverIdentityId: 'stable-home', machineId: 'machine', installationId: 'installation', actionId: 'localServices.launcher.start',
+            requestId: 'service-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+        } });
+        vi.mocked(axios.get).mockImplementation(async url => String(url).endsWith('/v1/account/profile')
+            ? { status: 200, data: { id: 'bob' } }
+            : { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1 } });
+        const rowPost = h.post.getMockImplementation()!;
+        h.post.mockImplementation(async (url, body, options) => {
+            if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
+            if (String(url).endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`)) throw new Error('Their Project rows are closed on this computer');
+            return await rowPost(url, body, options);
+        });
+        const { lastOpenedAtMs: _recency, ...folder } = { lastOpenedAtMs: 1, ...h.workspace };
+        const admitted = await admitRequesterAccountActionContext({ authorization, credentials: { token: 'bob', encryption: null },
+            serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true,
+            invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user', requesterPolicy: {
+                actionId: 'localServices.launcher.start', requestId: 'service-request', approvalRequired: false, projectRows: { workspaceRefs: [folder] } } } });
+        if (!admitted) throw new Error('Requester custody not admitted');
+        cleanups.push(() => admitted.dispose());
+        const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
+            serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', target: authorization.binding.target,
+            installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey, isCurrent: admitted.isCurrent });
+        if (!carrier) throw new Error('Requester HTTP custody not admitted');
+        // This replaces constructor state, not admission or native review logic.
+        Reflect.deleteProperty(h.runtime, 'credentials');
+        Object.assign(h.runtime, { accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent });
+        const ingress = { ...h.ingress, callerInputAuthorization: carrier,
+            machineAdmission: { ...h.ingress.machineAdmission!, actorAccountId: 'bob', role: 'use' as const } };
+        const started = await h.routes.startTarget!(h.request, ingress, { ...h.context, authority: 'present_user' });
+        expect(started).toMatchObject({ status: 'succeeded' });
+        const service = h.owner.listProjectServices().find(candidate => candidate.requester.accountId === 'bob');
+        expect(service?.snapshot().state).toBe('running');
+        await service?.stop();
+    });
+
     it('reviews fresh accepted bytes, starts a URL-less owned process through final Exec, and retains exact requester custody', async () => {
         const h = await fixture();
         const review = await h.selectStart();

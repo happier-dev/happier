@@ -23,6 +23,10 @@ import { readLocalServiceRpcFailure } from '../rpcFailure';
 
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
+import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 import {
@@ -47,6 +51,16 @@ function readRpcFailure(value: unknown): Extract<LocalServiceLauncherSnapshotCli
     return failure ? { ok: false, reason: 'request_failed', ...failure } : null;
 }
 
+/** Another person's computer finds the declared services in the Session's folder. This names the caller's own Project for it. */
+function readOwnProjectOfSharedFolder({ machineId, serverId, sessionId, workspaceRoot }: LocalServiceLauncherSnapshotClientInput) {
+    const state = readRegisteredStorageState();
+    const scope = state?.profileScope;
+    if (!scope || !sessionId || !workspaceRoot
+        || !resolveMachineForActiveServerFromState(state, machineId, { ...scope, serverId: serverId ?? scope.serverId })?.isShared) return {};
+    const ref = findWorkspaceRefByScope(readProjectWorkspaceRefs(state), { serverId: serverId ?? scope.serverId, machineId, rootPath: workspaceRoot });
+    return ref ? { workspaceRef: { id: ref.id, serverId: ref.serverId } } : {};
+}
+
 /** Reuse the inventory watch, disclosing only the same projection as the launcher read. */
 export async function watchLocalServiceLauncherSnapshotViaMachineRpc(
     input: LocalServiceLauncherWatchClientInput,
@@ -60,6 +74,7 @@ export async function watchLocalServiceLauncherSnapshotViaMachineRpc(
                 ...(input.scope ? { scope: input.scope } : {}),
                 ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
                 ...(input.projection ? { projection: input.projection } : {}),
+                ...readOwnProjectOfSharedFolder(input),
             } },
         });
         const raw = await machineRpcWithServerScope<unknown, typeof payload>({ machineId: input.machineId,
@@ -92,6 +107,7 @@ export async function fetchLocalServiceLauncherSnapshotViaMachineRpc(
             // containment happen at the daemon boundary (the canonical single owner).
             ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
             ...(input.projection ? { projection: input.projection } : {}),
+            ...readOwnProjectOfSharedFolder(input),
         });
         const raw = await machineRpcWithServerScope<unknown, typeof payload>({
             machineId: input.machineId,
