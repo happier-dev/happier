@@ -467,6 +467,20 @@ describe('createSessionRunnerRespawnManager', () => {
       expect(onRespawnTerminal).toHaveBeenCalledWith({ sessionId: 'startup-failed', previousPid: 111, previousTrackingKey: legacyPidSessionTrackingKey(111),
         reason: 'startup_dependency_failure', detail: 'profile_missing' });
 
+      // The Agent refuses the person's settings: the same start gets the same answer until they change one.
+      onRespawnTerminal.mockClear();
+      const refused = createSessionRunnerRespawnManager({
+        enabled: true, maxRestarts: 10, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0,
+        isSessionAlreadyRunning: async () => false, spawnSession, onRespawnTerminal,
+        random: () => 0, logDebug: () => {}, logWarn: () => {},
+        readStartupFailure: async () => ({ ...issue, source: 'agent_session_error', code: 'agent_tool_list_unsupported',
+          failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error' } }),
+      });
+      refused.handleUnexpectedExit(tracked, { reason: 'process-exit', code: 1, signal: null });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(spawnSession).not.toHaveBeenCalled();
+      expect(onRespawnTerminal).toHaveBeenCalledWith(expect.objectContaining({ detail: 'agent_tool_list_unsupported' }));
+
       // Unavailable transport is transient; keep ordinary crash recovery reachable.
       for (const code of ['preparation_pending', 'daemon_plugin_catalog_unavailable']) {
         const transientFailure = createSessionRunnerRespawnManager({
