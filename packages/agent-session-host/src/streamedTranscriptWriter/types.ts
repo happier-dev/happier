@@ -44,8 +44,11 @@ export type StreamedTranscriptSegmentFlushSummary = Readonly<{
   /** Home's receipt for this exact snapshot; absent for journal-only custody. */
   committedSequence?: number;
   lastCommittedState: StreamedTranscriptSegmentState | null;
-  /** What a cut-off segment had said so far. */
-  interruptedText?: string;
+  /** A cut-off segment: what it had said so far, and the way to store the Agent's own id of that text on its row. */
+  interrupted?: Readonly<{
+    text: string;
+    nameSource: (sourceMessageId: string, admission?: CommittedTranscriptAdmission) => Promise<StreamedTranscriptFlushSummary>;
+  }>;
 }>;
 
 export type StreamedTranscriptFlushSummary = Readonly<{

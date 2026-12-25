@@ -61,6 +61,7 @@ function didSegmentDurablyFlush(segment: SegmentRuntime, expectedState: SegmentS
 function buildFlushSummary(params: {
   flushedSegments: ReadonlyArray<SegmentRuntime>;
   expectedState: (segment: SegmentRuntime) => SegmentState;
+  nameInterrupted: (segment: SegmentRuntime, sourceMessageId: string, admission?: CommittedTranscriptAdmission) => Promise<StreamedTranscriptFlushSummary>;
 }): StreamedTranscriptFlushSummary {
   const segments: StreamedTranscriptSegmentFlushSummary[] = params.flushedSegments.map((segment) => ({
     localId: segment.segmentLocalId,
@@ -73,7 +74,8 @@ function buildFlushSummary(params: {
     ...(didSegmentDurablyFlush(segment, params.expectedState(segment)) && segment.lastCommittedDelivered
       && segment.lastCommittedSequence !== undefined ? { committedSequence: segment.lastCommittedSequence } : {}),
     lastCommittedState: segment.lastCommittedState,
-    ...(params.expectedState(segment) === 'interrupted' ? { interruptedText: segment.accumulatedText } : {}),
+    ...(params.expectedState(segment) === 'interrupted' ? { interrupted: { text: segment.accumulatedText,
+      nameSource: (sourceMessageId, admission) => params.nameInterrupted(segment, sourceMessageId, admission) } } : {}),
   }));
 
   const buildAggregate = (kind: SegmentKind, sidechainId?: string | null) => {
@@ -621,7 +623,15 @@ export function createStreamedTranscriptWriter(
     }
 
     await Promise.all(drainPromises);
-    return buildFlushSummary({ flushedSegments, expectedState: (segment) => segment.terminalIntent?.state ?? boundaryIntent.state });
+    return buildFlushSummary({ flushedSegments, expectedState: (segment) => segment.terminalIntent?.state ?? boundaryIntent.state, nameInterrupted });
+  };
+
+  const nameInterrupted = async (segment: SegmentRuntime, sourceMessageId: string, admission?: CommittedTranscriptAdmission) => {
+    if (segment.sourceMessageId !== sourceMessageId) {
+      segment.sourceMessageId = sourceMessageId;
+      segment.textVersion += 1;
+    }
+    return await flushSegments([segment], { reason: 'abort', admission });
   };
 
   const enableDurableCommits = () => {

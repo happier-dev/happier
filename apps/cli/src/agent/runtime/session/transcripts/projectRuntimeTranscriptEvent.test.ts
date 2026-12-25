@@ -7,6 +7,7 @@ import {
 import type { RuntimeTranscriptProjectionSession } from './projectRuntimeTranscriptEvent';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
+import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { assertCommittedTranscriptAdmission } from '@/api/session/transcriptPort';
 import {
@@ -612,21 +613,32 @@ describe('projectRuntimeTranscriptEvent', () => {
     },
   );
 
-  it('keeps one copy of an answer the person stopped when the Agent hands over the same text afterwards', async () => {
+  it('keeps one copy of an answer the person stopped, also once the Session wakes and reads the Agent\'s own record', async () => {
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
-    const { bodies, enqueueAgentMessageCommitted } = createCommittedAgentMessageCapture();
+    // Home keeps one row per local id; a later write of the same id replaces it.
+    const rows = new Map<string, Readonly<{ localId: string; body: CommittedAgentMessageBody; meta?: unknown }>>();
+    const enqueueAgentMessageCommitted = vi.fn<EnqueueAgentMessageCommitted>(async (_provider, body, opts) => {
+      rows.set(opts.localId, { localId: opts.localId, body, meta: opts.meta });
+      return { persisted: true, delivered: false };
+    });
     const session = { sessionId: 'stopped-session', requiresDurableTurnCompletionMarker: true as const, enqueueAgentMessageCommitted };
     const bridge = createKeyedStreamedTranscriptBridge({ provider: 'claude', createSessionForStream: () => session });
     const project = (input: Record<string, unknown>) => projectRuntimeTranscriptEvent({ session, provider: 'claude',
       runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, ...input }) });
-    const messages = () => bodies.flatMap(body => body.type === 'message' ? [body.message] : []);
+    const messages = () => [...rows.values()].flatMap(({ body }) => body.type === 'message' ? [body.message] : []);
     try {
       await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant', text: 'Measuring the counters. ' });
       await project({ kind: 'turn-cancelled', turnId: 'stopped-turn', cause: 'user' });
       const stopped = messages();
-      expect(new Set(stopped)).toEqual(new Set(['Measuring the counters. ']));
+      expect(stopped).toEqual(['Measuring the counters. ']);
       await expect(project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'trailing', text: 'Measuring the counters.' }))
         .resolves.toMatchObject({ projected: true });
+      expect(messages()).toEqual(stopped);
+      const woken = { sessionId: session.sessionId, enqueueAgentMessageCommitted };
+      await loadCommittedTranscriptLocalIdBaseline({ localIds: getSessionCommittedTranscriptLocalIds(woken),
+        fetchPage: async () => ({ messages: [...rows.values()], hasMore: false, nextBeforeSeq: null }) });
+      await projectRuntimeTranscriptEvent({ session: woken, provider: 'claude', historicalSource: true, event: canonicalRuntimeEvent({
+        kind: 'transcript-message-committed', role: 'assistant', messageId: 'trailing', text: 'Measuring the counters.', sessionId: session.sessionId, emittedAtMs: 1 }) });
       expect(messages()).toEqual(stopped);
       // The same words as a real answer, or other words outside a turn, are messages of their own.
       await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'other', text: 'A helper finished.' });

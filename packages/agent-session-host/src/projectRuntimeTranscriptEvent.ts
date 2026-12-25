@@ -93,7 +93,7 @@ type SessionTranscriptProjection = {
   sessionScopedToolIds?: true;
   liveToolOutput: ReturnType<typeof createLiveToolOutputJoiner>;
   /** The main answer a person's Stop cut off. The Agent hands the same text over once more afterwards. */
-  stoppedAnswer?: string;
+  stoppedAnswer?: StreamedTranscriptFlushSummary['segments'][number]['interrupted'];
 };
 const transcriptProjections = new WeakMap<RuntimeTranscriptProjectionSession, SessionTranscriptProjection>();
 
@@ -516,7 +516,7 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   assertStreamedTranscriptFlushDurability(summaries, params.eventKind);
   if (params.stoppedProjection) {
     params.stoppedProjection.stoppedAnswer = summaries.flatMap((summary) => summary.segments)
-      .filter((segment) => segment.kind === 'assistant' && segment.sidechainId === null).at(-1)?.interruptedText?.trim();
+      .filter((segment) => segment.kind === 'assistant' && segment.sidechainId === null).at(-1)?.interrupted;
   }
   return readFlushedAssistantReceipt(summaries);
 }
@@ -1136,8 +1136,10 @@ async function projectRuntimeTranscriptEventContent(
   if (committedLocalIds.has(event.messageId)) return { projected: true, kind: event.kind };
   const projection = getSessionTranscriptProjection(params.session);
   if (event.role === 'assistant' && !event.turnId && !event.sidechainId && !event.peer
-    && projection.stoppedAnswer && event.text.trim() === projection.stoppedAnswer) {
-    // The stopped turn's row already holds this text; the Agent only names it now.
+    && projection.stoppedAnswer?.text.trim() && event.text.trim() === projection.stoppedAnswer.text.trim()) {
+    // The stopped turn's row already holds this text; the Agent only names it now. The row keeps that name, so
+    // a later start that reads the Agent's own record finds the answer already told.
+    assertStreamedTranscriptFlushDurability([await projection.stoppedAnswer.nameSource(event.messageId, params.admission)], event.kind);
     projection.stoppedAnswer = undefined;
     committedLocalIds.add(event.messageId);
     return { projected: true, kind: event.kind };
