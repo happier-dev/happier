@@ -461,9 +461,15 @@ async function step(name) {
   };
   tell();
   // The floor also holds while a command runs. All of them end with the unit, and what they had not finished is asked for again.
-  setInterval(() => {
-    try { needRoom(); } catch (error) { entry.stopped = error.message; tell(); process.exit(); }
-  }, 5_000).unref();
+  const watch = setInterval(() => {
+    try { needRoom(); } catch (error) {
+      clearInterval(watch);
+      entry.stopped = error.message;
+      tell();
+      process.stdout.write('', () => process.exit()); // once everything is sent
+    }
+  }, 5_000);
+  watch.unref();
   try {
     needRoom();
     await install(state, sha);
@@ -636,7 +642,8 @@ async function follow(folder) {
         const inner = `cd ${home}/repo && export PATH=${home}/bin:$PATH TMPDIR=${home}/tmp ${settings} && exec node scripts/landed/check.mjs --step ${name} ${name === own[0] ? 'newest' : ''}`;
         let patches;
         const run = await sh(`${worker === 'here' ? 'sh -c' : `ssh -o BatchMode=yes -o ServerAliveInterval=30 ${worker}`} ${quote(inner)} 2>${quote(errors)}`, { minutes: 750, onLine: line => {
-          const message = JSON.parse(line);
+          let message;
+          try { message = JSON.parse(line); } catch { return; } // cut off with the connection: the next round makes it again
           if (message.state) state[name] = { ...message.state[name], notLanded: state[name]?.notLanded }; // the other steps may run elsewhere
           patches ??= message.patches;
           heard(name, message);

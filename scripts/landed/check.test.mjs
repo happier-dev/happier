@@ -182,7 +182,8 @@ test('a long step on one worker does not hold up a step on another', async t => 
   // Each worker only knows its own steps. What it says about others is old.
   worker('slow', `${say({ types: { sha: 'new', failures: {}, packages: {} }, generated: { sha: 'wrong', failures: {} } })} setTimeout(() => {}, 60_000);`);
   // This one also hands over a file it made, at a revision nobody can land from.
-  worker('quick', `if (!process.argv.includes('newest')) throw new Error('?'); console.log(JSON.stringify({ state: { generated: { sha: 'right', failures: { x: { text: 'generator two: broke' } } } }, patches: { 'packages/a/made.json': 'x' } }));`);
+  // Before it, a line that was cut off when a connection ended.
+  worker('quick', `if (!process.argv.includes('newest')) throw new Error('?'); console.log('{"state":{"gen'); console.log(JSON.stringify({ state: { generated: { sha: 'right', failures: { x: { text: 'generator two: broke' } } } }, patches: { 'packages/a/made.json': 'x' } }));`);
   const settings = { Steps: 'types generated tests', TypesWorker: 'here', TypesWorkerDir: join(home, 'slow'), GeneratedWorker: 'here', GeneratedWorkerDir: join(home, 'quick'), Note: 'Types pause.' };
   const env = { ...process.env, GIT_CONFIG_COUNT: String(Object.keys(settings).length) };
   Object.entries(settings).forEach(([name, value], i) => Object.assign(env, { [`GIT_CONFIG_KEY_${i}`]: `happier.landed${name}`, [`GIT_CONFIG_VALUE_${i}`]: value }));
@@ -201,7 +202,9 @@ test('ends a command that runs while the disk falls below the floor, and asks fo
   write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'fallocate -l 1G ../../node_modules/big && sleep 50' } }));
   start();
   const { bavail, bsize } = statfsSync(repo);
-  const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'types'], { cwd: repo, encoding: 'utf8', env: { ...process.env, LANDED_DISK: String((bavail * bsize) / 2 ** 30 - 0.5) } });
+  // A long state, as generated files make it: the step has to finish sending it before it stops.
+  writeFileSync(join(repo, '../state.json'), JSON.stringify({ generated: { notes: ['x'.repeat(5e6)] } }));
+  const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'types'], { cwd: repo, encoding: 'utf8', maxBuffer: 2 ** 30, env: { ...process.env, LANDED_DISK: String((bavail * bsize) / 2 ** 30 - 0.5) } });
   const { types } = JSON.parse(run.stdout.trim().split('\n').at(-1)).state;
   assert.match(types.stopped, /^stopped: disk/u);
   assert.match(render({ types }, { restart: 'R' }), /NOT COMPLETE, only 0 of 1 packages read, nothing known about the others/u);
