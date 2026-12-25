@@ -31,7 +31,7 @@ it('refreshes changed native skills only for the matching open composer demand',
     } });
     transport.mockResolvedValueOnce(SessionSkillCatalogListResponseV1Schema.parse({ skills: [{ name: 'fresh', origin: 'vendor', backendId: 'codex' }] }))
         .mockResolvedValueOnce(SessionSkillCatalogListResponseV1Schema.parse({ skills: [{ name: 'newest', origin: 'vendor', backendId: 'codex' }] }));
-    const options = { sessionId: 'shared', kinds: ['skill'] as const, composerReferenceHost: null,
+    const options = { sessionId: 'shared', kinds: ['skill'] as const, composerReferenceHost: null, accountLifetime: null,
         actionController: { listSlashCommands: () => [] }, skillSource: null };
     const hook = await renderHook(({ query }: { query: string | null }) => {
         const source = useSessionComposerSuggestions(options);

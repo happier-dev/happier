@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { StorageState } from '@/sync/store/types';
 import { act, renderHook } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { scopeStorageSubscriptions } from './scopedStorage';
 
 describe('scopedStorage selector path tracking contract', () => {
@@ -26,7 +27,7 @@ describe('scopedStorage selector path tracking contract', () => {
 
         // Updating an unrelated root key must produce 0 re-renders.
         await act(async () => {
-            base.setState({ machines: { m1: { id: 'm1', active: false } } } as Partial<StorageState>);
+            base.setState({ machines: { m1: createMachineFixture({ id: 'm1', active: false }) } });
         });
         expect(renders).toBe(1);
 

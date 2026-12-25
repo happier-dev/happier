@@ -2955,6 +2955,7 @@ it.each([1, 10, 50])('publishes one changed Session to mounted list readers acro
   const hydrate = () => Promise.all(sessions.map(({ id }) => fetchAndApplySessionById({
     sessionId: id, serverId, credentials: { token: 't' }, accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
     encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map(), includeTurnsProjection: false,
+    request: async () => { throw new Error('Expected the captured Session read transport'); },
     readTransport, applySessions, getExistingSession: id => storage.getState().sessions[id], log: { log() {} },
   })));
   const readPhysicalBatches = () => runtimeFetch.mock.calls.filter(([input]) =>

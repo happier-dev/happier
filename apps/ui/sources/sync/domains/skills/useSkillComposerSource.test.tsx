@@ -56,7 +56,7 @@ it('does not reread the real Skills library for an unchanged query after an unre
     const hook = await renderHook(({ query, actions: currentActions }: { query: string | null; actions: typeof actions }) => {
         const skills = useSkillComposerSource({ serverId: home.home.id, agentId: 'codex', machineId: null,
             machineName: null, owner: () => {} });
-        const source = useSessionComposerSuggestions({ sessionId: 's1', kinds, composerReferenceHost: null,
+        const source = useSessionComposerSuggestions({ sessionId: 's1', kinds, composerReferenceHost: null, accountLifetime: null,
             actionController: currentActions, skillSource: skills });
         const [suggestions] = useActiveSuggestions(query, source);
         return { skills, suggestions };

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionPermissionMode } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionPersonChoicesV1Schema } from '@happier-dev/protocol/sessions/control/sessionPersonChoicesV1';
 
@@ -32,7 +33,7 @@ let serverNumber = 0;
 let serverId = '';
 const lifetime = (): ServerAccountScopeLifetime => ({ scope: { serverId, accountId: 'alice' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) });
 
-function put(sessionId: string, over: { mode?: string; at?: number; active?: boolean; role?: 'owner' | 'recipient'; encryptionMode?: 'e2ee' | 'plain'; machineId?: string } = {}) {
+function put(sessionId: string, over: { mode?: SessionPermissionMode; at?: number; active?: boolean; role?: 'owner' | 'recipient'; encryptionMode?: 'e2ee' | 'plain'; machineId?: string } = {}) {
     const metadata = { path: '/repo', host: 'host', machineId: over.machineId ?? 'machine-bob',
         ...(over.mode ? { permissionMode: over.mode, permissionModeUpdatedAt: over.at ?? 10 } : {}) };
     storage.setState(state => ({ sessions: { ...state.sessions, [sessionId]: { ...createSessionFixture({ id: sessionId, metadata }), serverId,

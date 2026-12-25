@@ -210,7 +210,7 @@ describe('draft census request cost after remote cleanup', () => {
         const repository = createSessionDraftRepository({ storage: memoryStorage(), scope, ...runtime, syncEnabled: true });
 
         await repository.ensureSessionDraftRepositoryHydrated(scope);
-        expect(repository.getSessionDraftSnapshot(scope, session)?.document.composer.text?.value).toBe('existing draft');
+        expect(repository.getSessionComposerDraftSnapshot(scope, session)?.composer.text.value).toBe('existing draft');
         active = [records[1]!];
         http.reset();
         getSessionContext.mockClear();
@@ -220,7 +220,7 @@ describe('draft census request cost after remote cleanup', () => {
         expect(http.read()).toEqual({ '/v2/account/session-drafts/list': 1 });
         expect(getSessionContext).not.toHaveBeenCalled();
         expect(repository.listNewSessionDraftProjections(scope)).toEqual([]);
-        expect(repository.getSessionDraftSnapshot(scope, session)?.document.composer.text?.value).toBe('existing draft');
+        expect(repository.getSessionComposerDraftSnapshot(scope, session)?.composer.text.value).toBe('existing draft');
     });
 
     it.each([false, true])('reconciles 7,232 acknowledged Account drafts without exact reads (read outage: %s)', async readOutage => {
