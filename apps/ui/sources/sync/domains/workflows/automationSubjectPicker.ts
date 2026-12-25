@@ -225,7 +225,7 @@ export function resolveAutomationSubjectPickerListRead(input: Readonly<{
     switch (input.kind.kind) {
         case 'session': return { kind: 'action', actionId: 'session.list', serverId,
             input: input.cursor === undefined ? {} : { cursor: input.cursor } };
-        case 'project': return { kind: 'action', actionId: 'projects.list', serverId, input: { serverId } };
+        case 'project': return { kind: 'action', actionId: 'projects.list', serverId, input: { serverId, includeUnlisted: true } };
         case 'app': return { kind: 'action', actionId: 'projects.sources.list', serverId, input: { ...paged,
             ...(input.query === undefined ? {} : { query: input.query }),
             ...(input.limit === undefined ? {} : { limit: input.limit }) } };

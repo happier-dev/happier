@@ -56,6 +56,10 @@ describe('automation subject picker read ownership', () => {
         expect(resolveAutomationSubjectPickerListRead({ kind: { kind: 'machine' }, serverId: 'home-a' }))
             .toEqual({ kind: 'action', actionId: 'machines.list', serverId: 'home-a', input: { serverId: 'home-a', refresh: true } });
     });
+    it('offers a Project that only the person’s Sessions brought, not just the ones they added', () => {
+        expect(resolveAutomationSubjectPickerListRead({ kind: { kind: 'project' }, serverId: 'home-a' }))
+            .toEqual({ kind: 'action', actionId: 'projects.list', serverId: 'home-a', input: { serverId: 'home-a', includeUnlisted: true } });
+    });
     it('preserves a Source owner’s partial page and qualifies every App identity with its Home', () => {
         expect(projectAutomationSubjectPickerActionPage({ kind: { kind: 'app' }, serverId: 'home-b', result: {
             ok: true, sources: [{ id: 'source-1', revision: 1, name: 'Store', owner: { kind: 'account', accountId: 'author' }, audience: [], createdByAccountId: 'author' }],
