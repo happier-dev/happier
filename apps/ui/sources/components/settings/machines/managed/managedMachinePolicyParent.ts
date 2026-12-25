@@ -9,7 +9,6 @@ import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plu
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { MACHINE_PROVISIONER_WITHDRAWN_SNAPSHOT_V1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -43,6 +42,8 @@ type ManagedMachineNativeReadInput = Readonly<{
 async function readManagedMachineNativeReview(input: ManagedMachineNativeReadInput): Promise<Readonly<{
     kind: 'ready'; provisioner: ManagedConfiguratorDraft['provisioner']; selected: ManagedConfiguratorDraft['selected'];
     effectReview?: DevcontainerEffectReviewV1;
+    /** Why the provider wouldn't make this computer again today. */
+    notOffered?: ManagedProvisionerFailure;
 }> | ManagedProvisionerFailure> {
     const { machine, binding, signal } = input;
     const controller = input.controller ?? machine.controller;
@@ -61,6 +62,7 @@ async function readManagedMachineNativeReview(input: ManagedMachineNativeReadInp
         ...(machine.launch.credentials ? { credentials: projectRetainedManagedCredentialSelectionsV1(machine.launch.credentials) } : {}) };
     let selected: ManagedConfiguratorDraft['selected'] = null;
     let effectReview: DevcontainerEffectReviewV1 | undefined;
+    let notOffered: ManagedProvisionerFailure | undefined;
     const optionsAction = provisioner.descriptor.actions.options;
     const retainedQuery: { schema?: ReturnType<typeof createPluginJsonSchemaZodValueAdapter>; selectors?: PluginJsonValueV2 } = {};
     const readSelectors = optionsAction ? async (signal: AbortSignal): Promise<MachinePresetCollectionSettledResult<PluginJsonValueV2>> => {
@@ -92,12 +94,13 @@ async function readManagedMachineNativeReview(input: ManagedMachineNativeReadInp
         const draft = refreshManagedConfiguratorOptions({ ...createManagedConfiguratorDraft({ provisioner, controller,
             name: machine.launch.name }), selected: { id: 'retained', title: machine.launch.name, launch: machine.launch.choices } }, native.options);
         const projection = managedConfiguratorProjection(draft);
-        // A withdrawn snapshot's retained facts still describe its existing Machine.
-        const withdrawnSnapshot = projection?.kind === 'unavailable' && projection.code === MACHINE_PROVISIONER_WITHDRAWN_SNAPSHOT_V1;
-        if (projection?.kind === 'unavailable' && !withdrawnSnapshot) {
-            return { kind: 'failed', code: projection.code, status: projection.unavailableReason?.status };
+        // What the provider offers today (a sold-out size, a withdrawn snapshot) decides new computers only;
+        // the retained facts still describe the existing one.
+        if (projection?.kind === 'unavailable') {
+            notOffered = { kind: 'failed', code: projection.code, status: projection.unavailableReason?.status };
         }
-        selected = withdrawnSnapshot || managedConfiguratorFacts(draft, projection)?.optionStatus === 'current' ? draft.selected : null;
+        selected = projection?.kind === 'unavailable' ? draft.selected && { ...draft.selected, billing: projection.billing, retention: projection.retention }
+            : managedConfiguratorFacts(draft, projection)?.optionStatus === 'current' ? draft.selected : null;
         // Rebuild reviews the current native effect at the retained query; Reset
         // continues to require exactly the retained executable launch.
         if (projection?.kind === 'ready' && projection.effectReview) {
@@ -105,7 +108,7 @@ async function readManagedMachineNativeReview(input: ManagedMachineNativeReadInp
             if (projected.success && pluginJsonValuesEqual(projected.data, selectors)) effectReview = projection.effectReview;
         }
     }
-    return { kind: 'ready', provisioner, selected, ...(effectReview ? { effectReview } : {}) };
+    return { kind: 'ready', provisioner, selected, ...(effectReview ? { effectReview } : {}), ...(notOffered ? { notOffered } : {}) };
 }
 
 export async function readManagedMachineRebuildReview(input: ManagedMachineNativeReadInput): Promise<Readonly<{
@@ -113,6 +116,7 @@ export async function readManagedMachineRebuildReview(input: ManagedMachineNativ
 }> | ManagedProvisionerFailure> {
     const native = await readManagedMachineNativeReview(input);
     if (native.kind === 'failed') return native;
+    if (native.notOffered) return native.notOffered;
     if (!native.provisioner.descriptor.retention.supportedIntents.includes('rebuild')
         || !native.provisioner.descriptor.actions.rebuild || !native.effectReview) {
         return { kind: 'failed', code: 'managed_parent_unavailable' };

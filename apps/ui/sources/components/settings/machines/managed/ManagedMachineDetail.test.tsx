@@ -2676,7 +2676,7 @@ describe('managed Machine detail', () => {
             observation: { observedAt: 1_790_001_000_000, availability: 'present', nativeExpiry: 1_790_008_200_000 },
             // Deliberately opposite to today's native variant: historical review is not live capability authority.
             reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' },
-                prerequisites: [], retentionCapabilities: variant === 'unavailable' || variant === 'different-launch' || variant === 'refresh-unavailable'
+                prerequisites: [], retentionCapabilities: variant === 'different-launch'
                     ? { supportedIntents: ['delete'], finiteOnly: true } : finite ? { supportedIntents: ['start', 'stop', 'delete'] }
                     : { supportedIntents: ['delete'], finiteOnly: true }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
                 ...(cloud === 'modal' ? { nativeFacts: { duration: { id: '7200', title: '7200 s', afterMs: 7_200_000 } } } : {}) } };
@@ -2777,16 +2777,15 @@ describe('managed Machine detail', () => {
             const check = screen.tree.findAllByType(RoundButton).find(button =>
                 button.props.testID === 'managed-machine.progress:checkNow' || button.props.testID === 'managed-machine.observation-check');
             await act(async () => check!.props.onPress());
+            // What the provider stopped offering decides new computers only; this one keeps its rule.
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
-                expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep).toMatchObject({
-                    capabilitiesAvailable: false,
-                    unavailableReason: expect.any(String),
-                });
+                expect(optionInputs).toHaveLength(2);
+                expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.disabled).toBe(false);
             });
         }
         const keep = screen.tree.findByType(ManagedMachinePolicySection).props.keep;
-        if (variant === 'unavailable' || variant === 'different-launch' || variant === 'refresh-unavailable') {
+        if (variant === 'different-launch') {
             expect(keep.defaultPolicy).toBeUndefined();
             expect(keep.disabled).toBe(true);
             const section = screen.tree.findByType(ManagedMachinePolicySection);
@@ -3685,10 +3684,13 @@ describe('managed Machine detail', () => {
         { name: 'withdrawn Daytona snapshot', value: 'removed',
             reason: { code: 'daytona_snapshot_not_found', status: 'The provider has no such snapshot.', fieldPath: 'snapshot' },
             expected: { kind: 'ready', parent: { providerTitle: 'Virtual machine' } } },
+        { name: 'sold-out size', value: 'cx23',
+            reason: { code: 'option_unavailable', status: 'Sold out', fieldPath: 'serverTypeId' },
+            expected: { kind: 'ready', parent: { providerTitle: 'Virtual machine', capabilities: { supportedIntents: ['start', 'stop', 'delete'] } } } },
         { name: 'Lima driver unavailable', value: 'vz',
             reason: { code: 'lima_driver_unavailable', status: 'VZ driver unavailable', fieldPath: 'vmType' },
-            expected: { kind: 'failed', code: 'lima_driver_unavailable', status: 'VZ driver unavailable' } },
-    ])('settles Reset with the provider outcome for $name', async ({ value, reason, expected }) => {
+            expected: { kind: 'ready', parent: { providerTitle: 'Virtual machine' } } },
+    ])('keeps the controls of an existing computer after its choice left the provider list: $name', async ({ value, reason, expected }) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-gone-value.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_gone_value');
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
@@ -5180,6 +5182,47 @@ describe('managed Machine detail', () => {
         expect(screen.getTextContent()).toContain((providerRefusals[refusal] ?? t('errors.networkError')));
         expect(screen.tree.findAll(node => typeof node.props?.testID === 'string' && node.props.testID.endsWith('.technical-details')
             && Array.isArray(node.props.lines)).at(0)?.props.lines).toContainEqual(expect.objectContaining({ value: refusal }));
+        await screen.unmount();
+    });
+    it.each([
+        { provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' }, refusal: 'unreachable' },
+        { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, refusal: 'credential_scope_denied' },
+    ] as const)('offers Delete for a running computer while its provider answers $refusal ($provider.localId)', async ({ provider, refusal }) => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-delete-unanswered.test', scope: 'tab' });
+        await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_delete_unanswered');
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const launch: ManagedMachineFullV1['launch'] = { provider, schemaVersion: 1, name: 'Running', choices: {} };
+        const machine = { id: 'managed-delete-unanswered', homeId: 'srv_managed_delete_unanswered', custodianAccountId: 'owner', launch,
+            controller: { machineId: 'controller', installationId: 'installation' }, enrolledMachineId: 'ordinary-enrolled',
+            resource: { contributionRef: launch.provider, schemaVersion: 1, value: {} }, allocation: 'bound', creationState: 'active',
+            observation: { availability: 'present', power: 'running', observedAt: 1 },
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } satisfies ManagedMachineReadSnapshotV1;
+        await publishMachineInventoryForTest({ serverId: resolveServerProfileScopeIdForIdentifier(target.id), accountId: 'owner' }, [
+            createMachineFixture({ id: machine.controller.machineId, installationId: machine.controller.installationId, activeAt: Date.now() }),
+        ]);
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/actions/machines.provisioners.check') {
+                const request = readNativeControllerRequest(init);
+                return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, requestId: request.requestId,
+                    actionId: 'machines.provisioners.check', execution: { ok: true, result: { available: false, code: refusal } } }));
+            }
+            const qualification = staticRetentionQualification(machine, url, init);
+            if (qualification) return qualification;
+            if (url.pathname === '/v1/machines/managed/actions/list') return Response.json({ machines: [machine] });
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const screen = await renderScreen(<ManagedEnrolledMachineSections enrolledMachineId={machine.enrolledMachineId} serverId={target.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            // The provider has answered: its reason stands under Keep it.
+            expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.unavailableDetails).toBeDefined();
+        });
+        const actions = screen.tree.findByType(MachineConfigurationReceipt).props.model.secondary;
+        expect(actions).toContainEqual(expect.objectContaining({ testID: 'managed-machine.delete', disabled: false }));
         await screen.unmount();
     });
     it('keeps one Keep parent read running across a Home change that revalidates the same resource', async () => {

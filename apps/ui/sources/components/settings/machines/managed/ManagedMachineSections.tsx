@@ -362,7 +362,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const policy = proposedPolicy ?? machine;
     // Happier only works on a computer made elsewhere: its Home refuses to delete or rebuild it or to change its Keep, whatever its provider can do.
     const attached = machine.workspaceAttachment !== undefined;
-    const supportedIntents = (policyParent?.capabilities.supportedIntents ?? machine.reviewedFacts?.retentionCapabilities.supportedIntents ?? [])
+    // A provider that doesn't answer never takes controls off a computer it made: its own description still says what it can do.
+    const capabilities = policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities ?? provisionerPresentation.descriptor?.retention;
+    const supportedIntents = (capabilities?.supportedIntents ?? [])
         .filter(intent => !attached || intent !== 'delete' && intent !== 'rebuild');
     const canManage = canPresentManagedMachineControl(props.binding?.accountId, machine, requiredController);
     const mayStart = canStartManagedMachine(props.binding?.accountId, machine, requiredController);
@@ -606,7 +608,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const reviewRemoval = () => { if (canRemove) setRemoveReviewKey(reviewKey); };
     // The saved admission can offer Move while the old controller is offline;
     // the destination catalog/check still decides actual reachability.
-    const billing = policyParent?.billing ?? machine.reviewedFacts?.billing;
+    const billing = policyParent?.billing ?? machine.reviewedFacts?.billing ?? provisionerPresentation.descriptor?.billing;
     // Paid from included hours, the Home made it with an account of its own: the provider's prices and bill are not this
     // person's, and the size, a rebuild or another managing computer are not theirs to change.
     const includedHours = readManagedMachineIncludedHours(machine);
@@ -842,7 +844,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const nativeEndState = resolveManagedNativeEndState({
         provider: provisionerPresentation.title ?? policyParent?.providerTitle ?? t('common.machine'),
         nativeExpiry: machine.observation?.nativeExpiry,
-        finiteOnly: (policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)?.finiteOnly,
+        finiteOnly: capabilities?.finiteOnly,
         duration: machine.reviewedFacts?.nativeFacts?.duration,
     });
     const nativeExpiryDescription = nativeEndState ? describeManagedLifecycleState(nativeEndState).line : undefined;
@@ -894,7 +896,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const policyFailurePresentation = policyFailure ? presentManagedReadFailure(policyFailure, machine.launch.provider.pluginId, provisionerPresentation.localized) : null;
     const keep: ManagedKeepProps = { policy, inherited: false, defaultPolicy: policyParent?.policy,
         // The reviewed facts already say whether it is finite, so the read-only rule keeps the shape it will have.
-        finiteOnly: (policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)?.finiteOnly,
+        finiteOnly: capabilities?.finiteOnly,
         capabilitiesAvailable: policyParent !== null && !controllerGone,
         // Why nothing manages it stands in full under Managed from.
         unavailableReason: controllerGone ? t('managedMachines.controller.unmanaged')
@@ -992,7 +994,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             title={describeManagedMachineDeleteWork(props.binding.scope, machine.enrolledMachineId)}
             testID="managed-machine.delete-work-warning" /> : null}
         {/* The decision is one quiet button row: the way back, then the irreversible step last, then its consequence. */}
-        <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={describeManagedMachineDeleteEffect(props.serverId, machine, machineName, policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)}
+        <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={describeManagedMachineDeleteEffect(props.serverId, machine, machineName, capabilities)}
             onCancel={canDelete ? () => setDeleteReview(null) : undefined}
             confirm={{ label: t('managedMachines.actions.deleteMachine'), testID: 'managed-machine.delete-confirm', disabled: !canDelete,
                 loading: pending === 'machines.managed.delete', onPress: () => fireAndForget(deleteReviewed(), { tag: 'ManagedMachineSections.delete' }) }} /></View> : null;
