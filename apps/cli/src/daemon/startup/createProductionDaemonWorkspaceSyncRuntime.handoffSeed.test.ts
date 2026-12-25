@@ -29,7 +29,11 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
     }));
     const seedTunnel = { localPort: 41234, observedPath: 'direct' as const, localCapability: 'test-capability', close: vi.fn(async () => {}),
       finiteAdmission: { homeId: 'home', accountId: 'guest', grantId: 'seed-grant' } };
-    const openMachineCarrierTunnel = vi.fn<WorkspaceSyncMachineTunnelOpen>().mockResolvedValue(seedTunnel);
+    // Like the real opener: the source prepares its export while it admits this tunnel's key.
+    const openMachineCarrierTunnel = vi.fn(async (request: Parameters<WorkspaceSyncMachineTunnelOpen>[0]) => {
+      if (request.flow === 'file_transfer') await request.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+      return seedTunnel;
+    }) as unknown as WorkspaceSyncMachineTunnelOpen;
     const requestDirectTransferPayloadFile = vi.fn(async () => {});
     const materializeSeedExport = vi.fn(async () => ({
       commit: async () => {},

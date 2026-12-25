@@ -742,7 +742,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
         if (machineId === sourceRef.machineId) parentManagedWorkspaceSync = runtime.managedWorkspaceSync;
         return runtime;
       },
-      createBroker: options.nativeCarrierRefusal || options.nativeCarrierHome ? async input => {
+      createBroker: options.nativeCarrierRefusal || options.nativeCarrierHome || options.loopbackWorkspaceSync ? async input => {
         // Only the OS peer-identity observation and native command process are
         // substituted. Admission, IPC, lifecycle and controller wiring stay real.
         const peerIdentityValidator = createWorkspaceSyncPeerIdentityValidator({
@@ -764,7 +764,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
                 if (!session) throw new Error('Native session is missing');
                 try {
                   const pipe = await client.openStream(session.beta.host);
-                  if (options.nativeCarrierHome) pipe.stream.end();
+                  if (options.nativeCarrierHome || options.loopbackWorkspaceSync) pipe.stream.end();
                 } catch {
                   // broker_client.go at 0139d675 discards BrokerCode on an
                   // open_data refusal, then SendResult emits engine_unavailable.
