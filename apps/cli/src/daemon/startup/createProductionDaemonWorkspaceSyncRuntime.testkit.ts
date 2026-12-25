@@ -14,7 +14,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { computeWorkspaceSyncPolicyDigest, createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol';
 import type { DirectRouteGrantRequestV2, SignedDirectRouteGrantV2 } from '@happier-dev/protocol';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
-import { WorkspaceSyncSeedCarrierV1Schema } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, WorkspaceSyncSeedCarrierV1Schema } from '@happier-dev/protocol/socketRpc';
 import { resolveHomeTargetFromDescriptor, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -22,10 +22,11 @@ import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machin
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
-import { socketRpcCodec } from '@happier-dev/sync-client';
+import { createSocketRpcContinuation, socketRpcCodec, type SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { openWorkspaceSyncTargetOperationContinuation } from '@/api/rpc/workspaceSyncOperationContinuation';
 import type { WorkspaceSyncTargetPhaseDescriptor } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -64,6 +65,36 @@ function unopenedNativeRuntime(endpointId: string): DaemonMachineIrohRuntime {
     openTunnel: async () => { throw new Error('Native tunnel must not open without target authority'); },
     openHttpTunnel: async () => { throw new Error('Native HTTP tunnel must not open without target authority'); },
     openTransport: async () => { throw new Error('Native transport must not open without target authority'); } };
+}
+
+/**
+ * Home's relay for a call whose receiver talks back to its caller while it runs (removing a copy on
+ * another computer). Both ends of the conversation and its codec are the real ones.
+ */
+async function withRelayedOperation<T>(source: ReturnType<typeof createApiSessionSocketStub>, call: Readonly<{ requestId: string; method: string }>,
+  run: (operation: NonNullable<RpcHandlerContext['localActionContext']>) => Promise<T>): Promise<T> {
+  const relay = (from: string, frame: object) => {
+    const delivery: Record<string, unknown> = { ...frame, requestId: call.requestId, senderSocketId: from };
+    delete delivery.returnTo; // Home consumes the return route itself.
+    return delivery;
+  };
+  const target = createApiSessionSocketStub({ connected: true, emit: (event, [frame]) => {
+    if (event === SOCKET_RPC_EVENTS.CONTINUATION && frame && typeof frame === 'object') source.trigger(event, relay('target', frame));
+  } });
+  source.emit.mockImplementation((event: string, frame: unknown) => {
+    if (event === SOCKET_RPC_EVENTS.CONTINUATION && frame && typeof frame === 'object') target.trigger(event, relay('source', frame));
+  });
+  source.trigger(SOCKET_RPC_EVENTS.CONTINUATION, { requestId: call.requestId, selectedSocketId: 'target' });
+  const work = new AbortController();
+  let answer: SocketRpcContinuationHandler = async () => { throw new Error('The operation is not open'); };
+  const channel = createSocketRpcContinuation({ socket: target, requestId: call.requestId, method: call.method, content: { mode: 'plain' },
+    returnTo: { socketId: 'source', requestId: call.requestId }, signal: work.signal, onRequest: (value, reply) => answer(value, reply) });
+  try {
+    const operation = await openWorkspaceSyncTargetOperationContinuation(channel, work.signal, handler => { answer = handler; }, () => work.abort());
+    const result = await run(operation);
+    await operation.flushOperationUpdates();
+    return result;
+  } finally { channel.dispose(); }
 }
 
 /** Direct-runtime fixtures already have their Machine transport installed. */
@@ -435,7 +466,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
         && data.managedId === managedTargetChild.id ? managedTargetChild : managedChild };
     throw new Error(`Unexpected HTTP boundary: ${url}`);
   });
-  socketIo.mockImplementation((_url: string, socketOptions?: { auth?: { token?: string } }) => createApiSessionSocketStub({ emitWithAck: async (_event, payload) => {
+  socketIo.mockImplementation((_url: string, socketOptions?: { auth?: { token?: string } }) => createApiSessionSocketStub({ emitWithAck: async (_event, payload, socket) => {
     const additional = await options.handleAdditionalSocketAck?.(payload, socketOptions?.auth?.token);
     if (additional !== undefined) return additional;
     if (!payload || typeof payload !== 'object' || !('method' in payload) || typeof payload.method !== 'string' || !('params' in payload)) {
@@ -460,11 +491,14 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       if (!receiver) throw new Error(`Physical target RPC was not registered: ${method}`);
       // This is the ambient custodian Account's actual network admission to P2,
       // intentionally distinct from the borrower granted only the source child.
-      const result = await receiver(decoded.params, { signal: new AbortController().signal,
+      const receive = async (operation?: RpcHandlerContext['localActionContext']) => await receiver(decoded.params, { signal: new AbortController().signal,
         callerAuthority: 'present_user', machineAdmission: { actorAccountId: targetCustodianAccountId, custodianAccountId: targetCustodianAccountId,
           machineId: targetRef.machineId, installationId: options.ordinaryTarget ? targetChildInstallationId : targetParentInstallationId,
           role: 'manage', encryptionMode: 'plain' },
+        ...(operation ? { localActionContext: operation } : {}),
         verifyMachineAdmissionCurrent: async () => true });
+      const result = 'continuation' in payload && payload.continuation === true && 'requestId' in payload && typeof payload.requestId === 'string'
+        ? await withRelayedOperation(socket, { requestId: payload.requestId, method: payload.method }, receive) : await receive();
       return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, decoded.callId) };
     }
     if (options.separateTargetParent && payload.method.startsWith(`${targetChildRef.machineId}:daemon.workspaceSync.`)) {

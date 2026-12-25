@@ -9,21 +9,20 @@ import { tmpdir } from 'node:os';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
+import { z } from 'zod';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncHandoffSourcePhaseResultV1Schema,
-  WorkspaceSyncTargetBootstrapPrepareV1Schema, WorkspaceSyncTargetBootstrapReleaseV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+  WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncRelationshipCreateResultV1Schema, WorkspaceSyncRelationshipsListRpcResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema, WorkspaceSyncSourceContextV1Schema,
-  WorkspaceSyncSourceWriterTargetRoutingV1Schema, SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
+  SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApiClient } from '@/api/api';
@@ -59,7 +58,6 @@ vi.mock('@/session/actions/approvals/artifactStore', async importOriginal => ({
 }));
 
 import {
-  API_TOKEN_FULL_GRANT_V1,
   ApprovalRequestV2Schema,
   ExternalActionExecutionAuthorizationV1Schema,
   computeWorkspaceSyncPolicyDigest,
@@ -1032,6 +1030,9 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       runtimeAccountId: 'owner', actionRequestId: 'offline-retirement-review',
       // The public Action reaches this daemon through admitted Machine ingress; an
       // unadmitted context is refused before retirement (requester custody, 3d0ffa407d4).
+      // The daemon's operation runner supplies these; the other computer reports back through them.
+      operationAcceptance: { operationId: 'offline-retirement-review', actionId: 'projects.worker.copy.retire', accept() {} },
+      operationProgress: { update() {} }, operationOwnerUpdate: { update() {} },
       machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
         installationId: fixture.controller.installationId, role: 'manage' as const, encryptionMode: 'plain' as const },
       verifyMachineAdmissionCurrent: async () => true,
@@ -1158,11 +1159,20 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         return;
       }
       if (lifetime === 'ask') {
-        expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'retirement-review' } });
+        // The person sees the exact review in the App and confirms it there (eb1a5146c42); nothing is stored to decide later.
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required',
+          details: { reviewDigest: expect.any(String) } });
+        expect(storedApproval).toBeNull();
         expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('committed copy');
-        await expect(executor.execute('approval.request.decide', { artifactId: 'retirement-review', decision: 'approve' },
-          { ...context, actionRequestId: 'decide-retirement' })).resolves.toMatchObject({ ok: true,
-            result: { ok: true, status: 'executed', execution: { ok: true } } });
+        if (result.ok || !('details' in result)) throw new Error('The review was not carried back');
+        const { reviewDigest } = z.object({ reviewDigest: z.string() }).parse(result.details);
+        const { presentUserConfirmation: _unreviewed, ...unconfirmed } = context;
+        const confirmationSource = new URL('../../../../ui/sources/sync/ops/actions/presentUserConfirmation.ts', import.meta.url).href;
+        const { bindPresentUserActionConfirmation }: { bindPresentUserActionConfirmation(actionId: 'projects.worker.copy.retire', input: unknown,
+          context: Parameters<typeof executor.execute>[2], reviewDigest?: string): Parameters<typeof executor.execute>[2] } = await import(confirmationSource);
+        const confirmed = await executor.execute('projects.worker.copy.retire', { ...input, removeTargetCopy },
+          bindPresentUserActionConfirmation('projects.worker.copy.retire', { ...input, removeTargetCopy }, unconfirmed, reviewDigest));
+        expect(confirmed, JSON.stringify(confirmed)).toMatchObject({ ok: true, result: { status: 'retired' } });
         await runWithServerHttpBaseUrl('https://bind-child-home.invalid', () =>
           readProjectAccountRows({ credentials: fixture.credentials, serverId: fixture.serverId, publication: 'installed' }));
       } else {
@@ -1549,7 +1559,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     if (intent === 'pinned-9' || intent === 'native-failure' || intent === 'remote-refusal' || intent === 'carrier-refusal' || intent === 'native-dial-refusal') {
       const errorCode = intent === 'pinned-9' ? 'workspace_sync_update_required'
         : intent === 'remote-refusal' || intent === 'native-dial-refusal' ? 'peer_unavailable'
-          : intent === 'carrier-refusal' ? 'machine_carrier_unavailable' : 'workspace_sync_unavailable';
+          : intent === 'carrier-refusal' ? 'machine_carrier_unavailable' : 'engine_unavailable';
       const carrierReason = intent === 'carrier-refusal' ? 'Authenticated Iroh machine carrier is unavailable'
         : intent === 'native-dial-refusal' ? 'machine transport is unavailable' : undefined;
       const projectedFailure = await Promise.resolve().then(() => create(request)).then(
@@ -1625,13 +1635,13 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       if (createFailureLog) {
         expect(projectedFailure).not.toHaveProperty('message', expect.stringContaining('fixture-native-secret'));
         expect(JSON.stringify([projectedFailure, actionResult, createFailureLog.mock.calls])).not.toContain('fixture-native-secret');
-        expect(actionResult).toMatchObject({ error: expect.stringContaining('no space left on device'), failureCause: { errorCode: 'workspace_sync_unavailable' } });
+        expect(actionResult).toMatchObject({ error: expect.stringContaining('no space left on device'), failureCause: { errorCode: 'engine_unavailable' } });
         expect(projectedFailure).toMatchObject({ cause: {
-          name: 'WorkspaceSyncPreparationRefusal', code: 'workspace_sync_unavailable', message: expect.stringContaining('no space left on device'),
-        }, failureCause: { errorCode: 'workspace_sync_unavailable' } });
+          name: 'WorkspaceSyncPreparationRefusal', code: 'engine_unavailable', message: expect.stringContaining('no space left on device'),
+        }, failureCause: { errorCode: 'engine_unavailable' } });
         expect(createFailureLog).toHaveBeenCalledWith('[Workspace Sync] Relationship create failed', expect.objectContaining({
-          requestId: '9f876c24-dc7f-4053-ae16-2132ee04e9cf', failureCause: expect.objectContaining({ errorCode: 'workspace_sync_unavailable' }),
-          cause: { name: 'WorkspaceSyncPreparationRefusal', code: 'workspace_sync_unavailable', message: expect.stringContaining('no space left on device') },
+          requestId: '9f876c24-dc7f-4053-ae16-2132ee04e9cf', failureCause: expect.objectContaining({ errorCode: 'engine_unavailable' }),
+          cause: { name: 'WorkspaceSyncPreparationRefusal', code: 'engine_unavailable', message: expect.stringContaining('no space left on device') },
         }));
       }
       expect(completions).toContainEqual(expect.objectContaining({ outcomeCode: errorCode }));
@@ -2137,33 +2147,17 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       return new Response(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } }),
         { status: 200, headers: { 'content-type': 'application/json' } });
     });
-    let childProjection: DevcontainerChildProjectionV1 | undefined;
-    let controllerOnline = true;
-    let managedChild: ManagedMachineV1 | undefined;
-    socketIo.mockImplementation(() => createApiSessionSocketStub({ emitWithAck: async (_event, payload) => {
-      if (!payload || typeof payload !== 'object' || !('method' in payload) || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Invalid RPC boundary');
-      const content = { mode: 'plain' as const };
-      const decoded = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
-      return { ok: true, result: await socketRpcCodec.encodeResponse(content,
-        { machine: { ...managedChild, observation: { availability: 'present', observedAt: 1 } } }, decoded.callId) };
-    } }));
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       expect(new URL(url).origin).toBe(expectedHomeOrigin);
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       const id = url.slice(url.lastIndexOf('/') + 1);
-      return { status: 200, data: { machine: { id, active: id !== 'machine-b' || controllerOnline,
-        installationId: id === 'machine-b' ? 'controller-installation' : `${id}-installation`,
-        devcontainerChild: id === 'bind-child' ? childProjection ?? null : null,
+      return { status: 200, data: { machine: { id, active: true,
+        installationId: `${id}-installation`, devcontainerChild: null,
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
         metadata: encodePlainMachineStoredContent({ host: id, platform: 'linux', homeDir: '/home/coder', username: 'coder',
-          happyCliVersion: 'test', happyHomeDir: '/home/coder/.happier',
-          ...(id === 'bind-child' && childProjection ? { devcontainerChild: childProjection } : {}) }) } } };
+          happyCliVersion: 'test', happyHomeDir: '/home/coder/.happier' }) } } };
     });
-    const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
-      if (url.endsWith('/machines/managed/actions/get')) return { status: 200, data: managedChild };
-      throw new Error(`Unexpected HTTP boundary: ${url}`);
-    });
-    onTestFinished(() => { get.mockRestore(); post.mockRestore(); socketIo.mockReset(); fetchBoundary.mockRestore(); });
+    onTestFinished(() => { get.mockRestore(); fetchBoundary.mockRestore(); });
     type ProductionInput = Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0];
     const controller = Object.freeze({
       marker: 'controller',
@@ -2442,8 +2436,10 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       expect(new URL(request.endpointCandidates[0]!.url).hostname).toBe('127.0.0.1');
       expect(new URL(request.endpointCandidates[0]!.url).port).toBe('48123');
       expect(request.fetchFn).toBeUndefined();
-      expect(request.signal).toBe(remoteSeedCancellation.signal);
+      expect(request.signal).toBeInstanceOf(AbortSignal);
     }
+    // The seed owner receives the caller's Stop and gives every download its own linked signal.
+    expect(materializeSeedExport.mock.calls[0]![0].signal).toBe(remoteSeedCancellation.signal);
 
     expect(createRootOwnershipManager).toHaveBeenCalledOnce();
     expect(resolveRootOwnershipDirectory).toHaveBeenCalledOnce();
@@ -2452,13 +2448,14 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     });
     expect(createTargetAuthority).toHaveBeenCalledOnce();
     expect(createDaemonRuntime).toHaveBeenCalledOnce();
-    expect(createDaemonRuntime.mock.calls[0]?.[0].observeEntryAtTarget).toBe(targetAuthority.observeEntryAtTarget);
-    expect(production.workspaceSync.observeEntryAtTarget).toBe(targetAuthority.observeEntryHere);
-    expect(runtime.start).toHaveBeenCalledOnce();
-    expect(warn).toHaveBeenCalledWith(
+    // The daemon starts the engine once its connection is up, after the retained private links are recovered.
+    expect(runtime.start).not.toHaveBeenCalled();
+    production.start();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
       '[DAEMON RUN] Workspace sync engine is initially unavailable; commands and settings changes may retry it',
-      runtimeStartError,
-    );
+      { code: 'engine_unavailable', message: 'artifact unavailable' },
+    ));
+    expect(runtime.start).toHaveBeenCalledOnce();
     expect(onReadinessPublished).toHaveBeenLastCalledWith({
       engine: { state: 'unavailable', errorCode: 'engine_unavailable' },
       carrier: { state: 'ready' },
@@ -2517,7 +2514,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       endpointRole: 'alpha',
       policyDigest: contentPolicy.policyDigest,
       createIfMissing: true,
-    });
+    }, undefined);
     await expect(daemonRuntimeInput.handoffRelationshipController?.flush('rel-1')).resolves.toEqual(controllerStatus);
     const nativeRefusal = createRpcCallError({ error: 'Recovery refused', errorCode: 'agent_isolation_unavailable' });
     callMachineRpc.mockRejectedValueOnce(nativeRefusal);
@@ -2559,7 +2556,12 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       machineId: 'machine-b', method: 'daemon.workspaceSync.prepareBetween.v1',
       request: { sourceWorkspaceRefId: 'workspace-c', targetWorkspaceRefId: 'workspace-alpha' },
     }));
-    const linkedFence = await daemonRuntimeInput.bootstrap({
+    // As the handoff adapter does: the endpoints are resolved once, then the bootstrap works on that answer.
+    const bootstrap = async (request: Parameters<typeof daemonRuntimeInput.bootstrap>[0]) => {
+      const basis = await daemonRuntimeInput.resolveHandoffExecutionInput!(request);
+      return await daemonRuntimeInput.bootstrap(basis.input, undefined, undefined, undefined, basis);
+    };
+    const linkedFence = await bootstrap({
       operationId: 'handoff-linked', action: { kind: 'linked_workspace' },
       sourceMachineId: 'machine-c', targetMachineId: 'machine-a',
       sourceWorkspaceRefId: 'workspace-c', targetWorkspaceRefId: 'workspace-alpha',
@@ -2572,44 +2574,6 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     expect(prepareBootstrapAtTarget.mock.lastCall).not.toHaveProperty('0.targetBootstrap');
     expect(prepareSourceSeedExport).not.toHaveBeenCalled();
     await linkedFence.release('commit');
-
-    const childRef = { id: 'workspace-child', serverId, machineId: 'bind-child', rootPath: '/child/custom', createdAtMs: 1 };
-    const observation = { nativeResourceId: 'container-current', user: 'coder', workspaceFolder: childRef.rootPath,
-      storage: { kind: 'bind' as const, hostPath: '/work/beta', childPath: childRef.rootPath } };
-    childProjection = { relation: { managedMachineId: 'managed-child', managedMachineKind: 'devcontainer', parentMachineId: 'machine-b' }, observation };
-    managedChild = { id: 'managed-child', homeId: serverId, custodianAccountId: 'owner',
-      controller: { machineId: 'machine-b', installationId: 'controller-installation' },
-      launch: { provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1, name: 'Child', choices: {} },
-      resource: { contributionRef: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1, value: {}, devcontainerObservation: observation },
-      allocation: 'bound', creationState: 'active', enrolledMachineId: 'bind-child', desired: 'start', desiredWhen: 'now', intentRevision: 1,
-      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
-    activeSnapshot = { ...activeSnapshot, workspaceRefs: [...activeSnapshot.workspaceRefs, childRef] };
-    await expect(production.handoffAdapter.prepareBetween({ sourceWorkspaceRefId: childRef.id,
-      targetWorkspaceRefId: 'workspace-alpha' })).resolves.toMatchObject({ ok: true });
-    expect(callMachineRpc).toHaveBeenLastCalledWith(expect.objectContaining({ machineId: 'machine-b',
-      method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN,
-      request: { sourceWorkspaceRefId: childRef.id, targetWorkspaceRefId: 'workspace-alpha' } }));
-    const childFence = await daemonRuntimeInput.bootstrap({ operationId: 'child-linked', action: { kind: 'linked_workspace' },
-      sourceMachineId: childRef.machineId, targetMachineId: 'machine-a', sourceWorkspaceRefId: childRef.id,
-      targetWorkspaceRefId: 'workspace-alpha', sourceRootPath: childRef.rootPath, targetRootPath: '/work/alpha' });
-    await childFence.release('commit');
-    const childCopyFence = await daemonRuntimeInput.bootstrap({ operationId: 'child-copy', action: { kind: 'copy_once', contentPolicy },
-      sourceMachineId: 'machine-a', targetMachineId: childRef.machineId, sourceWorkspaceRefId: 'workspace-alpha',
-      targetWorkspaceRefId: childRef.id, sourceRootPath: '/work/alpha', targetRootPath: childRef.rootPath });
-    await childCopyFence.release('commit');
-    if (!daemonRuntimeInput.resolveHandoffExecutionInput) throw new Error('Production execution mapper is unavailable');
-    const newOrdinaryTarget = await daemonRuntimeInput.resolveHandoffExecutionInput({ operationId: 'child-new-ordinary-target',
-      action: { kind: 'copy_once', contentPolicy }, sourceMachineId: childRef.machineId, targetMachineId: 'machine-a',
-      sourceWorkspaceRefId: childRef.id, sourceRootPath: childRef.rootPath, targetRootPath: '/new-ordinary-target' });
-    expect(newOrdinaryTarget.input).toMatchObject({ sourceMachineId: 'machine-b', sourceWorkspaceRefId: 'workspace-beta',
-      sourceRootPath: '/work/beta', targetMachineId: 'machine-a', targetRootPath: '/new-ordinary-target' });
-    expect(newOrdinaryTarget.input.targetWorkspaceRefId).toBeUndefined();
-    controllerOnline = false;
-    const rpcCount = callMachineRpc.mock.calls.length;
-    await expect(production.handoffAdapter.prepareBetween({ sourceWorkspaceRefId: childRef.id,
-      targetWorkspaceRefId: 'workspace-alpha' })).resolves.toMatchObject({ ok: false, errorCode: 'workspace_sync_child_unavailable', completed: [] });
-    expect(callMachineRpc.mock.calls.length).toBe(rpcCount);
-    controllerOnline = true;
 
     await expect(daemonRuntimeInput.createBroker({
       brokerDir: '/broker',
@@ -2704,7 +2668,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       timeoutMs: null,
     });
 
-    const fence = await daemonRuntimeInput.bootstrap({
+    const fence = await bootstrap({
       operationId: 'copy-op-1',
       action: { kind: 'copy_once', contentPolicy },
       sourceMachineId: 'machine-a',
@@ -2737,7 +2701,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       release: releaseLinkedSource,
     });
     const acquisitionsBeforeLinkedCopy = rootOwnershipManager.tryAcquire.mock.calls.length;
-    const linkedCopyFence = await daemonRuntimeInput.bootstrap({
+    const linkedCopyFence = await bootstrap({
       operationId: 'copy-linked-source',
       action: { kind: 'copy_once', contentPolicy },
       sourceMachineId: 'machine-a',
@@ -2755,7 +2719,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     // mandatory target cleanup that settles the materialization receipt and
     // discards any target created for this copy operation.
     const cancelledWork = new AbortController();
-    const cancelledFence = await daemonRuntimeInput.bootstrap({
+    const cancelledFence = await bootstrap({
       operationId: 'copy-op-cancelled',
       action: { kind: 'copy_once', contentPolicy },
       sourceMachineId: 'machine-a',
@@ -2808,7 +2772,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
 
 });
 
-describe('bind-child source handoff through real daemon controllers', () => {
+describe('source handoff through real daemon controllers', () => {
   it('reads the Workspace execution basis once for an installed owner Copy-once', async () => {
     const sourceMachineId = 'single-basis-copy-source';
     const sourceReads: string[] = [];
@@ -2832,7 +2796,7 @@ describe('bind-child source handoff through real daemon controllers', () => {
     }
   });
 
-  it.each(['ordinary', 'bind child'] as const)('READY63 regression: consumes the admitted %s SOURCE mapping without another SOURCE Machine read or admission', async sourceKind => {
+  it('READY63 regression: consumes the admitted SOURCE mapping without another SOURCE Machine read or admission', async () => {
     const sourceReads: string[] = [];
     let observeSourceReads = false;
     const [headers, signing, execution, installedContent, socketSchemas] = await Promise.all([
@@ -2842,52 +2806,51 @@ describe('bind-child source handoff through real daemon controllers', () => {
       import('@happier-dev/protocol/socketRpc'),
     ]);
     let transport: Awaited<ReturnType<typeof composeInstalledBindTargetTransport>> | undefined;
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true, withTargetChildRuntime: true,
+    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true, ordinaryTarget: true, withTargetChildRuntime: true,
       callWorkspaceTargetPhase: async (descriptor, context) => {
         if (!transport) throw new Error('The installed TARGET transport is unavailable');
         return transport.call(descriptor, context);
       },
       readAdditionalHttpPostResponse: async (url, body) => transport?.homeResponse(url, body),
       readAdditionalHttpResponse: async url => {
-        if (observeSourceReads && /\/v1\/machines\/(source-parent|source-child)$/.test(url)) sourceReads.push(url);
+        if (observeSourceReads && url.endsWith('/v1/machines/source-parent')) sourceReads.push(url);
         return undefined;
       } });
-    const selected = sourceKind === 'ordinary' ? fixture.sourceRef : fixture.childRef;
-    expect(new Set([fixture.childRef.machineId, fixture.targetRef.machineId, fixture.controller.machineId]).size).toBe(3);
-    const operationId = `ready63-${sourceKind.replace(' ', '-')}`;
+    const selected = fixture.sourceRef;
+    expect(fixture.targetRef.machineId).not.toBe(selected.machineId);
+    const operationId = 'ready63-ordinary';
     const admission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: selected.machineId,
-      installationId: sourceKind === 'ordinary' ? fixture.controller.installationId : fixture.childInstallationId,
+      installationId: fixture.controller.installationId,
       role: 'manage' as const, encryptionMode: 'plain' as const };
-    const projectInput = OpenProjectInputV1Schema.parse({ serverId: fixture.serverId, machineId: fixture.targetChildRef.machineId,
+    const projectInput = OpenProjectInputV1Schema.parse({ serverId: fixture.serverId, machineId: fixture.targetRef.machineId,
       source: { kind: 'workspace', workspaceId: selected.id, checkout: { serverId: fixture.serverId,
         workspaceId: selected.id, machineId: selected.machineId, rootPath: selected.rootPath } },
-      materialization: { kind: 'sync', targetPath: fixture.targetChildRef.rootPath, workspaceAction: fixture.prepareInput.action } });
+      materialization: { kind: 'sync', targetPath: fixture.targetRef.rootPath, workspaceAction: fixture.prepareInput.action } });
     const envelope = headers.ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: operationId,
-      target: { kind: 'machine', machineId: fixture.targetChildRef.machineId }, input: projectInput });
+      target: { kind: 'machine', machineId: fixture.targetRef.machineId }, input: projectInput });
     // Home's verified response is the transport boundary. The registered SOURCE
     // handler, mapping, bootstrap, copy and settlement owners below it are real.
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-ready63-root', binding: {
       accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
-      serverIdentityId: fixture.serverId, actionId: 'projects.open', machineId: fixture.targetChildRef.machineId,
+      serverIdentityId: fixture.serverId, actionId: 'projects.open', machineId: fixture.targetRef.machineId,
       installationId: fixture.targetChildInstallationId, custodianAccountId: 'owner', requestId: operationId,
       requestEnvelopeDigest: signing.computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
       workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(operationId),
-        sourceWorkspaceRefId: selected.id, source: admission,
-        ...(sourceKind === 'bind child' ? { child: { projection: fixture.projection, controller: fixture.controller } } : {}) },
+        sourceWorkspaceRefId: selected.id, source: admission },
     } });
     const sourceRouting = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId,
       accountServerId: fixture.serverId, sourceMachineId: selected.machineId, sourceRootPath: selected.rootPath,
       originalActionEnvelope: envelope,
       sourceContext: { machineAdmission: admission, callerAuthority: 'present_user', workspaceWrites: 'allow' } });
-    const installedIdentities = new Map([fixture.sourceRef.machineId, fixture.targetChildRef.machineId, fixture.targetRef.machineId].map(machineId => {
+    const installedIdentities = new Map([fixture.sourceRef.machineId, fixture.targetRef.machineId].map(machineId => {
       const keys = nacl.sign.keyPair();
       return [machineId, { version: 1 as const, createdAt: 1,
         installationId: machineId === fixture.sourceRef.machineId ? fixture.controller.installationId
-          : machineId === fixture.targetChildRef.machineId ? fixture.targetChildInstallationId : fixture.managedTargetChild.controller!.installationId,
+          : fixture.targetChildInstallationId,
         publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }] as const;
     }));
     const installedSource = installedIdentities.get(fixture.sourceRef.machineId)!;
-    const installedTarget = installedIdentities.get(fixture.targetChildRef.machineId)!;
+    const installedTarget = installedIdentities.get(fixture.targetRef.machineId)!;
     const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const content = installedContent.createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
       installationId: installedSource.installationId, installationPublicKey: installedSource.publicKey }, method, routing: sourceRouting });
@@ -2903,7 +2866,7 @@ describe('bind-child source handoff through real daemon controllers', () => {
     if (!source) throw new Error('The production SOURCE ingress is unavailable');
     const input = { operationId, accountServerId: fixture.serverId, action: fixture.prepareInput.action,
       sourceMachineId: selected.machineId, sourceWorkspaceRefId: selected.id, sourceRootPath: selected.rootPath,
-      targetMachineId: fixture.targetChildRef.machineId, targetRootPath: fixture.targetChildRef.rootPath };
+      targetMachineId: fixture.targetRef.machineId, targetRootPath: fixture.targetRef.rootPath };
     const context = (phase: 'prepare' | 'finalize' | 'commit'): RpcHandlerContext => ({ ...transport!.sourceContext,
       signal: new AbortController().signal,
       workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1Schema.parse({ ...sourceRouting, phase }) });
@@ -2913,15 +2876,6 @@ describe('bind-child source handoff through real daemon controllers', () => {
     } });
     await expect(source({ v: 1, phase: 'prepare', input }, { ...context('prepare'), callerInputAuthorization: wrongRelationship }))
       .rejects.toMatchObject({ code: 'workspace_sync_source_admission_unavailable' });
-    if (sourceKind === 'bind child') {
-      const wrongController = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, binding: {
-        ...authorization.binding, workspaceSyncAdmission: { ...authorization.binding.workspaceSyncAdmission!, child: {
-          projection: fixture.projection, controller: { ...fixture.controller, machineId: fixture.targetRef.machineId },
-        } },
-      } });
-      await expect(source({ v: 1, phase: 'prepare', input }, { ...context('prepare'), callerInputAuthorization: wrongController }))
-        .rejects.toMatchObject({ code: 'workspace_sync_child_unavailable' });
-    }
     const prepared = WorkspaceSyncHandoffSourcePhaseResultV1Schema.parse(await Promise.resolve(
       source({ v: 1, phase: 'prepare', input }, context('prepare')),
     ).catch(error => {
@@ -2943,80 +2897,20 @@ describe('bind-child source handoff through real daemon controllers', () => {
     }
   });
 
-  it('refuses an unavailable same-custodian requester projection before ambient independent target custody', async () => {
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true });
-    const receiver = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE);
-    if (!receiver || !fixture.targetParent) throw new Error('Real source and second physical target controllers were not composed');
-    const operationId = 'same-owner-source-scoped-token-excludes-target';
-    const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ v: 1, phase: 'prepare', input: {
-      operationId, accountServerId: fixture.serverId, action: fixture.prepareInput.action,
-      sourceMachineId: fixture.childRef.machineId, sourceWorkspaceRefId: fixture.childRef.id, sourceRootPath: fixture.childRef.rootPath,
-      targetMachineId: fixture.targetRef.machineId, targetWorkspaceRefId: fixture.targetRef.id,
-      targetRootPath: fixture.targetRef.rootPath,
-    } });
-    const sourceContext = WorkspaceSyncSourceContextV1Schema.parse({
-      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: fixture.childRef.machineId,
-        installationId: fixture.childInstallationId, role: 'manage', encryptionMode: 'plain' },
-      callerAuthority: 'present_user', workspaceWrites: 'allow',
-    });
-    // Canonical admitted Home-response boundary vector, NOT a claim that this
-    // fixture minted a credential. Actual signer/Home verification belongs to
-    // the composed API and server authorization suites. The actor is genuinely
-    // the custodian here; only this original credential's target scope is narrow.
-    const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-      token: 'home-issued-pat-boundary', binding: {
-        serverIdentityId: fixture.managedHomeId, accountId: 'owner', principalId: 'owner', credentialId: 'pat',
-        custodianAccountId: 'owner', machineId: fixture.childRef.machineId, installationId: fixture.childInstallationId,
-        actionId: 'session.handoff', requestId: operationId, requestEnvelopeDigest: 'A'.repeat(43),
-        target: { kind: 'machine', machineId: fixture.childRef.machineId },
-        grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [fixture.childRef.machineId] } },
-      } });
-    const context = (phase: 'prepare' | 'abort', scoped: boolean): RpcHandlerContext => ({ signal: new AbortController().signal,
-      machineAdmission: sourceContext.machineAdmission, callerAuthority: sourceContext.callerAuthority,
-      ...(scoped ? { callerInputAuthorization } : {}),
-      workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase,
-        operationId, accountServerId: fixture.serverId, sourceMachineId: fixture.childRef.machineId,
-        sourceRootPath: fixture.childRef.rootPath, sourceContext }),
-      verifyMachineAdmissionCurrent: async () => true });
-    // Establish this exact ordinary P2 path with the same unsigned custodian:
-    // the network and real target owner genuinely admit it and hold custody.
-    const unsigned = WorkspaceSyncHandoffSourcePhaseResultV1Schema.parse(await receiver(request, context('prepare', false)));
-    if (unsigned.phase !== 'prepared') throw new Error('The ordinary custodian target path did not prepare');
-    expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-    expect(await readdir(fixture.targetPath)).toEqual([]);
-    await receiver(WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ ...request, phase: 'abort', prepared: unsigned.prepared }),
-      context('abort', false));
-    await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    const afterUnsignedAbort = await fixture.probeTarget();
-    expect(afterUnsignedAbort).not.toHaveProperty('kind');
-    if (!('kind' in afterUnsignedAbort)) await afterUnsignedAbort.release();
-    // This admitted wire vector has no original-target purpose transport. It
-    // refuses before target custody; it does not prove that a genuinely current
-    // PAT was minted or admitted for the independently chosen target.
-    await expect(receiver(request, context('prepare', true))).rejects.toMatchObject({ code: 'workspace_sync_update_required' });
-    await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-    for (const probe of [fixture.probeSource, fixture.probeTarget]) {
-      const loan = await probe();
-      expect(loan).not.toHaveProperty('kind');
-      if (!('kind' in loan)) await loan.release();
-    }
-  });
-
   it('refuses unavailable original target admission before borrowing the custodian physical target authority', async () => {
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true });
     if (!fixture.targetParent) throw new Error('The second physical target controller was not composed');
     const receiver = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE);
     if (!receiver) throw new Error('Production source phase receiver was not registered');
-    const operationId = 'borrower-source-child-to-unadmitted-target-child';
+    const operationId = 'borrower-source-to-unadmitted-target';
     const originalInput = { operationId, accountServerId: fixture.serverId, action: fixture.prepareInput.action,
-      sourceMachineId: fixture.childRef.machineId, sourceWorkspaceRefId: fixture.childRef.id, sourceRootPath: fixture.childRef.rootPath,
-      targetMachineId: fixture.targetChildRef.machineId, targetWorkspaceRefId: fixture.targetChildRef.id,
-      targetRootPath: fixture.targetChildRef.rootPath };
+      sourceMachineId: fixture.sourceRef.machineId, sourceWorkspaceRefId: fixture.sourceRef.id, sourceRootPath: fixture.sourceRef.rootPath,
+      targetMachineId: fixture.targetRef.machineId, targetWorkspaceRefId: fixture.targetRef.id,
+      targetRootPath: fixture.targetRef.rootPath };
     const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ v: 1, phase: 'prepare', input: originalInput });
     const sourceContext = WorkspaceSyncSourceContextV1Schema.parse({
-      machineAdmission: { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.childRef.machineId,
-        installationId: fixture.childInstallationId, role: 'use', encryptionMode: 'plain' },
+      machineAdmission: { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
+        installationId: fixture.controller.installationId, role: 'use', encryptionMode: 'plain' },
       callerAuthority: 'present_user', workspaceWrites: 'allow',
       callerInputConstraints: { models: null, permissionModes: ['default'] },
     });
@@ -3024,14 +2918,12 @@ describe('bind-child source handoff through real daemon controllers', () => {
       machineAdmission: sourceContext.machineAdmission, callerAuthority: sourceContext.callerAuthority,
       callerInputConstraints: sourceContext.callerInputConstraints,
       workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: request.phase,
-        operationId, accountServerId: fixture.serverId, sourceMachineId: fixture.childRef.machineId,
-        sourceRootPath: fixture.childRef.rootPath, sourceContext }),
+        operationId, accountServerId: fixture.serverId, sourceMachineId: fixture.sourceRef.machineId,
+        sourceRootPath: fixture.sourceRef.rootPath, sourceContext }),
       verifyMachineAdmissionCurrent: async () => true };
-    // Home admitted B only on source child C. It denies chosen target D, while
-    // the daemon's ambient custodian A can reach physical parent P2. Until the
-    // canonical original-target purpose is available, that ambient grant must
-    // not be used as the borrower's target authority.
-    await expect(receiver(request, context)).rejects.toMatchObject({ code: 'workspace_sync_update_required' });
+    // Home admitted the borrower only on the source. The daemon's own custodian
+    // can reach the target too, but that access is never lent to the borrower.
+    await expect(receiver(request, context)).rejects.toMatchObject({ code: 'workspace_sync_child_unavailable' });
     await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
     for (const probe of [fixture.probeSource, fixture.probeTarget]) {
@@ -3041,22 +2933,22 @@ describe('bind-child source handoff through real daemon controllers', () => {
     }
   });
 
-  it('refuses a routed borrower child write ceiling before custody and allows the custodian with write authority', async () => {
+  it('refuses a routed borrower write ceiling before custody', async () => {
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo });
     const receiver = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE);
     if (!receiver) throw new Error('Production source phase receiver was not registered');
-    const sourceSessionId = 'source-child-session';
-    const { operationId, accountServerId, action, sourceMachineId, targetMachineId,
-      sourceWorkspaceRefId, targetWorkspaceRefId, sourceRootPath, targetRootPath } = fixture.prepareInput;
+    const sourceSessionId = 'source-session';
+    const { operationId, accountServerId, action, targetMachineId, targetWorkspaceRefId, targetRootPath } = fixture.prepareInput;
+    const { machineId: sourceMachineId, id: sourceWorkspaceRefId, rootPath: sourceRootPath } = fixture.sourceRef;
     const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ v: 1, phase: 'prepare', input: {
       operationId, accountServerId, sourceSessionId, action, sourceMachineId, targetMachineId,
       sourceWorkspaceRefId, targetWorkspaceRefId, sourceRootPath, targetRootPath,
     } });
-    const machineAdmission = { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.childRef.machineId,
-      installationId: fixture.childInstallationId, role: 'use' as const, encryptionMode: 'plain' as const };
+    const machineAdmission = { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
+      installationId: fixture.controller.installationId, role: 'use' as const, encryptionMode: 'plain' as const };
     const deniedOrigin = SessionActionRpcOriginV1Schema.parse({
       v: 1, caller: { kind: 'session', sessionId: sourceSessionId, starterDepth: 0, turnDepth: 0 },
-      sourceTurnId: 'source-child-turn', requestId: operationId, callerPermissionMode: 'read-only', workspaceWrites: 'deny',
+      sourceTurnId: 'source-turn', requestId: operationId, callerPermissionMode: 'read-only', workspaceWrites: 'deny',
     });
     // Genuine Home ingress boundary vector: workspaceWrites deny is the deciding ceiling; permission facts travel unchanged.
     const deniedSourceContext = WorkspaceSyncSourceContextV1Schema.parse({ machineAdmission,
@@ -3064,10 +2956,10 @@ describe('bind-child source handoff through real daemon controllers', () => {
       callerPermissionMode: 'read-only', workspaceWrites: 'deny',
       callerInputConstraints: { models: null, permissionModes: ['read-only'] },
     });
-    const routing = (phase: 'prepare' | 'finalize' | 'commit', sourceContext: ReturnType<typeof WorkspaceSyncSourceContextV1Schema.parse>) =>
+    const routing = (phase: 'prepare', sourceContext: ReturnType<typeof WorkspaceSyncSourceContextV1Schema.parse>) =>
       WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase, operationId, accountServerId,
         sourceMachineId, sourceRootPath, sourceSessionId, sourceContext });
-    const context = (phase: 'prepare' | 'finalize' | 'commit', sourceContext: ReturnType<typeof WorkspaceSyncSourceContextV1Schema.parse>): RpcHandlerContext => ({
+    const context = (phase: 'prepare', sourceContext: ReturnType<typeof WorkspaceSyncSourceContextV1Schema.parse>): RpcHandlerContext => ({
       signal: new AbortController().signal, machineAdmission: sourceContext.machineAdmission,
       callerAuthority: sourceContext.callerAuthority,
       ...(sourceContext.sessionActionOrigin ? { sessionActionOrigin: sourceContext.sessionActionOrigin } : {}),
@@ -3085,28 +2977,6 @@ describe('bind-child source handoff through real daemon controllers', () => {
       const unacquired = await probe();
       expect(unacquired).not.toHaveProperty('kind');
       if (!('kind' in unacquired)) await unacquired.release();
-    }
-
-    // The custodian can choose its own independent target. A source-only
-    // borrower grant cannot supply that target admission, even on the same parent.
-    const allowedSourceContext = WorkspaceSyncSourceContextV1Schema.parse({
-      machineAdmission: { ...machineAdmission, actorAccountId: 'owner', role: 'manage' },
-      callerAuthority: 'present_user', workspaceWrites: 'allow' });
-    const result = WorkspaceSyncHandoffSourcePhaseResultV1Schema.parse(await receiver(request, context('prepare', allowedSourceContext)));
-    if (result.phase !== 'prepared') throw new Error('Routed source preparation did not retain custody');
-    expect(await fixture.probeSource()).toMatchObject({ kind: 'overlap' });
-    expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-    expect(await readdir(fixture.targetPath)).toEqual([]);
-    await writeFile(join(fixture.sourcePath, 'payload.txt'), 'allowed final delta');
-    await receiver(WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ ...request, phase: 'finalize', prepared: result.prepared }),
-      context('finalize', allowedSourceContext));
-    expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('allowed final delta');
-    await receiver(WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ ...request, phase: 'commit', prepared: result.prepared }),
-      context('commit', allowedSourceContext));
-    for (const probe of [fixture.probeSource, fixture.probeTarget]) {
-      const released = await probe();
-      expect(released).not.toHaveProperty('kind');
-      if (!('kind' in released)) await released.release();
     }
   });
 
@@ -3139,9 +3009,11 @@ describe('bind-child source handoff through real daemon controllers', () => {
         return await boundaryWork;
       } });
     const current = fixture;
+    const input = { ...current.prepareInput, sourceMachineId: current.sourceRef.machineId,
+      sourceWorkspaceRefId: current.sourceRef.id, sourceRootPath: current.sourceRef.rootPath };
     vi.useFakeTimers();
     let settled = false;
-    const pending = current.child.handoffAdapter.prepare(current.prepareInput)
+    const pending = current.parent.handoffAdapter.prepare(input)
       .then(prepared => ({ ok: true as const, prepared }), error => ({ ok: false as const, error }))
       .then(result => { settled = true; return result; });
     try {
@@ -3158,243 +3030,13 @@ describe('bind-child source handoff through real daemon controllers', () => {
       vi.useRealTimers();
       await boundaryWork;
       const result = await pending;
-      if (result.ok) await current.child.handoffAdapter.abort({ operationId: current.prepareInput.operationId, prepared: result.prepared });
+      if (result.ok) await current.parent.handoffAdapter.abort({ operationId: input.operationId, prepared: result.prepared });
     }
   });
 
-  it.each(['commit', 'abort'] as const)('keeps source custody on the real parent across child preparation and %s', async settlement => {
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo });
-    const work = new AbortController();
-    const prepared = await fixture.child.handoffAdapter.prepare({ ...fixture.prepareInput, signal: work.signal });
-    expect(prepared).toMatchObject({ kind: 'copy_once', operationId: fixture.prepareInput.operationId });
-    expect(await fixture.probeSource()).toMatchObject({ kind: 'overlap' });
-    expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-    // The all-files owner fences an absent/empty target; final copy happens after quiescence.
-    expect(await readdir(fixture.targetPath)).toEqual([]);
-    {
-      const { operationId, accountServerId, action, sourceMachineId, targetMachineId,
-        sourceWorkspaceRefId, targetWorkspaceRefId, sourceRootPath, targetRootPath } = fixture.prepareInput;
-      const originalInput = { operationId, accountServerId, action, sourceMachineId, targetMachineId,
-        sourceWorkspaceRefId, targetWorkspaceRefId, sourceRootPath, targetRootPath };
-      for (const substitutedInput of [
-        { ...originalInput, targetReplacementApprovalReceiptId: 'substituted-receipt' },
-        { ...originalInput, targetReplacementApprovalActionInput: { sessionId: 'substituted-session' } },
-        { ...originalInput, sourceWorkspaceRefId: 'substituted-source-ref' },
-        { ...originalInput, sourceMachineId: 'substituted-child' },
-        { ...originalInput, sourceRootPath: `${originalInput.sourceRootPath}-unrelated` },
-      ]) {
-        const forgedSettlement = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({
-          v: 1, phase: settlement, input: substitutedInput, prepared,
-        });
-        await expect(fixture.callWorkspaceSourcePhase({ machineId: fixture.controller.machineId, request: forgedSettlement }))
-          .rejects.toMatchObject({ code: 'workspace_sync_operation_conflict' });
-        expect(await fixture.probeSource()).toMatchObject({ kind: 'overlap' });
-        expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-      }
-      const receiver = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE);
-      if (!receiver) throw new Error('The physical SOURCE phase owner was not registered');
-      const machineAdmission = { actorAccountId: 'other-requester', custodianAccountId: 'other-requester',
-        machineId: originalInput.sourceMachineId, installationId: fixture.childInstallationId,
-        role: 'manage' as const, encryptionMode: 'plain' as const };
-      const sourceContext = { machineAdmission, callerAuthority: 'present_user' as const };
-      await expect(receiver({ v: 1, phase: settlement, input: originalInput, prepared }, {
-        machineAdmission, callerAuthority: 'present_user', signal: new AbortController().signal, verifyMachineAdmissionCurrent: async () => true,
-        workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: settlement,
-          operationId: originalInput.operationId, accountServerId: originalInput.accountServerId,
-          sourceMachineId: originalInput.sourceMachineId, sourceRootPath: originalInput.sourceRootPath, sourceContext }),
-      })).rejects.toMatchObject({ code: 'workspace_sync_operation_conflict' });
-      const unknownOperationId = `${originalInput.operationId}-unprepared`;
-      const unknownSettlement = fixture.callWorkspaceSourcePhase({ machineId: fixture.controller.machineId,
-        request: WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ v: 1, phase: settlement,
-          input: { ...originalInput, operationId: unknownOperationId }, prepared: { ...prepared, operationId: unknownOperationId } }) });
-      if (settlement === 'abort') await expect(unknownSettlement).resolves.toMatchObject({ phase: 'aborted' });
-      else await expect(unknownSettlement).rejects.toMatchObject({ code: 'workspace_sync_prepare_missing' });
-      expect(await fixture.probeSource()).toMatchObject({ kind: 'overlap' });
-      expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-    }
-    // The Session coordinator quiesces the original child Session before this final source delta.
-    await writeFile(join(fixture.sourcePath, 'payload.txt'), 'after quiesce');
-    await fixture.child.handoffAdapter.finalize({ operationId: fixture.prepareInput.operationId, prepared });
-    expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('after quiesce');
-    expect(await fixture.probeSource()).toMatchObject({ kind: 'overlap' });
-    if (settlement === 'abort') {
-      work.abort();
-      fixture.driftNativeRoot();
-    }
-    await fixture.child.handoffAdapter[settlement]({ operationId: fixture.prepareInput.operationId, prepared, signal: work.signal });
-    const releasedSource = await fixture.probeSource();
-    expect(releasedSource).not.toHaveProperty('kind');
-    if (!('kind' in releasedSource)) await releasedSource.release();
-    const releasedTarget = await fixture.probeTarget();
-    expect(releasedTarget).not.toHaveProperty('kind');
-    if (!('kind' in releasedTarget)) await releasedTarget.release();
-    if (settlement === 'commit') expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('after quiesce');
-    else await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('keeps the admitted physical source through final copy and re-admits a fresh operation', async () => {
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo });
-    const prepared = await fixture.child.handoffAdapter.prepare(fixture.prepareInput);
-    fixture.driftNativeRoot();
-    await writeFile(join(fixture.sourcePath, 'payload.txt'), 'admitted source after quiescence');
-    await fixture.child.handoffAdapter.finalize({ operationId: fixture.prepareInput.operationId, prepared });
-    expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('admitted source after quiescence');
-    await fixture.child.handoffAdapter.abort({ operationId: fixture.prepareInput.operationId, prepared });
-    const releasedSource = await fixture.probeSource();
-    expect(releasedSource).not.toHaveProperty('kind');
-    if (!('kind' in releasedSource)) await releasedSource.release();
-    await expect(fixture.child.handoffAdapter.prepare({ ...fixture.prepareInput, operationId: 'fresh-child-copy' }))
-      .rejects.toMatchObject({ code: 'workspace_sync_child_unavailable' });
-  });
-
-  it('requires source-phase support before quiescence or acquiring parent custody', async () => {
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, sourcePhaseUnavailable: true });
-    await expect(fixture.child.handoffAdapter.prepare(fixture.prepareInput))
-      .rejects.toMatchObject({ code: 'workspace_sync_update_required' });
-    expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-    const unacquiredSource = await fixture.probeSource();
-    expect(unacquiredSource).not.toHaveProperty('kind');
-    if (!('kind' in unacquiredSource)) await unacquiredSource.release();
-  });
 });
 
-describe('admitted shared bind-child target through the existing registered target RPCs', () => {
-  it('preflights the original borrower child grant at its physical parent without a parent grant', async () => {
-    let transportFixture: Awaited<ReturnType<typeof composeBindChildSourcePhaseTestRuntime>> | undefined;
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo,
-      callWorkspaceTargetPhase: async (descriptor, context) => {
-        if (!transportFixture) throw new Error('Target transport was used before runtime composition finished');
-        expect(descriptor.machineId).toBe(transportFixture.controller.machineId);
-        expect(descriptor.method).toBe(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT);
-        expect(descriptor.request).toEqual(request);
-        expect(context.machineAdmission).toEqual({ actorAccountId: 'borrower', custodianAccountId: 'owner',
-          machineId: transportFixture.childRef.machineId, installationId: transportFixture.childInstallationId,
-          role: 'use', encryptionMode: 'plain' });
-        const targetContext = WorkspaceSyncSourceContextV1Schema.parse({
-          machineAdmission: context.machineAdmission, callerAuthority: context.callerAuthority,
-          ...(context.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
-        });
-        const routing = WorkspaceSyncTargetRoutingV1Schema.parse({ ...descriptor.routing, targetContext });
-        expect(routing).toMatchObject({ v: 1, phase: 'preflight', operationId: request.operationId,
-          accountServerId: transportFixture.serverId, targetMachineId: transportFixture.childRef.machineId,
-          targetRootPath: transportFixture.childRef.rootPath });
-        const receiver = transportFixture.parentRpcHandlers.get(descriptor.method);
-        if (!receiver) throw new Error('Existing physical-parent target receiver was not registered');
-        // Genuine Home relay boundary: retain the original child admission; no physical-parent grant is invented.
-        return await receiver(descriptor.request, { ...context,
-          signal: descriptor.signal ?? context.signal, workspaceSyncTargetRouting: routing });
-      },
-    });
-    transportFixture = fixture;
-    if (fixture.projection.observation.storage.kind !== 'bind') throw new Error('Expected a current native bind observation');
-    fixture.projection.observation.storage.hostPath = fixture.targetPath;
-    await mkdir(fixture.targetPath);
-    await writeFile(join(fixture.targetPath, 'existing.txt'), 'reviewed parent target bytes');
-    const handlers = new Map<string, (request: unknown, context?: RpcHandlerContext) => unknown>();
-    const registrar: RpcHandlerRegistrar = { registerHandler(method, handler) {
-      // This network boundary supplies unknown input; registered handlers perform the real strict-schema parse.
-      handlers.set(method, (request, context) => handler(request as Parameters<typeof handler>[0], context));
-    } };
-    registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: registrar, service: fixture.child.workspaceSync });
-    const receiver = handlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT);
-    if (!receiver) throw new Error('Existing child target receiver was not registered');
-    const request = { v: 1 as const, serverId: fixture.serverId, machineId: fixture.childRef.machineId,
-      targetPath: fixture.childRef.rootPath, operationId: 'shared-child-target-preflight',
-      destinationIntent: 'materialize_from_source_workspace' as const };
-    // Admitted selected-child receiver boundary only; ordinary socket first-hop admission has its own owner tests.
-    const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user',
-      machineAdmission: { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.childRef.machineId,
-        installationId: fixture.childInstallationId, role: 'use', encryptionMode: 'plain' },
-      callerInputConstraints: { models: null, permissionModes: ['default'] },
-      verifyMachineAdmissionCurrent: async () => true };
-    const result = await receiver(request, context);
-    expect(result).toMatchObject({ type: 'approval_required', approval: {
-      machineId: fixture.childRef.machineId, canonicalRoot: fixture.childRef.rootPath,
-      serverId: fixture.serverId, operationId: request.operationId,
-      rootFingerprint: await computeWorkspaceSyncRootFingerprint(fixture.targetPath),
-      consequences: ['replace_nonempty_workspace_target'],
-    } });
-    expect(await readFile(join(fixture.targetPath, 'existing.txt'), 'utf8')).toBe('reviewed parent target bytes');
-    for (const probe of [fixture.probeSource, fixture.probeTarget]) {
-      const loan = await probe();
-      expect(loan).not.toHaveProperty('kind');
-      if (!('kind' in loan)) await loan.release();
-    }
-    fixture.driftNativeRoot();
-    await expect(receiver(request, context)).rejects.toMatchObject({ code: 'workspace_sync_child_unavailable' });
-    expect(await readFile(join(fixture.targetPath, 'existing.txt'), 'utf8')).toBe('reviewed parent target bytes');
-  });
-});
-
-describe('retained admitted bind-child target custody', () => {
-  it('captures the installed physical target before prepare and releases cross-custodian custody after a completed acknowledgement is lost', async () => {
-    const work = new AbortController();
-    let releaseAcknowledgement = () => {};
-    const acknowledgementWithheld = new Promise<void>(resolve => { releaseAcknowledgement = resolve; });
-    const operationId = 'runtime-installed-target-lost-ack';
-    let transport: Awaited<ReturnType<typeof composeInstalledBindTargetTransport>> | undefined;
-    let endpointBeforePrepare: import('@happier-dev/protocol/machines/identity/installationIdentity').MachineInstallationPublicIdentityV1 | undefined;
-    const targetCredentials = { token: [
-      Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
-      Buffer.from(JSON.stringify({ sub: 'target-owner' })).toString('base64url'), 'fixture-signature',
-    ].join('.'), encryption: null };
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true,
-      withTargetChildRuntime: true, targetCredentials,
-      callWorkspaceTargetPhase: async (descriptor, context) => {
-        if (!transport) throw new Error('Installed target transport was used before composition');
-        return await transport.call(descriptor, context);
-      },
-      readAdditionalHttpPostResponse: async (url, raw) => await transport?.homeResponse(url, raw),
-    });
-    transport = await composeInstalledBindTargetTransport(fixture, { operationId,
-      onCompletedPrepare: async () => {
-        if (!transport) throw new Error('Actual installed transport was not retained');
-        endpointBeforePrepare = transport.observed.preflightEndpoint;
-        expect(await fixture.probeSource()).toMatchObject({ kind: 'overlap' });
-        expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-        // The receiver is finished on its independent lifetime. The sender's
-        // CANCEL cannot roll it back and never reaches a live receiver signal.
-        transport.retire();
-        work.abort();
-        await acknowledgementWithheld;
-      } });
-    const input = { ...fixture.prepareInput, operationId, signal: work.signal,
-      sourceSessionId: transport.sourceRouting.sourceSessionId,
-      targetMachineId: fixture.targetChildRef.machineId, targetWorkspaceRefId: fixture.targetChildRef.id,
-      targetRootPath: fixture.targetChildRef.rootPath };
-    const source = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE);
-    if (!source) throw new Error('The actual SOURCE phase owner was not registered');
-    // Build the canonical wire fixture, not the host-private preparation input
-    // (which contains callbacks and a process-local AbortSignal).
-    const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ v: 1, phase: 'prepare', input: {
-      operationId: input.operationId, accountServerId: input.accountServerId,
-      sourceSessionId: input.sourceSessionId, action: input.action,
-      sourceMachineId: input.sourceMachineId, sourceWorkspaceRefId: input.sourceWorkspaceRefId,
-      sourceRootPath: input.sourceRootPath, targetMachineId: input.targetMachineId,
-      targetWorkspaceRefId: input.targetWorkspaceRefId, targetRootPath: input.targetRootPath,
-    } });
-    try {
-      await expect(source(request, {
-        ...transport.sourceContext, signal: work.signal,
-      })).rejects.toMatchObject({ name: 'AbortError' });
-      expect(transport.observed.prepared).toBe(true);
-      const nativeTargetController = fixture.managedTargetChild.controller;
-      if (!nativeTargetController) throw new Error('The native fixture requires its installed controller.');
-      expect(endpointBeforePrepare).toMatchObject({ machineId: fixture.targetRef.machineId,
-        installationId: nativeTargetController.installationId });
-      expect(transport.observed.releaseDestination).toBe(fixture.targetRef.machineId);
-      // Both real writer loans must be available again, and aborted target
-      // materialization restores absence rather than preserving uncommitted bytes.
-      for (const probe of [fixture.probeSource, fixture.probeTarget]) {
-        const loan = await probe();
-        expect(loan).not.toHaveProperty('kind');
-        if (!('kind' in loan)) await loan.release();
-      }
-      await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
-      expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-    } finally { releaseAcknowledgement(); }
-  });
-
+describe('retained admitted target custody', () => {
   it('releases physical target custody when cancellation loses a completed preparation acknowledgement', async () => {
     const work = new AbortController();
     const completedTargetRequest = new AbortController();
@@ -3454,90 +3096,11 @@ describe('retained admitted bind-child target custody', () => {
     }
   });
 
-  it('releases the same target loan directly from its authenticated source writer after the chosen child retires', async () => {
+  it('denies target writes before custody', async () => {
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true });
     const prepare = fixture.targetParentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE);
-    const release = fixture.targetParentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE);
-    if (!prepare || !release) throw new Error('Existing physical-parent target receivers were not registered');
-    const operationId = 'source-writer-retained-target';
-    const request = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse({ v: 1, bootstrapOperationId: operationId,
-      owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: fixture.sourceRef.machineId,
-        alphaWorkspaceRefId: fixture.sourceRef.id, betaWorkspaceRefId: fixture.targetRef.id,
-        contentPolicy: fixture.prepareInput.action.contentPolicy } }, targetWorkspaceRefId: fixture.targetRef.id,
-      endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true,
-      targetBootstrap: 'materialize_from_source_workspace' });
-    const sourceContext = WorkspaceSyncSourceContextV1Schema.parse({
-      machineAdmission: { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.childRef.machineId,
-        installationId: fixture.childInstallationId, role: 'use', encryptionMode: 'plain' },
-      callerAuthority: 'account_automation', workspaceWrites: 'allow',
-      callerInputConstraints: { models: null, permissionModes: ['default'] },
-    });
-    const targetContext = WorkspaceSyncSourceContextV1Schema.parse({ ...sourceContext,
-      machineAdmission: { ...sourceContext.machineAdmission, machineId: fixture.targetChildRef.machineId,
-        installationId: fixture.targetChildInstallationId } });
-    const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1,
-      sourceWriter: fixture.controller,
-      source: { v: 1, phase: 'prepare', operationId, accountServerId: fixture.serverId,
-        sourceMachineId: fixture.childRef.machineId, sourceRootPath: fixture.childRef.rootPath,
-        sourceSessionId: 'actual-source-session', sourceContext },
-      target: { v: 1, phase: 'prepare', operationId, accountServerId: fixture.serverId,
-        targetMachineId: fixture.targetChildRef.machineId, targetRootPath: fixture.targetChildRef.rootPath } });
-    // These are actual Home verification response boundaries. The server suites
-    // own installed socket/signature/Root checks; the real receiver owns its loan.
-    const prepareContext = { signal: new AbortController().signal,
-      machineAdmission: targetContext.machineAdmission, callerAuthority: targetContext.callerAuthority,
-      callerInputConstraints: targetContext.callerInputConstraints,
-      workspaceSyncTargetRouting: WorkspaceSyncTargetRoutingV1Schema.parse({ ...routing.target, targetContext }),
-      workspaceSyncSourceWriterTargetRouting: routing, verifyMachineAdmissionCurrent: async () => true };
-    await expect(prepare(request, prepareContext)).resolves.toMatchObject({ state: 'ready', created: true });
-    expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-    fixture.driftTargetNativeRoot();
-    delete fixture.managedTargetChild.enrolledMachineId;
-    const cleanupRouting = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ ...routing,
-      target: { ...routing.target, phase: 'release' } });
-    const releaseContext = { signal: new AbortController().signal, callerAuthority: 'present_user' as const,
-      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', ...fixture.controller,
-        role: 'manage' as const, encryptionMode: 'plain' as const },
-      // No D grant, Session bootstrap, or retired Root bearer accompanies release.
-      workspaceSyncSourceWriterTargetRouting: cleanupRouting, verifyMachineAdmissionCurrent: async () => true };
-    const releaseRequest = WorkspaceSyncTargetBootstrapReleaseV1Schema.parse({ v: 1, bootstrapOperationId: operationId,
-      targetWorkspaceRefId: fixture.targetRef.id, reason: 'abort' });
-    for (const substituted of [
-      WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ ...cleanupRouting,
-        sourceWriter: { machineId: 'unrelated-parent', installationId: 'unrelated-installation' } }),
-      WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ ...cleanupRouting,
-        source: { ...cleanupRouting.source, sourceContext: { ...sourceContext, workspaceWrites: 'deny' } } }),
-      WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ ...cleanupRouting,
-        source: { ...cleanupRouting.source, sourceContext: { ...sourceContext,
-          machineAdmission: { ...sourceContext.machineAdmission, actorAccountId: 'another-borrower' } } } }),
-      WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ ...cleanupRouting,
-        source: { ...cleanupRouting.source, sourceRootPath: '/another/source' } }),
-    ]) {
-      const forgedContext = { ...releaseContext, workspaceSyncSourceWriterTargetRouting: substituted,
-        machineAdmission: { ...releaseContext.machineAdmission, ...substituted.sourceWriter } };
-      await expect(release(releaseRequest, forgedContext)).rejects.toHaveProperty('code');
-      expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-    }
-    const unknownOperation = 'never-prepared-target';
-    await expect(release({ ...releaseRequest, bootstrapOperationId: unknownOperation }, { ...releaseContext,
-      workspaceSyncSourceWriterTargetRouting: WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ ...cleanupRouting,
-        target: { ...cleanupRouting.target, operationId: unknownOperation } }) }))
-      .resolves.toEqual({ ok: true, released: false });
-    expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-    await expect(release(releaseRequest, releaseContext)).resolves.toEqual({ ok: true, released: true });
-    await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    const released = await fixture.probeTarget();
-    expect(released).not.toHaveProperty('kind');
-    if (!('kind' in released)) await released.release();
-    expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-  });
-
-  it('denies target writes before custody and releases only the exact retained child context after drift or revocation', async () => {
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true });
-    const prepare = fixture.targetParentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE);
-    const release = fixture.targetParentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE);
-    if (!prepare || !release) throw new Error('Existing physical-parent target receivers were not registered');
-    const operationId = 'retained-borrower-child-target';
+    if (!prepare) throw new Error('The target receiver was not registered');
+    const operationId = 'retained-borrower-target';
     const request = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse({ v: 1, bootstrapOperationId: operationId,
       owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: fixture.sourceRef.machineId,
         alphaWorkspaceRefId: fixture.sourceRef.id, betaWorkspaceRefId: fixture.targetRef.id,
@@ -3546,31 +3109,27 @@ describe('retained admitted bind-child target custody', () => {
       policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest,
       createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' });
     const allowed = WorkspaceSyncSourceContextV1Schema.parse({
-      machineAdmission: { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.targetChildRef.machineId,
-        installationId: fixture.targetChildInstallationId, role: 'use', encryptionMode: 'plain' },
+      machineAdmission: { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.targetRef.machineId,
+        installationId: fixture.managedTargetChild.controller!.installationId, role: 'use', encryptionMode: 'plain' },
       callerAuthority: 'present_user', workspaceWrites: 'allow',
       callerInputConstraints: { models: null, permissionModes: ['default'] },
     });
-    let borrowerGrantCurrent = true;
-    const context = (phase: 'prepare' | 'release', targetContext: ReturnType<typeof WorkspaceSyncSourceContextV1Schema.parse>): RpcHandlerContext => ({
+    const context = (phase: 'prepare', targetContext: ReturnType<typeof WorkspaceSyncSourceContextV1Schema.parse>): RpcHandlerContext => ({
       signal: new AbortController().signal, machineAdmission: targetContext.machineAdmission,
       callerAuthority: targetContext.callerAuthority, callerInputConstraints: targetContext.callerInputConstraints,
       ...(targetContext.sessionActionOrigin ? { sessionActionOrigin: targetContext.sessionActionOrigin } : {}),
       workspaceSyncTargetRouting: WorkspaceSyncTargetRoutingV1Schema.parse({ v: 1, phase, operationId,
-        accountServerId: fixture.serverId, targetMachineId: fixture.targetChildRef.machineId,
-        targetRootPath: fixture.targetChildRef.rootPath, targetContext }),
-      // New work consumes the current borrower grant. Cleanup's Home-verified
-      // physical custodian socket remains current after that grant is revoked;
-      // its original child authority must come from the retained operation.
-      verifyMachineAdmissionCurrent: async () => phase === 'release' || borrowerGrantCurrent,
+        accountServerId: fixture.serverId, targetMachineId: fixture.targetRef.machineId,
+        targetRootPath: fixture.targetRef.rootPath, targetContext }),
+      verifyMachineAdmissionCurrent: async () => true,
     });
     const denied = WorkspaceSyncSourceContextV1Schema.parse({ ...allowed, workspaceWrites: 'deny' });
     await expect(prepare(request, context('prepare', denied))).rejects.toMatchObject({ code: 'workspace_write_denied' });
     const { workspaceWrites: _redundantTargetCeiling, ...targetWithoutCeiling } = allowed;
     const deniedOriginOnly = WorkspaceSyncSourceContextV1Schema.parse({ ...targetWithoutCeiling,
       callerAuthority: 'account_automation', sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({
-        v: 1, caller: { kind: 'session', sessionId: 'source-child-session', starterDepth: 0, turnDepth: 0 },
-        sourceTurnId: 'source-child-turn', requestId: operationId, callerPermissionMode: 'read-only', workspaceWrites: 'deny',
+        v: 1, caller: { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'source-turn', requestId: operationId, callerPermissionMode: 'read-only', workspaceWrites: 'deny',
       }) });
     await expect(prepare(request, context('prepare', deniedOriginOnly))).rejects.toMatchObject({ code: 'workspace_write_denied' });
     await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -3578,36 +3137,6 @@ describe('retained admitted bind-child target custody', () => {
     expect(unacquired).not.toHaveProperty('kind');
     if (!('kind' in unacquired)) await unacquired.release();
     expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-
-    await expect(prepare(request, context('prepare', allowed))).resolves.toMatchObject({
-      state: 'ready', bootstrapOperationId: operationId, targetWorkspaceRefId: fixture.targetRef.id, created: true,
-    });
-    expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-    expect(await readdir(fixture.targetPath)).toEqual([]);
-    const releaseRequest = WorkspaceSyncTargetBootstrapReleaseV1Schema.parse({ v: 1, bootstrapOperationId: operationId,
-      targetWorkspaceRefId: fixture.targetRef.id, reason: 'abort' });
-    for (const substituted of [
-      WorkspaceSyncSourceContextV1Schema.parse({ ...allowed,
-        machineAdmission: { ...allowed.machineAdmission, actorAccountId: 'another-borrower' } }),
-      denied,
-    ]) {
-      await expect(release(releaseRequest, context('release', substituted)))
-        .rejects.toMatchObject({ code: 'bootstrap_definition_conflict' });
-      expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-    }
-    fixture.driftTargetNativeRoot();
-    delete fixture.managedTargetChild.enrolledMachineId;
-    borrowerGrantCurrent = false;
-    await expect(prepare(request, context('prepare', allowed)))
-      .rejects.toMatchObject({ code: 'workspace_sync_child_unavailable' });
-    expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
-    await expect(release(releaseRequest, context('release', allowed))).resolves.toEqual({ ok: true, released: true });
-    await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    const released = await fixture.probeTarget();
-    expect(released).not.toHaveProperty('kind');
-    if (!('kind' in released)) await released.release();
-    // A settled/unknown release keeps the existing idempotent cleanup contract.
-    await expect(release(releaseRequest, context('release', allowed))).resolves.toEqual({ ok: true, released: false });
   });
 });
 
@@ -3634,43 +3163,19 @@ describe('captured immutable Home across distinct local Sync profiles', () => {
       homeTarget: target('child-profile'), parentHomeTarget: target('parent-profile') });
   }
 
-  it('maps public immutable Home WorkspaceRefs across two distinct captured local profiles without changing the original request', async () => {
+  it('accepts public immutable Home WorkspaceRefs under a daemon\'s own local profile', async () => {
     const fixture = await composeHomeFixture('srv_physical_home');
-    for (const ref of [fixture.sourceRef, fixture.childRef, fixture.targetRef]) {
-      expect(ref.serverId).toBe('srv_physical_home');
-    }
-    const receiver = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE);
-    if (!receiver) throw new Error('Production source phase receiver was not registered');
-    const sourceContext = WorkspaceSyncSourceContextV1Schema.parse({
-      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: fixture.childRef.machineId,
-        installationId: fixture.childInstallationId, role: 'manage', encryptionMode: 'plain' },
-      callerAuthority: 'present_user', workspaceWrites: 'allow',
-    });
-    const input = { ...fixture.prepareInput, callWorkspaceSourcePhase: async (descriptor: Readonly<{
-      machineId: string; request: unknown; signal?: AbortSignal;
-    }>) => {
-      const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse(descriptor.request);
-      expect(descriptor.machineId).toBe(fixture.sourceRef.machineId);
-      expect(request.input).toMatchObject({ accountServerId: 'srv_physical_home',
-        sourceMachineId: fixture.childRef.machineId, sourceRootPath: fixture.childRef.rootPath,
-        targetMachineId: fixture.targetRef.machineId, targetRootPath: fixture.targetPath });
-      // The parent resolves only its captured parent-profile. The public Home
-      // qualifier crosses this relay unchanged; neither daemon rewrites the
-      // canonical Account WorkspaceRefs to local aliases.
-      const routing = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: request.phase,
-        operationId: request.input.operationId, accountServerId: request.input.accountServerId,
-        sourceMachineId: request.input.sourceMachineId, sourceRootPath: request.input.sourceRootPath, sourceContext });
-      return await receiver(request, { signal: descriptor.signal ?? new AbortController().signal,
-        machineAdmission: sourceContext.machineAdmission, callerAuthority: sourceContext.callerAuthority,
-        workspaceSyncSourceRouting: routing, verifyMachineAdmissionCurrent: async () => true });
-    } };
-    const prepared = await fixture.child.handoffAdapter.prepare(input);
+    for (const ref of [fixture.sourceRef, fixture.targetRef]) expect(ref.serverId).toBe('srv_physical_home');
+    // The daemon names this Home `parent-profile` locally; the request keeps the public Home id.
+    const input = { ...fixture.prepareInput, sourceMachineId: fixture.sourceRef.machineId,
+      sourceWorkspaceRefId: fixture.sourceRef.id, sourceRootPath: fixture.sourceRef.rootPath };
+    const prepared = await fixture.parent.handoffAdapter.prepare(input);
     expect(await fixture.probeSource()).toMatchObject({ kind: 'overlap' });
     expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
     await writeFile(join(fixture.sourcePath, 'payload.txt'), 'same Home final delta');
-    await fixture.child.handoffAdapter.finalize({ operationId: input.operationId, prepared });
+    await fixture.parent.handoffAdapter.finalize({ ...input, prepared });
     expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('same Home final delta');
-    await fixture.child.handoffAdapter.commit({ operationId: input.operationId, prepared });
+    await fixture.parent.handoffAdapter.commit({ operationId: input.operationId, prepared });
     for (const probe of [fixture.probeSource, fixture.probeTarget]) {
       const loan = await probe();
       expect(loan).not.toHaveProperty('kind');
@@ -3829,18 +3334,6 @@ describe('captured immutable Home across distinct local Sync profiles', () => {
     expect(custodianOpen).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses a fresh foreign immutable Home before bind custody or filesystem effects', async () => {
-    const fixture = await composeHomeFixture('srv_foreign_home');
-    await expect(fixture.child.handoffAdapter.prepare(fixture.prepareInput))
-      .rejects.toMatchObject({ code: 'workspace_sync_child_unavailable' });
-    await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-    for (const probe of [fixture.probeSource, fixture.probeTarget]) {
-      const loan = await probe();
-      expect(loan).not.toHaveProperty('kind');
-      if (!('kind' in loan)) await loan.release();
-    }
-  });
 });
 
 describe('recovered requester cleanup target phase routing', () => {
@@ -4209,7 +3702,7 @@ describe('recovered requester cleanup target phase routing', () => {
     expect(targetPhaseCalls[0]!.context?.callerInputAuthorization).toEqual(standingAdmission.authorization);
     expect(targetPhaseCalls[0]!.context?.workspaceSyncSourceRouting).toEqual(standingAdmission.routing);
 
-    // 5. After 'prepare' records preparedTargetEndpoint, 'release' routes via sourceWriter with physicalEndpoint.
+    // 5. After 'prepare', 'release' travels with the person's own signed request, like 'prepare' did.
     targetPhaseCalls.length = 0;
     await retained.execution.callTargetPhase!({
       machineId: 'machine-b',
@@ -4238,15 +3731,9 @@ describe('recovered requester cleanup target phase routing', () => {
       },
     });
     expect(targetPhaseCalls).toHaveLength(2);
-    expect(targetPhaseCalls[1]!.descriptor.physicalEndpoint).toEqual(preparedEndpoint);
-    expect(targetPhaseCalls[1]!.context?.workspaceSyncSourceRouting).toBeUndefined();
-    expect(targetPhaseCalls[1]!.context?.callerInputAuthorization).toBeUndefined();
-    expect(targetPhaseCalls[1]!.context?.workspaceSyncSourceWriterTargetRouting).toEqual({
-      v: 1,
-      sourceWriter: { machineId: 'machine-a', installationId: 'source-installation' },
-      source: standingAdmission.routing,
-      target: targetPhaseCalls[1]!.descriptor.routing,
-    });
+    expect(targetPhaseCalls[1]!.context?.workspaceSyncSourceRouting).toEqual(standingAdmission.routing);
+    expect(targetPhaseCalls[1]!.context?.callerInputAuthorization).toEqual(standingAdmission.authorization);
+    expect(targetPhaseCalls[1]!.context?.workspaceSyncSourceWriterTargetRouting).toBeUndefined();
   });
 
   it('keeps same-Machine remove on workspaceSyncSourceRouting for both recovered and requester-create callers', async () => {
@@ -4983,14 +4470,11 @@ describe('recovered requester cleanup target phase routing', () => {
         },
       });
       expect(targetPhaseCalls).toHaveLength(2);
-      expect(targetPhaseCalls[1]!.descriptor.physicalEndpoint).toEqual(preparedEndpoint);
-      expect(targetPhaseCalls[1]!.context?.workspaceSyncSourceRouting).toBeUndefined();
-      expect(targetPhaseCalls[1]!.context?.callerInputAuthorization).toBeUndefined();
-      expect(targetPhaseCalls[1]!.context?.workspaceSyncSourceWriterTargetRouting).toMatchObject({
-        v: 1,
-        sourceWriter: { machineId: 'machine-a', installationId: 'source-installation' },
-        target: { phase: 'release', operationId: liveOpId, targetMachineId: 'machine-b', targetRootPath: '/work/beta' },
-      });
+      // The closing step travels with the person's own signed request, like 'prepare' did.
+      expect(targetPhaseCalls[1]!.context?.callerInputAuthorization?.binding)
+        .toEqual(createContext.callerInputAuthorization!.binding);
+      expect(targetPhaseCalls[1]!.context?.workspaceSyncSourceRouting).toMatchObject({ phase: 'prepare', operationId: liveOpId });
+      expect(targetPhaseCalls[1]!.context?.workspaceSyncSourceWriterTargetRouting).toBeUndefined();
     };
     const requesterService = await production.workspaceSync.forRequester!(createContext);
     await requesterService.relationshipOwner.create({ v: 1, operationId: liveOpId, actionInput }, createContext.signal);
