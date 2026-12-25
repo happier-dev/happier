@@ -129,6 +129,15 @@ describe('session isolation outcome line', () => {
         expect(link).toBeUndefined();
     });
 
+    it('says a computer the person may no longer use is gone, not offline until it is back', async () => {
+        const { text, link } = await render({ snapshot: stored, outcome: proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined,
+            offline: true, machineMissing: true, onOverrideChange: vi.fn() });
+        expect(text).toBe('session.machineNoLongerAvailable');
+        expect(link).toBeUndefined();
+        // The same while its rules were never read here.
+        expect((await render({ snapshot: { status: 'loading' }, offline: true, machineMissing: true })).text).toBe('session.machineNoLongerAvailable');
+    });
+
     it('says why a reachable Machine refuses a new Session instead of how it would run', async () => {
         const sandboxed = { snapshot: stored, outcome: proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined, onOverrideChange: vi.fn() };
         const { text, link } = await render({ ...sandboxed, startRefusal: 'Serves its scheduled run only' });
@@ -355,6 +364,7 @@ describe('session isolation outcome line', () => {
             offline: true,
         });
         expect(offline.text).toContain('machineDetailPage.isolation.outcome.offline');
+        expect((await render({ remoteWorkspace: coderBase, offline: true, machineMissing: true })).text).toBe('session.machineNoLongerAvailable');
     });
 
     it('gates useMachinePreset fetches and aligns resource_absent status reporting when remoteWorkspace is set', async () => {

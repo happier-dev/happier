@@ -18,6 +18,8 @@ export type SessionIsolationOutcomeInput = Readonly<{
     snapshot: MachineIsolationPresentationV1;
     outcome?: PolicyProposal;
     offline?: boolean;
+    /** The person's settled computer list no longer names the chosen Machine: it doesn't come back by waiting. */
+    machineMissing?: boolean;
     /** Why the chosen, reachable Machine refuses a new Session, in the destination owner's words (the picker row's reason). */
     startRefusal?: string;
     workKind?: keyof MachineIsolationPolicyV1['workKinds'];
@@ -61,6 +63,9 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
     const absent = managedPresence?.offline;
     if ((remoteWorkspace || !placementPreset) && machine && absent?.state === 'resource_absent') {
         return { speaks: true, kind: 'absent', text: absent.word, ...(remoteWorkspace ? { inRemoteWorkspace: true as const } : {}) };
+    }
+    if (input.machineMissing && machine && (remoteWorkspace || !placementPreset)) {
+        return { speaks: true, kind: 'refused', text: t('session.machineNoLongerAvailable') };
     }
     const offlineLabel = input.workKind === 'automationsWorkflows'
         ? 'machineDetailPage.offlineBannerTitle' : 'machineDetailPage.isolation.outcome.offline';
