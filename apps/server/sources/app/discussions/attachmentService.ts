@@ -177,7 +177,7 @@ async function captureAttachmentInTx(tx: Tx, input: Reader) {
 export async function readDiscussionAttachment(input: Reader): Promise<DiscussionResult<DiscussionAttachmentReadResponseV1>> {
     return captureReadSnapshot({ capture: tx => captureAttachmentInTx(tx, input), materialize: async (captured): Promise<DiscussionResult<DiscussionAttachmentReadResponseV1>> => {
         if (!captured.ok) return captured;
-        if (captured.value.removed) return discussionSuccess(captured.value.removed);
+        if ('removed' in captured.value) return discussionSuccess(captured.value.removed);
         try {
             const bytes = privacyKit.encodeBase64(await openDiscussionAttachmentBytes(captured.value.row));
             const content: BinaryBlobStoredContentV1 = captured.value.mode === 'plain' ? { t: 'plain', v: bytes } : { t: 'encrypted', c: bytes };

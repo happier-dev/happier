@@ -194,8 +194,9 @@ export async function resolveTaskAnchorsInTx(
     const currentRecipient = needsCurrentRecipient ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : undefined;
     for (const { ref, address, key: lookup } of targets) {
         const row = byAddress.get(lookup);
-        const admission = row ? admissions.get(row.id) : undefined;
-        if (!row || !admission?.ok) { result.set(ref, admission ?? taskNotFound); continue; }
+        if (!row) { result.set(ref, taskNotFound); continue; }
+        const admission = admissions.get(row.id);
+        if (!admission?.ok) { result.set(ref, admission ?? taskNotFound); continue; }
         const { encryptionMode, level, ownerAccountId } = admission.value;
         const unavailable = { ok: false, error: 'task_content_unavailable' } as const;
         if (!encryptionMode) { result.set(ref, unavailable); continue; }

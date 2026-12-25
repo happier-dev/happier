@@ -154,7 +154,7 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
     if (input.triggerRevision !== null && row.approvedDrafts && !selected) return false;
     const prior = selected ? selected.outcome : row.outcome;
     if (isDeepStrictEqual(prior, input.outcome)) return true;
-    if (!prior || typeof prior !== 'object' || Array.isArray(prior)
+    if (!prior || typeof prior !== 'object' || !('status' in prior) || !('code' in prior)
         || prior.status !== 'outcome_unknown' || prior.code !== 'publish_in_progress') return false;
     const next = scheduledPosts.schema.parse({ ...row,
         ...(row.activeDraftRevision === undefined || row.activeDraftRevision === input.triggerRevision
@@ -199,7 +199,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         UTF8_ENCODER.encode(JSON.stringify({ v: 1, placement }));
     const provider = () => getDbProviderFromEnv(process.env, 'postgres');
 
-    const decodeScheduledSocial = (key: string, value: Uint8Array): CloudScheduledSocialPost =>
+    const decodeScheduledSocial = (key: string, value: Uint8Array<ArrayBuffer>): CloudScheduledSocialPost =>
         scheduledPosts.schema.parse(JSON.parse(decryptString(keyPath(accountId, key), value)));
     const encodeScheduledSocial = (value: CloudScheduledSocialPost) => {
         const parsed = scheduledPosts.schema.parse(value);
@@ -249,7 +249,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 const next = parsed.outcome;
                 const prior = current.value.outcome;
                 const sameContent = samePostExceptOutcome(parsed, current.value);
-                const nextStatus = next && typeof next === 'object' && !Array.isArray(next) ? next.status : null;
+                const nextStatus = next && typeof next === 'object' && 'status' in next ? next.status : null;
                 const cancellation = prior === null && sameContent && nextStatus === 'cancelled'
                     && next !== null && typeof next === 'object' && !Array.isArray(next) && Object.keys(next).length === 1;
                 const automation = cancellation && parsed.automationId
@@ -643,13 +643,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const prepared = [state, ...daily.map(value => prepareRow(siteId, {
                 kind: 'gscDay', id: `${property}:${value.date}`, value: { ...value, property, syncedAt },
             }))];
-            const readStoredRow = (key: string, value: Uint8Array) =>
-                storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(value)))).row;
             const existing = new Map<string, GrowthRow>();
             await runBatches(portableQueryChunks({ values: prepared.map(({ key }) => key), bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
                 const found = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } },
                     select: { key: true, value: true } });
-                for (const { key, value } of found) existing.set(key, readStoredRow(key, value));
+                for (const stored of found) existing.set(stored.key, decodeHistoryRow(stored));
             });
             const previousState = existing.get(state.key)?.value;
             const previousStart = previousState && typeof previousState === 'object' && 'windowStart' in previousState
@@ -664,8 +662,9 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             }, select: { key: true, value: true } });
             const retainedFrom = previousGrowthGscWindow(window).windowStart;
             const removedDimensions = new Set<string>();
-            for (const { key, value } of previousDimensions) {
-                const row = readStoredRow(key, value);
+            for (const stored of previousDimensions) {
+                const { key } = stored;
+                const row = decodeHistoryRow(stored);
                 existing.set(key, row);
                 removedDimensions.add(key);
                 if (previousStart !== null) continue;

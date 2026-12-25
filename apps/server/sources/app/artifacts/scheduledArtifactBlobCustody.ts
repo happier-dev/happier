@@ -32,10 +32,11 @@ export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledA
 > {
     const parsed = ScheduledArtifactMediaHandoffSchema.safeParse(handoff);
     if (!parsed.success) return { ok: false, error: 'artifact_content_unavailable' };
-    const { binding } = parsed.data;
-    const plain = 'custody' in parsed.data;
+    const media = parsed.data;
+    const { binding } = media;
+    const plain = 'custody' in media;
     if (!plain) {
-        if (readEncryptedDataKeyEnvelopeV1Base64Tag(parsed.data.keyEnvelope) !== scheduledMediaWorkerRecipientTag) {
+        if (readEncryptedDataKeyEnvelopeV1Base64Tag(media.keyEnvelope) !== scheduledMediaWorkerRecipientTag) {
             return { ok: false, error: 'artifact_content_unavailable' };
         }
         const recipient = readConfiguredGrowthWorkerRecipientPublic();
@@ -79,20 +80,25 @@ export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledA
     if (!blob || blob.storedSizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
         return { ok: false, error: 'artifact_content_unavailable' };
     }
-    const openedBody = plain ? openArtifactStoredContentBytes({ accountId: row.accountId,
-        artifactId: binding.artifactId, mode: 'plain', field: 'body', dataEncryptionKey: row.dataEncryptionKey,
-        content: row.body }) : null;
-    const plainBody = openedBody ? decodePlainArtifactStoredContent(Buffer.from(openedBody).toString('base64')) : null;
-    const plainReference = plainBody && typeof plainBody === 'object' && 'body' in plainBody
-        ? ArtifactBlobReferenceV1Schema.safeParse(plainBody.body) : null;
-    if (plain && (!plainReference?.success || plainReference.data.blobId !== binding.blobId)) {
-        return { ok: false, error: 'artifact_content_unavailable' };
+    let plaintextSizeBytes: bigint;
+    if (plain) {
+        const openedBody = openArtifactStoredContentBytes({ accountId: row.accountId,
+            artifactId: binding.artifactId, mode: 'plain', field: 'body', dataEncryptionKey: row.dataEncryptionKey,
+            content: row.body });
+        const plainBody = openedBody ? decodePlainArtifactStoredContent(Buffer.from(openedBody).toString('base64')) : null;
+        const plainReference = plainBody && typeof plainBody === 'object' && 'body' in plainBody
+            ? ArtifactBlobReferenceV1Schema.safeParse(plainBody.body) : null;
+        if (!plainReference?.success || plainReference.data.blobId !== binding.blobId) {
+            return { ok: false, error: 'artifact_content_unavailable' };
+        }
+        plaintextSizeBytes = BigInt(plainReference.data.sizeBytes);
+    } else {
+        // E2EE binary writes retain the v0 AES-GCM frame. The worker authenticates it before publication.
+        const frameOverhead = BigInt(1 + SESSION_DATA_KEY_NONCE_BYTES + SESSION_DATA_KEY_TAG_BYTES);
+        if (blob.storedSizeBytes < frameOverhead) return { ok: false, error: 'artifact_content_unavailable' };
+        plaintextSizeBytes = blob.storedSizeBytes - frameOverhead;
     }
-    // E2EE binary writes retain the v0 AES-GCM frame. The worker authenticates it before publication.
-    const frameOverhead = 1 + SESSION_DATA_KEY_NONCE_BYTES + SESSION_DATA_KEY_TAG_BYTES;
-    if (!plain && blob.storedSizeBytes < BigInt(frameOverhead)) return { ok: false, error: 'artifact_content_unavailable' };
-    if (blob.storedSizeBytes > BigInt(limits.maxStoredBytes)
-        || (plain ? BigInt(plainReference!.data.sizeBytes) : blob.storedSizeBytes - BigInt(frameOverhead)) > BigInt(limits.maxPlaintextBytes)) {
+    if (blob.storedSizeBytes > BigInt(limits.maxStoredBytes) || plaintextSizeBytes > BigInt(limits.maxPlaintextBytes)) {
         return { ok: false, error: 'artifact_media_too_large' };
     }
     return { ok: true, ownerAccountId: row.accountId, storedSizeBytes: Number(blob.storedSizeBytes) };

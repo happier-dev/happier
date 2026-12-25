@@ -159,7 +159,7 @@ describe("Team capability resolver", () => {
             id: "team", name: "Team", description: null, logo: null,
             sessionCreationPolicy: "private_default" as const, reviewCreationPolicy: "private_default" as const, externalSharingPolicy: "allowed" as const,
             defaultSessionHistoryAccess: "from_membership" as const, admissionMode: "invite_only" as const,
-            authenticationPolicy: null, archivedAt: null, directorySources: [source],
+            authenticationPolicy: null, archivedAt: null, paidSeats: 0, autoApproveSeats: false, planEndsAt: null, directorySources: [source],
         };
         const project = (directorySources: readonly DirectoryMembershipProjectionRow[], projectedCapabilities = capabilities) => projectTeamSummaryV1({
             team: { ...team, directorySources }, capabilities: projectedCapabilities, teamCapabilities: projectedCapabilities,
@@ -209,6 +209,7 @@ describe("Team capability resolver", () => {
             admissionMode: "invite_only",
             authenticationPolicy: null,
             archivedAt: null,
+            paidSeats: 0, autoApproveSeats: false, planEndsAt: null,
         };
         const counts = { members: 2, suspendedMembers: 1, groups: 3, archivedGroups: 1, waitingInvitations: 4 };
         for (const overrides of [

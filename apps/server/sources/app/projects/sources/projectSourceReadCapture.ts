@@ -30,7 +30,7 @@ export function projectSourceAccessCaptureSql(input: Readonly<{
     env?: NodeJS.ProcessEnv;
 }>): Prisma.Sql {
     const sources = capturedPostgresRowJson('s', ['deletedAt', 'createdAt', 'updatedAt']);
-    const teams = capturedPostgresRowJson('t', ['archivedAt']);
+    const teams = capturedPostgresRowJson('t', ['planEndsAt', 'archivedAt']);
     const authentication = teamAuthenticationReadCaptureSql({ actorAccountId: input.actorAccountId,
         teams: prismaRuntime.sql`SELECT "id", "authenticationPolicy" FROM capture_teams`, env: input.env });
     return prismaRuntime.sql`(
@@ -83,7 +83,7 @@ export async function resolveProjectSourceAccessFromCapture(tx: Tx, input: Reado
     const counts = new Map(capture.ownerCounts.map(entry => [entry.teamId, entry.count]));
     const contexts = new Map(capture.teams.map(row => {
         const { directorySources: _directorySources, ...teamRow } = row;
-        const team: TeamRecord = { ...teamRow, archivedAt: date(row.archivedAt) };
+        const team: TeamRecord = { ...teamRow, planEndsAt: date(row.planEndsAt), archivedAt: date(row.archivedAt) };
         return [team.id, composeTeamActorContext({ team, actorAccountId, accountStatus: account?.status ?? 'disabled',
             membership: memberships.get(team.id) ?? null, homeAuthority, ownerRequired: (counts.get(team.id) ?? 0) === 0,
             activeOwnerCount: counts.get(team.id) ?? 0 })] as const;

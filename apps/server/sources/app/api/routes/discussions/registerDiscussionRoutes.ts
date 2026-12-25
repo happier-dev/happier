@@ -409,7 +409,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             body: MessageReactionMutationV1Schema,
             response: { 200: MessageReactionMutationResponseV1Schema, 400: DiscussionReactionErrorResponseV1Schema,
                 403: z.union([DiscussionReactionErrorResponseV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),
-                409: DiscussionReactionErrorResponseV1Schema },
+                404: DiscussionReactionErrorResponseV1Schema, 409: DiscussionReactionErrorResponseV1Schema },
         },
     }, async (request, reply) => {
         const result = await setDiscussionMessageReaction({
@@ -417,9 +417,10 @@ export function registerDiscussionRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (result.ok) return reply.send(result.value);
-        const status = isMessageReactionMutationError(result.error)
-            ? statusForMessageReactionMutationError(result.error) : statusForDiscussionFailure(result.error);
-        return reply.code(status).send({ error: result.error });
+        if (isMessageReactionMutationError(result.error)) {
+            return reply.code(statusForMessageReactionMutationError(result.error)).send({ error: result.error });
+        }
+        return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.messages, {

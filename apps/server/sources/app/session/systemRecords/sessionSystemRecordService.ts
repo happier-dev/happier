@@ -1565,10 +1565,12 @@ export async function upsertSessionSystemRecordV1(
     return await upsertSessionSystemRecordV1Attempt(params, true);
 }
 
+type V1RecordWritePlan = Readonly<{ kind: "create" }> | Readonly<{ kind: "update"; current: PersistedSessionSystemRecordRow }>;
+
 function planV1RecordUpsert(
     params: Readonly<{ address: SessionSystemRecordAddress; content: SessionSystemRecordContent; expectedRevision?: SessionSystemRecordRevision | null }>,
     found: FoundV1Record,
-) {
+): SessionSystemRecordV1Result<{ record: SessionSystemRecordStored }> | V1RecordWritePlan {
     const current = found.row;
     if (!current) {
         return params.expectedRevision == null ? { kind: "create" as const }
@@ -2349,7 +2351,7 @@ function isPermissionMediationMutationMiss(
 
 async function readPermissionSnapshot<T>(
     params: PermissionMediationRecordAccessParams,
-    read: (tx: Tx, access: Extract<Awaited<ReturnType<typeof ensurePermissionMediationRecordAccess>>, { ok: true }>) => Promise<PermissionMediationRecordResult<T>>,
+    read: (tx: Tx, access: Readonly<{ accountId: string }>) => Promise<PermissionMediationRecordResult<T>>,
 ): Promise<PermissionMediationRecordResult<T>> {
     return await captureReadSnapshot<PermissionMediationRecordResult<T>>(async tx => {
         const access = await ensurePermissionMediationRecordAccess(params, tx);

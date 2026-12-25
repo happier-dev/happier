@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { AccountStatus, Prisma } from "@prisma/client";
 import { selectCurrentDocEditProposalV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DiscussionAttentionFactsV1 } from '@happier-dev/protocol/discussions/models';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -26,7 +26,7 @@ import { resolveDbSqlDialect } from '@/config/databaseProvider';
 
 type PostgresAttentionEmptyProbeRow = Readonly<{
     viewerId: string;
-    viewerStatus: string;
+    viewerStatus: AccountStatus;
     viewerTokenEpoch: number | bigint;
     viewerPublicKey: string | null;
     viewerEncryptionMode: string;

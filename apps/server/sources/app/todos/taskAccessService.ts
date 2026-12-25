@@ -21,7 +21,7 @@ import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projec
     projectResourceRecipientCensusRow, projectResourceRecipientEnvelope, projectCurrentResourceRecipientEnvelope, readResourceGrantPrincipalAudienceInTx,
     validateResourceGrantPrincipalInTx, validateResourceRecipientEnvelopeCommit, validateResourceRecipientKeyEnvelopes,
     resourceGrantRelationsSelect, projectResourceGrantRows, resolveResourceGrantAudienceFromFacts,
-    projectResourceGrantRecipientReadiness, type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
+    projectResourceGrantRecipientReadiness, type ResourceGrantAccess, type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { resolveTaskGrantAdmissionsForRowsInTx, taskCredentialFactsSelect, taskGrantFacts, taskGrantStorageAdapter, taskRowsWhere } from './taskGrantStorageAdapter';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { lockTaskMutationDetailsInTx, projectTaskContent, resolveTaskContextInTx, type TaskActorInput, type TaskContext, type TaskResult } from './taskResourceService';
@@ -199,7 +199,7 @@ export async function readTaskRecipientCensusInTx(tx: Tx, input: TaskActorInput 
     return result.ok ? { ok: true, value: result.value.census } : result;
 }
 
-type TaskPromotionContext = Readonly<{ row: Pick<TaskContext['row'], 'id' | 'key'>; access: TaskContext['access'] }>;
+type TaskPromotionContext = Readonly<{ row: Pick<TaskContext['row'], 'id' | 'key'>; access: ResourceGrantAccess }>;
 
 async function validatePromotionInTx(tx: Tx, context: TaskPromotionContext, promotion: TaskResourcePromotionV1): Promise<TaskResult<true>> {
     if (context.access.level !== 'owner') return { ok: false, error: 'task_access_forbidden' };

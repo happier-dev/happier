@@ -25,7 +25,7 @@ describe('Source page capture cost', () => {
             sources: [{ ...source, createdAt: source.createdAt.getTime(), updatedAt: source.updatedAt.getTime(), deletedAt: null }],
             teams: [{ id: 'team', name: 'Team', description: null, logo: null, sessionCreationPolicy: 'private_default', reviewCreationPolicy: 'private_default',
                 externalSharingPolicy: 'allowed', defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only',
-                authenticationPolicy: null, archivedAt: null }],
+                authenticationPolicy: null, archivedAt: null, paidSeats: 0, autoApproveSeats: false, planEndsAt: null }],
             memberships: [{ teamId: 'team', membership: { id: 'membership', role: 'member', status: 'active', managedExternally: false } }],
             ownerCounts: [], groups: [{ teamId: 'team', teamGroupId: 'group', groupArchivedAt: null }],
             home: null, providers: [], connections: [], installations: [], hasPasswordCredential: false, identities: [],

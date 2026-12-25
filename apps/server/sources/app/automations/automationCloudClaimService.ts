@@ -130,7 +130,7 @@ async function readActiveHostedSqlCountsInTx(tx: Tx, accountId: string, now: Dat
 
 function retiresManualSocialSchedule(input: Readonly<{
     state: string; errorCode: string | null;
-    run?: Readonly<{ cloudJobKind: string | null; causeKind: string; cloudGrowthTarget: unknown }>;
+    run?: Readonly<{ cloudJobKind: string | null; causeKind: string | null; cloudGrowthTarget: unknown }>;
 }>) {
     return input.run?.cloudJobKind === 'social_publish' && input.run.causeKind === 'manual'
         && input.run.cloudGrowthTarget === null && (input.state === 'succeeded' || (input.state === 'outcome_uncertain'
@@ -214,7 +214,7 @@ async function settleCloudRunInTx(params: {
     tx: Tx; runId: string; accountId: string;
     previousState: 'queued' | 'claimed' | 'running'; state: 'cancelled' | 'failed' | 'succeeded' | 'outcome_uncertain';
     errorCode: string | null; now: Date; revision: number;
-    run?: Readonly<{ automationId: string; causeKind: string; cloudJobKind: string | null; cloudGrowthTarget: unknown }>;
+    run?: Readonly<{ automationId: string | null; causeKind: string | null; cloudJobKind: string | null; cloudGrowthTarget: unknown }>;
     deliveryOutcome?: HostedDataViewDeliveryOutcome;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     workflowOutput?: Awaited<ReturnType<typeof settleCloudWorkflowTemplateOutputInTx>> & { ok: true };
@@ -235,7 +235,7 @@ async function settleCloudRunInTx(params: {
     if (run?.cloudJobKind === 'workflow_template') await publishAdmittedAutomationWorkflowRunChangeTx(params.tx, {
         accountId: params.accountId, runId: params.runId, automationId: run.automationId, sourceArtifactId: null,
     });
-    if (params.run && retiresManualSocialSchedule(params)) {
+    if (params.run?.automationId && retiresManualSocialSchedule(params)) {
         await disableAutomationInTx(params.tx, { accountId: params.accountId,
             automationId: params.run.automationId });
     }
@@ -758,7 +758,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         if (!run) return false;
         const intent = params.workflowOutput?.document ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content';
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId, runIds: [params.runId],
-            ...(retiresManualSocialSchedule({ state: params.outcome.kind,
+            ...(run.automationId && retiresManualSocialSchedule({ state: params.outcome.kind,
                 errorCode: params.outcome.errorCode ?? null, run })
                 ? { automationIds: [run.automationId] } : {}) }, { intent });
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, run.accountId, intent);
@@ -769,7 +769,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         const socialReceipt = postIds && !grouped
             ? await readCloudSocialPublicationReceiptInTx(tx, run.accountId, params.runId) : null;
         if (socialReceipt) {
-            if (!run.cloudScheduledPostId || !run.cloudSiteId || !await repairScheduledSocialPostReceiptInTx(
+            if (!run.automationId || !run.cloudScheduledPostId || !run.cloudSiteId || !await repairScheduledSocialPostReceiptInTx(
                 tx, run.accountId, { id: run.cloudScheduledPostId, automationId: run.automationId,
                     siteId: run.cloudSiteId, teamId: run.cloudTeamId,
                     triggerRevision: run.causeTriggerRevision, outcome: {

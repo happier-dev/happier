@@ -51,7 +51,7 @@ type V2SessionListInitialPageParams = Readonly<{
         rows: ReadonlyArray<Readonly<{ id: string }>>,
     ) => Promise<ReadonlyMap<string, SessionPersonalDiscussionFacts>>;
     readOtherNamedCollaboratorFacts?: (
-        rows: ReadonlyArray<Readonly<{ id: string; accountId: string }>>,
+        rows: ReadonlyArray<V2SessionListRowCompat>,
     ) => Promise<ReadonlyMap<string, boolean>>;
     /** The owner's queued messages by other Accounts, one grouped read for the whole page. */
     attachPendingFromOthers?: (rows: ReadonlyArray<V2SessionListRowCompat>) => Promise<V2SessionListRowCompat[]>;
