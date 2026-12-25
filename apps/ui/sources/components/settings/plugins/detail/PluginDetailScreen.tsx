@@ -49,6 +49,7 @@ import {
     pluginPageShowsMachineChip,
     projectInstalledPluginLifecycleCapabilities,
     resolveInstalledPluginEnablementToggle,
+    resolvePluginChipPageNotice,
     resolvePluginSettingsTitle,
     type InstalledPluginEntry,
     type PluginReadOnlySnapshotNoticeState,
@@ -477,13 +478,22 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     if (!recoveryPluginId) return <Redirect href={buildPluginsHomeRoute(host)} />;
     return (
         <ItemList style={{ paddingTop: 0 }}>
+            {props.presentation === 'page' && pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? (
+                <MachineAdministrationContextBar
+                    label={t('settingsPlugins.administrationMachineTitle')}
+                    selection={state.administrationTargetSelection}
+                    testIDPrefix="settings.plugins.detail.administration.target"
+                />
+            ) : null}
             <PluginDetailRecoveryHeader
                 pluginId={recoveryPluginId}
                 title={headerTitle}
             />
             <PluginReadOnlySnapshotNotice
                 testID={`settings.plugins.detail.${recoveryPluginId}.accountRecovery`}
-                notice={ACCOUNT_RECOVERY_NOTICE}
+                // A machine that is away can't say whether it has the plugin.
+                notice={resolvePluginChipPageNotice(state.readOnlySnapshotNotice) ?? ACCOUNT_RECOVERY_NOTICE}
+                onRetry={state.refreshPluginTruth}
             />
             {/*
               * This route is reached precisely because the selected machine has

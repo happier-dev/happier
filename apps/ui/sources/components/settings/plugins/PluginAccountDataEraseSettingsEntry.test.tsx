@@ -383,6 +383,27 @@ describe('Account plugin data erase Settings entries', () => {
         expect(screen.findAllByType('PluginMachineExecutionOriginSelectorView')).toHaveLength(0);
     });
 
+    it('names the machine and says it is offline when only the Account knows the plugin', async () => {
+        state.value = {
+            ...createState(),
+            installedPlugins: [],
+            readOnlySnapshotNotice: { reason: 'disconnected' },
+            administrationTargetSelection: createMachineAdministrationTargetSelectionFixture({
+                machines: [{ machineId: 'studio', displayName: 'Studio' }], selectedMachineId: 'studio',
+            }),
+        };
+        accountAvailability.reader = await hydrateAccountRecoveryReaderAfterReset(createAccountSettingsDeclaration());
+        const { PluginDetailScreen } = await import('./detail/PluginDetailScreen');
+        const screen = await renderScreen(<PluginDetailScreen pluginId="example.installed-plugin" />);
+
+        expect(screen.findAllByType('MachineAdministrationTargetSelector').map((node) => node.props.selection))
+            .toEqual([state.value.administrationTargetSelection]);
+        const notice = screen.findHostByTestId('settings.plugins.detail.example.installed-plugin.accountRecovery');
+        const said = notice?.findAll((node) => (node.type as unknown) === 'Text').map((node) => node.props.children);
+        expect(said).toContain('settingsPlugins.surfaces.machineOfflineTitle');
+        expect(said).not.toContain('settingsPlugins.detailMissingTitle');
+    });
+
     it('renders current Account Settings for an installed plugin without a daemon projection', async () => {
         const accountSettingsDeclaration = createAccountSettingsDeclaration();
         accountAvailability.reader = createAccountAvailabilityReader({
