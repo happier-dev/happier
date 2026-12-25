@@ -664,6 +664,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const copy = input.materialization.kind === 'sync' && input.materialization.workspaceAction.kind === 'copy_once'
           ? input.materialization : undefined;
         let createdCopyTarget: WorkspaceRefV1 | undefined;
+        // Read before the row below: a request that never left takes that row back.
+        const effectsBeforeSource = effectsIssued;
         if (input.materialization.kind === 'sync' && (copy || privateSync && privateCheckout)) {
           // The receiving preflight resolves the selected root in its own rows.
           // Publish this host's identity before the Source asks it to qualify.
@@ -693,7 +695,6 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               workspaceRefId: row.id, message: error instanceof Error ? error.message : String(error) });
           }
         };
-        const effectsBeforeSource = effectsIssued;
         effectsIssued = true;
         const sourceMaterialization = await (requester.rows.authorization
           ? runtime.callWorkspaceSource!({ machineId: remoteSyncSource, operationId: sync!.request.operationId,
