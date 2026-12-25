@@ -616,6 +616,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
   }
 
   async function observeLiveSourceRow(activeBinding: TranscriptBinding, input: ClaudeSourceTranscriptObservation): Promise<void> {
+    if (!isRecord(input.row)) return;
     const operation = readNativeQueuedCommandOperation(input.row);
     const operationCustody = operation
       ? observeNativeQueuedCommandOperation({ binding: activeBinding, operation, sourceId: input.sourceId })

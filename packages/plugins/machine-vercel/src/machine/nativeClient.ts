@@ -405,7 +405,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
   async function withdrawCredentialRules(native: Native, resource: VercelResource) {
     return credentialPolicyOwnership(native.sandbox.networkPolicy) === 'owned'
       ? await writeCredentialPolicy(native, resource, { resource: reference(resource), baseline: { kind: 'allow-all' }, bindings: [] },
-        async () => ({ ok: false, code: 'credential_unavailable' })) : { kind: 'confirmed' as const };
+        async () => ({ ok: false, code: 'native_credential_binding_unavailable' })) : { kind: 'confirmed' as const };
   }
   async function power(resource: VercelResource, intent: string): Promise<MachineProvisionerPowerResultV1> {
     if (!['start', 'stop', 'resume'].includes(intent)) return { kind: 'refused', code: 'vercel_intent_unsupported' };

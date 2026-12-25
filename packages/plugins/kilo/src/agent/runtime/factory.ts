@@ -57,7 +57,7 @@ async function createKiloAcpOptions(
   const launchContent = launchEnvironment?.values[KILO_CONFIG_CONTENT_ENV];
   // A person's own content stays as it is.
   const isOwnContent = launchContent !== undefined && !account.launchEnvironment && !request.providerBinding;
-  const config = isOwnContent ? {} : { [KILO_CONFIG_CONTENT_ENV]: composeKiloConfigContent(
+  const config: Readonly<Record<string, string>> = isOwnContent ? {} : { [KILO_CONFIG_CONTENT_ENV]: composeKiloConfigContent(
     launchContent ?? account.env[KILO_CONFIG_CONTENT_ENV], policyEnv[KILO_PERMISSION_ENV]) };
   // The launch environment wins over the transport's, so what it already names is replaced there.
   const replaced = Object.fromEntries(Object.entries({ ...policyEnv, ...config })

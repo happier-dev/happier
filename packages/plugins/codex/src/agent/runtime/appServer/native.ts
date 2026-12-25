@@ -1218,7 +1218,7 @@ export async function openCodexNativeAppServerConversation(
     runtime.realtimeConversation,
     bindSessionCatalog?.(sessionRequest.sessionId, runtime.readCatalog),
     sessionRequest.mcpToolPolicy,
-    providerSessionId,
+    providerSessionId ?? undefined,
   );
   // A daemon-proxied resume reuses a server this open did not launch.
   const homePath = appServerTransport === 'daemonProxy' ? runtimeDescriptor?.homePath : resolveCodexHome(processEnv);
