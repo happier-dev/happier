@@ -1202,6 +1202,64 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     });
 
+    it('shows an encrypted guest the saved review status of each repository Workflow in one list', async () => {
+        await loadSyncSingletonForTests();
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const { listRepositoryWorkflows } = await import('@/sync/domains/workflows/workflowRepositoryActions');
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1 } = await import('@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1');
+        const homeId = 'srv_workflow_catalog_review';
+        const secret = new Uint8Array(32).fill(7);
+        const credentials = { token: createAccountTokenForTests('ben', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow catalog Home', serverUrl: 'https://workflow-catalog-review.test',
+            serverIdentityId: homeId, accountId: 'ben', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+            accountScopedWriteV2At: 1 } });
+        const sealing = { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: getRandomBytes,
+            material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) } };
+        const folder = { id: 'guest-folder', serverId: homeId, machineId: 'anna-machine', rootPath: '/project', projectKey: 'ben-project', createdAtMs: 1 };
+        const key = { kind: 'workspace-ref' as const, serverId: homeId, id: folder.id };
+        harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
+            rows: [{ key, revision: 0, content: createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing }).seal({ key, value: folder }) }] } });
+        harness.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [] } });
+        const project = { serverId: homeId, projectId: folder.projectKey };
+        const [reviewed, changed, neverReviewed] = ['.happier/workflows/reviewed.yaml', '.happier/workflows/changed.yaml', '.happier/workflows/unreviewed.yaml'] as const;
+        const digest = 'a'.repeat(64);
+        const digestsByPath = { [reviewed]: digest, [changed]: 'b'.repeat(64) };
+        const trustRead = `${PROJECT_TRUST_ROUTE_V1}/read`;
+        harness.answer(serverId, trustRead, { body: { status: 'present', revision: 1, content: { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ ...sealing, kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, payload: { project, digestsByPath } }) } } });
+        const sent: unknown[] = [];
+        const boundary = await answerExternalActionAccountForHome(harness, serverId, { custodian: { accountId: 'anna', displayName: 'Anna' }, accessClass: 'full',
+            sessionStart: 'scoped', machineId: folder.machineId, installationId: 'anna-installation', actionId: 'workflow.definition.list', tokenEpoch: 0,
+            execute(input, { invocation }) {
+                expect(input).toEqual({ repositoryOnly: true });
+                sent.push(invocation.requesterPolicy?.projectRows?.setups?.flatMap(({ value }) => Object.keys(value.trustedWorkflows ?? {})) ?? []);
+                return { definitions: [], repoWorkflows: [reviewed, changed, neverReviewed].map(path => ({ status: 'available',
+                    workflow: `repo:${path}`, path, digest, consent: 'review_required' })) };
+            } });
+        answerMachineAccessClass(serverId, boundary.machine);
+        answerAccountKvRows(serverId);
+        storage.getState().activateProfileScope({ serverId, accountId: 'ben' });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the guest’s active Account scope');
+        const address = { project: { machineId: folder.machineId, directory: folder.rootPath, workspaceRefId: folder.id }, accountLifetime };
+        const { rows } = await listRepositoryWorkflows(address);
+        expect(rows).toMatchObject([
+            { path: reviewed, consent: 'trusted' },
+            { path: changed, consent: 'changed_since_approved' },
+            { path: neverReviewed, consent: 'review_required' },
+        ]);
+        expect(sent).toEqual([[]]);
+        expect(harness.requestsFor(trustRead).map(request => request.input)).toEqual([{ project, purpose: 'workflows' }]);
+        expect(harness.requestsFor('/v1/actions/workflow.definition.get')).toHaveLength(0);
+    });
+
     // That computer can't read or keep an encrypted person's yes to Workflow files, so their App asks, saves and sends it.
     it.each(['one file', 'and a Team sign-in', 'declined', 'the digest of the text they saw'] as const)('asks once about Workflow files on another person\'s Machine and starts with that yes (%s)', async scenario => {
         await loadSyncSingletonForTests();

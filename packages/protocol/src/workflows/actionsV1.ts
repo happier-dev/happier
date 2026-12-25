@@ -889,6 +889,11 @@ export const WorkflowDefinitionListRequestV1Schema = lazyZodSchema(() => z.stric
       && (value.workflow === undefined || value.definitionId === undefined));
 })));
 export const WorkflowRepositoryConsentV1Schema = lazyZodSchema(() => z.enum(['trusted', 'review_required', 'changed_since_approved']));
+export function resolveWorkflowRepositoryConsentV1(savedDigest: string | undefined, digest: string): z.infer<typeof WorkflowRepositoryConsentV1Schema> {
+  if (savedDigest === undefined) return 'review_required';
+  return savedDigest === digest ? 'trusted' : 'changed_since_approved';
+}
+
 const workflowRepositoryIdentityFields = () => ({ workflow: WorkflowRepositoryRefV1Schema, path: WorkflowRepositoryPathV1Schema });
 const workflowRepositoryReceiptFields = () => ({ ...workflowRepositoryIdentityFields(), digest: WorkflowRepositoryDigestV1Schema,
   consent: WorkflowRepositoryConsentV1Schema });

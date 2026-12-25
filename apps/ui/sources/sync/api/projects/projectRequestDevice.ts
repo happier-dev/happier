@@ -2,6 +2,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor
 import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { SavedSecretComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
+import { resolveWorkflowRepositoryConsentV1, WorkflowDefinitionListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { createProjectTrustClientForAccount } from '@/sync/api/account/apiProjectTrust';
 import { readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
@@ -38,6 +39,21 @@ export async function openWorkflowFileConsent(account: Account & Parameters<type
     const saved = await trust.readWorkflowFiles({ serverId, projectId: projectKey }, signal);
     return { agreed: Object.entries(files).every(([path, digest]) => saved.digestsByPath[path] === digest),
         remember: () => trust.rememberWorkflowFiles({ ...saved, digestsByPath: { ...saved.digestsByPath, ...files } }, signal) };
+}
+
+/** Apply the person's saved reviews to the digests returned by the other computer. */
+export async function applyRepositoryWorkflowCatalogConsentOnDevice(account: LazyActionAccountContext, folder: Parameters<typeof projectWorkspaceRefV1>[0],
+    result: ActionExecuteResult, signal?: AbortSignal): Promise<ActionExecuteResult> {
+    if (!result.ok) return result;
+    const catalog = WorkflowDefinitionListResultV1Schema.safeParse(result.result);
+    const rows = catalog.data?.repoWorkflows;
+    if (!rows?.some(row => row.status === 'available')) return result;
+    const { serverId, projectKey } = projectWorkspaceRefV1(folder);
+    const saved = await createProjectTrustClientForAccount(account).readWorkflowFiles({ serverId, projectId: projectKey }, signal).catch(() => null);
+    if (!saved) return result;
+    return { ...result, result: { ...catalog.data, repoWorkflows: rows.map(row => row.status === 'available'
+        ? { ...row, consent: resolveWorkflowRepositoryConsentV1(saved.digestsByPath[row.path], row.digest) }
+        : row) } };
 }
 
 /** The person's own Project in the folder where their Session on another person's computer, or on their own Restricted one, starts. */

@@ -5,7 +5,7 @@ import { WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/a
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { FilesystemListDirectoryOutputSchema, FilesystemReadFileOutputSchema,
   FilesystemWriteFileOutputSchema, isFilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { WorkflowRepositoryDefinitionUpdateResultV1Schema, type WorkflowRepositoryDefinitionGetResultV1,
+import { resolveWorkflowRepositoryConsentV1, WorkflowRepositoryDefinitionUpdateResultV1Schema, type WorkflowRepositoryDefinitionGetResultV1,
   type WorkflowRepositoryDefinitionSummaryV1,
   type WorkflowRepositoryDefinitionUpdateRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_DIRECTORY_V1,
@@ -41,11 +41,6 @@ function repositoryIdentity(workflow: string) {
   const ref = parseWorkflowDefinitionRefV1(workflow);
   if (ref?.kind !== 'repo') return refuse('invalid_input');
   return { workflow, path: ref.path };
-}
-
-function readConsent(prior: Readonly<Record<string, string>>, path: string, digest: string) {
-  return prior[path] === digest ? 'trusted' as const
-    : prior[path] === undefined ? 'review_required' as const : 'changed_since_approved' as const;
 }
 
 export function createRepositoryWorkflowDefinitions(params: Readonly<{
@@ -89,7 +84,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
       ...('yaml' in file ? { yaml: file.yaml } : {}),
     });
     const trust = await readTrust();
-    return { ...file, consent: readConsent(trust.digestsByPath, file.path, file.digest) };
+    return { ...file, consent: resolveWorkflowRepositoryConsentV1(trust.digestsByPath[file.path], file.digest) };
   };
   return {
     get,
@@ -142,7 +137,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i]!;
         if (entry.status === 'available') {
-          entries[i] = { ...entry, consent: readConsent(trust.digestsByPath, entry.path, entry.digest) };
+          entries[i] = { ...entry, consent: resolveWorkflowRepositoryConsentV1(trust.digestsByPath[entry.path], entry.digest) };
         }
       }
       return { entries, truncated: listed.truncated === true };
@@ -186,7 +181,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
         ? refuse('currentness_conflict', { errorCode: written.errorCode, ...(written.details ? { filesystem: written.details } : {}) })
         : refuse(written.errorCode ?? 'source_unavailable', written.details);
       const digest = written.hash;
-      let consent = readConsent(snapshot?.digestsByPath ?? {}, identity.path, digest);
+      let consent = resolveWorkflowRepositoryConsentV1(snapshot?.digestsByPath[identity.path], digest);
       if (author && snapshot && consent !== 'trusted') {
         const granted = await params.trust.approveReviewedEffect({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, snapshot,
           reviewedDigestsByPath: { [identity.path]: digest }, authority: 'present_user' }).catch(() => null);
