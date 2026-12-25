@@ -33,7 +33,7 @@ import { createPendingResetStartRecoveryPorts } from '../../../../../cli/src/dae
 import { UsageLimitRecoveryScheduler } from '../../../../../cli/src/daemon/connectedServices/usageLimitRecovery/UsageLimitRecoveryScheduler';
 import type { RequesterSessionRuntimeContext } from '../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
 import { createCliActionDeps } from '../../../../../cli/src/session/actions/createCliActionDeps';
-import { enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery } from './pendingMessageService';
+import { enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery, updatePendingRequestedAction } from './pendingMessageService';
 
 describe("Send at reset in an encrypted Account's Session on another person's computer", () => {
     let harness: LightSqliteHarness;
@@ -107,6 +107,15 @@ describe("Send at reset in an encrypted Account's Session on another person's co
         const localId = randomUUID();
         expect(await enqueuePendingMessage({ actorUserId: guest.id, authentication: createPresentUserSessionAccessAuthentication(), sessionId: session.id,
             localId, messageRole: 'user', targetMachineId: machine.id, requestedAction: { v: 1, kind: 'enqueue' }, content: { t: 'encrypted', c: 'opaque' } })).toMatchObject({ ok: true });
+
+        // A request that leaves the time out is refused at once: that computer could never send the message.
+        const withoutTime = { actorUserId: guest.id, authentication: createPresentUserSessionAccessAuthentication(), sessionId: session.id,
+            requestedAction: { v: 1, kind: 'reset_start', reset } } as const;
+        expect(await updatePendingRequestedAction({ ...withoutTime, localId })).toEqual({ ok: false, error: 'reset-start-unsupported' });
+        expect(await enqueuePendingMessage({ ...withoutTime, localId: randomUUID(), messageRole: 'user', targetMachineId: machine.id,
+            content: { t: 'encrypted', c: 'opaque' } })).toMatchObject({ ok: false, admissionRejectionCode: 'session_input_target_update_required' });
+        expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id }, select: { localId: true, requestedAction: true } }))
+            .toEqual([{ localId, requestedAction: { v: 1, kind: 'enqueue' } }]);
 
         // The press.
         const pressed = await runWithServerHttpBaseUrl(origin, () => createCliActionDeps({ token: guestToken, credentials: { token: guestToken, encryption },

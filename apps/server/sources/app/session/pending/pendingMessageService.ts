@@ -11,7 +11,7 @@ import { updateSessionMessageAtCurrentRevisionInTx } from '@/app/session/session
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
-import { admitPendingResetWitness, pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
+import { admitPendingResetWitness, canPendingResetEndOnMachine, pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
 import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
@@ -48,7 +48,7 @@ import {
 } from "@/app/session/access/sessionAccess";
 import { asksWithLimitedAccess, readEmbedVisitorSender, type EmbedVisitorSender, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
-import type { PendingResetStartsReadInputV1, PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingResetStartBindingV1, PendingResetStartsReadInputV1, PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ApiTokenGrantV1Schema, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
@@ -204,10 +204,11 @@ function readPendingResetStartAdmission(sessionId: string, session: PendingReset
 
 async function readCurrentPendingResetStartTargetInTx(tx: Tx, sessionId: string, pending: Readonly<{
     messageRole: string | null; authorAccountId: string | null; inputAdmissionReceipt: unknown;
-}>, actorAccountId?: string) {
+}>, actorAccountId?: string, newReset?: PendingResetStartBindingV1) {
     const session = await tx.session.findUnique({ where: { id: sessionId }, select: { id: true, accountId: true, archivedAt: true } });
     const target = readPendingResetStartAdmission(sessionId, session, pending, actorAccountId)?.admittedTarget ?? null;
-    return (await readCurrentPendingResetStartTargetsInTx(tx, [target]))[0] ?? null;
+    const [current] = await readCurrentPendingResetStartTargetsInTx(tx, [target]);
+    return current && (!newReset || await canPendingResetEndOnMachine({ ...current, reset: newReset }, tx)) ? current : null;
 }
 
 /** Point mutations and snapshot lists consume the same exact reset-target decision. */
@@ -1602,7 +1603,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             }).messageRole;
             if (directTokenInput && messageRole !== "user") return { ok: false, error: "invalid-params" } as const;
             const resetStartWakeTarget = requestedAction.kind === 'reset_start'
-                ? await readCurrentPendingResetStartTargetInTx(tx, sessionId, { messageRole, authorAccountId: actorUserId, inputAdmissionReceipt }, actorUserId)
+                ? await readCurrentPendingResetStartTargetInTx(tx, sessionId, { messageRole, authorAccountId: actorUserId, inputAdmissionReceipt }, actorUserId, requestedAction.reset)
                 : null;
             if (requestedAction.kind === 'reset_start' && !resetStartWakeTarget) return { ok: false, error: 'invalid-params',
                 admissionRejectionCode: 'session_input_target_update_required' } as const;
@@ -3677,7 +3678,8 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 && !askedWithLimitedAccess && !params.automaticResetReleaseTarget;
             const resetTarget = requested.kind === "reset_start" || params.automaticResetReleaseTarget
                 ? await readCurrentPendingResetStartTargetInTx(tx, sessionId, existing,
-                    params.automaticResetReleaseTarget ? undefined : actorUserId)
+                    params.automaticResetReleaseTarget ? undefined : actorUserId,
+                    requested.kind === "reset_start" ? requested.reset : undefined)
                 : null;
             if (requested.kind === "reset_start" || params.automaticResetReleaseTarget) {
                 if (!resetTarget

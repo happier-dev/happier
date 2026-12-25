@@ -30,6 +30,9 @@ async function isSessionOnAnotherPersonsMachine({ credentials, sessionId, signal
   return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token);
 }
 
+// The Home gives one answer for an outdated computer and for one that can't read this Account's usage.
+const RESET_START_COMPUTER_CANNOT_SEND = "This Session's computer can't hold this message until the reset. Updating Happier on that computer or choosing the reset in the app may help.";
+
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionTerminalComposerClear' | 'sessionPendingInputInterruptAndRun' | 'sessionPendingRequeue' | 'sessionPendingActionSet' | 'sessionPendingWithdraw' | 'sessionPendingMarkHandled' | 'sessionPendingDismiss' | 'sessionPendingSendAsNew' | 'sessionPendingResetStartSet' | 'sessionPendingResetStartCancel'>;
 
 export function createCliPendingActionDeps(
@@ -185,8 +188,9 @@ export function createCliPendingActionDeps(
       } catch (error) {
         // Home already named why it refused the hold; its typed cause is the Action's answer.
         const rejection = readHttpAdmissionRejectionCode(error);
-        if (rejection) return executionRunActionFailure(rejection);
-        if (readAxiosResponseErrorCode(error) === 'reset-start-unsupported') return executionRunActionFailure('reset_start_unsupported');
+        if (rejection) return executionRunActionFailure(rejection,
+          rejection === 'session_input_target_update_required' ? RESET_START_COMPUTER_CANNOT_SEND : undefined);
+        if (readAxiosResponseErrorCode(error) === 'reset-start-unsupported') return executionRunActionFailure('reset_start_unsupported', RESET_START_COMPUTER_CANNOT_SEND);
         if (error instanceof Error && 'code' in error) {
           if (error.code === 'reset_start_unsupported') return executionRunActionFailure('reset_start_unsupported');
           if (error.code === 'reset_start_unavailable' && 'reason' in error) {

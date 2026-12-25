@@ -789,6 +789,12 @@ planned time. When the provider moved the reset later, the message goes once at 
 planned time and ends in the ordinary usage-limit handling. An older Home refuses the
 unknown field, and the person sees that the message can't be held.
 
+The Home refuses a new hold that could never end: an encrypted Account's Session on
+another person's computer without `resetAtMs`. An Action signed for an API token or an
+agent leaves the time out, so it gets this refusal at once. A Restricted computer, also
+the person's own, can't read waiting messages or usage. It offers no reset start, and the
+Home refuses the hold there too.
+
 Release uses the installed Machine socket and the ordinary requested-action CAS.
 The server rechecks the retained admission target, current installation and reset
 operation support before replacing the exact witnessed hold with ordinary enqueue

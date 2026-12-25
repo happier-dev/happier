@@ -124,7 +124,7 @@ describe('CLI reset start admission', () => {
   it.each([
     { initial: true, refusal: { error: 'invalid-params', code: 'session_input_target_update_required' }, errorCode: 'session_input_target_update_required' },
     { initial: false, refusal: { error: 'reset-start-unsupported' }, errorCode: 'reset_start_unsupported' },
-  ])('keeps the Home refusal $errorCode when it declines the hold', async ({ initial, refusal, errorCode }) => {
+  ])('keeps the Home refusal $errorCode when it declines the hold, and says why', async ({ initial, refusal, errorCode }) => {
     const { source, snapshot, reset, record, deps } = fixture();
     vi.spyOn(Date, 'now').mockReturnValue(500);
     const origin = 'http://pending-reset-refusal.home.test';
@@ -142,7 +142,7 @@ describe('CLI reset start admission', () => {
       expect(await runWithServerHttpBaseUrl(origin, () => createActionExecutor(deps).execute('session.pending.resetStart.set', {
         sessionId: 'session', localId: 'one-input', reset, ...(initial ? { initialInput: { content, targetMachineId: 'machine' } } : {}),
       }, { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'session.pending.resetStart.set' } })))
-        .toMatchObject({ ok: false, errorCode });
+        .toMatchObject({ ok: false, errorCode, error: "This Session's computer can't hold this message until the reset. Updating Happier on that computer or choosing the reset in the app may help." });
     } finally {
       restore();
       await app.close();
