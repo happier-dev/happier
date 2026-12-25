@@ -875,6 +875,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/auth/terminalApproval': () => require('@happier-dev/protocol/auth/terminalApproval'),
     '@happier-dev/protocol/auth/terminalConnectLinkV4': () => require('@happier-dev/protocol/auth/terminalConnectLinkV4'),
     '@happier-dev/protocol/auth/verifiedEmail': () => require('@happier-dev/protocol/auth/verifiedEmail'),
+    '@happier-dev/protocol/automations/armedActionCommitmentV1': () => require('@happier-dev/protocol/automations/armedActionCommitmentV1'),
     '@happier-dev/protocol/automations/automationAccountCurrentnessV1': () => require('@happier-dev/protocol/automations/automationAccountCurrentnessV1'),
     '@happier-dev/protocol/automations/automationActionIdentityV1': () => require('@happier-dev/protocol/automations/automationActionIdentityV1'),
     '@happier-dev/protocol/automations/automationActionOccurrenceV1': () => require('@happier-dev/protocol/automations/automationActionOccurrenceV1'),

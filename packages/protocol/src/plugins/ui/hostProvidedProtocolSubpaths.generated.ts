@@ -874,6 +874,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/auth/terminalApproval',
     '@happier-dev/protocol/auth/terminalConnectLinkV4',
     '@happier-dev/protocol/auth/verifiedEmail',
+    '@happier-dev/protocol/automations/armedActionCommitmentV1',
     '@happier-dev/protocol/automations/automationAccountCurrentnessV1',
     '@happier-dev/protocol/automations/automationActionIdentityV1',
     '@happier-dev/protocol/automations/automationActionOccurrenceV1',
