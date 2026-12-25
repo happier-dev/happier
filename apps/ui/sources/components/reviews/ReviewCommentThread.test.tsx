@@ -76,7 +76,7 @@ describe('ReviewCommentThread', () => {
         expect(onReply).toHaveBeenCalledTimes(1);
     });
 
-    it('disables replies for tombstoned and redacted threads', async () => {
+    it('offers no reply to tombstoned and redacted threads', async () => {
         const onReply = vi.fn();
         const redacted = await renderScreen(
             <ReviewCommentThread
@@ -87,7 +87,8 @@ describe('ReviewCommentThread', () => {
                 testID="redacted-thread"
             />,
         );
-        expect(redacted.findByTestId('review-comment-redacted-1-reply')?.props.accessibilityState).toMatchObject({ disabled: true });
+        expect(redacted.findByTestId('review-comment-redacted-1')).not.toBeNull();
+        expect(redacted.findByTestId('review-comment-redacted-1-reply')).toBeNull();
 
         const tombstoned = await renderScreen(
             <ReviewCommentThread
@@ -101,7 +102,8 @@ describe('ReviewCommentThread', () => {
                 testID="deleted-thread"
             />,
         );
-        expect(tombstoned.findByTestId('review-comment-deleted-1-reply')?.props.accessibilityState).toMatchObject({ disabled: true });
+        expect(tombstoned.findByTestId('review-comment-deleted-1')).not.toBeNull();
+        expect(tombstoned.findByTestId('review-comment-deleted-1-reply')).toBeNull();
         expect(onReply).not.toHaveBeenCalled();
     });
 });
