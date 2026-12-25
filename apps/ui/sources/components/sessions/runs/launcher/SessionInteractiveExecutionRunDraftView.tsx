@@ -52,6 +52,7 @@ import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useSleepingMachine } from '@/components/settings/machines/managed/useSleepingMachine';
 import { useExecutionRunMachineName } from '@/components/sessions/runs/details/useExecutionRunMachineName';
 import { presentActionExecutionFailure, readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveActionInputValidationError } from '@/sync/domains/actions/resolveActionInputValidationError';
@@ -481,6 +482,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     });
     const { teamCredential, secretState: secretOverlayState } = reviewOptions;
     const machine = useExecutionRunMachineName(session, serverId, workspace?.machineId);
+    const sleepingMachine = useSleepingMachine(serverId ?? null, machine.machineId);
     const runIdRef = React.useRef<string | null>(null);
     const notifiedRunIdRef = React.useRef<string | null>(null);
     const submitInFlightRef = React.useRef(false);
@@ -1170,9 +1172,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         : 'answered';
     // A Machine its Home reports gone answers no capability read, so the sheet says it is offline, not that it is checking.
     const machineOffline = launchUnavailableReason === 'machineOffline' || (capabilityRead !== 'answered' && machineReachability === 'unreachable');
+    const sleeping = machineOffline ? sleepingMachine : null;
     const checkingCapabilities = !machineOffline && capabilityRead === 'reading';
     const blockedReason = machineOffline
-        ? t('agentStart.offline', { machine: machine.name })
+        ? sleeping?.title ?? t('agentStart.offline', { machine: machine.name })
         : launchUnavailableReason !== null
             ? t(UNAVAILABLE_REASON_KEYS[launchUnavailableReason])
             : checkingCapabilities
@@ -1574,8 +1577,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 <SurfaceStateCard
                     testID="execution-run-start-blocked"
                     size="line"
-                    kind={checkingCapabilities ? 'loading' : machineOffline || capabilityRead === 'unreadable' ? 'warning' : 'denied'}
+                    kind={checkingCapabilities ? 'loading' : sleeping?.tone === 'neutral' ? 'empty' : machineOffline || capabilityRead === 'unreadable' ? 'warning' : 'denied'}
                     title={blockedReason}
+                    reason={sleeping?.reason}
+                    action={sleeping?.action}
                     diagnosticCode={detachedProtocol?.result.ok === false && !checkingCapabilities ? detachedProtocol.result.errorCode : null}
                 />
             ) : null}

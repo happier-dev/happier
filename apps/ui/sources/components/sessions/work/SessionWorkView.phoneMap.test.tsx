@@ -1188,6 +1188,14 @@ describe('Work pane while its machine is not answering', () => {
             await waitForHomeGovernance(() => expect(diagnostic).toHaveBeenCalledWith(
                 '[fireAndForget] SessionWorkView.retryMachineReachability', expect.any(Error)));
             expect(screen.getTextContent()).toContain('Retained workflow');
+            // A sleeping Machine is not offline: the line says it sleeps and offers the way to start it.
+            await act(async () => {
+                storage.getState().applyMachines([{ ...machine, managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } }],
+                    false, { sourceServerId: serverId });
+            });
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('managedPower.asleep'));
+            expect(screen.findAllByType(SurfaceFreshnessLine).find(line => line.props.testID === 'session-work-machine-offline')?.props.action.label)
+                .toBe('runs.openMachine');
             // Arrange the neighboring reachable-Machine state through its real store owner,
             // just as the initial offline state above; this does not certify census recovery.
             await act(async () => {

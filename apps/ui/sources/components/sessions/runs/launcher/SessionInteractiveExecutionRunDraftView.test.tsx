@@ -3577,6 +3577,20 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts[0]!.reviewers).toHaveLength(2);
     });
 
+    it('says a sleeping Machine sleeps and offers the way to start it', async () => {
+        const activeAt = Date.now();
+        await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [createMachineFixture({ id: 'machine_1', activeAt,
+            presenceProtocolVersion: 1, storageMode: 'plain', managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } })]);
+        getStorage().getState().applyMachineActivityUpdates([{ id: 'machine_1', active: false, activeAt: activeAt + 1 }],
+            { sourceServerId: serverId, sourceAccountId: 'account_1' });
+        capabilitiesFailure = true;
+        await mount({ intent: 'review' });
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('managedPower.asleep')));
+        expect(screen.getTextContent()).not.toContain('agentStart.offline');
+        // Nothing here says this person may start it, so the way on is the computer's page.
+        expect(screen.getTextContent()).toContain(t('runs.openMachine'));
+    });
+
     it.each(['Session', 'folder'] as const)('says a retained Machine is being checked until its Home answers, then offline (%s start)', async placement => {
         // A cold open keeps the Machine's row before its Home has said anything about its presence.
         const scope = { serverId, accountId: 'account_1' };

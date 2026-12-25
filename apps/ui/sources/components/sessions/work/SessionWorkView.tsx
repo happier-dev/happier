@@ -36,6 +36,8 @@ import {
 import { useSessionAgentRowOriginLabels } from '@/components/sessions/agents/presentation/useSessionAgentRowOriginLabels';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
+import { useSessionMachineDisplayIdentity } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSleepingMachine } from '@/components/settings/machines/managed/useSleepingMachine';
 import { retryMachineReachability } from '@/components/workspaces/reachability/checkoutReachability';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { selectSessionViewShellSessionForRouteState, useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
@@ -234,6 +236,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const goalControlEntry = useSessionGoalControlEntry({ sessionId: props.sessionId, serverId: sessionServerId });
     const machineName = useSessionMachineName(props.sessionId, sessionServerId);
     const { machineReachability, machineLastSeenAt } = useSessionMachineReachability(props.sessionId, sessionServerId);
+    const sleepingMachine = useSleepingMachine(sessionServerId, useSessionMachineDisplayIdentity(props.sessionId, sessionServerId).machineId || null);
+    const sleepingText = sleepingMachine ? [sleepingMachine.title, sleepingMachine.reason].filter(Boolean).join(' · ') : null;
     const originLabelById = useSessionAgentRowOriginLabels({
         sessionId: props.sessionId,
         serverId: sessionServerId,
@@ -449,7 +453,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         [liveLine, stepRunId],
     );
 
-    const unavailableText = resolveUnavailableText(launcher, machineName);
+    const unavailableText = launcher.unavailableReason === 'machineOffline' && sleepingText ? sleepingText : resolveUnavailableText(launcher, machineName);
     // The offline line's one Retry asks again for everything the pane reads: the machine's presence and the runs.
     const retryManagedRuns = sources?.managedRuns.retry;
     const retryOfflineWork = React.useCallback(() => {
@@ -563,11 +567,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     onAddRow={openCrewRow}
                     onAddTrigger={openTriggers}
                     onKeepGoing={goalControlEntry.available ? goalControlEntry.open : null}
-                    unavailableText={resolveUnavailableText(launcher, machineName)}
+                    unavailableText={unavailableText}
                 />
             </View>
         </View>
-    ), [openCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, machineName, nothingYet, openMapInDetails, openTriggers, phone, selectWorkView, stepRunId, styles.headerActions, view]);
+    ), [openCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, unavailableText, nothingYet, openMapInDetails, openTriggers, phone, selectWorkView, stepRunId, styles.headerActions, view]);
     usePaneHeaderSlotContent(React.useMemo(
         () => ({ line: headerLine, action: headerAction, menuActions }),
         [headerAction, headerLine, menuActions],
@@ -675,13 +679,13 @@ export const SessionWorkView = React.memo((props: Readonly<{
             {machineNotices.offline ? (
                 <SurfaceFreshnessLine
                     testID="session-work-machine-offline"
-                    tone="warning"
+                    tone={sleepingMachine?.tone ?? 'warning'}
                     // The rows below are the last known state: say from when, and offer the one Retry.
                     asOf={managedStale ? sources?.managedRuns.lastSuccessfulReadAt ?? machineLastSeenAt : machineLastSeenAt}
-                    action={{ label: t('common.retry'), onPress: retryOfflineWork }}
-                    reason={machineName
+                    action={sleepingMachine ? sleepingMachine.action : { label: t('common.retry'), onPress: retryOfflineWork }}
+                    reason={sleepingText ?? (machineName
                         ? t('sessionAgentActivity.roster.machineOffline', { machine: machineName })
-                        : t('sessionAgentActivity.roster.machineOfflineUnnamed')}
+                        : t('sessionAgentActivity.roster.machineOfflineUnnamed'))}
                 />
             ) : session?.archivedAt != null && (projection?.summary.outstanding ?? 0) > 0 ? (
                 <SurfaceFreshnessLine
@@ -820,6 +824,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                                     // One message per state: why nothing can start here, with its way out,
                                     // replaces the general description instead of stacking under it.
                                     reason={unavailableText ?? t('sessionWork.empty.reason')}
+                                    action={launcher.unavailableReason === 'machineOffline' ? sleepingMachine?.action : undefined}
                                 />
                             )}
                         </View>
