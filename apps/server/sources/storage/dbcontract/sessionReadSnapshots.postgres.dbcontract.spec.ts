@@ -1,8 +1,7 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import tweetnacl from "tweetnacl";
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import { decodeBase64 } from "privacy-kit";
 
 import { listSessionDrafts, readSessionDraft } from "@/app/account/sessionDrafts/sessionDraftService";
@@ -18,6 +17,7 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
 import { readMembershipSessionDataKeyEnvelopePage } from "@/app/session/encryption/membershipSessionDataKeyEnvelopeService";
 import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
+import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { registerSessionAccessGrantRoutes } from "@/app/api/routes/session/registerSessionAccessGrantRoutes";
 import { loadPendingActivationPublication } from "@/app/session/pending/publishPendingMutation";
 import { listPendingMessages } from "@/app/session/pending/pendingMessageService";
@@ -336,21 +336,19 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
 
     it("captures membership authority and recipient key readiness coherently without predicate locks", async () => {
         const manager = await db.account.create({ data: { publicKey: randomUUID() } });
-        const target = await db.account.create({ data: { publicKey: randomUUID() } });
+        const target = await createEnrolledE2eeFixtureAccount();
+        const publishedKey = await db.account.findUniqueOrThrow({ where: { id: target.id }, select: {
+            pqSigningPublicKey: true, xWingContentPublicKey: true, pqEnrollmentIncumbentSignature: true, pqEnrollmentPossessionSignature: true } });
+        await db.account.update({ where: { id: target.id }, data: {
+            pqSigningPublicKey: null, xWingContentPublicKey: null, pqEnrollmentIncumbentSignature: null, pqEnrollmentPossessionSignature: null } });
         const team = await db.team.create({ data: { name: randomUUID() } });
         await inTx(tx => admitTeamMemberInTx(tx, { teamId: team.id, accountId: manager.id, role: "owner", historyAccess: "all_existing" }));
         const membership = await inTx(tx => admitTeamMemberInTx(tx, { teamId: team.id, accountId: target.id, role: "member", historyAccess: "all_existing" }));
-        if (!membership.ok) throw new Error("Target membership admission failed");
-        const signing = tweetnacl.sign.keyPair();
-        const content = tweetnacl.box.keyPair();
-        const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey });
+        if (!membership.ok || membership.outcome === "seat_pending") throw new Error("Target membership admission failed");
         try {
             const result = await acrossCommit({
                 lock: tx => tx.$executeRaw`LOCK TABLE "Account" IN ACCESS EXCLUSIVE MODE`,
-                write: tx => tx.account.update({ where: { id: target.id }, data: {
-                    publicKey: Buffer.from(signing.publicKey).toString("hex"),
-                    contentPublicKey: new Uint8Array(content.publicKey), contentPublicKeySig: new Uint8Array(contentPublicKeySig),
-                } }),
+                write: tx => tx.account.update({ where: { id: target.id }, data: publishedKey }),
                 read: () => readMembershipSessionDataKeyEnvelopePage({ actorAccountId: manager.id,
                     subject: { kind: "team", teamId: team.id, teamMembershipId: membership.membership.teamMembershipId },
                     query: { state: "action_required", limit: 10 }, authentication }),
@@ -398,12 +396,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                     return response.json() as unknown;
                 },
             });
+            const plainLabel = (name: string) => ({ kind: "available", label: { content: { t: "plain", v: name }, recipientEnvelope: null } });
             if (operation === "principals") {
                 expect(result.before).toMatchObject({ principals: [
-                    { kind: "account", accountId: target.id, name: "before" }, { kind: "group", groupId: group.id, name: "before" },
+                    { kind: "account", accountId: target.id, name: "before" }, { kind: "group", groupId: group.id, name: plainLabel("before") },
                 ] });
                 expect(result.after).toMatchObject({ principals: [
-                    { kind: "account", accountId: target.id, name: "after" }, { kind: "group", groupId: group.id, name: "after" },
+                    { kind: "account", accountId: target.id, name: "after" }, { kind: "group", groupId: group.id, name: plainLabel("after") },
                 ] });
             } else {
                 expect(result.before).toMatchObject({ context: { teamId: team.id, name: "before" } });
