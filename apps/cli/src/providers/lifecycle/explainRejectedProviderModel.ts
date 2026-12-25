@@ -5,11 +5,14 @@ import { projectNativeTurnFailureReason } from '@/agent/runtime/session/errors/n
 import { createProviderRuntimeStateStore } from '../runtimeState';
 import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE, presentModelNotInProviderList } from './presentProviderCliRefusal';
 
+/** What the sentence needs of a Session's stored binding; a Run knows the same facts from its launch. */
+type RejectedModelBinding = Pick<SessionProviderBindingMetadataV1, 'connectionId' | 'model'>
+  & Readonly<{ displaySnapshot: Pick<SessionProviderBindingMetadataV1['displaySnapshot'], 'connectionName'> }>;
 type FailureCause = NonNullable<SessionRuntimeIssueV1['failureCause']>;
 
 /** The sentence for a model that the Provider's list, as last loaded on this Machine, doesn't have. */
 async function readMissingModelSentence(input: Readonly<{
-  happyHomeDir: string; machineId: string; binding: SessionProviderBindingMetadataV1;
+  happyHomeDir: string; machineId: string; binding: RejectedModelBinding;
 }>): Promise<string | undefined> {
   const { connectionId, model, displaySnapshot } = input.binding;
   if (!model) return undefined;
@@ -27,7 +30,7 @@ async function readMissingModelSentence(input: Readonly<{
  * and a loaded list without the model is said after it. Without such a list nothing is added.
  */
 export async function explainRejectedProviderModel(cause: FailureCause | undefined, input: Readonly<{
-  happyHomeDir: string; machineId: string | undefined; binding: SessionProviderBindingMetadataV1 | undefined;
+  happyHomeDir: string; machineId: string | undefined; binding: RejectedModelBinding | undefined;
 }>): Promise<FailureCause | undefined> {
   const { machineId, binding, happyHomeDir } = input;
   const rejected = cause?.phase === 'turn' && (cause.httpStatus === 400 || cause.httpStatus === 404);

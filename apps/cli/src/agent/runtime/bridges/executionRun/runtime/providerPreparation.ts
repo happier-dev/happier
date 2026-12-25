@@ -2,6 +2,7 @@ import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@hap
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 
 import { traceRunPreparationPhase } from '@/providers/diagnostics';
+import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { hasConnectedExecutionRunBinding } from './connectedServicesEnv';
@@ -73,7 +74,15 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
             expectedAccountSettingsScopeKey,
         }, input.signal));
         if (prepared.cleanupOnExit) input.retainCleanup?.(prepared.cleanupOnExit);
-        return prepared;
+        const catalog = accountSettingsSnapshot?.providerConnectionsCatalog;
+        const connection = catalog?.status === 'ready'
+            ? catalog.catalog.connections.find(({ id }) => id === prepared.providerBinding?.connectionId) : undefined;
+        if (!prepared.providerBinding || !connection) return prepared;
+        // The daemon's answer carries facts only, so this process explains a refused model itself.
+        const binding = { connectionId: connection.id, model: prepared.providerBinding.model,
+            displaySnapshot: { connectionName: connection.displayName } };
+        return { ...prepared, explainFailure: cause => explainRejectedProviderModel(cause,
+            { happyHomeDir: input.happyHomeDir, machineId: input.machineId, binding }) };
     }
     return await trace('provider_launch', () => prepareExecutionRunProviderLaunch({
         ...preparation, featureEnabled: async () => await trace('provider_features', () => resolveProvidersFeatureEnabled?.()) === true, accountSettingsSnapshot,
