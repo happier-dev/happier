@@ -1286,6 +1286,7 @@ it("lets a limited token start a Session on its person's computer and use that o
       expect.soft(await session.history().then(JSON.stringify, String)).toContain('Work for the started Session');
       await expect.soft(client.actions.session.input.result.get({ sessionId: session.id, localId },
         { target: { kind: 'session', sessionId: session.id } })).resolves.toMatchObject({ ok: true, localId });
+      await expect.soft(session.send('Go on after the stop')).resolves.toMatchObject({ status: 'accepted' });
       // Another Session as its lead would bring in documents only the person's own keys open.
       await expect.soft(sessions.spawn({ ...start(), manager: { sessionId } } as never)).rejects.toMatchObject({ code: 'client_required' });
       expect.soft(started).toHaveLength(1);

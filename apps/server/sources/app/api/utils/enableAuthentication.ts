@@ -626,8 +626,9 @@ export function enableAuthentication(app: Fastify) {
                     // exact Session operand has failed the grant check on its own.
                     if (!apiTokenPrincipal.grant.targets?.machines.length
                         || !isApiTokenSessionRouteGranted({
-                            // A stopped Session still belongs to its Machine, so a read needs no Runner.
-                            ...grantInput, targetMachineId: await (getActionSpec(sessionAction).sideEffectClass === 'read'
+                            // A stopped Session still belongs to its Machine: a read needs no Runner, and a message waits for the next one.
+                            ...grantInput, targetMachineId: await (sessionAction === 'session.message.send'
+                                || getActionSpec(sessionAction).sideEffectClass === 'read'
                                 ? resolveCommittedExternalActionInputMachine : app.resolveCurrentSessionMachine)?.({
                                 accountId: apiTokenPrincipal.accountId, sessionId,
                             }),

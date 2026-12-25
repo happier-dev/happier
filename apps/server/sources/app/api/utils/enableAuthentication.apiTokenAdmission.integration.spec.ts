@@ -8,6 +8,10 @@ import { getAccountSessionSocketRoom } from "@/app/api/socketRooms";
 import { resolveCurrentSessionMachineFromServer } from "@/app/api/socket/externalActionDispatcher";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 
@@ -18,6 +22,7 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { executeAdmittedHomeDomainAction } from "@/app/api/routes/actions/executeAdmittedHomeDomainAction";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { registerHomeRetentionRoutes } from "@/app/api/routes/home/homeRetentionRoutes";
+import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
 import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from "@happier-dev/protocol/sessions/organization/batch";
 
@@ -51,6 +56,7 @@ describe("enableAuthentication API-token admission (integration)", () => {
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
                 HAPPIER_SQL_TELEMETRY: "1",
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             },
         });
     }, 120_000);
@@ -220,6 +226,50 @@ describe("enableAuthentication API-token admission (integration)", () => {
             expect([ordinary.statusCode, ordinary.json()]).toEqual([403, { error: "home_governance_forbidden" }]);
         } finally {
             await app.close();
+        }
+    });
+
+    it("takes a message for a stopped Session from a token that names only the Session's computer", async () => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const [own, other] = await Promise.all([0, 1].map(() => db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: account.id, installationId: crypto.randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'studio', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } })));
+        const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), metadata: '{}',
+            encryptionMode: 'plain', active: false } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: account.id, sessionId: session.id,
+            machineId: own!.id, data: 'opaque' }))).toMatchObject({ ok: true });
+        await db.session.update({ where: { id: session.id }, data: { publisherGeneration: 1n, runtimeMachineTarget: {
+            homeId: await getOrCreateServerIdentityId(process.env), accountId: account.id, sessionId: session.id,
+            machineId: own!.id, installationId: own!.installationId! } } });
+        const label = await preparePlainAccountApiTokenLabel(account.id, "Stopped Session");
+        const mint = (machineId: string, id = 'session.message.send') => auth.createApiToken({
+            accountId: account.id, tokenId: crypto.randomUUID(), label,
+            grant: { v: 1, actions: { families: [], ids: [id] as never }, targets: { sessions: [], machines: [machineId] },
+                approve: false, origins: [], models: null, permissionModes: null, create: null },
+        });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        // Nobody is present for a stopped Session.
+        app.resolveCurrentSessionMachine = async () => null;
+        sessionPendingRoutes(app);
+        await app.ready();
+        const send = (token: string) => app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
+            headers: { authorization: `Bearer ${token}` },
+            payload: { localId: crypto.randomUUID(), messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on' } } } } });
+        try {
+            const taken = await send((await mint(own!.id)).token);
+            expect(taken.statusCode, taken.body).toBe(200);
+            for (const token of [await mint(other!.id), await mint(own!.id, 'session.transcript.get')]) {
+                const refused = await send(token.token);
+                expect([refused.statusCode, refused.json()]).toEqual([403, { error: 'credential_scope_denied' }]);
+            }
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(1);
+        } finally {
+            await app.close();
+            await db.accessKey.deleteMany({ where: { accountId: account.id } });
+            await db.session.deleteMany({ where: { accountId: account.id } });
+            await db.machine.deleteMany({ where: { accountId: account.id } });
         }
     });
 
