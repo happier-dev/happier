@@ -1909,6 +1909,8 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
             return { readers, union: unionPluginUiProjections(readers.map(reader => ({
                 ...reader, machineId: reader.machineId!,
                 projection: reader.pluginUiProjection,
+                currentPluginIds: reader.presentedPluginIds ?? undefined,
+                mountedPresentationPluginIds: reader.phase === 'establishing' ? reader.mountedPresentationPluginIds ?? undefined : undefined,
             }))) };
         });
         await waitForHomeGovernance(() => expect(rendered.getCurrent().readers[0]?.phase).toBe('current'));

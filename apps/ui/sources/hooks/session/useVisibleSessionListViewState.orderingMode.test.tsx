@@ -116,7 +116,7 @@ function organizationProjection(serverId: string, params: Readonly<{
     folders?: ReadonlyArray<Readonly<{
         id: string;
         name: string;
-        workspace?: SessionFolderWorkspaceRefV1;
+        workspace: SessionFolderWorkspaceRefV1;
         parentId?: string | null;
         sortKey?: string | null;
     }>>;
@@ -450,12 +450,13 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
                     const section = projectSessionSectionV1({ ...folder, folderId: folder.folderId,
                         displayState: { status: 'available', value: null } });
                     if (section.displayState.status !== 'available') throw new Error('Expected an imported plain Folder');
+                    if (!section.project) throw new Error('Expected the imported Folder workspace');
                     return {
                         id: section.sectionId,
                         parentId: section.parentId,
                         sortKey: section.sortKey,
                         name: section.displayState.value.name,
-                        workspace: section.project ?? undefined,
+                        workspace: section.project,
                     };
                 }),
                 folderAssignmentsBySessionId: { filed: 'hotfixes' },

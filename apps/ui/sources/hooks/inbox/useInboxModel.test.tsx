@@ -144,6 +144,7 @@ function seedArtifacts(artifacts: Record<string, DecryptedArtifact>, opaqueRows:
         if (!stored) throw new Error('Seed opaque HTTP bytes explicitly for a locked fixture');
         artifactStore.replaceStoredRow(stored);
         if (stored.ownerAccountId !== 'account-a' && stored.access !== 'owner') {
+            if (stored.access === 'comment') throw new Error('Artifact fixture grants do not support comment access');
             artifactStore.seedAccountGrant(stored.id, 'account-a', stored.access);
         }
     }

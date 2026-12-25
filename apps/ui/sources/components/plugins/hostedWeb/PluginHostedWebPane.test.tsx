@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { PluginUiLaunchInputV1, PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginHostedWebBridgeHostApiMessageEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
+import { PluginUiHostApiRenderContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/surfaceContext';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { PluginSurfaceTarget, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
@@ -2401,13 +2403,13 @@ describe('PluginHostedWebPane', () => {
                 wireVersion: 1, kind: 'subscribe', identity: incumbentIdentity,
                 requestId: 'watch-posted-gifs', subscriptionId: 'posted-gif-context', method: 'watchContext',
             });
-            const contextEvents = () => documentChannel.port1PostMessage.mock.calls.flatMap(([message]) => (
-                message.kind === 'hostApi'
-                && message.payload?.kind === 'subscription'
-                && message.payload.subscriptionId === 'posted-gif-context'
-                    ? [message.payload.event.surface]
-                    : []
-            ));
+            const contextEvents = () => documentChannel.port1PostMessage.mock.calls.flatMap(([message]) => {
+                const parsed = PluginHostedWebBridgeHostApiMessageEnvelopeV1Schema.safeParse(message);
+                if (!parsed.success) return [];
+                const payload = parsed.data.payload;
+                if (payload.kind !== 'subscription' || payload.subscriptionId !== 'posted-gif-context') return [];
+                return [PluginUiHostApiRenderContextSnapshotV1Schema.parse(payload.event).surface];
+            });
             const before = contextEvents();
             await act(async () => {
                 saveAccountSettings({ ...scope, serverId: 'other-v2-home' },

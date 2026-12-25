@@ -4,7 +4,6 @@ import { createWorkspaceState } from '@/components/appShell/workspace/workspaceS
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { router } from 'expo-router';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { parsePluginManifest, type ParsedPluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { createPluginSurfaceLocalHostHandlers } from '@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers';
 import { readPluginSurfaceHostApiErrorPayload } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
@@ -28,7 +27,7 @@ const PLUGIN_MANIFEST = PluginManifestV2Schema.parse(AUTHORED_TRIAGE_MANIFEST);
 const initialSettings = storage.getState().settings;
 afterEach(() => storage.setState({ settings: initialSettings }));
 
-function triageResourceProjection(contributor?: ParsedPluginManifest) {
+function triageResourceProjection(contributor?: typeof PLUGIN_MANIFEST) {
   const pluginId = PLUGIN_MANIFEST.id;
   const declarations = <T extends { id: string }>(pluginId: string, definitions: readonly T[]) => definitions.map(definition => ({
     pluginId, identity: { pluginId, localId: definition.id }, definition,
@@ -81,9 +80,7 @@ describe('open resource intent', () => {
         }],
       },
     });
-    const admitted = parsePluginManifest(contributor.manifest);
-    if (!admitted.ok) throw new Error(JSON.stringify(admitted.diagnostics));
-    const projection = triageResourceProjection(admitted.manifest);
+    const projection = triageResourceProjection(PluginManifestV2Schema.parse(contributor.manifest));
     const launches: unknown[] = [];
     const external: string[] = [];
     const resource = { kind: 'issue', url: 'https://forge.example/issues/42' } as const;

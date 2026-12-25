@@ -11,6 +11,7 @@ import type { CustomModalChromeConfig, CustomModalInjectedProps } from '@/modal/
 import { act } from 'react-test-renderer';
 import type { ShareSheetModel, ShareSheetActions } from './shareSheetTypes';
 import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { SessionAccessEditorModel, SessionAccessEditorActions } from '@/components/sessions/access/sessionAccessEditorTypes';
 import { installMessageViewCommonModuleMocks } from '@/components/sessions/transcript/messageViewTestHelpers';
@@ -207,9 +208,9 @@ function BoardReadProbe() {
 }
 const scope = { serverId: 'dv3-share-home', accountId: 'dv3-share-account' };
 const noop = () => {};
-const reviewProfile = { v: 2 as const, id: 'review-profile', name: 'Release review with a minimal profile', createdAt: 1, updatedAt: 1,
+const reviewProfile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'review-profile', name: 'Release review with a minimal profile', createdAt: 1, updatedAt: 1,
     extraEnvironmentVariables: [], envVarRequirements: [], defaultPermissionModeByTargetKey: {},
-    defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} };
+    defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} });
 function PublicLinkCapture() {
     const link = useDocumentPublicLinkController({ artifactId: 'release-reviewer', scope, enabled: true, canManage: true });
     const adapter = { ...createDocumentShareAdapter({ artifactId: 'release-reviewer', kind: 'role.v1', grants: [], loading: false,

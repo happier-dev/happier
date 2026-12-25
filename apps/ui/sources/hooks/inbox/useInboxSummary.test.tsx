@@ -76,6 +76,7 @@ function seedArtifacts(artifacts: Record<string, DecryptedArtifact>) {
         const stored = createPlainArtifactHttpFixture(artifact, 'account-a');
         artifactStore.replaceStoredRow(stored);
         if (stored.ownerAccountId !== 'account-a' && stored.access !== 'owner') {
+            if (stored.access === 'comment') throw new Error('Artifact fixture grants do not support comment access');
             artifactStore.seedAccountGrant(stored.id, 'account-a', stored.access);
         }
     }

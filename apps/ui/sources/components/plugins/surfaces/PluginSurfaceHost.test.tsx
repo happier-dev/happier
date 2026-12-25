@@ -117,6 +117,7 @@ import {
     PluginAccountAvailabilityIntentReadResponseV1Schema,
     PluginAvailabilityActionHttpPathsV1,
     PluginPortableReleaseManifestV1Schema,
+    PluginUiReleaseSlotV1Schema,
     PluginAvailabilityUiArtifactReadActionOutputV1Schema,
     PluginMachineMaterializationV1Schema,
 } from '@happier-dev/protocol/plugins/availability';
@@ -11241,8 +11242,8 @@ describe('PluginSurfacePlacementHost', () => {
             views: [{ id: 'native-panel', container: 'browserPanel' as const, title: 'Native panel', renderer: 'native-panel',
                 target: { kind: 'browser' as const, browserViewIdPath: '/browser/viewId' } }],
         };
-        const uiSlots = [{ contributionId: 'native-panel', artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
-            platform: 'web' as const, artifactDigest: artifactGraph.digest, hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph }];
+        const uiSlots = [PluginUiReleaseSlotV1Schema.parse({ contributionId: 'native-panel', artifactId: artifactGraph.artifactId,
+            tier: artifactGraph.tier, platform: 'web', artifactDigest: artifactGraph.digest, hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph })];
         const admittingAvailability = {
             scope: pluginSurfaceAccountLifetime.value!.scope,
             snapshot: {
@@ -17781,7 +17782,7 @@ describe('Composer physical surface mount', () => {
         const { resolveExternalSessionIdentityPresentation } = await import('@/components/sessions/presentation/externalSessionIdentityPresentation');
         const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
-        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { useSessionViewBootstrap } = await import('@/components/sessions/shell/view/useSessionViewBootstrap');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const { isScopedMountedComposerPresentationTargetReady, readSessionComposerPresentationTargetAtAddress } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
@@ -17854,7 +17855,8 @@ describe('Composer physical surface mount', () => {
         const PRESENTED_FOCUSED_SURFACE = createConstantSessionSurfacePresenceSignal({ focused: true, visible: true, routeAnchor: true, paneUrlSyncRouteActive: true, presented: true });
         const ownsStandaloneComposerSeat = () => true;
         function SessionComposer({ accountBinding }: Readonly<{ accountBinding: import('@/sync/domains/scope/useServerCredentialAccountScopes').ServerCredentialAccountScopeBinding }>) {
-            const pane = useAppPaneScope('session:responsive-composer-session');
+            const { pane } = useSessionViewBootstrap({ sessionId: session.id, serverId,
+                paneScopeId: 'session:responsive-composer-session', sessionPath: null, sessionAccepted: true });
             const externalSessionRuntime = useExternalSessionRuntime({ sessionId: session.id, serverId, metadata: session.metadata, enabled: false });
             const managedWakePresentation = useSessionManagedWakePresentation({ session, accountLifetime: accountBinding,
                 machineReachable: true, pendingMessages: [], pendingLoaded: true });
