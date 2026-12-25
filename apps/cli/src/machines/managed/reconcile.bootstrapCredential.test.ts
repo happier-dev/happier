@@ -40,6 +40,8 @@ describe('managed acquire guest-host private reader producer', () => {
         });
         const credential = readManagedBootstrapCredential(value);
         const sharedMachine = scenario === 'external_use' || scenario === 'external_manage';
+        // The vault on somebody else's computer is its owner's; this person has no sign-in of their own there.
+        const vaultRefused = sharedMachine;
         const custodianAccountId = sharedMachine ? 'machine-owner' : 'owner';
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
         const requesterToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
@@ -95,7 +97,7 @@ describe('managed acquire guest-host private reader producer', () => {
                 if (!('readGuestHostCredential' in binding) || typeof binding.readGuestHostCredential !== 'function') {
                     return;
                 }
-                if (scenario === 'external_use') {
+                if (vaultRefused) {
                     try {
                         const unexpected = await binding.readGuestHostCredential();
                         if (unexpected instanceof Uint8Array) unexpected.fill(0);
@@ -116,7 +118,7 @@ describe('managed acquire guest-host private reader producer', () => {
                     expect(observedGuest).not.toBe(login);
                     guest.fill(0);
                 }
-                if (scenario === 'external_use') {
+                if (vaultRefused) {
                     try { (await readBootstrapCredential()).fill(0); }
                     catch (error) { credentialRefusals.push(error); }
                 } else if (scenario !== 'stale') {
@@ -219,13 +221,14 @@ describe('managed acquire guest-host private reader producer', () => {
             return;
         }
         expect(await result).toEqual(roleResult('acquire'));
-        expect(nativeVaultReads, 'guest-host and bootstrap consumers share one admitted native vault acquisition').toBe(sourceFixture && scenario !== 'external_use' ? 1 : 0);
-        if (scenario === 'external_use') {
+        expect(nativeVaultReads, 'guest-host and bootstrap consumers share one admitted native vault acquisition').toBe(sourceFixture && !vaultRefused ? 1 : 0);
+        if (vaultRefused) {
             expect(credentialRefusals).toHaveLength(2);
-            for (const refusal of credentialRefusals) expect(refusal).toMatchObject({ reason: 'reference_forbidden' });
+            for (const refusal of credentialRefusals) expect(refusal).toMatchObject({
+                reason: scenario === 'external_use' ? 'reference_forbidden' : 'reference_unavailable' });
         }
         expect(callbackType).toBe('function');
-        expect(observedGuest).toBe(scenario === 'bundle' || scenario === 'external' || scenario === 'external_manage' ? credential.guestHostPrivateKey : undefined);
+        expect(observedGuest).toBe(scenario === 'bundle' || scenario === 'external' ? credential.guestHostPrivateKey : undefined);
         expect(await invocation.invoke('bootstrap', { resource: {} })).toEqual(roleResult('bootstrap'));
         expect(nonAcquireGuestReader).toBe(false);
         if (scenario === 'bundle') {
