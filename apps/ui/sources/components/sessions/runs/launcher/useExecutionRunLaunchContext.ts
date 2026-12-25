@@ -166,7 +166,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         await admitExecutionRunLaunchTarget({ sessionId, serverId, session, exactSettings: currentSettings, settings: currentSettings ?? settingsDefaults, accountLifetime,
             signal: executor.getSignal(),
             ...(workspace ? { cwd: workspace.cwd } : {}),
-            machineId, ...(machineTarget ? { machineTarget } : {}), machineReachable: machineReachable || startsAsleepMachine, resumeCapabilityOptions,
+            machineId, ...(machineTarget ? { machineTarget } : {}), machineReachable, startsAsleepMachine, resumeCapabilityOptions,
             defaultBackend, runBackendTargets, requirements: requires, readinessOperationId, detachedProtocolObservation: detachedProtocol });
     }, [session, readExactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, startsAsleepMachine, resumeCapabilityOptions, defaultBackend, workspace?.cwd, executor.getSignal, detachedProtocol]);
     // The start and unsaved authoring copy share the exact selected placement.

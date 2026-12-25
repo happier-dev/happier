@@ -55,6 +55,8 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     machineId: string | null;
     machineTarget?: ResumeContext['machineTarget'];
     machineReachable: boolean;
+    /** It sleeps and the resume wakes it. It answers nothing before that, so what it supports is asked afterwards. */
+    startsAsleepMachine?: boolean;
     resumeCapabilityOptions: ResumeContext['resumeCapabilityOptions'];
     defaultBackend: ResolvedSessionActionDefaultBackend | null;
     runBackendTargets?: readonly PersistedBackendTargetRefV2[];
@@ -72,9 +74,9 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     if (!isExecutionRunSessionProfileReady(session, getProfileCatalogSnapshot(accountLifetime.scope)?.catalog)) {
         throw new Error(t('common.unavailable'));
     }
-    let admittedMachineId: string | undefined;
     const runScopedAgentBindings = requirements.teamCredentialModel || requirements.roleBinding === true;
-    if (detached || requirements.secretReferenceOverlay || runScopedAgentBindings) {
+    const asksMachine = detached || requirements.secretReferenceOverlay || runScopedAgentBindings;
+    const checkMachineSupport = async () => {
         const requirement = {
             detachedScope: detached, startAndWait: false, exactInputResults: false,
             runScopedAgentBindings, secretReferenceOverlay: requirements.secretReferenceOverlay,
@@ -94,8 +96,9 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
             throw new Error(capability.error);
         }
         if (capability.exactMachineId !== machineId) throw createSessionInputFailureError('execution_run_target_changed');
-        admittedMachineId = capability.exactMachineId;
-    }
+    };
+    const wakesFirst = !detached && input.startsAsleepMachine === true;
+    if (asksMachine && !wakesFirst) await checkMachineSupport();
     if (detached) {
         input.signal?.throwIfAborted();
         if (!accountLifetime.isCurrent()) throw new Error(t('common.unavailable'));
@@ -104,13 +107,13 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     }
     if (!session || !sessionId) throw new Error(t('common.unavailable'));
     const active = await ensureExecutionRunHostSessionActive({ sessionId, session,
-        machineReachable: input.machineReachable, resumeCapabilityOptions: input.resumeCapabilityOptions,
+        machineReachable: input.machineReachable || wakesFirst, resumeCapabilityOptions: input.resumeCapabilityOptions,
         sessionActionDefaultBackend: input.defaultBackend, agentId: input.defaultBackend?.defaultAgentId ?? null,
         settings: input.settings, serverId, accountLifetime,
         signal: input.signal,
         ...(input.machineTarget ? { machineTarget: input.machineTarget } : {}),
         readinessOperationId: input.readinessOperationId,
-        ...(admittedMachineId ? { expectedMachineId: admittedMachineId } : {}) });
+        ...(asksMachine && machineId ? { expectedMachineId: machineId } : {}) });
     input.signal?.throwIfAborted();
     if (!active.ok) {
         if ('refusal' in active) {
@@ -123,6 +126,7 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
         throw new Error(active.reason === 'machine_offline'
             ? t('session.machineOfflineCannotResume') : 'error' in active ? active.error : t('session.resumeFailed'));
     }
+    if (asksMachine && wakesFirst) await checkMachineSupport();
     if (!accountLifetime.isCurrent()) throw new Error(t('common.unavailable'));
     assertConfiguredAcpTargetsCurrent(accountLifetime.scope, targets);
     if (!isExecutionRunSessionProfileReady(session, getProfileCatalogSnapshot(accountLifetime.scope)?.catalog)) {

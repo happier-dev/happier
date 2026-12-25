@@ -19,9 +19,11 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
     useServerCredentialAccountScopeBinding: () => ({ binding: { scope, isCurrent: () => true }, resolution: { kind: 'ready' } }),
 }));
-vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
-    useSessionMachineTarget: () => ({ machineId: 'machine', basePath: '/work' }),
-}));
+
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { storage } from '@/sync/domains/state/storageStore';
 
 import { useStartCrewMember } from './useStartCrewMember';
 
@@ -32,7 +34,20 @@ const started = { ok: true, result: { type: 'success', disposition: 'created', s
     executionTarget: { serverId: 'home', machineId: 'machine' }, organizationPlacement: { sectionId: null, tagIds: [] },
     initialInput: { status: 'notRequested' } } };
 
-beforeEach(() => { for (const seam of Object.values(seams)) seam.mockReset(); });
+type Machine = ReturnType<typeof createMachineFixture>;
+function showMachine(machine: Partial<Machine>) {
+    const shown = createMachineFixture({ id: 'machine', ...machine });
+    publishMachineActivityForTest([shown]);
+    storage.setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId: 'home', active: shown.active, metadata: { path: '/work', host: 'machine', machineId: 'machine' } }) },
+        machines: { machine: shown }, machineListByServerId: { home: [shown] } });
+}
+/** Its host stopped; `wakeState` is null when "Start it for new messages" is off. */
+const asleep = (wakeState: 'asleep' | null): Partial<Machine> => ({ active: false, activeAt: 1, presenceProtocolVersion: 1,
+    managedInputRuntime: { nativeReady: false, wakeState, state: 'asleep', newSessionWake: { kind: 'available' } } });
+
+const initialState = storage.getState();
+beforeEach(() => { for (const seam of Object.values(seams)) seam.mockReset(); showMachine({ active: true, activeAt: Date.now() }); });
+afterEach(() => storage.setState(initialState, true));
 afterEach(standardCleanup);
 
 async function startRow() {
@@ -60,4 +75,19 @@ it('starts nothing when the person keeps the saved account', async () => {
     seams.confirm.mockResolvedValueOnce(false);
     expect(await startRow()).toHaveLength(1);
     expect(seams.push).not.toHaveBeenCalled();
+});
+
+it.each([
+    { computer: 'sleeps and may be woken', wakeState: 'asleep' as const, starts: true },
+    { computer: 'sleeps and new messages may not wake it', wakeState: null, starts: false },
+])('offers a row\'s Start only for a computer the start can reach: it $computer', async ({ wakeState, starts }) => {
+    showMachine(asleep(wakeState));
+    if (!starts) {
+        const hook = await renderHook(() => useStartCrewMember('lead', 'home'));
+        expect(hook.getCurrent()).toBeNull();
+        return;
+    }
+    seams.execute.mockResolvedValueOnce(started);
+    expect(await startRow()).toMatchObject([{ crewRowId: 'review', manager: { sessionId: 'lead' },
+        executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/work' } }]);
 });

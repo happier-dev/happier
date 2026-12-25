@@ -2573,9 +2573,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1));
     });
     it.each([
-        { wake: 'the start may wake it', wakeState: 'asleep' as const },
-        { wake: 'messages may not wake it', wakeState: null },
-    ])('starts on a computer that fell asleep behind the open launcher only when $wake', async ({ wakeState }) => {
+        { wake: 'the start may wake it', wakeState: 'asleep' as const, roleId: undefined },
+        { wake: 'the start may wake it, also with a Role', wakeState: 'asleep' as const, roleId: 'scout' },
+        { wake: 'messages may not wake it', wakeState: null, roleId: undefined },
+    ])('starts on a computer that fell asleep behind the open launcher only when $wake', async ({ wakeState, roleId }) => {
         const scope = { serverId, accountId: 'account_1' };
         const activeAt = Date.now();
         const report = (active: boolean, at: number) => getStorage().getState().applyMachineActivityUpdates(
@@ -2585,6 +2586,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const opened = vi.fn();
         await mount({ onRunStarted: opened });
         await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked')).toBeNull());
+        if (roleId) await chooseRole(roleId);
         await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine_1', activeAt, presenceProtocolVersion: 1, storageMode: 'plain',
             managedInputRuntime: { nativeReady: false, wakeState, state: 'asleep', newSessionWake: { kind: 'available' } } })]);
         await act(async () => report(false, activeAt + 1));
@@ -2594,6 +2596,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
                 resumes.push(request.payload);
                 report(true, activeAt + 2);
+            }
+            // A sleeping computer answers no question about what it supports.
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE && resumes.length === 0) {
+                throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
             }
             return baseTransport(request);
         });
@@ -2606,6 +2612,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(opened, screen.getTextContent()).toHaveBeenCalledWith('run_1', undefined, { title: 'Inspect this' }));
         expect(resumes).toHaveLength(1);
         expect(emittedStarts).toHaveLength(1);
+        if (roleId) expect(emittedStarts[0]).toMatchObject({ roleId });
     });
     // What the Home answers when the Session has no host, or its host lacks the method.
     it.each([

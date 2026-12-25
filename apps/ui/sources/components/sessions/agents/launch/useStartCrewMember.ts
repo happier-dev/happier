@@ -5,7 +5,7 @@ import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sess
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { executeWithInPlaceApprovalReview } from '@/components/approvals/executeWithInPlaceApprovalReview';
-import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionStartMachineTarget } from '@/components/sessions/model/useSessionStartMachineTarget';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
@@ -25,7 +25,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
  */
 export function useStartCrewMember(sessionId: string, serverId: string | null): ((crewRowId: string) => void) | null {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
-    const target = useSessionMachineTarget(sessionId, serverId);
+    const { target } = useSessionStartMachineTarget(sessionId, serverId);
     const router = useRouter();
     // A start whose outcome is still unknown is asked again under the same identity, never as a second Session.
     const creationKeys = React.useRef(new Map<string, ReturnType<typeof SessionCreationKeyV1Schema.parse>>());
