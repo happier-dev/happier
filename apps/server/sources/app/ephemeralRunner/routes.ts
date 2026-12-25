@@ -418,9 +418,7 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
             env,
             poolTransport: { io: rawApp.machineDaemonPresence },
         });
-        if (result.status === 'materialized') return reply.send(result);
-        if (result.status === 'conflict') return reply.code(409).send({ error: 'materialization_conflict' });
-        if (result.status === 'unavailable') return reply.send(result);
-        return reply.code(400).send({ error: 'invalid_request' });
+        if (result.status === 'invalid_request') return reply.code(400).send({ error: 'invalid_request' });
+        return reply.send(result);
     });
 }

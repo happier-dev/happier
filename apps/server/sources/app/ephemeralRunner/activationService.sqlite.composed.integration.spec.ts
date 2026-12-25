@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { openXWingBoxV1WithPortableKem, sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -1144,7 +1146,18 @@ describe('Runner activation and draft lifecycle', () => {
         if (enrolled.status !== 'enrolled') throw new Error('Expected the enrolled Account proof');
         const recipient = projectVerifiedOtherResourceRecipientV1(enrolled.enrollment.binding);
         const sessionKey = tweetnacl.randomBytes(32);
-        const { request, accountRecipientAdmission } = await protectedMaterializationRequest(fixture, recipient, sessionKey);
+        const { request: baseRequest, accountRecipientAdmission } = await protectedMaterializationRequest(fixture, recipient, sessionKey);
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({
+            where: { id: accountId }, select: { accountScopedWriteV2At: true },
+        });
+        if (!accountScopedWriteV2At) throw new Error('Expected the enrolled Account to write current owner content');
+        const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(accountSigningKey.secretKey.subarray(0, 32)) },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At.getTime() }),
+            ownerMetadata: { v: 1, sessionId: activation.sessionId },
+            randomBytes: tweetnacl.randomBytes,
+        });
+        const request = { ...baseRequest, session: { ...baseRequest.session, ownerMetadata } };
         const submit = (body: unknown) => materializeEphemeralRunner({ creatorAccountId: accountId, request: body,
             authentication: presentUserAuthentication, env: process.env });
         const verifyUncommitted = async () => {
@@ -1269,6 +1282,41 @@ describe('Runner activation and draft lifecycle', () => {
             authentication: presentUserAuthentication,
             env: process.env,
         })).resolves.toEqual({ status: 'conflict', reason: 'session_create_rejected' });
+
+        const binding = {
+            accountId: fixture.account.id,
+            sessionId: fixture.created.activation.sessionId,
+            machineId: fixture.created.activation.machineId,
+        };
+        await expect(db.session.count({ where: { id: binding.sessionId } })).resolves.toBe(0);
+        await expect(db.machine.count({ where: { id: binding.machineId } })).resolves.toBe(0);
+        await expect(db.accessKey.count({ where: binding })).resolves.toBe(0);
+    });
+
+    it('answers a constructor refusal with its typed conflict through the materialization route', async () => {
+        const fixture = await materializationFixture();
+        const baseRequest = materializationRequest(fixture);
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'runner-materialization' }, kind: 'account', authority: 'present_user' });
+        const app = await activationRouteApp();
+        try {
+            // The folder was reviewed but removed before the endpoint submitted.
+            const response = await app.inject({
+                method: 'PUT',
+                url: `/v1/ephemeral-runners/activations/${baseRequest.activationId}/session`,
+                headers: { authorization: `Bearer ${token}` },
+                payload: {
+                    ...baseRequest,
+                    session: {
+                        ...baseRequest.session,
+                        organizationPlacement: { folderId: '00000000-0000-4000-8000-0000000000f0', tagIds: [] },
+                    },
+                },
+            });
+            expect(response.json()).toEqual({ status: 'conflict', reason: 'session_create_rejected' });
+            expect(response.statusCode).toBe(200);
+        } finally {
+            await app.close();
+        }
 
         const binding = {
             accountId: fixture.account.id,
@@ -2104,8 +2152,10 @@ describe('Runner activation and draft lifecycle', () => {
                 } });
                 expect((await app.inject({ method: 'PUT', url: materializeUrl, headers: creatorHeaders, payload: materialization })).json())
                     .toEqual(firstMaterialization.json());
-                expect((await app.inject({ method: 'PUT', url: materializeUrl, headers: creatorHeaders,
-                    payload: { ...materialization, accessKeyData: 'substituted-access-key' } })).statusCode).toBe(409);
+                const conflict = await app.inject({ method: 'PUT', url: materializeUrl, headers: creatorHeaders,
+                    payload: { ...materialization, accessKeyData: 'substituted-access-key' } });
+                expect(conflict.statusCode).toBe(200);
+                expect(conflict.json()).toEqual({ status: 'conflict', reason: 'binding_mismatch' });
                 expect(await db.session.count({ where: { id: created.activation.sessionId, accountId: account.id } })).toBe(1);
                 expect(await db.machine.count({ where: { id: created.activation.machineId, accountId: account.id } })).toBe(1);
                 expect(await db.accessKey.count({ where: { accountId: account.id, sessionId: created.activation.sessionId, machineId: created.activation.machineId } })).toBe(1);
