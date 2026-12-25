@@ -649,7 +649,12 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
                 : translate('plugins.database.console.stopped', 'Stopped. Nothing was changed.')}
             />
           </ContentInset>
-        ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error ? (
+        ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error?.refusal ? (
+          <Stack gap="xsmall">
+            <Action.Failure execution={sql.error.refusal} />
+            <ContentInset><Text tone="secondary" value={translate('plugins.database.console.nothingChanged', 'Nothing was changed.')} /></ContentInset>
+          </Stack>
+        ) : sql.error ? (
           <ErrorState
             layout="line"
             kind="error"

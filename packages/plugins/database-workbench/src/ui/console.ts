@@ -13,7 +13,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
-import { isPluginActionConfirmationDeclined } from '@happier-dev/plugin-ui/actionSettlement';
+import { isPluginActionConfirmationDeclined, type PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { createConsoleState } from './consoleState.js';
 import type { WorkbenchClient, WorkbenchOptions, WorkbenchControlBinding } from './models.js';
@@ -49,6 +49,8 @@ export type ConsoleExecution = Readonly<{
         message: string; hint?: string; code?: string; phase?: string; requestId?: string; outcomeUnknown?: true;
         cause?: DatabaseFailureCauseV1;
         details?: unknown;
+        /** The Action itself was refused, with a cause: the host has the words for it. */
+        refusal?: PluginActionExecution;
         range?: ConsoleSelection; positionedIn?: string; statementRange?: ConsoleSelection;
     }>;
 }>;
@@ -204,6 +206,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     execution.set('run', { mode, running: false, ...retained, error: {
                         code: settled.code, message: settled.message,
                         ...(details === undefined ? {} : { details }),
+                        ...(settled.status === 'error' && settled.failureCause ? { refusal: settled } : {}),
                         ...(phase ? { phase } : {}),
                         ...(settled.requestId ? { requestId: settled.requestId } : {}),
                         ...(settled.status === 'outcomeUnknown' ? { outcomeUnknown: true } : {}),

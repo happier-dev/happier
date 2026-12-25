@@ -4782,11 +4782,14 @@ describe('Database workbench surfaces', () => {
       ? { ok: true as const, result: { ok: true, operation: 'statement.run', results: [] } }
       : { ok: false as const, errorCode: 'write_role_setup_required', error: 'Write login required' });
     const control = createPluginUiActionControlTestHost(write);
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => (
+      { reason: 'This needs Manage on this computer.', nextStep: null, technicalDetails: [] }));
     const databaseWorkbench = {
       activityResource: () => { throw new Error('Unexpected Activity demand'); },
       lastLook: () => { throw new Error('Unexpected Last Look demand'); },
       renderWriteSetup: (input: { target: unknown; code: string; onConfigured(): void }) => {
-        expect(input).toMatchObject({ target, code: 'write_role_setup_required' });
+        if (input.code !== 'write_role_setup_required') return null;
+        expect(input).toMatchObject({ target });
         return <Button title="Set up write login" onPress={() => { configured = true; input.onConfigured(); }} />;
       },
     };
@@ -4803,6 +4806,7 @@ describe('Database workbench surfaces', () => {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected]), actionControl: control.handler,
+        presentActionFailure,
         deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
           ? { sql, history: [] } : null }),
       },
@@ -4824,6 +4828,14 @@ describe('Database workbench surfaces', () => {
       await act(async () => control.press('Run'));
       expect(await fixture.getByText('Workbench could not confirm the result, so check what changed in the database before trying again.')).toBeTruthy();
       expect(await fixture.queryByText('Nothing was changed.')).toBeUndefined();
+      // Another person's computer refuses the Action itself: the host says which access is missing.
+      const failureCause = { phase: 'execution_authorization', errorClass: 'HttpStatusError', errorCode: 'machine_manage_required', httpStatus: 403 };
+      write.mockResolvedValueOnce({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', failureCause });
+      await act(async () => control.press('Run'));
+      await settle(5);
+      expect(presentActionFailure.mock.calls.at(-1)?.[0].failure).toMatchObject({ errorCode: 'credential_scope_denied', failureCause });
+      expect(await fixture.getByText('This needs Manage on this computer.')).toBeTruthy();
+      expect(await fixture.getByText('Nothing was changed.')).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
 
