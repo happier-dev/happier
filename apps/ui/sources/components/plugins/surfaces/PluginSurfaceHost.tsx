@@ -2376,11 +2376,11 @@ function PluginSurfaceHostMount(props: Readonly<(
     const accountLifetime: ActiveServerAccountScopeLifetime | null = addressed ? addressed.accountLifetime : serverId
         ? routedAccountBindings.values().next().value ?? null
         : activeAccountLifetime;
-    // Machines that are all off answer nothing either: the same way forward as having none.
+    // Machines that are all off come back by themselves: Retry, never another Machine to add.
     const everyMachineOff = homeMachineAvailability.kind === 'unreachable';
     const missingMachine = useMissingMachineRecovery({
         serverId: accountLifetime?.scope.serverId ?? null,
-        missing: needsMachineExecution && (homeMachineAvailability.kind === 'empty' || everyMachineOff),
+        missing: needsMachineExecution && homeMachineAvailability.kind === 'empty',
     });
     const machineRecovery = React.useMemo(() => (needsMachineExecution || ephemeralMachineChoice)
         && (pluginExecution.unverified || selectionOffline) ? {
@@ -2389,9 +2389,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         ...(openMachinePicker && !everyMachineOff ? { chooseMachine: {
             label: t('settingsPlugins.targetSelection.chooseAnother'), onPress: openMachinePicker,
         } } : {}),
-        ...(everyMachineOff ? { addMachine: missingMachine.action } : {}),
         ...(selectionOffline && homeMachineOutage ? { machineSentence: homeMachineOutage.title ?? homeMachineOutage.sentence } : {}),
-    } : null, [ephemeralMachineChoice, everyMachineOff, homeMachineOutage, missingMachine.action, needsMachineExecution, openMachinePicker, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
+    } : null, [ephemeralMachineChoice, everyMachineOff, homeMachineOutage, needsMachineExecution, openMachinePicker, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
     const daemonInteraction = usePluginSurfaceDaemonInteraction({
         machineId,
         serverId,
@@ -3491,10 +3490,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         const notice = describeUnreachableMachine?.();
         if (!notice) return undefined;
         if (notice.addMachine) return { description: missingMachine.sentence ?? notice.sentence, action: missingMachine.action };
-        const action = everyMachineOff ? missingMachine.action
-            : openMachinePicker && sourceCause === 'required'
-                ? { label: t('settingsPlugins.targetSelection.chooseMachine'), onPress: openMachinePicker }
-                : machineRecovery?.retry;
+        const action = !everyMachineOff && openMachinePicker && sourceCause === 'required'
+            ? { label: t('settingsPlugins.targetSelection.chooseMachine'), onPress: openMachinePicker }
+            : machineRecovery?.retry;
         return { description: notice.sentence, action };
     }, [describeUnreachableMachine, everyMachineOff, machineRecovery, missingMachine, openMachinePicker, sourceCause]);
     const prepareMountedRenderScope = React.useCallback((): HostedMountedRenderScope | undefined => {

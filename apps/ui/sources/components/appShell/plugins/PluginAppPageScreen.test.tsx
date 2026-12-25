@@ -1209,19 +1209,19 @@ describe('plugin app page host route (EU-5b)', () => {
         await screen.unmount();
     }, pagePopoverWebGlobals()));
 
-    it('leads a page with nothing cached to adding a Machine while every Machine of the Home is off', async () => {
+    it('offers Retry, never another Machine, on a page with nothing cached while every Machine of the Home is off', async () => {
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [
             { ...storage.getState().machines['machine-1']!, active: false, activeAt: 1 },
         ]);
         const screen = await renderPage({ machineId: null, serverId: null });
         await vi.waitFor(() => expect(screen.findByTestId('plugin-react-native-surface-proxy')?.props.offeredAction)
-            .toBe('settings.addMachine'));
+            .toBe('common.retry'));
         // A page whose own Resource failed for the same reason asks here instead (live 2026-12-24: Channels named the computer, no way on).
         const mounted = reactNativeSurfaceProps.at(-1) as {
             privateHostBindings?: { presentationHost?: Pick<PluginUiPresentationHost, 'readMachineResourceRecovery'> };
         };
-        expect(mounted.privateHostBindings?.presentationHost?.readMachineResourceRecovery?.()?.action?.label).toBe('settings.addMachine');
+        expect(mounted.privateHostBindings?.presentationHost?.readMachineResourceRecovery?.()?.action?.label).toBe('common.retry');
         await screen.unmount();
     });
 

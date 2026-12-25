@@ -46,8 +46,6 @@ export const PluginSurfacePageHeaderContext = React.createContext<PluginSurfaceP
 export const PluginSurfaceMachineRecoveryContext = React.createContext<Readonly<{
     retry?: SurfaceStateAction;
     chooseMachine?: SurfaceStateAction;
-    /** Set while every Machine of the Home is off: what a body with nothing cached offers instead of Retry. */
-    addMachine?: SurfaceStateAction;
     /** The presence owner's words naming the one Machine that cannot answer ("MacBook Pro is offline"). */
     machineSentence?: string;
 }> | null>(null);
