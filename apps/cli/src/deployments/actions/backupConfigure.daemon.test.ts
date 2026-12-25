@@ -42,7 +42,8 @@ it.each([
     { mode: 'plain', label: 'wrong-environment', delta: 1, status: 200, wrongEnvironment: true, accepted: false },
     { mode: 'plain', label: 'wrong-status', delta: 1, status: 201, wrongEnvironment: false, accepted: false },
     { mode: 'plain', label: 'confirmed-rollback', delta: 0, status: 503, wrongEnvironment: false, accepted: false },
-] as const)('handles $label save responses through the $mode daemon backup writer before any Target exists', async ({ mode, delta, status, wrongEnvironment, accepted }) => {
+    { mode: 'plain', label: 'unconfirmed-timeout', delta: 0, status: 503, wrongEnvironment: false, accepted: false },
+] as const)('handles $label save responses through the $mode daemon backup writer before any Target exists', async ({ mode, label, delta, status, wrongEnvironment, accepted }) => {
     const serverId = 'srv_backup_configure_test';
     const homeOrigin = 'https://home.test';
     const detail = createDeploymentEnvironmentDetailV1();
@@ -91,7 +92,8 @@ it.each([
             environment: detail.environment, targetLinks: [] } };
         expect(url.href).toBe(`${homeOrigin}/v1/deployments/environments/${detail.environment.id}/backup`);
         writes.push(request.data);
-        if (status === 503) return { status, data: { error: 'database_transaction_conflict_exhausted', statusCode: status } };
+        if (status === 503) return { status, data: { error: label === 'unconfirmed-timeout'
+            ? 'database_transaction_timeout' : 'database_transaction_conflict_exhausted', statusCode: status } };
         return { status, data: { ok: true, environmentId: wrongEnvironment ? 'other-environment' : detail.environment.id, revision: detail.environment.revision + delta } };
     });
     const artifacts = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId });
@@ -103,6 +105,13 @@ it.each([
         runtime: { async acquire() { nativeAcquisitions++; throw new Error('notNeeded cannot acquire native custody'); } } });
     const result = await runWithServerHttpBaseUrl(homeOrigin, () => deps.deploymentAction('deployments.backups.configure', { serverId,
         environmentId: detail.environment.id, expectedRevision: detail.environment.revision, intent: 'markNotNeeded' }, {}));
+    if (label === 'unconfirmed-timeout') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
+            failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503 } });
+        expect(result).not.toHaveProperty('effectAttempted');
+        expect(writes).toHaveLength(1);
+        return;
+    }
     if (status === 503) {
         expect(result).toMatchObject({ ok: false, errorCode: 'database_transaction_conflict_exhausted', effectAttempted: false,
             failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 } });

@@ -35,6 +35,13 @@ export function readHomeStorageRefusal(response: Readonly<{ status: number; data
     return projected === fallback ? null : projected;
 }
 
+/** A write whose rollback the Home didn't confirm may have been saved, so its outcome is unknown; the storage cause stays. */
+export function readHomeStorageWriteRefusal(response: Readonly<{ status: number; data: unknown }>): ActionExecuteFailure | null {
+    const refusal = readHomeStorageRefusal(response);
+    return refusal && refusal.effectAttempted !== false
+        ? { ...refusal, errorCode: 'outcome_unknown', error: 'outcome_unknown' } : refusal;
+}
+
 /** Throwing host readers retain the Artifact owner's code-only validation cause. */
 export function refuseDeploymentArtifactRead(failure: DeploymentArtifactReadFailureV1): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: failure.error, error: failure.error,
@@ -251,7 +258,8 @@ function readAuthoredDeploymentFailure(errorCode: string, error: unknown, phase:
             ? normalized.error : errorCode,
         ...(retainedDetails === undefined ? {} : { details: retainedDetails }),
         ...(cause === undefined ? {} : { failureCause: cause }) };
-    return cause?.httpStatus === 503 ? projectConfirmedActionHttpRefusal(failure, cause.httpStatus) : failure;
+    // A write already settled as unknown stays unknown; its storage cause is on the failure.
+    return cause?.httpStatus === 503 && errorCode !== 'outcome_unknown' ? projectConfirmedActionHttpRefusal(failure, cause.httpStatus) : failure;
 }
 
 /** Deployment owners supply facts; the shared Action projector alone sanitizes them. */

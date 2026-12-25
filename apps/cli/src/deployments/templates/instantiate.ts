@@ -43,7 +43,7 @@ import { withDeploymentTemplateGeneratedSecretsForHost, validateDeploymentTempla
 import type { DeploymentCreationDefaultRequestForHost, DeploymentCreationDefaultInputsForHost } from '../readCreationDefaultsForHost';
 import { createPublishCatalogPreparation } from '@/workspaces/publishProject';
 import { readDeploymentAuthorizationFailure } from '../deploymentAuthorizationFailure';
-import { deploymentUnavailableError, projectDeploymentFailure, readHomeStorageRefusal } from '../deploymentFailure';
+import { deploymentUnavailableError, projectDeploymentFailure, readHomeStorageWriteRefusal } from '../deploymentFailure';
 import { readPinnedDeploymentTemplateForHost } from './readPinnedTemplateForHost';
 import { activeDomainMembersDetails } from '../targets/ownServer/domainRouteSelection';
 import type { CliAdmittedProjectRowsReader } from '@/session/actions/cliActionDeps/projectAdmission';
@@ -716,7 +716,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 return refuse(classifyHomeDomainHttpMutationFailureV1({
                     error, issued: true, aborted: context.signal?.aborted === true }));
             });
-        const storageRefusal = readHomeStorageRefusal(response);
+        const storageRefusal = readHomeStorageWriteRefusal(response);
         if (storageRefusal) return refuse(storageRefusal);
         const result = DeploymentEnvironmentUpdateResultV1Schema.safeParse(response.data);
         if (!result.success) return refuse('outcome_unknown');

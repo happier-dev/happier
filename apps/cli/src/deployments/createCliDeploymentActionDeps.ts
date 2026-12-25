@@ -7,7 +7,7 @@ import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/d
 import { deploymentAuthorizationFailure, readDeploymentAuthorizationFailure } from './deploymentAuthorizationFailure';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { deploymentOutputValidationFailure } from './outputValidation';
-import { projectDeploymentException, readHomeStorageRefusal, refuseDeploymentArtifactRead } from './deploymentFailure';
+import { projectDeploymentException, readHomeStorageRefusal, readHomeStorageWriteRefusal, refuseDeploymentArtifactRead } from './deploymentFailure';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListHttpResultV1Schema,
   type DeploymentEnvironmentListInputV1, DeploymentPreviewArtifactReadAdmissionsV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
@@ -511,7 +511,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         details: { ...rollback.details, requiredFact: 'transaction_commit',
           remedy: 'Retry the action; the Home rolled back its database transaction.' },
         failureCause: projectActionFailureCauseV1({ code: rollback.code, status: response.status }, 'home.database.transaction') });
-      const storageRefusal = readHomeStorageRefusal(response);
+      const storageRefusal = method === 'GET' ? readHomeStorageRefusal(response) : readHomeStorageWriteRefusal(response);
       if (storageRefusal) return withProviderEffect(storageRefusal);
       let responseData = response.data;
       if (observers?.onPreviewArtifactReads && actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {
@@ -606,7 +606,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
           const acknowledged = await axios.request<unknown>({ url: `${params.serverHttpBaseUrl}${path}`,
             method, headers: activationHeaders, data: activationBody, signal: context.signal,
             validateStatus: () => true }).catch(homeTransportFailure);
-          const activationRefusal = readHomeStorageRefusal(acknowledged);
+          const activationRefusal = readHomeStorageWriteRefusal(acknowledged);
           if (activationRefusal) return withProviderEffect(activationRefusal);
           const settled = DeploymentActionOutputSchemasV1['deployments.bindings.set'].safeParse(acknowledged.data);
           if (!settled.success) return withProviderEffect(acknowledged.status === 401 || acknowledged.status === 403

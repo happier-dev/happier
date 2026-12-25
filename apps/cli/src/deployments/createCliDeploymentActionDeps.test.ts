@@ -154,7 +154,9 @@ it.each([true, false])('distinguishes a confirmed rollback from an ambiguous dep
         ? { ok: false, errorCode: 'database_transaction_timeout', effectAttempted: false,
             details: { requiredFact: 'transaction_commit', transactionOutcome: 'rolled_back' },
             failureCause: { phase: 'home.database.transaction', httpStatus: 503 } }
-        : { ok: false, errorCode: 'outcome_unknown' });
+        : { ok: false, errorCode: 'outcome_unknown', failureCause: { phase: 'home.database.transaction',
+            errorCode: 'database_transaction_timeout', httpStatus: 503 } });
+    if (!confirmed) expect(result).not.toHaveProperty('effectAttempted');
 });
 
 it('follows an accepted deploy to its settled receipt rather than reporting a lost result', async () => {
