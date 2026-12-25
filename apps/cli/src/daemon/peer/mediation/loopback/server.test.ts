@@ -657,6 +657,25 @@ describe('peer mediation loopback server', () => {
     } finally { await app.close(); }
   });
 
+  it.each([['its owner', 'custodian', 204], ['the viewer', 'viewer', 403]] as const)(
+    'opens the preview of a managed service with a grant that names %s: %s, %i', async (_name, accountId, status) => {
+      const handshake = createIrohMachineHandshake({ flow: 'tcp_tunnel', accountId, initiatorKind: 'account_client',
+        grantOverrides: { exp: null, scope: { kind: 'tcp_tunnel', tunnelId: 'native-tunnel-1', allowedPorts: [3000], preview: {
+          previewId: 'project-preview', machineId: 'machine_1', owner: { kind: 'user', id: 'starter' }, target: { scheme: 'http', host: '127.0.0.1', port: 3000 },
+          serviceTarget: { kind: 'managed_service', managedServiceId: 'instance', machineId: 'machine_1', cwd: '/workspace/app',
+            declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest', name: 'web' } } } } } } });
+      const app = createPeerMediationLoopbackApp({ nowMs: () => 2000,
+        expected: { accountId: 'custodian', machineId: 'machine_1', flowKind: 'tcp_tunnel', routeKind: 'loopback_direct', endpointFingerprint: 'local' },
+        trustRoots: IROH_TRUST_ROOTS,
+        irohMachineAdmission: { localEndpointId: IROH_TARGET_ENDPOINT_ID, role: 'acceptor', allowedFlows: ['tcp_tunnel'],
+          resolveApplicationTarget: () => ({ port: 46001 }) } });
+      try {
+        const response = await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH,
+          headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: IROH_SOURCE_ENDPOINT_ID }, payload: handshake });
+        expect(response.statusCode, response.body).toBe(status);
+      } finally { await app.close(); }
+    });
+
   it('rejects non-loopback bind hosts before startup', () => {
     const anyAddress = ['0', '0', '0', '0'].join('.');
     expect(assertPeerMediationLoopbackBindHost('127.0.0.1')).toBe('127.0.0.1');

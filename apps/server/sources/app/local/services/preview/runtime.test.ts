@@ -91,7 +91,8 @@ describe("local service preview runtime", () => {
                 target: { endpointId: 'b'.repeat(64), revision: 1 }, request: { v: 1,
                     initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43) } });
             if (!result.ok) throw new Error(result.reasonCode);
-            expect(result.access.grant.payload.accountId).toBe(actorAccountId);
+            // The computer admits grants that name its owner; whose view it is stays with this Home.
+            expect(result.access.grant.payload.accountId).toBe('custodian_1');
             const lease = runtime.openNativeRegistration(localServicePreviewDirectBindingV1(native), result.access.grant.payload.grantId);
             if (!lease.ok) throw new Error(lease.reasonCode);
             return lease;
