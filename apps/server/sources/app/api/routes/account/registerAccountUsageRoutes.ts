@@ -5,7 +5,7 @@ import { z } from "zod/mini";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { log } from "@/utils/logging/log";
-import { captureUsageAnalytics, projectUsageAnalyticsAsync } from "@/app/usage/usageQueryService";
+import { queryUsageAnalytics } from "@/app/usage/usageQueryService";
 import { recordLegacyUsageReport, deleteNativeUsageHistory } from "@/app/usage/usageWriteService";
 import { ingestNativeUsageEvents, ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
 import { LegacyUsageReportRouteBodySchema } from "@/app/usage/legacyUsageReportSchema";
@@ -110,9 +110,7 @@ export function registerAccountUsageRoutes(app: Fastify): void {
             const admitted = !sessionId || await inReadSnapshot(tx =>
                 ensureReadableSessionIds(tx, userId, [sessionId], readSessionAccessAuthenticationFromRequest(request)));
             if (!admitted) return reply.code(404).send({ error: 'Session not found' });
-            const snapshot = await captureUsageAnalytics(userId, query, () => reply.raw.destroyed);
-            if (reply.raw.destroyed) { reply.hijack(); return; }
-            const result = await projectUsageAnalyticsAsync(snapshot, query, () => reply.raw.destroyed);
+            const result = await queryUsageAnalytics(userId, query, () => reply.raw.destroyed, false);
             if (reply.raw.destroyed) { reply.hijack(); return; }
             return reply.send({
                 usage: (result.series ?? []).map((bucket) => ({
@@ -152,9 +150,7 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                 sessionIds, readSessionAccessAuthenticationFromRequest(request)))) {
                 return reply.code(404).send({ error: 'Session not found' });
             }
-            const snapshot = await captureUsageAnalytics(request.userId, request.body, () => reply.raw.destroyed);
-            if (reply.raw.destroyed) { reply.hijack(); return; }
-            const result = await projectUsageAnalyticsAsync(snapshot, request.body, () => reply.raw.destroyed);
+            const result = await queryUsageAnalytics(request.userId, request.body, () => reply.raw.destroyed);
             if (reply.raw.destroyed) { reply.hijack(); return; }
             return reply.send(result);
         } catch (error) {

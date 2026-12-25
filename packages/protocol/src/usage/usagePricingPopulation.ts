@@ -5,6 +5,7 @@ import type { UsagePricingReuse } from './usagePricingReuse.js';
 import { hasUnresolvedUsageReportedTotalScope, resolveUsageCostBasis, resolveUsageCostFacts, serializeUsageCostBasis, type UsageCostMode } from './usageCostFacts.js';
 import { createUsageSourceCostFacts } from './usageCostFactTotals.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
+import { readJoinedUsageContributions } from './usageJoinedContributions.js';
 import { hasZeroUsageTokens, readUsagePricingTokenCategories } from './usageTokenCategories.js';
 import { addUsageMoney, createUsageMoneyAccumulator, subtractUsageMoney, readUsageMoney, usageMoneyFromNumber, usageMoneyToNumber, withUsageMoney, type ExactUsageMoney } from './usageMoney.js';
 
@@ -119,10 +120,15 @@ type PrepareUsagePricingOperand = (row: UsagePricingOperand) => ReturnType<typeo
 
 /** Group only tariff/availability/raw-fact dimensions, never event ids or times. */
 export function buildUsagePricingPopulation(rows: readonly UsagePricingOperand[], sharedStates = resolveUsagePricingPopulationStates(rows), complete = true): UsagePricingPopulation {
-    const steps = prepareUsagePricingPopulationSteps(rows, complete, row => prepareUsagePricingOperand(row, sharedStates));
+    const steps = buildUsagePricingPopulationSteps(rows, sharedStates, complete);
     let next = steps.next();
     while (!next.done) next = steps.next();
-    return next.value.population;
+    return next.value;
+}
+
+export function* buildUsagePricingPopulationSteps(rows: readonly UsagePricingOperand[], sharedStates = resolveUsagePricingPopulationStates(rows),
+    complete = true, shouldYield?: () => boolean): Generator<void, UsagePricingPopulation, void> {
+    return (yield* prepareUsagePricingPopulationSteps(rows, complete, row => prepareUsagePricingOperand(row, sharedStates), undefined, shouldYield)).population;
 }
 
 /** Admit observed and already-priced money together, without estimating a row twice. */
@@ -177,6 +183,7 @@ function* prepareUsagePricingPopulationSteps(rows: readonly UsagePricingOperand[
         api?: ReturnType<typeof createUsageMoneyAccumulator>; allPriced: boolean; source?: string }>();
     for (const row of rows) {
         const { categories, cost, raw, states, signature, selected } = admit(row);
+        const contributionCount = readJoinedUsageContributions(row)?.count ?? 1;
         resolvedCosts?.add(cost, selected);
         const partition = grouped.get(signature);
         const api = includePrices && cost.apiEquivalentUsd !== undefined
@@ -187,7 +194,7 @@ function* prepareUsagePricingPopulationSteps(rows: readonly UsagePricingOperand[
             const group = partition.group;
             group.tokens = addUsageMeasuredTokens(group.tokens, row.tokens);
             group.categories = categories && group.categories ? addUsageTokenCategories(group.categories, categories) : categories;
-            group.contributionCount++;
+            group.contributionCount += contributionCount;
             group.eventCount += row.eventCount ?? 1;
             group.asOfMs = Math.min(group.asOfMs, row.observedAtMs);
             group.complete &&= row.eventCount !== undefined;
@@ -201,7 +208,7 @@ function* prepareUsagePricingPopulationSteps(rows: readonly UsagePricingOperand[
                 ...(includePrices ? { api: createUsageMoneyAccumulator(api ?? usageMoneyFromNumber(0)), source: cost.pricingSource } : {}),
                 group: { modelId: row.modelId, categories,
             categoryUnits: {}, cost: raw, costUnits: {}, tokens: row.tokens,
-            contributionCount: 1, eventCount: row.eventCount ?? 1, asOfMs: row.observedAtMs,
+            contributionCount, eventCount: row.eventCount ?? 1, asOfMs: row.observedAtMs,
             complete: complete && row.eventCount !== undefined, selection: states } });
         }
         if (shouldYield?.()) yield;

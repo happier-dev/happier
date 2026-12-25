@@ -19,6 +19,7 @@ import { formatUsageAnalyticsBatchAccept } from '@happier-dev/protocol/usage/usa
 import { request as requestHttp } from 'node:http';
 import type { FastifyReply, FastifyRequest, HookHandlerDoneFunction, RouteOptions } from 'fastify';
 import type { TransactionClient } from '@/storage/prisma';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 const databaseFault = vi.hoisted(() => ({ error: null as unknown,
     onSnapshot: null as ((reader: TransactionClient) => TransactionClient) | null }));
@@ -444,14 +445,16 @@ describe("accountRoutes v2 usage", () => {
             expect(streamedPages[0]).toMatchObject({ query: { topLimit: query.topLimit }, offset: 0, totalCount: 5, nextOffset: null });
             expect(streamedPages[0]?.rows.map(row => row.id)).toEqual(rows);
             const aggregate = { ...query, topLimit: 3 };
-            let captures = 0;
-            databaseFault.onSnapshot = reader => { captures++; return reader; };
+            let eventRows = 0;
+            const stop = observePrismaRequests(db, { after(request, rows) {
+                if (request.model === 'UsageEvent' && request.action === 'findMany' && Array.isArray(rows)) eventRows += rows.length;
+            } });
             try {
                 const mixed = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                     headers: { ...headers, accept: formatUsageAnalyticsBatchAccept() },
                     payload: { queries: [query, aggregate], contributionQueries: [query] } });
                 expect(mixed.statusCode, mixed.body).toBe(200);
-                expect(captures).toBe(1);
+                expect(eventRows, "aggregate and detail slices share the event page").toBe(5);
                 const frames = mixed.body.trim().split('\n')
                     .map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
                 expect(frames.slice(0, 3).map(frame => frame.results.map(result => result.query)))
@@ -459,7 +462,7 @@ describe("accountRoutes v2 usage", () => {
                 expect(frames.slice(0, 3).every(frame => frame.contributionPages === undefined)).toBe(true);
                 expect(frames.slice(3).flatMap(frame => frame.contributionPages ?? []))
                     .toEqual(chunks.flatMap(frame => frame.contributionPages ?? []));
-            } finally { databaseFault.onSnapshot = null; }
+            } finally { stop(); }
             const priced = { ...query, includePriceCatalog: true };
             for (const media of ['application/json', 'application/x-ndjson']) {
                 const prices = (version?: string) => app.inject({ method: 'POST',
@@ -543,6 +546,89 @@ describe("accountRoutes v2 usage", () => {
             await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: session.id } });
             expect((await query(reader.id)).statusCode).toBe(404);
         });
+    });
+
+    it("uses a private Session replay baseline without publishing its coverage in shared Session usage", async () => {
+        const [owner, viewer] = await Promise.all(["owner", "viewer"].map(role =>
+            db.account.create({ data: { publicKey: `pk-usage-replay-${role}`, encryptionMode: "plain" } })));
+        const [privateSession, sharedSession] = await Promise.all(["private", "shared"].map(tag =>
+            db.session.create({ data: { accountId: owner.id, tag, encryptionMode: "plain", metadata: "{}" } })));
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: sharedSession.id,
+            createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "view" } });
+        const accounting = (path: 'native' | 'runtime', asOfMs: number, historyComplete: boolean) => ({
+            path, status: 'available', asOfMs, historyComplete, nativeSessionId: 'continued-counter',
+        });
+        const common = { accountId: viewer.id, agentId: 'claude', scope: 'session_cumulative',
+            isCumulative: true, machineId: 'usage-replay-machine', projectKey: 'usage-replay-project',
+            outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+        const privateReading = await db.usageEvent.create({ data: { ...common, sessionId: privateSession.id, source: 'native',
+            observedAt: new Date(100), inputTokens: 5, totalTokens: 5, modelId: 'private-model',
+            metadata: { usageAccounting: accounting('native', 100, false) } } });
+        const visible = await db.usageEvent.create({ data: { ...common, sessionId: sharedSession.id, source: 'runtime',
+            observedAt: new Date(200), inputTokens: 12, totalTokens: 12, modelId: 'shared-model',
+            reportedCostUsd: 1, metadata: { usageAccounting: accounting('runtime', 200, true) } } });
+        const token = await auth.createToken(viewer.id, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user' });
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const query = (filters?: { sessionIds?: string[]; projectKeys?: string[] }) => app.inject({
+                method: "POST", url: "/v2/usage/query", headers: { authorization: `Bearer ${token}` },
+                payload: { filters, breakdowns: ['model'] },
+            });
+            const response = await query({ sessionIds: [sharedSession.id] });
+            expect(response.statusCode, response.body).toBe(200);
+            expect((await query({ sessionIds: [privateSession.id] })).statusCode).toBe(404);
+            const result = UsageAnalyticsQueryResponseSchema.parse(response.json());
+            expect(result.totals.tokens.total).toBe(7);
+            expect(response.body).not.toContain('private-model');
+            expect.soft(result.coverage?.sources).toEqual([
+                expect.objectContaining({ source: 'runtime', eventCount: 1, asOfMs: 200, historyComplete: true }),
+            ]);
+            expect.soft(result.coverage?.reasons).not.toContain('incomplete_history');
+            expect.soft(result.coverage?.range.complete).toBe(true);
+
+            const readTotal = async (filters?: { projectKeys: string[] }) => {
+                const response = await query(filters);
+                expect(response.statusCode).toBe(200);
+                return UsageAnalyticsQueryResponseSchema.parse(response.json());
+            };
+            const account = await readTotal();
+            const project = await readTotal({ projectKeys: [common.projectKey] });
+            expect(account.totals.tokens.total).toBe(12);
+            expect(account.coverage?.sources.map(({ source, eventCount }) => ({ source, eventCount }))).toEqual([
+                { source: 'native', eventCount: 1 }, { source: 'runtime', eventCount: 1 },
+            ]);
+            expect(project.totals).toEqual(account.totals);
+            expect(project.coverage).toEqual(account.coverage);
+
+            const batched = await app.inject({
+                method: "POST", url: "/v2/usage/query-batch", headers: { authorization: `Bearer ${token}` },
+                payload: { queries: [{ filters: { sessionIds: [sharedSession.id] }, breakdowns: ['model'] }], includeContributions: true },
+            });
+            expect(batched.statusCode).toBe(200);
+            expect(batched.json().results[0].value?.totals.tokens.total).toBe(7);
+            expect(batched.json().results[0].value?.coverage).toEqual(result.coverage);
+            expect.soft(batched.body).not.toContain(privateReading.id);
+
+            await db.usageEvent.create({ data: { ...common, sessionId: privateSession.id, source: 'native',
+                observedAt: new Date(50), inputTokens: 8, totalTokens: 8, modelId: 'private-model',
+                metadata: { usageAccounting: accounting('native', 50, true) } } });
+            const afterPrivateReset = await query({ sessionIds: [sharedSession.id] });
+            expect(afterPrivateReset.statusCode).toBe(200);
+            const resetResult = UsageAnalyticsQueryResponseSchema.parse(afterPrivateReset.json());
+            expect(resetResult.totals.tokens.total).toBe(7);
+            expect.soft(resetResult.coverage?.reasons).not.toContain('counter_discontinuity');
+            expect.soft(resetResult.coverage?.range.complete).toBe(true);
+
+            await db.usageEvent.update({ where: { id: visible.id }, data: {
+                metadata: { usageAccounting: accounting('runtime', 200, false) },
+            } });
+            const partial = await query({ sessionIds: [sharedSession.id] });
+            expect(partial.statusCode).toBe(200);
+            const partialResult = UsageAnalyticsQueryResponseSchema.parse(partial.json());
+            expect(partialResult.totals.tokens.total).toBe(7);
+            expect(partialResult.coverage?.reasons).toContain('incomplete_history');
+            expect(partialResult.coverage?.range.complete).toBe(false);
+        }, { authentication: 'real' });
     });
 
     it("keeps adjacent v2 ranges disjoint while translating the retained inclusive v1 end", async () => {

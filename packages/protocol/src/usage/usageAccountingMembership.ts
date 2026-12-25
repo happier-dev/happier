@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { readJoinedUsageContributions } from './usageJoinedContributions.js';
 import type { UsageAnalyticsContribution, UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 
 export const UsageAccountingSessionMembershipSchema = lazyZodSchema(() => z.strictObject({
@@ -39,8 +40,11 @@ export function readUsageAccountingSessionMembership(accounting: UsageAnalyticsQ
 /** Accounting admits historical turns once, independently of how its event rows are delivered. */
 export function projectUsageAccountingSessionMembership(contributions: readonly UsageAnalyticsContribution[]): UsageAccountingSessionMembership {
     const { turns, add } = collectUsageAccountingTurns();
-    for (const { sessionId, turnId, sourceContext } of contributions) {
-        if (sessionId !== null && turnId !== null) add(sessionId, turnId, sourceContext?.execution ?? 'unknown');
+    for (const row of contributions) {
+        const { sessionId, turnId, sourceContext } = row;
+        const joined = readJoinedUsageContributions(row);
+        if (joined) for (const turn of joined.turns) for (const execution of turn.executions) add(turn.sessionId, turn.turnId, execution);
+        else if (sessionId !== null && turnId !== null) add(sessionId, turnId, sourceContext?.execution ?? 'unknown');
     }
     return { turns };
 }

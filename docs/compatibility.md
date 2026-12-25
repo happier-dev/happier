@@ -3659,8 +3659,10 @@ the retained observations needed to reconcile its admitted subjects. Source
 freshness uses the latest admitted reading at or before the period end.
 Overlapping retention loss and current native completion can affect coverage
 independently of these counts. Queries with no start retain whole-history
-coverage. This changes the unreleased Home reader's coverage selection and
-keeps the existing wire and storage formats.
+coverage. In unreleased 0.3, a Session-filtered query publishes source coverage
+from the requested Sessions. Older readings in the same replay subject can
+still establish the baseline for cumulative usage. The wire and storage
+formats stay the same.
 
 ## Native Usage sums (unreleased 0.3)
 

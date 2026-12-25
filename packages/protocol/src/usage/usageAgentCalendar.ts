@@ -218,13 +218,25 @@ export function resolveUsageAccountingCalendarPeriod(input: {
 
 export function projectUsageAgentAccountingCalendar(input: Pick<UsageAgentCalendarInput,
     'accounting' | 'period' | 'timeZoneOffsetMinutes' | 'costMode' | 'accountingSelectedCosts'>): UsageAgentAccountingCalendar {
+    return drain(projectUsageAgentAccountingCalendarSteps(input));
+}
+
+/** A host with other requests hands back between the rows and cells of a long calendar. */
+export function* projectUsageAgentAccountingCalendarSteps(input: Parameters<typeof projectUsageAgentAccountingCalendar>[0],
+    shouldYield?: () => boolean): Generator<void, UsageAgentAccountingCalendar, void> {
     const carried = input.accounting?.contributions === undefined ? input.accounting?.summary?.accountingCalendar?.value : undefined;
     const projection = carried?.period.startMs === input.period.startMs && carried.period.endMs === input.period.endMs
         && carried.timeZoneOffsetMinutes === input.timeZoneOffsetMinutes && carried.costMode === (input.costMode ?? 'auto') ? carried : undefined;
     return { accounting: input.accounting, period: { ...input.period }, timeZoneOffsetMinutes: input.timeZoneOffsetMinutes,
-        costMode: input.costMode ?? 'auto', projection: projection ?? projectUsageAgentCalendarPopulation({ accounting: input.accounting,
+        costMode: input.costMode ?? 'auto', projection: projection ?? (yield* projectUsageAgentCalendarPopulationSteps({ accounting: input.accounting,
             period: input.period, timeZoneOffsetMinutes: input.timeZoneOffsetMinutes, costMode: input.costMode,
-            accountingSelectedCosts: input.accountingSelectedCosts }) };
+            accountingSelectedCosts: input.accountingSelectedCosts }, shouldYield)) };
+}
+
+function drain<T>(steps: Generator<void, T, void>): T {
+    let next = steps.next();
+    while (!next.done) next = steps.next();
+    return next.value;
 }
 
 type BusyFigures = { busyMs: number; peakParallel: number };
@@ -413,8 +425,10 @@ export function projectUsageAgentCalendar(input: UsageAgentCalendarInput): Usage
         weeklyAgentMix: projectWeeklyAgentMix(weeks), weeklyPeakParallel: detail.weeklyPeakParallel, dayNightActivity: projectDayNightActivity(input) };
 }
 
+const projectUsageAgentCalendarPopulation = (input: UsageAgentCalendarInput) => drain(projectUsageAgentCalendarPopulationSteps(input));
+
 /** Complete reconciled accounting and already-clipped witnessed lanes are the only populations. */
-function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): UsageAgentCalendar {
+function* projectUsageAgentCalendarPopulationSteps(input: UsageAgentCalendarInput, shouldYield?: () => boolean): Generator<void, UsageAgentCalendar, void> {
     const { period, timeZoneOffsetMinutes } = input;
     if (!Number.isSafeInteger(period.startMs) || !Number.isSafeInteger(period.endMs) || period.endMs < period.startMs
         || !Number.isInteger(timeZoneOffsetMinutes) || Math.abs(timeZoneOffsetMinutes) > 840) throw new RangeError('Invalid usage calendar period or offset');
@@ -482,7 +496,7 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
                 sessions: resolveUsageCalendarLeaders(agents, 'sessions', totals), cost: resolveUsageCalendarLeaders(agents, 'cost', totals), busyMs: resolveUsageCalendarLeaders(agents, 'busyMs', totals),
                 steeringCount: resolveUsageCalendarLeaders(agents, 'steeringCount', totals), peakParallel: resolveUsageCalendarLeaders(agents, 'peakParallel', totals) } };
     };
-    const projectBuckets = (granularity: 'day' | 'week' | 'hour', hours?: readonly BucketFacts[]): { facts: BucketFacts[]; buckets: CalendarBucket[] } => {
+    const projectBuckets = function* (granularity: 'day' | 'week' | 'hour', hours?: readonly BucketFacts[]): Generator<void, { facts: BucketFacts[]; buckets: CalendarBucket[] }, void> {
         const buckets = new Map<number, BucketFacts>();
         const boundsAt = createUsageFixedBucketResolver(granularity, period.startMs, timeZoneOffsetMinutes);
         for (let cursor = period.startMs; granularity !== 'hour' && cursor < period.endMs;) {
@@ -501,7 +515,10 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
             }
             return bucket;
         };
-        if (hours) for (const hour of hours) appendBucketPopulation(bucketAt(hour.startMs)!, hour, costMode);
+        if (hours) for (const hour of hours) {
+            appendBucketPopulation(bucketAt(hour.startMs)!, hour, costMode);
+            if (shouldYield?.()) yield;
+        }
         else {
         const busySpans = new Map<BucketFacts, Map<string | null, UsageWorkIntervalSegment[]>>();
         for (const [index, row] of (rows ?? []).entries()) {
@@ -509,6 +526,7 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
             bucket.rows.push(accountingOperands![index]!);
             bucket.costs.set(row.agentId, mergeUsageSelectedCosts(bucket.costs.get(row.agentId) ?? createEmptyUsageSelectedCost(),
                 selectedCosts[index]!, costMode));
+            if (shouldYield?.()) yield;
         }
         for (const lane of intervals?.lanes ?? []) for (const span of lane.busy) {
             for (let cursor = Math.max(span.startMs, period.startMs); cursor < Math.min(span.endMs, period.endMs);) {
@@ -551,16 +569,20 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
                 bucket.accounting.set(agentId, [reduceAdmittedCalendarAccounting(group)]);
             }
             bucket.rows = [];
+            if (shouldYield?.()) yield;
         }
-        return { facts, buckets: facts.map(bucket => {
+        const projected: CalendarBucket[] = [];
+        for (const bucket of facts) {
             const calendar = resolveUsageCalendarInstant(bucket.startMs, timeZoneOffsetMinutes);
-            return { startMs: bucket.startMs, endMs: bucket.endMs, date: calendar.date, weekday: calendar.weekday,
-                hour: granularity === 'hour' ? calendar.hour : null, ...projectFigures(bucket) };
-        }) };
+            projected.push({ startMs: bucket.startMs, endMs: bucket.endMs, date: calendar.date, weekday: calendar.weekday,
+                hour: granularity === 'hour' ? calendar.hour : null, ...projectFigures(bucket) });
+            if (shouldYield?.()) yield;
+        }
+        return { facts, buckets: projected };
     };
-    const hourProjection = projectBuckets('hour');
-    const days = projectBuckets('day', hourProjection.facts).buckets;
-    const weeks = projectBuckets('week', hourProjection.facts).buckets;
+    const hourProjection = yield* projectBuckets('hour');
+    const days = (yield* projectBuckets('day', hourProjection.facts)).buckets;
+    const weeks = (yield* projectBuckets('week', hourProjection.facts)).buckets;
     const hours = hourProjection.buckets;
     const periodPopulation = createBucketPopulation();
     const weekdayHours = new Map<string, BucketPopulation & { weekday: number; hour: number }>();
@@ -577,6 +599,7 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
             ?? { hour, ...createBucketPopulation() };
         appendBucketPopulation(dayCell, facts, costMode);
         hoursOfDay.set(hour, dayCell);
+        if (shouldYield?.()) yield;
     }
     // A timed wait belongs to the period even though it contributes no busy time.
     for (const lane of intervals?.lanes ?? []) {

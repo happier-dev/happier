@@ -3,7 +3,7 @@ import { resolveUsageCalendarLeaders, resolveUsageCalendarShare, type UsageAgent
 import { createUsageFixedBucketResolver, resolveUsageCalendarInstant } from './usageCalendar.js';
 import type { UsageCostMode } from './usageCostFacts.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
-import { buildUsagePricingPopulation, mergeUsagePricingPopulations, priceUsagePricingPopulation, resolveUsagePricingPopulationStates } from './usagePricingPopulation.js';
+import { buildUsagePricingPopulationSteps, mergeUsagePricingPopulations, priceUsagePricingPopulation, resolveUsagePricingPopulationStates } from './usagePricingPopulation.js';
 import type { UsagePricingReuse } from './usagePricingReuse.js';
 
 type CalendarFigures = Pick<UsageAgentCalendar['days'][number], 'totals' | 'agents' | 'leaders'>;
@@ -22,6 +22,15 @@ export function resolveUsageSummaryCalendarWholePopulation(wholePopulation: Usag
 export function buildUsageSummaryCalendarPricing(value: UsageAgentCalendar, rows: readonly UsageAnalyticsContribution[],
     query: UsageAnalyticsQueryRequest,
     wholePopulation?: UsagePricingPopulation): { value: UsageAgentCalendar; populations: Record<string, UsagePricingPopulation> } {
+    const steps = buildUsageSummaryCalendarPricingSteps(value, rows, query, wholePopulation);
+    let next = steps.next();
+    while (!next.done) next = steps.next();
+    return next.value;
+}
+
+export function* buildUsageSummaryCalendarPricingSteps(value: UsageAgentCalendar, rows: readonly UsageAnalyticsContribution[],
+    query: UsageAnalyticsQueryRequest, wholePopulation?: UsagePricingPopulation, shouldYield?: () => boolean):
+    Generator<void, { value: UsageAgentCalendar; populations: Record<string, UsagePricingPopulation> }, void> {
     const selected = rows.filter(row => row.observedAtMs >= value.period.startMs && row.observedAtMs < value.period.endMs);
     // A scoped report can cover estimates in another day/hour. Resolve its
     // query-wide admission before partitioning identical row objects by cell.
@@ -44,11 +53,14 @@ export function buildUsageSummaryCalendarPricing(value: UsageAgentCalendar, rows
             groups.push({ startMs, agentId: row.agentId, rows: group });
         }
         group.push(row);
+        if (shouldYield?.()) yield;
     }
-    return { value, populations: Object.fromEntries(groups.map(({ startMs, agentId, rows: atomicRows }) => [
-        usageSummaryCalendarHourPricingKey(startMs, agentId),
-        resolveUsageSummaryCalendarWholePopulation(wholePopulation, rows.length, atomicRows.length)
-            ?? buildUsagePricingPopulation(atomicRows, states)])) };
+    const populations: Record<string, UsagePricingPopulation> = {};
+    for (const { startMs, agentId, rows: atomicRows } of groups) {
+        populations[usageSummaryCalendarHourPricingKey(startMs, agentId)] = resolveUsageSummaryCalendarWholePopulation(wholePopulation, rows.length, atomicRows.length)
+            ?? (yield* buildUsagePricingPopulationSteps(atomicRows, states, true, shouldYield));
+    }
+    return { value, populations };
 }
 
 /** Reconstitute rendered cell operands without repeating them in accounting delivery. */

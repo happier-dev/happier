@@ -1,0 +1,102 @@
+import { addUsageMeasuredTokens, createUsageCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
+import { compareUsageContributionOrder, joinedUsageContributions, usageContextOrder, type JoinedUsageContributions, type UsageContextOrder, type UsageContributionOrder } from '@happier-dev/protocol/usage/usageJoinedContributions';
+import { resolveObservedUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
+import { USAGE_SUM_QUARTER_MS, usageSumDimensions } from '../usageSum';
+import { resolveUsageContributionProviderAttribution } from './buildUsageResultProjection';
+import { resolveUsageContributionSourceContext, usageContributionEventCount, type ScopedUsageContribution } from './resolveScopedUsageContributions';
+import { readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
+
+export function withUsageContextOrder(row: ScopedUsageContribution, order: UsageContributionOrder): ScopedUsageContribution & UsageContextOrder {
+    return row.contextUsedTokens == null && row.contextWindowTokens == null ? row : { ...row, [usageContextOrder]: order };
+}
+
+type Turns = JoinedUsageContributions['turns'];
+type Joined = {
+    order: UsageContributionOrder; last: UsageContributionOrder; row: ScopedUsageContribution;
+    count: number; eventCount: number; tokens: ScopedUsageContribution['tokens']; longCacheWriteTokens: number;
+    costs?: ReturnType<typeof createUsageCostAccumulator>;
+    turns: Map<string, Turns[number]>; withoutTurn: boolean;
+};
+
+const tokenFields = ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite', 'total'] as const;
+const moneyFields = ['reportedUsd', 'estimatedUsd', 'invoiceUsd'] as const;
+/** Unknown, nothing and an amount stay apart: unknown and five are not five, and a zero can have a price of its own. */
+const known = (value: number | null | undefined) => value == null ? '-' : value === 0 ? '0' : '+';
+
+/**
+ * What a stored sum tells apart, and what only shows when contributions of several conversations meet: the Session,
+ * Machine, source and account, and whether an amount is nothing or something.
+ */
+function joinKey(row: ScopedUsageContribution, quarters: string): string {
+    const { accounting } = readScopedUsageAccountingEvidence(row);
+    const { tokens, cost } = row;
+    const categories = resolveObservedUsageTokenCategories(tokens, accounting);
+    return JSON.stringify([...usageSumDimensions({ ...row, billingContext: cost.billingContext, costSource: cost.costSource, currency: cost.currency },
+        accounting, [], cost.breakdown),
+        tokenFields.map(field => known(tokens[field])).join(''), tokens.measured && known(tokens.measured.total),
+        categories && tokenFields.map(field => known(categories[field])).join('') + known(categories.longCacheWrite),
+        moneyFields.map(field => known(cost[field])).join(''),
+        cost.breakdown && Object.entries(cost.breakdown).map(([key, value]) => key + known(value)),
+        quarters, row.sessionId, row.machineId, row.source, resolveUsageContributionSourceContext(row), resolveUsageContributionProviderAttribution(row),
+        row.contextUsedTokens === null, row.contextWindowTokens === null, row.repeatsCountedUsage, row.coverageReasons]);
+}
+
+/**
+ * Adds up contributions of the same quarter of an hour that agree in everything above. A price is a rate for tokens, so
+ * the price of the sum is the sum of the prices. Money is added exactly.
+ */
+export class UsageContributionJoin {
+    private readonly joined = new Map<string, Joined>();
+    private readonly single: { order: UsageContributionOrder; row: ScopedUsageContribution }[] = [];
+
+    /** Days and hours of the reads begin at these offsets. All begin with a quarter there, also at :30 and :45. */
+    constructor(private readonly timeZoneOffsetsMinutes: readonly number[]) {}
+
+    add(row: ScopedUsageContribution, order: UsageContributionOrder): void {
+        // A reported total names the contributions it covers.
+        if (row.cost.reportedTotalId !== undefined || row.cost.reportedTotalContributionIds !== undefined) {
+            this.single.push({ row: withUsageContextOrder(row, order), order });
+            return;
+        }
+        const atMs = row.observedAt.getTime();
+        const key = joinKey(row, this.timeZoneOffsetsMinutes.map(offset => Math.floor((atMs + offset * 60_000) / USAGE_SUM_QUARTER_MS)).join());
+        let sum = this.joined.get(key);
+        const longCacheWriteTokens = readScopedUsageAccountingEvidence(row).accounting?.longCacheWriteTokens ?? 0;
+        if (!sum) {
+            sum = { order, last: order, row, count: 1, eventCount: usageContributionEventCount(row), tokens: row.tokens, longCacheWriteTokens,
+                turns: new Map(), withoutTurn: false };
+            this.joined.set(key, sum);
+        } else {
+            (sum.costs ??= createUsageCostAccumulator(sum.row.cost)).add(row.cost);
+            sum.count++;
+            sum.eventCount += usageContributionEventCount(row);
+            sum.tokens = addUsageMeasuredTokens(sum.tokens, row.tokens);
+            sum.longCacheWriteTokens += longCacheWriteTokens;
+            if (compareUsageContributionOrder(order, sum.order) < 0) { sum.order = order; sum.row = { ...row, contextUsedTokens: sum.row.contextUsedTokens, contextWindowTokens: sum.row.contextWindowTokens }; }
+            if (compareUsageContributionOrder(sum.last, order) <= 0) {
+                sum.last = order;
+                sum.row = { ...sum.row, contextUsedTokens: row.contextUsedTokens, contextWindowTokens: row.contextWindowTokens };
+            }
+        }
+        const { sessionId, turnId } = row;
+        if (sessionId === null || turnId === null) sum.withoutTurn = true;
+        else if (!sum.turns.has(turnId)) {
+            sum.turns.set(turnId, { sessionId, turnId, executions: [resolveUsageContributionSourceContext(row).execution] });
+        }
+    }
+
+    /** In the order of the first contribution of each row. */
+    *values(shouldYield: () => boolean): Generator<void, ScopedUsageContribution[], void> {
+        const rows = [...this.single];
+        for (const { order, last, row, count, eventCount, tokens, longCacheWriteTokens, costs, turns, withoutTurn } of this.joined.values()) {
+            if (shouldYield()) yield;
+            if (count === 1) { rows.push({ order, row: withUsageContextOrder(row, last) }); continue; }
+            const { accounting, subject } = readScopedUsageAccountingEvidence(row);
+            rows.push({ order, row: { ...withUsageContextOrder(row, last), tokens, cost: costs!.value(), eventCount, contributingEventIds: [], turnId: null,
+                accountingEvidence: { subject, accounting: accounting && { ...accounting,
+                    ...(accounting.longCacheWriteTokens === undefined ? {} : { longCacheWriteTokens }) } },
+                [joinedUsageContributions]: { count, lastAtMs: last.atMs, turns: [...turns.values()], withoutTurn } } });
+        }
+        return rows.sort((left, right) => compareUsageContributionOrder(left.order, right.order) || left.row.id.localeCompare(right.row.id)).map(({ row }) => row);
+    }
+}

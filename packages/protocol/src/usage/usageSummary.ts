@@ -4,15 +4,16 @@ import { getUsageAnalyticsQueryRequestKey, hasUsageAccountingCalendarDemand, typ
 import { readUsagePageCostProjectionBasis, resolveUsageCostBasis, resolveUsageContributionDimensionKey, serializeUsageCostBasis, usagePageCostProjectionBasis, type UsageCostMode } from './usageCostFacts.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceSchemas.js';
 import { BUNDLED_USAGE_MODEL_PRICE_REVISION } from './usageModelPriceSchemas.js';
-import { projectUsageAgentAccountingCalendar, rebaseUsageAgentAccountingCalendarEnd, resolveUsageAccountingCalendarPeriod } from './usageAgentCalendar.js';
+import { projectUsageAgentAccountingCalendar, projectUsageAgentAccountingCalendarSteps, rebaseUsageAgentAccountingCalendarEnd, resolveUsageAccountingCalendarPeriod } from './usageAgentCalendar.js';
 import { resolveUsageBucketBounds } from './usageCalendar.js';
 import { summarizeUsageExecutionSources } from './usageSourceSummary.js';
 import { projectPublicProfileAccounting, resolvePublicProfileArtifactPeriod } from '../account/publicProfileAccounting.js';
-import { buildUsagePricingPopulation, priceUsagePricingPopulation, resolveUsagePricingPopulationStates, type UsagePricingPopulationStates } from './usagePricingPopulation.js';
+import { buildUsagePricingPopulation, buildUsagePricingPopulationSteps, priceUsagePricingPopulation, resolveUsagePricingPopulationStates, type UsagePricingPopulationStates } from './usagePricingPopulation.js';
 import { compareUsageRankedLeaders, decorateUsageBreakdownList, groupUsageLeaderSources, groupUsageTimelineContributions, hasUsageEventCounts, selectUsageLeaderTokenFrontier, usageTimelinePartitionKey, type UsageAnalyticsPricingPartitions, type UsagePricingRank, type UsageLeaderDimension } from './usageLeaderProjection.js';
 import { addUsageMoney, readUsageMoney, usageMoneyFromNumber, usageMoneyToNumber } from './usageMoney.js';
-import { buildUsageSummaryCalendarPricing, repriceUsageSummaryCalendarPricing } from './usageSummaryCalendarPricing.js';
+import { buildUsageSummaryCalendarPricingSteps, repriceUsageSummaryCalendarPricing } from './usageSummaryCalendarPricing.js';
 import { hasCompleteUsageCostEvidence, repriceUsageAnalyticsCoverage } from './usageAnalyticsDemandProjection.js';
+import { countUsageContributions } from './usageJoinedContributions.js';
 import { projectUsageSummaryAccounts, projectUsageSummaryObservationRange } from './usageActivityProjectionFacts.js';
 import { createUsagePricingReuse, type UsagePricingReuse } from './usagePricingReuse.js';
 
@@ -76,7 +77,7 @@ function buildRankedPricing(readRows: () => readonly UsageAnalyticsContribution[
     const populations = new Map([...new Set(selections.flatMap(selection => selection.entries.map(entry => entry.key)))].map(key => {
         const prepared = admittedCandidates?.get(key);
         if (prepared) return [key, { population: wholePopulation
-                && prepared.population.groups.reduce((count, group) => count + group.contributionCount, 0) === readRows().length
+                && prepared.population.groups.reduce((count, group) => count + group.contributionCount, 0) === countUsageContributions(readRows())
                 ? wholePopulation : prepared.population,
             ...(sources ? { sources: prepared.sources ?? [] } : {}) }] as const;
         const selected = groups.get(key) ?? [];
@@ -96,15 +97,16 @@ function buildRankedPricing(readRows: () => readonly UsageAnalyticsContribution[
     })]));
 }
 
-function* buildSummaryPricing(value: UsageAnalyticsQueryResponse, rows: readonly UsageAnalyticsContribution[], admitted?: UsageAnalyticsPricingPartitions):
+function* buildSummaryPricing(value: UsageAnalyticsQueryResponse, rows: readonly UsageAnalyticsContribution[], admitted?: UsageAnalyticsPricingPartitions, shouldYield?: () => boolean):
     Generator<void, { pricing: Record<string, UsagePricingPopulation>; rankedPricing: RankedPricing; countedPricing: boolean }, void> {
     const shared = admitted ? undefined : resolveUsagePricingPopulationStates(rows);
     yield;
     const complete = hasCompleteUsageCostEvidence(value);
     const pricing: Record<string, UsagePricingPopulation> = { totals: admitted
         ? complete ? admitted.totals : { groups: admitted.totals.groups.map(group => ({ ...group, complete: false })) }
-        : buildUsagePricingPopulation(rows, shared, complete) };
+        : yield* buildUsagePricingPopulationSteps(rows, shared, complete, shouldYield) };
     yield;
+    const contributionCount = countUsageContributions(rows);
     const rankedPricing: RankedPricing = {};
     let bucketRows: ReturnType<typeof groupUsageTimelineContributions> | undefined;
     const rowsForBucket = (bucket: Parameters<ReturnType<typeof groupUsageTimelineContributions>>[0]) =>
@@ -114,7 +116,7 @@ function* buildSummaryPricing(value: UsageAnalyticsQueryResponse, rows: readonly
         const prepared = admitted?.series.get(usageTimelinePartitionKey('series', bucket));
         if (prepared) {
             const count = prepared.groups.reduce((sum, group) => sum + group.contributionCount, 0);
-            pricing[`series:${index}`] = count === rows.length ? pricing.totals! : prepared;
+            pricing[`series:${index}`] = count === contributionCount ? pricing.totals! : prepared;
         } else {
             const selected = rowsForBucket(bucket);
             pricing[`series:${index}`] = selected.length === rows.length ? pricing.totals! : buildUsagePricingPopulation(selected, shared);
@@ -187,16 +189,16 @@ export function rebaseUsageAnalyticsSummaryEnd(value: UsageAnalyticsQueryRespons
 
 /** Hosts may service I/O between existing calendar and grouped-pricing units without duplicating accounting. */
 export function* projectUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryResponse, query: UsageAnalyticsQueryRequest,
-    admitted: UsageAnalyticsPricingPartitions | undefined = readUsagePageCostProjectionBasis(value)?.partitions):
+    admitted: UsageAnalyticsPricingPartitions | undefined = readUsagePageCostProjectionBasis(value)?.partitions, shouldYield?: () => boolean):
     Generator<void, UsageAnalyticsQueryResponse, void> {
     if (!value.contributions) return value;
-    const summary = yield* prepareUsageAnalyticsSummarySteps(value, query, admitted);
+    const summary = yield* prepareUsageAnalyticsSummarySteps(value, query, admitted, shouldYield);
     return summary ? projectSummaryFacts(value, summary, query.costMode ?? 'auto') : value;
 }
 
 /** Prepare summary operands for hosts that retain the admitted response until wire delivery. */
 export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryResponse, query: UsageAnalyticsQueryRequest,
-    admitted: UsageAnalyticsPricingPartitions | undefined = readUsagePageCostProjectionBasis(value)?.partitions):
+    admitted: UsageAnalyticsPricingPartitions | undefined = readUsagePageCostProjectionBasis(value)?.partitions, shouldYield?: () => boolean):
     Generator<void, UsageAnalyticsSummary | undefined, void> {
     if (value.summary || !value.contributions) return value.summary;
     const mode = query.costMode ?? 'auto';
@@ -209,18 +211,18 @@ export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
         period: { startMs: query.dateRange ? query.dateRange.startMs : value.coverage?.range.startMs, endMs },
         timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, observationStartMs: observationRange?.startMs });
     const calendar = hasUsageAccountingCalendarDemand(query) && period
-        ? projectUsageAgentAccountingCalendar({ accounting: value, period,
-            timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, costMode: mode }).projection : undefined;
+        ? (yield* projectUsageAgentAccountingCalendarSteps({ accounting: value, period,
+            timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, costMode: mode }, shouldYield)).projection : undefined;
     if (calendar) yield;
     const execution = summarizeUsageExecutionSources(rows, { includeContributions: false });
     yield;
     const groupedPricing: { pricing?: Record<string, UsagePricingPopulation>; rankedPricing?: RankedPricing; countedPricing?: boolean } =
-        query.population === 'public_eligible_personal' ? {} : yield* buildSummaryPricing(value, rows, hasUsageEventCounts(rows) ? admitted : undefined);
+        query.population === 'public_eligible_personal' ? {} : yield* buildSummaryPricing(value, rows, hasUsageEventCounts(rows) ? admitted : undefined, shouldYield);
     let accountingCalendar: UsageAnalyticsSummary['accountingCalendar'];
     if (calendar) {
         if (query.population === 'public_eligible_personal') accountingCalendar = { value: calendar };
         else {
-            const grouped = buildUsageSummaryCalendarPricing(calendar, rows, query, groupedPricing.pricing?.totals);
+            const grouped = yield* buildUsageSummaryCalendarPricingSteps(calendar, rows, query, groupedPricing.pricing?.totals, shouldYield);
             accountingCalendar = { value: grouped.value, pricing: grouped.populations };
         }
         yield;
@@ -240,11 +242,9 @@ export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
         const population = groupedPricing.pricing ? group.rows.length === rows.length
             ? groupedPricing.pricing.totals! : buildUsagePricingPopulation(group.rows) : undefined;
         if (groupedPricing.pricing && population) groupedPricing.pricing[`account:${index}`] = population;
-        const priced = group.rows.flatMap(row => {
-            const basis = resolveUsageCostBasis(row.cost, 'api_equivalent');
-            return basis?.kind === 'api_equivalent' ? [basis] : [];
-        });
-        accounts.values.push({ ref: group.ref, contributionCount: group.rows.length, pricedContributionCount: priced.length,
+        const pricedRows = group.rows.filter(row => resolveUsageCostBasis(row.cost, 'api_equivalent')?.kind === 'api_equivalent');
+        const priced = pricedRows.map(row => resolveUsageCostBasis(row.cost, 'api_equivalent')!);
+        accounts.values.push({ ref: group.ref, contributionCount: countUsageContributions(group.rows), pricedContributionCount: countUsageContributions(pricedRows),
             apiEquivalentUsd: priced.length ? usageMoneyToNumber(priced.reduce((sum, basis) => addUsageMoney(sum, readUsageMoney(basis, 'amountUsd', basis.amountUsd)), usageMoneyFromNumber(0))) : null,
             pricingSources: [...new Set(priced.map(basis => basis.source))].sort() });
         yield;

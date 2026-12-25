@@ -1,6 +1,7 @@
 import type { UsageAnalyticsTokens, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsSummary, UsageTokenCategories } from './usageAnalyticsContracts.js';
 import { addUsageMeasuredTokens, addUsageTokenCategories, createEmptyUsageTokens } from './usageAggregation.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
+import { compareUsageContributionOrder, countUsageContributions, readLastUsageContributionMs, readUsageContextOrder, type UsageContributionOrder } from './usageJoinedContributions.js';
 import { hasWholeUsageTokenCategories } from './usageTokenCategories.js';
 
 type Totals = Pick<UsageAnalyticsQueryResponse['totals'], 'tokens' | 'eventCount' | 'context'>;
@@ -12,13 +13,13 @@ export function projectUsageSummaryAccounts(rows: readonly UsageAnalyticsContrib
     let unknownContributionCount = 0;
     for (const row of rows) {
         if (row.providerAttribution !== 'known') {
-            unknownContributionCount++;
+            unknownContributionCount += countUsageContributions([row]);
             continue;
         }
         const ref = row.connectedAccount;
         if (!ref) {
             if (row.providerSource !== 'provider' && !(row.providerSource === 'native' && ref === null)) {
-                unknownContributionCount++;
+                unknownContributionCount += countUsageContributions([row]);
             }
             continue;
         }
@@ -44,21 +45,27 @@ export function projectUsageSummaryObservationRange(rows: readonly Pick<UsageAna
     if (rows.length === 0) return undefined;
     let startMs = Infinity;
     let endMs = -Infinity;
-    for (const row of rows) { startMs = Math.min(startMs, row.observedAtMs); endMs = Math.max(endMs, row.observedAtMs + 1); }
+    for (const row of rows) { startMs = Math.min(startMs, row.observedAtMs); endMs = Math.max(endMs, readLastUsageContributionMs(row, row.observedAtMs) + 1); }
     return { startMs, endMs };
 }
 
 /** Canonical non-monetary totals; folded source identities are disjoint across admitted contributions. */
-export function projectUsageContributionTotals(rows: readonly (Pick<UsageAnalyticsContribution, 'eventCount' | 'context'> & { tokens: UsageAnalyticsTokens })[],
+export function projectUsageContributionTotals(rows: readonly (Pick<UsageAnalyticsContribution, 'eventCount' | 'context'> & Partial<Pick<UsageAnalyticsContribution, 'observedAtMs'>> & { tokens: UsageAnalyticsTokens })[],
     cost: UsageAnalyticsQueryResponse['totals']['cost']): UsageAnalyticsQueryResponse['totals'] {
     let tokens: UsageAnalyticsTokens = rows.length ? createEmptyUsageTokens()
         : { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
     let eventCount = 0;
     let context: Totals['context'];
+    let contextOrder: UsageContributionOrder | undefined;
     for (const row of rows) {
         tokens = addUsageMeasuredTokens(tokens, row.tokens);
         eventCount += row.eventCount ?? 1;
-        if (row.context && (row.context.usedTokens != null || row.context.windowTokens != null)) context = row.context;
+        if (!row.context || row.context.usedTokens == null && row.context.windowTokens == null) continue;
+        const order = readUsageContextOrder(row, row.observedAtMs ?? Infinity);
+        if (!contextOrder || compareUsageContributionOrder(order, contextOrder) >= 0) {
+            context = row.context;
+            contextOrder = order;
+        }
     }
     return { eventCount, tokens, cost, context };
 }

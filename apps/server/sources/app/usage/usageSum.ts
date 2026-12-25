@@ -55,6 +55,20 @@ export function usageSumHoldsReply(sum: UsageSum, key: string): boolean {
     return false;
 }
 
+type UsageSumAccounting = Readonly<{ counterEpoch?: unknown; inputIncludesCache?: boolean; outputIncludesReasoning?: boolean; longCacheWriteTokens?: number }>;
+
+/**
+ * What the pages, prices and the fold tell apart. Only records that agree in all of it are added up: in a stored sum
+ * and when a period is read. The key of a stored sum is made of it, so its parts and their order stay.
+ */
+export function usageSumDimensions(row: Readonly<{ agentId: string | null; backendMode?: string | null; modelId?: string | null; projectKey?: string | null;
+    workspaceId?: string | null; billingContext?: string | null; costSource?: string | null; currency?: string }>,
+accounting: UsageSumAccounting | null | undefined, amounts: readonly (number | null | undefined)[], breakdown: Readonly<Record<string, number>> | undefined): unknown[] {
+    return [row.agentId, row.backendMode, row.modelId, row.projectKey, row.workspaceId, row.billingContext, row.costSource, row.currency,
+        accounting?.counterEpoch, accounting?.inputIncludesCache, accounting?.outputIncludesReasoning,
+        amounts.map(value => value == null), Object.keys(breakdown ?? {}).sort(), accounting?.longCacheWriteTokens === undefined];
+}
+
 /** How many Agent records a stored row stands for. Every place that counts records asks here. */
 export function usageRowRecordCount(row: Readonly<{ metadata?: unknown }>): number {
     return readUsageSum(row.metadata)?.records ?? 1;

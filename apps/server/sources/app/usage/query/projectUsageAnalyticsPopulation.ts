@@ -1,5 +1,5 @@
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { matchesUsageFilters } from './usageQueryFilters';
+import { createUsageSessionMembership, matchesUsageFilters } from './usageQueryFilters';
 import type { UsageAnalyticsSnapshot } from '../usageQueryService';
 import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, readLegacyUsageReportKey } from '../legacyUsageReportSchema';
 import { normalizeLegacyUsageCost, normalizeLegacyUsageTokens } from '../usageMetrics';
@@ -24,8 +24,21 @@ export function toUsageLegacyBridgeFacts(rows: readonly Pick<ScopedUsageEventRow
 }
 
 /** Canonical report fallback consumes complete admitted bridge identities. */
-function legacyReportBridgeKey(sessionId: string | null, key: string | null): string {
+export function legacyReportBridgeKey(sessionId: string | null, key: string | null): string {
     return `${sessionId === null ? "0" : `1:${sessionId}`}\u0000${key === null ? "0" : `1:${key}`}`;
+}
+
+export function toUsageLegacyReportRow(report: UsageAnalyticsSnapshot['legacyReports'][number]): ScopedUsageEventRow | undefined {
+    const parsed = LegacyUsageReportDataSchema.safeParse(report.data);
+    if (!parsed.success) return undefined;
+    return { id: `legacy-report:${report.id}`, sessionId: report.sessionId,
+        observedAt: report.updatedAt, createdAt: report.createdAt,
+        agentId: legacyUsageReportAgentId, backendMode: null, modelId: null, projectKey: null, workspaceId: null,
+        machineId: null, source: 'legacy_usage_report', scope: 'turn_delta', isCumulative: false,
+        turnId: null, contextUsedTokens: null, contextWindowTokens: null,
+        tokens: normalizeLegacyUsageTokens(parsed.data.tokens), cost: normalizeLegacyUsageCost(parsed.data.cost),
+        accountingEvidence: { subject: null, accounting: { path: 'legacy', status: 'unknown', historyComplete: false, asOfMs: report.updatedAt.getTime() } },
+        metadata: { usageAccounting: { path: 'legacy', status: 'unknown', historyComplete: false, asOfMs: report.updatedAt.getTime() } } };
 }
 
 export function resolveUsageLegacyReportRows(reports: UsageAnalyticsSnapshot['legacyReports'],
@@ -37,16 +50,8 @@ export function resolveUsageLegacyReportRows(reports: UsageAnalyticsSnapshot['le
         if (retainedKeys.has(key)) return [];
         retainedKeys.add(key);
         if (bridged.has(key)) return [];
-        const parsed = LegacyUsageReportDataSchema.safeParse(report.data);
-        if (!parsed.success) return [];
-        return [{ id: `legacy-report:${report.id}`, sessionId: report.sessionId,
-            observedAt: report.updatedAt, createdAt: report.createdAt,
-            agentId: legacyUsageReportAgentId, backendMode: null, modelId: null, projectKey: null, workspaceId: null,
-            machineId: null, source: 'legacy_usage_report', scope: 'turn_delta', isCumulative: false,
-            turnId: null, contextUsedTokens: null, contextWindowTokens: null,
-            tokens: normalizeLegacyUsageTokens(parsed.data.tokens), cost: normalizeLegacyUsageCost(parsed.data.cost),
-            metadata: { usageAccounting: { path: 'legacy', status: 'unknown', historyComplete: false,
-                asOfMs: report.updatedAt.getTime() } } }];
+        const row = toUsageLegacyReportRow(report);
+        return row ? [row] : [];
     });
 }
 
@@ -99,12 +104,10 @@ interface PreparedUsageAnalyticsHistory {
 function* prepareUsageAnalyticsHistorySteps(snapshot: UsageAnalyticsSnapshot, request: UsageAnalyticsQueryRequest,
     shouldYield: () => boolean): Generator<void, PreparedUsageAnalyticsHistory, void> {
     const end = request.dateRange?.endMs;
-    const sessionIds = request.filters?.sessionIds;
-    const sessions = sessionIds?.length ? new Set(sessionIds) : undefined;
+    const sessionMembership = createUsageSessionMembership(request.filters?.sessionIds);
     const historicalRows = historicalUsageRows(snapshot);
-    const isMember = (sessionId: string | null) => !sessions || (sessionId !== null && sessions.has(sessionId));
     const legacyReports = snapshot.legacyReports.filter(report => (end === undefined || report.updatedAt.getTime() < end)
-        && isMember(report.sessionId));
+        && (sessionMembership?.(report.sessionId) ?? true));
     const normalized: ScopedUsageEvidenceRow[] = [];
     const laterBoundaries: ScopedUsageEvidenceRow[] = [];
     const normalizedEvidenceById = new Map<string, ScopedUsageEvidenceRow>();
@@ -114,7 +117,7 @@ function* prepareUsageAnalyticsHistorySteps(snapshot: UsageAnalyticsSnapshot, re
         const evidence = snapshot.normalizedEvidenceById?.get(row.id)
             ?? (row.accountingEvidence ? { ...row, accountingEvidence: row.accountingEvidence } : toScopedUsageEvidenceRow(row));
         // An opaque key correlates accounting rows without conferring Session membership.
-        if (isMember(evidence.sessionId) || !readKeyedUsageThread(evidence)) {
+        if ((sessionMembership?.(evidence.sessionId) ?? true) || !readKeyedUsageThread(evidence)) {
             if (beforeEnd) {
                 normalized.push(evidence);
                 normalizedEvidenceById.set(evidence.id, evidence);
@@ -194,7 +197,8 @@ export function* projectUsageAnalyticsPopulationSteps(snapshot: UsageAnalyticsSn
     Generator<void, UsageAnalyticsPopulation, void> {
     const prepared = yield* prepareUsageAnalyticsSnapshotSteps(snapshot, request, shouldYield, prepareHistory);
     const scopedRows = yield* normalizeUsageAnalyticsRowsSteps(prepared, shouldYield);
-    const resolved = yield* resolveScopedUsageContributionsSteps(scopedRows, request.dateRange, prepared.replayContext, shouldYield);
+    const sessionMembership = createUsageSessionMembership(request.filters?.sessionIds);
+    const resolved = yield* resolveScopedUsageContributionsSteps(scopedRows, request.dateRange, prepared.replayContext, shouldYield, sessionMembership);
     // Baselines remain until reconciliation; earlier filtering manufactures residuals.
     const publicPopulation = request.population === 'public_eligible_personal';
     const population = publicPopulation ? resolved.totalContributions.filter(isPublicEligibleUsageRow) : resolved.totalContributions;
@@ -202,6 +206,7 @@ export function* projectUsageAnalyticsPopulationSteps(snapshot: UsageAnalyticsSn
     const filters = request.filters;
     const totalContributions = filters ? population.filter(row => matchesUsageFilters(row, filters)) : population;
     let evidenceRows: readonly (ScopedUsageEvidenceRow | ScopedUsageEventRow)[] = prepared.evidenceRows ?? scopedRows;
+    if (sessionMembership) evidenceRows = evidenceRows.filter(row => sessionMembership(row.sessionId));
     const start = request.dateRange?.startMs;
     if (start !== undefined) {
         // A shared capture can carry a wider peer window. Its rows witness
@@ -236,4 +241,6 @@ export interface UsageAnalyticsPopulation {
     evidenceRows: readonly (ScopedUsageEvidenceRow | ScopedUsageEventRow)[];
     costMode: ReturnType<typeof resolveUsageCostMode>;
     coverageEvidence?: UsageCoverageEvidence;
+    /** The model of each single contribution, when the contributions are added up. */
+    modelOrder?: Iterable<{ modelId: string | null }>;
 }

@@ -11,8 +11,10 @@ import {
     type UsageObservationCost,
     type UsageObservationTokens,
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { joinedUsageContributions, JoinedUsageContributions } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import type { ScopedUsageAccountingEvidence, ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 
+import type { UsageSessionMembership } from './usageQueryFilters';
 import { foldReleasedUsageContributions, foldScopedUsageContributions } from "./scopedUsageContributionFold";
 import { usageRowCountedRecords } from '../usageSum';
 import { canMatchUsageFilters } from './usageQueryFilters';
@@ -138,11 +140,14 @@ export interface ScopedUsageContribution extends ScopedUsageEventRow {
     /** Its tokens or cost only settle messages that this Session already counted. */
     repeatsCountedUsage?: true;
     coverageReasons?: readonly UsageAccountingCoverageReason[];
+    /** The recorded activity of a joined row, whose own events are not listed. */
+    eventCount?: number;
+    [joinedUsageContributions]?: JoinedUsageContributions;
 }
 
 /** Recorded activity. A total that repeats counted messages is evidence for them, not more work. */
-export function usageContributionEventCount(row: Pick<ScopedUsageContribution, 'contributingEventIds' | 'repeatsCountedUsage' | 'metadata'>): number {
-    return row.repeatsCountedUsage ? 0 : row.contributingEventIds.length * usageRowCountedRecords(row);
+export function usageContributionEventCount(row: Pick<ScopedUsageContribution, 'contributingEventIds' | 'repeatsCountedUsage' | 'metadata' | 'eventCount'>): number {
+    return row.eventCount ?? (row.repeatsCountedUsage ? 0 : row.contributingEventIds.length * usageRowCountedRecords(row));
 }
 
 export interface ResolvedScopedUsageContributions {
@@ -476,6 +481,7 @@ export function* resolveScopedUsageContributionsSteps(
     range?: Readonly<{ startMs?: number; endMs?: number }>,
     replayContext?: ScopedUsageReplayContext,
     shouldYield: () => boolean = () => true,
+    sessionMembership?: UsageSessionMembership,
 ): Generator<void, ResolvedScopedUsageContributions, void> {
     // Explicit replay admission selects event IDs before opening their bodies.
     const admitRow = (row: ScopedUsageEventRow): ScopedUsageEventRow =>
@@ -529,7 +535,8 @@ export function* resolveScopedUsageContributionsSteps(
     for (const group of groups.values()) {
         const first = group[0]!;
         const released = first.source === 'legacy_usage_report' && first.sessionId ? releasedSessions.get(first.sessionId) : undefined;
-        const resolved = released ? resolveReleasedUsageContributions(group, released, ranks) : foldScopedUsageContributions(group, ranks);
+        const resolved = released ? resolveReleasedUsageContributions(group, released, ranks)
+            : foldScopedUsageContributions(group, ranks, sessionMembership);
         if (resolved.reconciledEvidenceIds) {
             reconciledEvidenceIds ??= new Set();
             for (const id of resolved.reconciledEvidenceIds) reconciledEvidenceIds.add(id);

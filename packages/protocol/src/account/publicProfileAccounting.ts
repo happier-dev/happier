@@ -6,6 +6,7 @@ import { summarizeUsageExecutionSources } from '../usage/usageSourceSummary.js';
 import { projectUsageFootprint } from '../usage/usageFootprint.js';
 import { projectUsageWorkIntervals, type UsageWorkIntervalsProjection } from '../usage/usageWorkIntervals.js';
 import type { UsageHowYouWork } from '../usage/resolveUsageHowYouWork.js';
+import { countUsageContributions, readJoinedUsageContributions } from '../usage/usageJoinedContributions.js';
 import { projectUsageAccountingSessionMembership } from '../usage/usageAccountingMembership.js';
 import { addUsageMeasuredTokens, createEmptyUsageTokens, resolveUsageMeasuredTokens } from '../usage/usageAggregation.js';
 import type { PublicProfileAccountingPopulation, PublicProfileAccountingProjection, PublicProfilePrivateFacts } from './publicProfileAccountingContracts.js';
@@ -77,7 +78,7 @@ function population(rows: readonly UsageAnalyticsContribution[], accounting: Usa
   const footprint = projectUsageFootprint(accounting);
   const measured = resolveUsageMeasuredTokens(rows.reduce((tokens, row) => addUsageMeasuredTokens(tokens, row.tokens), createEmptyUsageTokens()));
   const tokens = measured.total;
-  const value: PublicProfileAccountingPopulation = { contributionCount: rows.length,
+  const value: PublicProfileAccountingPopulation = { contributionCount: countUsageContributions(rows),
     coverage: { status: complete ? 'complete_for_supplied_facts' : rows.length ? 'partial' : 'unknown', method: methods.method },
     agentMethods: methods.agentMethods, calendar,
     days: days ?? calendar.days.map(day => ({ date: day.date, eventCount: day.totals.eventCount })),
@@ -103,8 +104,11 @@ export function projectPublicProfileAccounting(accounting: UsageAnalyticsQueryRe
         ...(accounting.coverage && sources.coverage !== 'complete' ? { coverage: { ...accounting.coverage,
           status: 'partial' as const, range: { ...accounting.coverage.range, complete: false } } } : {}) };
       return { execution, population: population(selected, selectedAccounting, project(selectedAccounting)),
-        workMembershipComplete: selected.every(row => row.sessionId !== null && row.turnId !== null
-          && turns.get(JSON.stringify([row.sessionId, row.turnId]))!.executions.length === 1) };
+        workMembershipComplete: selected.every(row => {
+          const joined = readJoinedUsageContributions(row);
+          const own = joined ? joined.withoutTurn ? [] : joined.turns : row.sessionId !== null && row.turnId !== null ? [row] : [];
+          return own.length > 0 && own.every(turn => turns.get(JSON.stringify([turn.sessionId, turn.turnId]))!.executions.length === 1);
+        }) };
     }), membership };
 }
 

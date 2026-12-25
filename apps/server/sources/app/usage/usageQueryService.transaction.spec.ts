@@ -26,9 +26,9 @@ vi.mock('@/utils/logging/log', () => ({ log: logSink }));
 
 // Only the persistent database boundary is substituted. Transactions, retries,
 // accounting, route registration and HTTP serialization all execute real code.
-const boundary = createDbMocks({ usageReport: ['findMany'],
+const boundary = createDbMocks({ usageReport: ['findMany'], usageAccountingProjection: ['findMany'],
     homeSettings: ['findUnique'], homeGovernancePolicy: ['findUnique'], simpleCache: ['findFirst'] });
-const usageEventRawRead = vi.fn();
+const readUsageRows = vi.fn();
 const usageEventReads: boolean[] = [];
 let committed = false;
 let readingInTransaction = false;
@@ -48,11 +48,20 @@ function eventForAttempt(attempt: number): ScopedUsageEventDbRow {
 }
 function transactionReader() {
     return { ...boundary.db, ...inTxPostgresControlStatementMock, ...homeConfigSnapshotPostgresQueryMock,
+        usageEvent: {
+            async findMany({ where, take }: { where: { AND: [unknown, { AND?: [{ source?: string }] }] }; take?: number }) {
+                // These fixtures contain one current page, with no older, legacy or boundary rows.
+                if (take === undefined || where.AND[1].AND?.[0].source === 'legacy_usage_report') return [];
+                usageEventReads.push(readingInTransaction);
+                return readUsageRows();
+            },
+        },
         async $queryRaw(query: TemplateStringsArray | { strings: readonly string[]; values?: readonly unknown[] }, ...values: unknown[]) {
             const sql = 'strings' in query ? query.strings.join('?') : query.join('?');
             if (sql.includes('FROM "UsageEvent"')) {
+                if (/\)\s+linked\s+ORDER BY "observedAt"/.test(sql)) return [];
                 usageEventReads.push(readingInTransaction);
-                const rows = await usageEventRawRead(query) as object[];
+                const rows = await readUsageRows() as object[];
                 const payload = /json_build_array\('body', (.*?)\)::text AS payload/s.exec(sql);
                 if (!payload) return rows;
                 // Mirror the real packed SQL body arm; the production decoder stays real.
@@ -92,7 +101,8 @@ describe('Usage snapshot transaction lifetime', () => {
         boundary.db.homeGovernancePolicy.findUnique.mockResolvedValue(null);
         boundary.db.simpleCache.findFirst.mockResolvedValue(null);
         boundary.db.usageReport.findMany.mockResolvedValue([]);
-        usageEventRawRead.mockImplementation(async () => {
+        boundary.db.usageAccountingProjection.findMany.mockResolvedValue([]);
+        readUsageRows.mockImplementation(async () => {
             committed = true;
             return [eventForAttempt(++accountingRead)];
         });
@@ -104,7 +114,7 @@ describe('Usage snapshot transaction lifetime', () => {
             return result;
         });
     });
-    afterEach(() => { restoreEnv(env); boundary.reset(); usageEventRawRead.mockReset(); });
+    afterEach(() => { restoreEnv(env); boundary.reset(); readUsageRows.mockReset(); });
 
     it('opens NDJSON on a satisfied aggregate before projecting a later detail population', async () => {
         const detail = { dateRange: { startMs: 0, endMs: 200 }, topLimit: 1 };
@@ -129,7 +139,7 @@ describe('Usage snapshot transaction lifetime', () => {
                 expect(frames[3]?.contributionPages?.[0]?.rows).toHaveLength(1);
                 expect(yieldsAtSend).toBeGreaterThan(0);
                 expect(yieldsAtSend).toBeLessThan(yields);
-                expect(usageEventRawRead).toHaveBeenCalledTimes(1);
+                expect(readUsageRows).toHaveBeenCalledTimes(1);
             });
         } finally { schedulerBoundary.onYield = () => {}; }
     });
@@ -140,7 +150,7 @@ describe('Usage snapshot transaction lifetime', () => {
         let capturedStarted = () => {};
         const started = new Promise<void>(resolve => { capturedStarted = resolve; });
         let held = true;
-        usageEventRawRead.mockImplementation(async () => {
+        readUsageRows.mockImplementation(async () => {
             const event = eventForAttempt(++accountingRead);
             capturedStarted();
             if (held) await captured;
@@ -163,14 +173,14 @@ describe('Usage snapshot transaction lifetime', () => {
             const jsonBatch = UsageAnalyticsQueryBatchResponseSchema.parse(jsonResponse.json());
             const lineBatches = linesResponse.body.trim().split('\n').map(line =>
                 UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
-            expect(usageEventRawRead, 'overlapping readers must share the accounting acquisition').toHaveBeenCalledTimes(1);
+            expect(readUsageRows, 'overlapping readers must share the accounting acquisition').toHaveBeenCalledTimes(1);
             expect(lineBatches.flatMap(batch => batch.results)).toEqual(jsonBatch.results);
             expect(jsonBatch.results[0]).toHaveProperty('value.totals.tokens.total', 7);
             const fresh = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                 headers: { 'x-test-user-id': 'account' }, payload });
             expect(fresh.statusCode, fresh.body).toBe(200);
             expect(fresh.json()).toHaveProperty('results.0.value.totals.tokens.total', 14);
-            expect(usageEventRawRead, 'finished results must never be retained').toHaveBeenCalledTimes(2);
+            expect(readUsageRows, 'finished results must never be retained').toHaveBeenCalledTimes(2);
         });
     });
 
@@ -191,7 +201,7 @@ describe('Usage snapshot transaction lifetime', () => {
         const held = new Promise<void>(resolve => { releaseCapture = resolve; });
         let captureStarted = () => {};
         const started = new Promise<void>(resolve => { captureStarted = resolve; });
-        usageEventRawRead.mockImplementation(async () => {
+        readUsageRows.mockImplementation(async () => {
             const event = eventForAttempt(++accountingRead);
             captureStarted();
             await held;
@@ -207,7 +217,7 @@ describe('Usage snapshot transaction lifetime', () => {
             releaseCapture();
             const responses = await Promise.all([original, distinct]);
             expect(responses.map(response => response.statusCode)).toEqual([200, 200]);
-            expect(usageEventRawRead).toHaveBeenCalledTimes(2);
+            expect(readUsageRows).toHaveBeenCalledTimes(2);
             expect(responses[0]!.json()).toHaveProperty('results.0.value.totals.tokens.total', 7);
             expect(responses[1]!.json()).toHaveProperty('results.0.value.totals.tokens.total', 14);
         });
@@ -218,7 +228,7 @@ describe('Usage snapshot transaction lifetime', () => {
         const held = new Promise<void>(resolve => { releaseCapture = resolve; });
         let captureStarted = () => {};
         const started = new Promise<void>(resolve => { captureStarted = resolve; });
-        usageEventRawRead.mockImplementation(async () => {
+        readUsageRows.mockImplementation(async () => {
             const event = eventForAttempt(++accountingRead);
             captureStarted();
             await held;
@@ -241,7 +251,7 @@ describe('Usage snapshot transaction lifetime', () => {
             expect(allowed.json().results[0]).toHaveProperty('value');
             expect(refused.json().results[0]).toMatchObject({ error: 'not_found' });
             expect(refused.json().results[1]).toHaveProperty('value.totals.tokens.total', 14);
-            expect(usageEventRawRead).toHaveBeenCalledTimes(2);
+            expect(readUsageRows).toHaveBeenCalledTimes(2);
         });
     });
 
@@ -251,7 +261,7 @@ describe('Usage snapshot transaction lifetime', () => {
         const held = new Promise<void>(resolve => { releaseCapture = resolve; });
         let captureStarted = () => {};
         const started = new Promise<void>(resolve => { captureStarted = resolve; });
-        usageEventRawRead.mockImplementationOnce(async () => {
+        readUsageRows.mockImplementationOnce(async () => {
             captureStarted();
             await held;
             throw new Error('database read failed');
@@ -266,15 +276,15 @@ describe('Usage snapshot transaction lifetime', () => {
             expect(result.reason).toBeInstanceOf(Error);
             expect(result.reason.message).toBe('database read failed');
         }
-        expect(usageEventRawRead).toHaveBeenCalledTimes(1);
+        expect(readUsageRows).toHaveBeenCalledTimes(1);
         const recovered = await queryUsageAnalyticsBatch('account', body, body.queries, () => false);
         expect(recovered).toHaveProperty('results.0.value.totals.tokens.total', 7);
-        expect(usageEventRawRead).toHaveBeenCalledTimes(2);
+        expect(readUsageRows).toHaveBeenCalledTimes(2);
     });
 
     it('projects one captured population for four simultaneous readers', async () => {
         const body = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: [{ includeSeries: true }] });
-        usageEventRawRead.mockImplementation(async () => Array.from({ length: 64 }, (_, index) => ({
+        readUsageRows.mockImplementation(async () => Array.from({ length: 64 }, (_, index) => ({
             ...eventForAttempt(1), id: `event-${index}`, turnId: `turn-${index}`,
         })));
         let clockMs = 0;
@@ -290,7 +300,7 @@ describe('Usage snapshot transaction lifetime', () => {
             expect(joined).toEqual([baseline, baseline, baseline, baseline]);
             expect(oneProjectionYields).toBeGreaterThan(0);
             expect(yields, 'four readers must advance only one projection workload').toBe(oneProjectionYields);
-            expect(usageEventRawRead, 'baseline plus one shared four-reader capture').toHaveBeenCalledTimes(2);
+            expect(readUsageRows, 'baseline plus one shared four-reader capture').toHaveBeenCalledTimes(2);
         } finally {
             schedulerBoundary.onYield = () => {};
             clock.mockRestore();
@@ -303,7 +313,7 @@ describe('Usage snapshot transaction lifetime', () => {
         const held = new Promise<void>(resolve => { releaseCapture = resolve; });
         let captureStarted = () => {};
         const started = new Promise<void>(resolve => { captureStarted = resolve; });
-        usageEventRawRead.mockImplementation(async () => {
+        readUsageRows.mockImplementation(async () => {
             captureStarted();
             await held;
             return [eventForAttempt(1)];
@@ -317,14 +327,14 @@ describe('Usage snapshot transaction lifetime', () => {
         const [abandoned, visible] = await Promise.all([first, survivor]);
         expect(visible).toHaveProperty('results.0.value.totals.tokens.total', 7);
         expect(abandoned).toBe(visible);
-        expect(usageEventRawRead).toHaveBeenCalledTimes(1);
+        expect(readUsageRows).toHaveBeenCalledTimes(1);
     });
 
     it('stops shared projection after every reader closes and releases the running entry', async () => {
         const body = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: [{}] });
         let closed = false;
         let projectionYields = 0;
-        schedulerBoundary.onYield = () => { projectionYields++; closed = true; };
+        schedulerBoundary.onYield = () => { if (committed) { projectionYields++; closed = true; } };
         try {
             const readers = Array.from({ length: 2 }, () =>
                 queryUsageAnalyticsBatch('account', body, body.queries, () => closed));
@@ -338,7 +348,7 @@ describe('Usage snapshot transaction lifetime', () => {
             schedulerBoundary.onYield = () => {};
             const fresh = await queryUsageAnalyticsBatch('account', body, body.queries, () => false);
             expect(fresh).toHaveProperty('results.0.value.totals.tokens.total', 14);
-            expect(usageEventRawRead).toHaveBeenCalledTimes(2);
+            expect(readUsageRows).toHaveBeenCalledTimes(2);
         } finally { schedulerBoundary.onYield = () => {}; }
     });
 
@@ -352,7 +362,7 @@ describe('Usage snapshot transaction lifetime', () => {
         let replacementStarted = () => {};
         const originalReady = new Promise<void>(resolve => { originalStarted = resolve; });
         const replacementReady = new Promise<void>(resolve => { replacementStarted = resolve; });
-        usageEventRawRead.mockImplementation(async () => {
+        readUsageRows.mockImplementation(async () => {
             const attempt = ++accountingRead;
             if (attempt === 1) { originalStarted(); await originalHeld; }
             else { replacementStarted(); await replacementHeld; }
@@ -373,7 +383,7 @@ describe('Usage snapshot transaction lifetime', () => {
             const [first, second] = await Promise.all([replacement, joining]);
             expect(first).toBe(second);
             expect(first).toHaveProperty('results.0.value.totals.tokens.total', 14);
-            expect(usageEventRawRead).toHaveBeenCalledTimes(2);
+            expect(readUsageRows).toHaveBeenCalledTimes(2);
         } finally {
             releaseOriginal();
             releaseReplacement();
@@ -386,8 +396,8 @@ describe('Usage snapshot transaction lifetime', () => {
         let yieldsAfterCommit = 0;
         const clock = vi.spyOn(performance, 'now').mockImplementation(() => clockMs += 25);
         schedulerBoundary.onYield = () => {
+            if (readingInTransaction) yieldsInTransaction++;
             if (committed) yieldsAfterCommit++;
-            else yieldsInTransaction++;
         };
         try {
             await withAuthenticatedTestApp(app => registerAccountUsageRoutes(app), async (app: Parameters<typeof registerAccountUsageRoutes>[0]) => {
@@ -437,7 +447,7 @@ describe('Usage snapshot transaction lifetime', () => {
 
     it.each([false, true])('retains priced event detail only when the batch requests it (%s)', async detail => {
         const count = 128;
-        usageEventRawRead.mockImplementation(async () => Array.from({ length: count }, (_, index) => ({
+        readUsageRows.mockImplementation(async () => Array.from({ length: count }, (_, index) => ({
             ...eventForAttempt(1), id: `event-${index}`, turnId: `turn-${index}`, modelId: 'gpt-4o',
         })));
         const queries = [{ includeActivity: true },
@@ -528,7 +538,7 @@ describe('Usage snapshot transaction lifetime', () => {
                     stackHeader: error.stack?.split('\n')[0], diagnostic: readUnexpectedActionErrorDiagnosticV1(error) });
             });
             registerAccountUsageRoutes(app);
-            usageEventRawRead.mockImplementation(async () => {
+            readUsageRows.mockImplementation(async () => {
                 const event = eventForAttempt(++accountingRead);
                 const captured = Array.from({ length: 64 }, (_, index) => ({ ...event,
                     id: `event-${index}`, turnId: `turn-${index}` }));
@@ -564,7 +574,7 @@ describe('Usage snapshot transaction lifetime', () => {
         });
 
     it('keeps an attached client failure visible through the real batch error handler', async () => {
-        usageEventRawRead.mockRejectedValue(new Error('database read failed'));
+        readUsageRows.mockRejectedValue(new Error('database read failed'));
         await withAuthenticatedTestApp(app => registerAccountUsageRoutes(app), async (app: Parameters<typeof registerAccountUsageRoutes>[0]) => {
             const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                 headers: { 'x-test-user-id': 'account' }, payload: { queries: [{}] } });
@@ -581,12 +591,11 @@ describe('Usage snapshot transaction lifetime', () => {
                 inputTokens: 10, totalTokens: 10 };
             const settlement = { ...original, modelId: 'settled-model', inputTokens: 20, totalTokens: 20 };
             let readsInCapture = 0;
-            usageEventRawRead.mockImplementation(async (query: { strings: readonly string[] }) => {
-                const sql = query.strings.join('?');
+            readUsageRows.mockImplementation(async () => {
                 const row = settled ? settlement : original;
-                // A separate writer settles after the single accounting statement has read its facts.
+                // A separate writer settles after this page returns its row.
                 if (++readsInCapture === 1) settled = true;
-                return [Object.fromEntries(Object.entries(row).filter(([key]) => sql.includes(`"${key}"`)))];
+                return [row];
             });
             const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1000, endMs: 2001 },
                 breakdowns: ['model'] });
@@ -620,7 +629,7 @@ describe('Usage snapshot transaction lifetime', () => {
             });
         });
 
-    it('shares one coherent accounting statement per bounded page batch, deduplicates slices and delivers raw accounting on request', async () => {
+    it('shares one read of the current event page, deduplicates slices and delivers raw accounting on request', async () => {
         const current = { dateRange: { startMs: 0, endMs: 200 }, breakdowns: ['agent'], costMode: 'auto' };
         const other = { ...current, breakdowns: ['model'], costMode: 'api_equivalent' };
         await withAuthenticatedTestApp(app => registerAccountUsageRoutes(app), async (app: Parameters<typeof registerAccountUsageRoutes>[0]) => {
@@ -630,10 +639,9 @@ describe('Usage snapshot transaction lifetime', () => {
             const batch = response.json();
             expect(batch.results).toHaveLength(2);
             expect(usageEventReads).toEqual([false]);
-            const [accountingQuery] = usageEventRawRead.mock.calls.map(([query]) => query.strings.join('?'));
-            expect(accountingQuery).toContain('"metadata"');
-            expect(accountingQuery).toContain('"totalTokens"');
-            expect(accountingQuery).toContain('"UsageReport"');
+            // Report keys, coverage and older rows have their own reads. Two query
+            // populations and a duplicate slice share this page of event bodies.
+            expect(readUsageRows).toHaveBeenCalledTimes(1);
             for (const result of batch.results) {
                 expect(result.value.totals.tokens.total).toBe(7);
                 expect(result.value).not.toHaveProperty('contributions');

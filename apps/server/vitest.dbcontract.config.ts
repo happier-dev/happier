@@ -40,6 +40,7 @@ export default defineConfig({
             "sources/app/automations/automationAssignmentResidency.integration.spec.ts",
             "sources/app/teams/credentials/resourceActivity.sqlite.integration.spec.ts",
             "sources/app/teams/usageSharing.sqlite.integration.spec.ts",
+            "sources/app/usage/query/sweepUsageHistory.sqlite.integration.spec.ts",
             "sources/app/session/access/sessionAccessMembershipImpact.sqlite.integration.spec.ts",
             "sources/app/session/pending/pendingRequesterBootstrap.sqlite.integration.spec.ts",
             "sources/app/auth/providers/accountIdentityChange.sqlite.integration.spec.ts",

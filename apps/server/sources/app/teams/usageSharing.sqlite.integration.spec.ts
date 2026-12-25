@@ -6,6 +6,7 @@ import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAcc
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db, getDbProviderFromEnv } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 import { registerTeamRoutes } from './registerTeamRoutes';
 
@@ -104,6 +105,42 @@ describe('Team usage sharing', () => {
         const after = await readShared(owner.id, teamId);
         expect([...after.members.values()].map(member => member.usage)).toEqual([null, null, null]);
         expect(after.text).not.toMatch(/tokens|cost|3300/);
+    });
+
+    it('reads the sharing member across portions with the same unknown cost as their own page', async () => {
+        const [owner, silent, sharing] = [await account(), await account(), await account()];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [silent.id]: 'member', [sharing.id]: 'member' });
+        const count = 1_003;
+        const createSession = (accountId: string) => db.session.create({ data: {
+            accountId, tag: 'usage portion fixture', encryptionMode: 'plain', metadata: '{}',
+        } });
+        const [sharedSession, privateSession] = await Promise.all([createSession(sharing.id), createSession(silent.id)]);
+        const row = (accountId: string, sessionId: string, index: number, totalTokens: number) => ({
+            ...inHappier, accountId, sessionId, observedAt: new Date(START + index), source: 'runtime',
+            agentId: 'claude', scope: 'turn_delta', turnId: `turn-${index}`, modelId: 'fixture-with-no-published-price', totalTokens,
+        });
+        await db.usageEvent.createMany({ data: [
+            ...Array.from({ length: count }, (_, index) => row(sharing.id, sharedSession.id, index, 7)),
+            row(silent.id, privateSession.id, 0, 19),
+        ] });
+        expect((await share(sharing.id, teamId)).statusCode).toBe(200);
+        const accountScopes: string[] = [];
+        const stop = observePrismaRequests(db, { before(request) {
+            if (request.model === 'UsageEvent' && request.action === 'findMany') accountScopes.push(JSON.stringify(request.args));
+        } });
+        const shared = await readShared(owner.id, teamId).finally(stop);
+        const usage = shared.members.get(sharing.id)?.usage;
+        expect(shared.members.get(silent.id)?.usage).toBeNull();
+        expect(accountScopes.length).toBeGreaterThan(1);
+        for (const scope of accountScopes) {
+            expect(scope).toContain(sharing.id);
+            expect(scope).not.toContain(silent.id);
+        }
+        expect(usage?.totals).toMatchObject({ eventCount: count, tokens: { total: count * 7 } });
+        expect(usage?.totals.cost.effectiveUsd ?? null).toBeNull();
+        const own = await readOwnPage(sharing.id, 'happier');
+        expect(own.totals).toMatchObject(usage!.totals);
+        expect(own.series).toMatchObject(usage!.days);
     });
 
     it('tells owners and admins every budget of the people still in the Team, and a member only their own', async () => {

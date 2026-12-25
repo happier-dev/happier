@@ -68,9 +68,10 @@ export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalytics
         const result = (async () => {
             const readStarted = performance.now();
             let snapshot;
-            try { snapshot = await captureUsageAnalyticsBatch(accountId, admittedQueries, allReadersClosed); }
-            finally { sharedTiming.durations.read += performance.now() - readStarted; }
             const detail = new Set(body.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
+            try { snapshot = await captureUsageAnalyticsBatch(accountId, admittedQueries, allReadersClosed,
+                body.includeContributions ? new Set(admittedQueryKeys) : detail); }
+            finally { sharedTiming.durations.read += performance.now() - readStarted; }
             const aggregateQueries: UsageAnalyticsQueryRequest[] = [];
             const detailQueries: UsageAnalyticsQueryRequest[] = [];
             for (let index = 0; index < admittedQueries.length; index += 1) {

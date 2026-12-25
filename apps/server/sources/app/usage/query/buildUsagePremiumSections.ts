@@ -26,6 +26,7 @@ type UsageEventRow = Pick<
     | "cost"
     | "contributingEventIds"
     | "repeatsCountedUsage"
+    | "eventCount"
 >;
 
 type UsageInsights = NonNullable<UsageAnalyticsQueryResponse["insights"]>;
@@ -82,7 +83,7 @@ export function groupUsageContributionsByBucket<Row extends Pick<UsageEventRow, 
 }
 
 export function buildUsageActivity(
-    rows: readonly Pick<UsageEventRow, 'observedAt' | 'contributingEventIds' | 'repeatsCountedUsage' | 'metadata'>[],
+    rows: readonly Pick<UsageEventRow, 'observedAt' | 'contributingEventIds' | 'repeatsCountedUsage' | 'metadata' | 'eventCount'>[],
     resolution: UsageAnalyticsQueryRequest["activityResolution"],
     timeZoneOffsetMinutes = 0,
 ): UsageActivity | undefined {
@@ -102,7 +103,7 @@ function buildTopKeyedLabel(values: Map<string, number | null>): { key: string; 
         .map(([key]) => ({ key, label: key }))[0];
 }
 
-function countFavoriteModelChanges(rows: readonly { modelId: string | null }[]): number {
+function countFavoriteModelChanges(rows: Iterable<{ modelId: string | null }>): number {
     let previous: string | null = null;
     let changes = 0;
 
@@ -128,7 +129,7 @@ export function buildUsageInsights(
     rows: UsageEventRow[],
     messageCounts: UsageMessageCounts,
     timeZoneOffsetMinutes = 0,
-    modelOrderRows: readonly { modelId: string | null }[] = rows,
+    modelOrderRows: Iterable<{ modelId: string | null }> = rows,
 ): UsageInsights {
     const dayEvents = new Map<string, number>();
     const sessions = new Set<string>();

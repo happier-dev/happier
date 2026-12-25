@@ -1,3 +1,4 @@
+import { readJoinedUsageContributions } from './usageJoinedContributions.js';
 import { COACH_VENDOR_FACTS } from './coach/coachVendorFacts.js';
 import type { UsageObservationTokens, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageObservationCost, UsageTokenCategories } from './usageAnalyticsContracts.js';
 import { resolveUsageModelPrice, type ResolvedUsageModelPrice, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1, type UsageModelPriceRates } from './usageModelPriceSchemas.js';
@@ -240,9 +241,10 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
     const existing = resolveUsageCostFacts(cost);
     const base = { tokens: row.tokens, eventCount: row.eventCount ?? 1, asOfMs: row.observedAtMs,
       complete: row.eventCount !== undefined && completeCostEvidence };
-    for (const fact of existing) facts.add({ ...base, ...fact });
+    const contributionCount = readJoinedUsageContributions(row)?.count;
+    for (const fact of existing) facts.add({ ...base, ...fact }, contributionCount);
     if (!estimate && cost.apiEquivalentUsd === undefined) facts.add({ ...base, kind: 'unpriced', currency: 'USD', amountUsd: null,
-      source: readUsageUnpricedSource(estimateCost.readTariff(row.modelId), categories), complete: false });
+      source: readUsageUnpricedSource(estimateCost.readTariff(row.modelId), categories), complete: false }, contributionCount);
     contributions.push({ ...row, cost });
     if (shouldYield()) yield;
   }

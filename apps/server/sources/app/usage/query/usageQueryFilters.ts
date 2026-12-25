@@ -13,6 +13,15 @@ export type UsageFilterRow = Pick<ScopedUsageContribution,
 export type UsageFilterIndexColumn = 'sessionId' | 'agentId' | 'modelKey' | 'projectKey'
     | 'workspaceId' | 'machineId' | 'backendMode' | 'source' | 'execution';
 
+export type UsageSessionMembership = (sessionId: string | null) => boolean;
+
+/** A replay subject can cross Sessions without extending the requested membership. */
+export function createUsageSessionMembership(sessionIds: readonly string[] | undefined): UsageSessionMembership | undefined {
+    if (!sessionIds?.length) return undefined;
+    const ids = new Set(sessionIds);
+    return sessionId => sessionId !== null && ids.has(sessionId);
+}
+
 /** Resolve only the canonical operands required by the query's filters. */
 export function usageFilterIndexValue(row: UsageFilterRow, field: UsageFilterIndexColumn): string {
     switch (field) {

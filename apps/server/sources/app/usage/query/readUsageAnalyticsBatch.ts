@@ -10,12 +10,16 @@ import { assertUsageReaderOpen, completeUsageAnalyticsProjection, projectUsageAn
 import { prepareUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
 import { prepareUsageAnalyticsBatchResultDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { setImmediate } from 'node:timers/promises';
+import { inUsageAnalyticsSlices, usageQuerySliceMs } from './usageAnalyticsSlices';
 import type { UsageQueryTiming } from './usageQueryTiming';
 import { projectUsageCoverageEvidenceSteps } from './projectUsageCoverageEvidence';
 import { loadAdmittedUsageEventBodies, loadBoundedUsageEventEvidence, loadLinkedUsageEventEvidence, loadRetainedLegacyUsageReports, loadUsageEventEvidenceForQuery, loadUsageEventsForQuery } from './loadUsageEventsForQuery';
 import { createScopedUsageEvidenceRowNormalizer, readScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 import { matchesUsageFilters } from './usageQueryFilters';
 import { usageAccountingSubjectIdentity } from './resolveScopedUsageContributions';
+import { UsageHistory } from './usageHistory';
+import { sweepUsageHistory, type UsageHistoryReads } from './sweepUsageHistory';
+import type { NativeUsageCoverageFacts } from './projectUsageCoverageEvidence';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { decodePackedUsageAccountingRows, loadUsageAccountingRowsForQuery, readPackedUsageAccountingRows,
@@ -25,9 +29,8 @@ import type { CapturedUsageModelPriceCatalog } from '../usageModelPriceCatalog';
 export interface UsageAnalyticsBatchSnapshot {
     snapshots: Map<string, UsageAnalyticsSnapshot>;
     priceCatalog: CapturedUsageModelPriceCatalog;
+    history?: { rows: UsageHistory; native: NativeUsageCoverageFacts; populations: readonly string[] };
 }
-
-const usageQuerySliceMs = 20;
 
 /** A query without a narrowing filter counts nearly every row of its period, so one read takes them whole. */
 function needsEveryBodyInPeriod(query: UsageAnalyticsQueryRequest): boolean {
@@ -79,25 +82,10 @@ function indexUsageBatchQueryKeys(queries: readonly UsageAnalyticsQueryRequest[]
 /** Keep folded contribution facts and grouped coverage, releasing normalized history before pricing. */
 function* prepareUsageBatchPopulation(snapshot: UsageAnalyticsSnapshot, query: UsageAnalyticsQueryRequest,
     prepareHistory?: UsageAnalyticsReplayPreparation, timing?: UsageQueryTiming): Generator<void, UsageAnalyticsPopulation, void> {
-    // Use the measured pricing slice (20ms) for committed normalization/folds
-    // too. Reset at each advance so other requests' work is never our budget.
-    let sliceStartedAt = 0;
-    const shouldYield = () => performance.now() - sliceStartedAt >= usageQuerySliceMs;
-    const inSlices = function* <T>(steps: Generator<void, T, void>): Generator<void, T, void> {
-        const advance = () => {
-            sliceStartedAt = performance.now();
-            return timing ? timing.measure('fold', () => steps.next()) : steps.next();
-        };
-        let next = advance();
-        while (!next.done) {
-            yield;
-            next = advance();
-        }
-        return next.value;
-    };
-    const population = yield* inSlices(projectUsageAnalyticsPopulationSteps(snapshot, query, shouldYield, prepareHistory));
-    const coverageEvidence = population.coverageEvidence ?? (yield* inSlices(projectUsageCoverageEvidenceSteps(
-        population.evidenceRows, query.dateRange, snapshot.nativeCoverage, query.filters, shouldYield)));
+    const population = yield* inUsageAnalyticsSlices(shouldYield =>
+        projectUsageAnalyticsPopulationSteps(snapshot, query, shouldYield, prepareHistory), timing, 'fold');
+    const coverageEvidence = population.coverageEvidence ?? (yield* inUsageAnalyticsSlices(shouldYield => projectUsageCoverageEvidenceSteps(
+        population.evidenceRows, query.dateRange, snapshot.nativeCoverage, query.filters, shouldYield), timing, 'fold'));
     return { ...population, coverageEvidence, evidenceRows: [] };
 }
 
@@ -137,11 +125,33 @@ function assemblePostgresUsageBatch(accountId: string, captured: readonly Captur
 
 /** Accounting inputs are atomic in one PostgreSQL statement; CPU work holds no transaction. */
 export async function captureUsageAnalyticsBatch(accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
-    isReaderClosed?: () => boolean): Promise<UsageAnalyticsBatchSnapshot> {
+    isReaderClosed?: () => boolean, singles?: ReadonlySet<string>): Promise<UsageAnalyticsBatchSnapshot> {
+    if (singles && queries.length) return captureUsageHistoryBatch(accountId, queries, singles, isReaderClosed);
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) !== 'postgres') {
         return inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(tx, accountId, queries, isReaderClosed));
     }
     return capturePostgresUsageBatch(accountId, queries, captureUsageModelPriceCatalog(), isReaderClosed);
+}
+
+async function captureUsageHistoryBatch(accountId: string, queries: readonly UsageAnalyticsQueryRequest[], singles: ReadonlySet<string>,
+    isReaderClosed?: () => boolean): Promise<UsageAnalyticsBatchSnapshot> {
+    const groups = new Map<string, UsageAnalyticsQueryRequest[]>();
+    for (const query of queries) {
+        const key = getUsageAnalyticsPopulationKey(query);
+        groups.set(key, [...groups.get(key) ?? [], query]);
+    }
+    const reads: UsageHistoryReads = read => inReadSnapshot(read, { singleStatementRead: true });
+    const rows = new UsageHistory([...groups.values()].map(group => ({ query: group[0]!,
+        timeZoneOffsetsMinutes: [...new Set(group.map(query => query.timeZoneOffsetMinutes))],
+        single: group.some(query => singles.has(getUsageAnalyticsQueryRequestKey(query))), modelOrder: group.some(query => query.includeInsights) })));
+    const native = await sweepUsageHistory(reads, accountId, queries, rows, isReaderClosed);
+    const priceCatalog = await captureUsageModelPriceCatalog();
+    const counts = queries.some(hasUsageMessageCountDemand)
+        ? await inReadSnapshot(tx => loadUsageBatchMessageCountsInTx(tx, accountId, queries))
+        : new Map<string, NonNullable<UsageAnalyticsSnapshot['messageCountsBySession']>>();
+    const snapshots = new Map(queries.map(query => [getUsageAnalyticsQueryRequestKey(query), { rows: [], legacyReports: [], nativeCoverage: native, priceCatalog,
+        messageCountsBySession: hasUsageMessageCountDemand(query) ? counts.get(getUsageMessageCountRangeKey(query)) : undefined } satisfies UsageAnalyticsSnapshot]));
+    return { snapshots, priceCatalog, history: { rows, native, populations: [...groups.keys()] } };
 }
 
 async function capturePostgresUsageBatch(accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
@@ -352,7 +362,7 @@ async function admitUsageBatchMetadata(snapshot: Awaited<ReturnType<typeof captu
  * The incumbent accounting projector owns reconciliation, filters, prices and coverage.
  * Consume each population's captured inputs once its canonical accounting fold succeeds.
  */
-export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<typeof captureUsageAnalyticsBatchInTx>>,
+export async function projectUsageAnalyticsBatch(snapshot: UsageAnalyticsBatchSnapshot,
     queries: readonly UsageAnalyticsQueryRequest[], includeContributions: boolean, prepareSummary = false,
     timing?: UsageQueryTiming,
     deliveryDemand?: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries' | 'sessionQueries'>,
@@ -371,6 +381,12 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
     // Output flags do not change the admitted accounting population. Share its
     // normalization/reconciliation/prices only within this committed batch.
     const populations = new Map<string, UsageAnalyticsPopulation>();
+    if (snapshot.history) {
+        const { rows, native, populations: keys } = snapshot.history;
+        delete snapshot.history;
+        const projected = await completeUsageAnalyticsProjection(inUsageAnalyticsSlices(shouldYield => rows.project(native, shouldYield), timing, 'fold'), isReaderClosed);
+        projected.forEach((population, index) => populations.set(keys[index]!, population));
+    }
     const demands = new Map<string, UsageAnalyticsQueryRequest[]>();
     const projectionContexts = new Map<string, UsageAnalyticsProjectionContext>();
     const captureKeysByPopulation = new Map<string, string[]>();
@@ -415,7 +431,7 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
             const scalar = async (demand: UsageAnalyticsQueryRequest, owned: UsageAnalyticsProjectionContext) => {
                 const { value, pricingPartitions } = await completeUsageAnalyticsProjection(prepareUsageAnalyticsProjectionSteps(owned, demand, priceCatalog, admitted, timing, canGroupPrices([demand]), includeContributions || prepareSummary), isReaderClosed);
                 if (!prepareSummary) return value;
-                const summary = await completeUsageAnalyticsProjection(prepareUsageAnalyticsSummarySteps(value, demand, pricingPartitions), isReaderClosed);
+                const summary = await completeUsageAnalyticsProjection(inUsageAnalyticsSlices(shouldYield => prepareUsageAnalyticsSummarySteps(value, demand, pricingPartitions, shouldYield)), isReaderClosed);
                 return { ...value, summary };
             };
             let project = projections.get(coordinate);

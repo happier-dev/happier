@@ -2,6 +2,7 @@ export { getUsageAnalyticsRankedDimensions, projectUsageAnalyticsCoverage, proje
 import type { UsageAnalyticsBreakdownDimension, UsageAnalyticsBreakdownEntry, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsTimelineSource, UsageObservationCost, UsagePricingPopulation } from './usageAnalyticsContracts.js';
 import { aggregateUsageContributionCosts, aggregateUsageCostPartitionsSteps, resolveUsageContributionCosts, addUsageMeasuredTokens, resolveUsageMeasuredTokens, compareUsageMeasurementsDescending, createEmptyUsageTokens, withEffectiveUsageCost } from './usageAggregation.js';
 import { resolveEffectiveUsageCostUsd, resolveUsageContributionDimensionKey, resolveUsageCostFacts, type UsageCostMode } from './usageCostFacts.js';
+import { compareUsageContributionOrder, readUsageContextOrder, type UsageContributionOrder } from './usageJoinedContributions.js';
 import { hasZeroUsageTokens } from './usageTokenCategories.js';
 import { readUsageMoney } from './usageMoney.js';
 
@@ -9,16 +10,27 @@ export type UsageLeaderDimension = Parameters<typeof resolveUsageContributionDim
 export type UsageLeaderContribution = Pick<UsageAnalyticsContribution,
     'sessionId' | 'agentId' | 'backendMode' | 'modelId' | 'projectKey' | 'workspaceId' | 'source' | 'tokens' | 'cost'>
     & Partial<Pick<UsageAnalyticsContribution, 'context'>> & Pick<UsageAnalyticsContribution, 'sourceContext'>
-    & { id?: string; machineId?: string | null; eventCount: number };
+    & { id?: string; machineId?: string | null; eventCount: number; observedAtMs?: number };
 type UsageLeader = NonNullable<NonNullable<UsageAnalyticsQueryResponse['leaders']>['models']>[number];
 type UsageRankedLeader = UsageLeader & { tokens: UsageLeaderContribution['tokens']; cost: UsageLeaderContribution['cost'] };
 type UsageRankContext = Pick<UsageAnalyticsBreakdownEntry, 'context' | 'latestContextUsedTokens' | 'latestContextWindowTokens'>;
 
-function recordUsageRankContext(decoration: UsageRankContext, context: UsageAnalyticsContribution['context'], dimension: UsageLeaderDimension): void {
-    if (context?.usedTokens != null || context?.windowTokens != null) decoration.context = context;
+/** Rows come in the order of their first contribution, and a joined row can reach past the ones after it. */
+function recordUsageRankContext(decoration: UsageRankContext, latest: Map<keyof UsageRankContext, UsageContributionOrder>,
+    row: Pick<UsageLeaderContribution, 'context' | 'observedAtMs'>, dimension: UsageLeaderDimension): void {
+    const { context, observedAtMs } = row;
+    if (!context) return;
+    const order = readUsageContextOrder(row, observedAtMs ?? Infinity);
+    const isLatest = (field: keyof UsageRankContext) => {
+        const previous = latest.get(field);
+        if (previous && compareUsageContributionOrder(order, previous) < 0) return false;
+        latest.set(field, order);
+        return true;
+    };
+    if ((context.usedTokens != null || context.windowTokens != null) && isLatest('context')) decoration.context = context;
     if (dimension === 'session') {
-        if (context?.usedTokens != null) decoration.latestContextUsedTokens = context.usedTokens;
-        if (context?.windowTokens != null) decoration.latestContextWindowTokens = context.windowTokens;
+        if (context.usedTokens != null && isLatest('latestContextUsedTokens')) decoration.latestContextUsedTokens = context.usedTokens;
+        if (context.windowTokens != null && isLatest('latestContextWindowTokens')) decoration.latestContextWindowTokens = context.windowTokens;
     }
 }
 
@@ -82,20 +94,20 @@ export function selectUsageLeaderTokenFrontier<T extends UsageLeaderContribution
 
 function* prepareUsageLeaderTokenFrontierSteps<T extends UsageLeaderContribution>(rows: readonly T[],
     dimension: UsageLeaderDimension, topLimit: number, labels: ReadonlyMap<string, string | undefined>, collectContext = false, shouldYield?: () => boolean) {
-    type Group = { value: Omit<UsageRankedLeader, 'cost'> & { label: string }; rows: T[]; decoration?: UsageRankContext };
+    type Group = { value: Omit<UsageRankedLeader, 'cost'> & { label: string }; rows: T[]; decoration?: UsageRankContext; latest: Map<keyof UsageRankContext, UsageContributionOrder> };
     const groups = new Map<string, Group>();
     for (const row of rows) {
         const key = resolveUsageContributionDimensionKey(row, dimension) ?? 'unknown';
         let group = groups.get(key);
         if (!group) {
-            group = { value: { key, label: labels.get(key) ?? key, eventCount: 0, tokens: createEmptyUsageTokens() }, rows: [] };
+            group = { value: { key, label: labels.get(key) ?? key, eventCount: 0, tokens: createEmptyUsageTokens() }, rows: [], latest: new Map() };
             groups.set(key, group);
         }
         group.rows.push(row);
         group.value.eventCount += row.eventCount;
         group.value.tokens = addUsageMeasuredTokens(group.value.tokens, row.tokens);
         if (collectContext && row.context != null) {
-            recordUsageRankContext(group.decoration ??= {}, row.context, dimension);
+            recordUsageRankContext(group.decoration ??= {}, group.latest, row, dimension);
         }
         if (shouldYield?.()) yield;
     }
@@ -229,12 +241,15 @@ export function decorateUsageBreakdownList<T extends Omit<UsageAnalyticsBreakdow
     rows: readonly (UsageLeaderContribution & Pick<UsageAnalyticsContribution, 'context'>)[],
     dimension: UsageLeaderDimension, previous: readonly UsageAnalyticsBreakdownEntry[] = []): T[] {
     const decorations = new Map<string, UsageRankContext>();
+    const latest = new Map<string, Map<keyof UsageRankContext, UsageContributionOrder>>();
     for (const entry of previous) decorations.set(entry.key, { context: entry.context,
         latestContextUsedTokens: entry.latestContextUsedTokens, latestContextWindowTokens: entry.latestContextWindowTokens });
     for (const row of rows) {
         const key = resolveUsageContributionDimensionKey(row, dimension) ?? 'unknown';
         const decoration = decorations.get(key) ?? {};
-        recordUsageRankContext(decoration, row.context, dimension);
+        let held = latest.get(key);
+        if (!held) latest.set(key, held = new Map());
+        recordUsageRankContext(decoration, held, row, dimension);
         decorations.set(key, decoration);
     }
     return entries.map(leader => ({ ...leader, ...decorations.get(leader.key) }));

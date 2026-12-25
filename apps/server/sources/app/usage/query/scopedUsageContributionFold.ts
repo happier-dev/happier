@@ -5,6 +5,7 @@ import { addUsageCost, addUsageTokens, createEmptyUsageCost, createEmptyUsageTok
 import type { ResolvedScopedUsageContributions, ScopedUsageContribution, ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { isScopedUsageTurnDelta, readKeyedUsageThread, readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
+import type { UsageSessionMembership } from './usageQueryFilters';
 import { withoutRepeatedUsageSums } from './withoutRepeatedUsageSums';
 import { readUsageSum, usageSumReplyKey, usageSumReplyKeys } from '../usageSum';
 import { comparableScopedUsageCost, createScopedUsageCheckpointCost, scopedReportedUsageCostKind } from './scopedUsageCheckpointCost';
@@ -268,9 +269,21 @@ function isUsageOccupancyOnly(row: ScopedUsageEventRow): boolean {
         && !usageHasAnyValue(row.tokens, row.cost);
 }
 
+/** One conversation can hold hundreds of thousands of rows. Others are served between two of them. */
+type FoldSteps<Result> = Generator<void, Result, void>;
+
+function complete<Result>(steps: FoldSteps<Result>): Result {
+    let next = steps.next();
+    while (!next.done) next = steps.next();
+    return next.value;
+}
+
+const never = () => false;
+
 /** The canonical one-shot accounting fold shared by scalar and batch reads. */
-function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
-    ranks: Map<string, number>): ResolvedScopedUsageContributions {
+function* foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
+    ranks: Map<string, number>, shouldYield: () => boolean, sessionMembership?: UsageSessionMembership): FoldSteps<ResolvedScopedUsageContributions> {
+    const isInScope = (row: Pick<ScopedUsageEventRow, 'sessionId'>) => sessionMembership?.(row.sessionId) ?? true;
     const rank = (id: string) => ranks.get(id) ?? Infinity;
     const compare = (left: ScopedUsageEventRow, right: ScopedUsageEventRow) =>
         rank(left.id) - rank(right.id) || left.id.localeCompare(right.id);
@@ -279,12 +292,14 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
     const candidates: ScopedUsageEventRow[] = [];
     const replaced = new Set<string>();
     for (const input of [...rows].sort(compare)) {
+        if (shouldYield()) yield;
         const row = input.accountingEvidence ? input
             : { ...input, accountingEvidence: readScopedUsageAccountingEvidence(input) };
         const identity = scopedUsageInferenceId(row);
         if (!identity) { candidates.push(row); continue; }
         const previous = inferred.get(identity);
-        if (previous && (previous.tokens.total !== row.tokens.total || previous.modelId !== row.modelId))
+        if (previous && (previous.tokens.total !== row.tokens.total || previous.modelId !== row.modelId)
+            && (isInScope(previous) || isInScope(row)))
             inferenceAmbiguous = true;
         const previousPath = previous?.accountingEvidence?.accounting?.path;
         const path = row.accountingEvidence?.accounting?.path;
@@ -311,12 +326,17 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
     let reportedCoverageStartIndex = 0;
     const snapshotReasons = new Set<UsageAccountingCoverageReason>();
     const uncorrelatedSources = new Set<string | null>();
+    let hasInScopeUncorrelatedTurn = false;
     for (const row of selected) {
+        if (shouldYield()) yield;
         if (isScopedUsageTurnDelta(row)) {
             const item = contribution(row);
             base.push(item);
             pending.push(row);
-            if (!row.accountingEvidence?.accounting?.inferenceId) uncorrelatedSources.add(row.source);
+            if (!row.accountingEvidence?.accounting?.inferenceId) {
+                uncorrelatedSources.add(row.source);
+                hasInScopeUncorrelatedTurn ||= isInScope(row);
+            }
             continue;
         }
         const hasMeasuredTokens = row.tokens.input !== null || row.tokens.output !== null || row.tokens.reasoning !== null
@@ -354,7 +374,7 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             pendingTokenDeltas = intervalTokens;
         }
         if (reset) reportedCoverageStartIndex = intervalStartIndex;
-        if (reset && !witnessedReset) snapshotReasons.add('counter_discontinuity');
+        if (reset && !witnessedReset && isInScope(row)) snapshotReasons.add('counter_discontinuity');
         const baselineTokens: UsageAnalyticsTokens = previousTokenSnapshot && !reset ? previousTokenSnapshot.tokens : createEmptyUsageTokens();
         const missingBaseline = hasTokenSnapshot && !previousTokenSnapshot
             && row.tokens.total !== null
@@ -362,7 +382,8 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             && canMissBaseline(row);
         const increaseTokens = subtractUsageTokens(row.tokens, baselineTokens);
         if (hasTokenSnapshot && increaseTokens.total !== null && pendingTokenDeltas.total !== null
-            && increaseTokens.total < pendingTokenDeltas.total) snapshotReasons.add('ambiguous_overlap');
+            && increaseTokens.total < pendingTokenDeltas.total
+            && (isInScope(row) || pending.some(isInScope))) snapshotReasons.add('ambiguous_overlap');
         let nextTokenSnapshot: (ScopedUsageEventRow & { tokens: UsageAnalyticsTokens }) | undefined =
             hasTokenSnapshot ? retainSnapshotMeasurements(row, reset ? undefined : previousTokenSnapshot) : undefined;
         // A turn can report parts without a total. Its measured whole is covered here too, or it would count twice.
@@ -397,14 +418,24 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
         const totalId = hasResidual ? `${row.id}:reported` : row.id;
         ranks.set(totalId, rank(row.id));
         if (hasReportedTotal) {
+            const totalInScope = isInScope(row);
+            let coversOutsideScope = false;
             for (let index = reportedCoverageStartIndex; index < base.length; index++) {
                 const item = base[index]!;
                 const reported = resolveUsageCostFacts(item.cost).some(fact => fact.kind === scopedReportedUsageCostKind(item.cost));
                 if (!reported && item.cost.currency === row.cost.currency) {
+                    const itemInScope = isInScope(item);
+                    if (totalInScope && !itemInScope) {
+                        coversOutsideScope = true;
+                        continue;
+                    }
                     coveredIds.push(item.id);
-                    base[index] = { ...item, cost: { ...item.cost, reportedTotalId: totalId } };
+                    base[index] = { ...item, cost: { ...item.cost,
+                        reportedTotalId: itemInScope === totalInScope ? totalId : `${item.id}:outside-session` } };
                 }
             }
+            // An unmatchable reference preserves partial cost scope without publishing peer ids or counts.
+            if (coversOutsideScope) coveredIds.push(`${totalId}:outside-session`);
         }
         const coverageReasons: UsageAccountingCoverageReason[] = missingBaseline ? ['missing_baseline'] : [];
         // Only a complete cumulative population can witness its model. Partial
@@ -460,7 +491,7 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
     const globalReasons = new Set<UsageAccountingCoverageReason>();
     if (inferenceAmbiguous) globalReasons.add('ambiguous_overlap');
     for (const reason of snapshotReasons) globalReasons.add(reason);
-    if (uncorrelatedSources.size > 1) globalReasons.add('ambiguous_overlap');
+    if (hasInScopeUncorrelatedTurn && uncorrelatedSources.size > 1) globalReasons.add('ambiguous_overlap');
     // Every base entry was created by this fold in the already-ranked input
     // order, including adjacent residual/report entries with the same rank.
     // Attach reasons to those owned entries; only the merged population needs
@@ -759,7 +790,7 @@ function prepareThreadReportedTotals(ordered: readonly ScopedUsageEventRow[], ra
     const totals = new Map<string, ScopedUsageContribution>();
     const finals = ordered.filter(row => row.scope === 'session_final' && row.cost.reportedUsd !== null);
     if (finals.length === 0) return totals;
-    const { totalContributions } = foldRetainedUsageContributions(ordered, ranks);
+    const { totalContributions } = complete(foldRetainedUsageContributions(ordered, ranks, never));
     const contributions = new Map(totalContributions.map(row => [row.id, row]));
     for (const { id } of finals) {
         const total = contributions.get(`${id}:reported`) ?? contributions.get(id);
@@ -867,8 +898,8 @@ function normalizeThreadCheckpoint(row: ThreadUsageObservation, counter: UsageCo
     return { checkpoint, level, snapshot: counter.last, reset };
 }
 
-function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<string, number>,
-    diagnostics: UsageDiagnostics, reconciledEvidenceIds: Set<string>): ScopedUsageContribution[] {
+function* foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<string, number>,
+    diagnostics: UsageDiagnostics, reconciledEvidenceIds: Set<string>, shouldYield: () => boolean): FoldSteps<ScopedUsageContribution[]> {
     const ordered = [...rows].sort((left, right) => ranks.get(left.id)! - ranks.get(right.id)!);
     const reportedTotals = prepareThreadReportedTotals(ordered, ranks);
     const checkpoints = new Map<ThreadUsageSource, ReturnType<typeof createCheckpointBounds>>([
@@ -888,6 +919,7 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
     let trackMeasured = false;
     let seenMessage = false;
     for (const [index, observed] of ordered.entries()) {
+        if (shouldYield()) yield;
         const scoped = reportedTotals.get(observed.id);
         const cost = scoped
             ? { ...createEmptyUsageCost(observed.cost.currency), billingContext: observed.cost.billingContext }
@@ -1013,7 +1045,7 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
 /** Released reports have a final observation time, rather than a live competing counter. */
 export function foldReleasedUsageContributions(legacy: readonly ScopedUsageEventRow[],
     modernPrefix: readonly ScopedUsageContribution[], ranks: Map<string, number>): ResolvedScopedUsageContributions {
-    const before = foldRetainedUsageContributions(legacy, ranks);
+    const before = complete(foldRetainedUsageContributions(legacy, ranks, never));
     if (modernPrefix.length === 0) return before;
     let modernTokens = createEmptyUsageTokens();
     const modernCosts = new Map<string, ScopedUsageEventRow['cost']>();
@@ -1041,25 +1073,30 @@ export function foldReleasedUsageContributions(legacy: readonly ScopedUsageEvent
 }
 
 /** Choose the accounting contract only after Home's admission has scoped the rows. */
-function foldScopedUsageSeries(rows: readonly ScopedUsageEventRow[],
-    ranks: Map<string, number>): ResolvedScopedUsageContributions {
+function* foldScopedUsageSeries(rows: readonly ScopedUsageEventRow[],
+    ranks: Map<string, number>, shouldYield: () => boolean, sessionMembership?: UsageSessionMembership): FoldSteps<ResolvedScopedUsageContributions> {
     const first = rows[0] && readKeyedUsageThread(rows[0]);
     if (!first || !rows.every(row => readKeyedUsageThread(row) === first)
         || !rows.some(row => threadUsageSource(row) !== threadUsageSource(rows[0]!))) {
-        return foldRetainedUsageContributions(rows, ranks);
+        return yield* foldRetainedUsageContributions(rows, ranks, shouldYield, sessionMembership);
     }
     const diagnostics = createUsageDiagnostics();
     const reconciledEvidenceIds = new Set<string>();
-    const contributions = foldNativeThread(rows, ranks, diagnostics, reconciledEvidenceIds);
+    const contributions = yield* foldNativeThread(rows, ranks, diagnostics, reconciledEvidenceIds, shouldYield);
     const resolved = resolveUsagePopulation(contributions, diagnostics, ranks);
     return reconciledEvidenceIds.size ? { ...resolved, reconciledEvidenceIds } : resolved;
 }
 
 export function foldScopedUsageContributions(stored: readonly ScopedUsageEventRow[],
-    ranks: Map<string, number>): ResolvedScopedUsageContributions {
+    ranks: Map<string, number>, sessionMembership?: UsageSessionMembership): ResolvedScopedUsageContributions {
+    return complete(foldScopedUsageContributionsSteps(stored, ranks, never, sessionMembership));
+}
+
+export function* foldScopedUsageContributionsSteps(stored: readonly ScopedUsageEventRow[],
+    ranks: Map<string, number>, shouldYield: () => boolean, sessionMembership?: UsageSessionMembership): FoldSteps<ResolvedScopedUsageContributions> {
     const rows = continueReopenedCounters(withoutRepeatedUsageSums(stored), ranks);
     const boundary = rows.find(row => row.scope === usageRetentionBoundaryScope);
-    if (!boundary) return foldScopedUsageSeries(rows, ranks);
+    if (!boundary) return yield* foldScopedUsageSeries(rows, ranks, shouldYield, sessionMembership);
 
     const live = rows.filter(row => row !== boundary);
     const baseline = boundary.isCumulative ? { ...boundary, scope: 'session_cumulative' } : undefined;
@@ -1086,7 +1123,7 @@ export function foldScopedUsageContributions(stored: readonly ScopedUsageEventRo
         withheld.add(ranks.get(checkpoint.id));
         diagnostics.note(checkpoint, 'missing_baseline');
     }
-    const folded = foldScopedUsageSeries(baseline ? [...live, baseline] : live, ranks);
+    const folded = yield* foldScopedUsageSeries(baseline ? [...live, baseline] : live, ranks, shouldYield, sessionMembership);
     const contributions = folded.totalContributions.filter(row => !withheld.has(ranks.get(row.id)))
         .map(row => row.cost.reportedTotalId && withheld.has(ranks.get(row.cost.reportedTotalId))
             ? { ...row, cost: { ...row.cost, reportedTotalId: undefined } } : row);

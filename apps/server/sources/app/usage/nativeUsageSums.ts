@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type { UsageAccountingMetadata, UsageNativeAccountingSubject } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { readUsageSum, usageSumHoldsReply, usageSumReplyKey, usageSumReplyKeys, USAGE_SUM_KEY_PREFIX, USAGE_SUM_QUARTER_MS, USAGE_SUM_REPLY_KEY_LENGTH, type UsageSum, type UsageSumAmounts } from './usageSum';
+import { readUsageSum, usageSumDimensions, usageSumHoldsReply, usageSumReplyKey, usageSumReplyKeys, USAGE_SUM_KEY_PREFIX, USAGE_SUM_QUARTER_MS, USAGE_SUM_REPLY_KEY_LENGTH, type UsageSum, type UsageSumAmounts } from './usageSum';
 
 /**
  * An Agent's own history is stored as sums of a quarter of an hour, so no page changes. In the order of time, one
@@ -18,7 +18,7 @@ type Measured = Readonly<{
     data: SumData;
     atMs: number;
     amounts: UsageSumAmounts;
-    /** What the pages, prices and the fold tell apart. Only records that agree in all of it share a row. */
+    /** `usageSumDimensions`: only records that agree in all of it share a row. */
     dimensions: string;
 }>;
 type Replies = Measured & Readonly<{ sum: UsageSum }>;
@@ -48,16 +48,15 @@ function withAccounting(data: SumData, change: Partial<UsageAccountingMetadata>)
 }
 
 function measure(data: SumData): Measured {
-    const { longCacheWriteTokens, counterEpoch, inputIncludesCache, outputIncludesReasoning } = accountingOf(data);
+    const accounting = accountingOf(data);
+    const { longCacheWriteTokens } = accounting;
     const amounts: UsageSumAmounts = {
         columns: amountColumns.map(column => data[column] ?? null),
         ...(data.costBreakdown ? { breakdown: JSON.parse(data.costBreakdown) as Record<string, number> } : {}),
         ...(longCacheWriteTokens !== undefined ? { longCacheWriteTokens } : {}),
     };
     return { data, amounts, atMs: (data.observedAt as Date).getTime(),
-        dimensions: JSON.stringify([data.agentId, data.backendMode, data.modelId, data.projectKey, data.workspaceId,
-            data.billingContext, data.costSource, data.currency, counterEpoch, inputIncludesCache, outputIncludesReasoning,
-            amounts.columns.map(value => value === null), Object.keys(amounts.breakdown ?? {}).sort(), longCacheWriteTokens === undefined]) };
+        dimensions: JSON.stringify(usageSumDimensions(data, accounting, amounts.columns, amounts.breakdown)) };
 }
 
 /** A native record that a sum can hold. Records with a Session or their own detail stay single. */

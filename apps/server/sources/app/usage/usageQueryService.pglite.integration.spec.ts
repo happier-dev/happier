@@ -26,7 +26,10 @@ import { prepareUsageAnalyticsSnapshot, projectUsageAnalyticsPopulation } from '
 import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
 import { captureUsageAnalyticsBatch, captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
 import { recordNativeUsageEventBatch } from './usageWriteService';
+import { sweepUsageHistory } from './query/sweepUsageHistory';
+import { UsageHistory } from './query/usageHistory';
 import { UsageQueryTiming } from './query/usageQueryTiming';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 type EventReadCount = { reads: number; ormRows: number; rowCounts?: number[]; metadataRows?: number; bodyRows?: number };
 
@@ -101,6 +104,26 @@ describe('Usage analytics PostgreSQL event transport', () => {
             restoreEnv(originalEnv);
             if (root) await rm(root, { recursive: true, force: true });
         }
+    });
+
+    it('pages linked older IDs even when they share an instant, preserving the replay order', async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { id: sessionId } = await db.session.create({ data: { accountId, tag: 'older-pages', encryptionMode: 'plain', metadata: '{}' } });
+        const seed = { accountId, sessionId, agentId: 'codex', source: 'codex_app_server', scope: 'session_cumulative', isCumulative: true };
+        await db.usageEvent.createMany({ data: [
+            ...Array.from({ length: 1_200 }, (_, index) => ({ ...seed, id: `${accountId}-${String(1_199 - index).padStart(4, '0')}`,
+                observedAt: new Date(500), createdAt: new Date(501 + index), totalTokens: index + 1 })),
+            { ...seed, observedAt: new Date(2_000), createdAt: new Date(2_000), totalTokens: 1_207 },
+        ] });
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1_900, endMs: 2_100 } });
+        const history = new UsageHistory([{ query, timeZoneOffsetsMinutes: [0], single: true, modelOrder: false }]);
+        const count: EventReadCount = { reads: 0, ormRows: 0, rowCounts: [] };
+        const native = await sweepUsageHistory(read => inReadSnapshot(tx => read(countUsageEventReads(tx, count))), accountId, [query], history);
+        const steps = history.project(native, () => false);
+        let next = steps.next();
+        while (!next.done) next = steps.next();
+        expect.soft(next.value[0]?.totalContributions.map(row => row.tokens.total)).toEqual([7]);
+        expect(count.rowCounts).toEqual([1_000, 200]);
     });
 
     // First: the next test replaces `db.$transaction`, after which a savepoint opens on the client instead.
@@ -294,12 +317,15 @@ describe('Usage analytics PostgreSQL event transport', () => {
         const query = { dateRange: { startMs: 100, endMs: 200 }, includeSeries: false };
         const body = { queries: [query, { ...query, includeSeries: true },
             { ...query, dateRange: { startMs: 100, endMs: 116 } }], contributionQueries: [] };
-        const cost = { packedRows: 0, objectMetadataDecodes: 0, historicalMetadataDecodes: 0 };
+        const cost = { eventRows: 0, objectMetadataDecodes: 0, historicalMetadataDecodes: 0 };
+        const stop = observePrismaRequests(db, { after(request, rows) {
+            if (request.model === 'UsageEvent' && request.action === 'findMany' && Array.isArray(rows)) {
+                cost.eventRows += rows.filter(row => typeof row?.id === 'string' && row.id.startsWith(prefix)).length;
+            }
+        } });
         const parse = JSON.parse;
         const observe = vi.spyOn(JSON, 'parse').mockImplementation((...args: Parameters<typeof JSON.parse>) => {
             const decoded: unknown = parse(...args);
-            if (Array.isArray(decoded) && decoded[0] === 'body' && typeof decoded[1] === 'string'
-                && decoded[1].startsWith(prefix)) cost.packedRows++;
             if (typeof decoded === 'object' && decoded !== null && 'packedMetadataFixture' in decoded) {
                 if (decoded.packedMetadataFixture === 'object') cost.objectMetadataDecodes++;
                 if (decoded.packedMetadataFixture === 'historical') cost.historicalMetadataDecodes++;
@@ -312,6 +338,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
                     headers: { 'x-test-user-id': account.id }, payload: body });
                 const response = await read();
                 observe.mockRestore();
+                stop();
                 expect(response.statusCode).toBe(200);
                 const batch = UsageAnalyticsQueryBatchResponseSchema.parse(response.json());
                 expect(batch.results.map(row => 'value' in row ? row.value.totals.tokens.total : row.error))
@@ -325,11 +352,13 @@ describe('Usage analytics PostgreSQL event transport', () => {
                 }));
                 const historical = await read();
                 expect(historical.body).toBe(response.body);
-                expect(cost, 'one packed decode per row per batch, plus one decode for the historical string')
-                    .toEqual({ packedRows: rowCount, objectMetadataDecodes: 0, historicalMetadataDecodes: 1 });
+                // The PostgreSQL adapter decodes object metadata while the Usage reader decodes historical string metadata.
+                expect(cost, 'fetch and decode each event once for all slices')
+                    .toEqual({ eventRows: rowCount, objectMetadataDecodes: rowCount - 1, historicalMetadataDecodes: 1 });
             });
         } finally {
             observe.mockRestore();
+            stop();
             await db.account.delete({ where: { id: account.id } });
         }
     });

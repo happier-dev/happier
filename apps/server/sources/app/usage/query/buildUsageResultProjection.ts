@@ -4,6 +4,7 @@ import { projectUsageContributionTokenCategories } from '@happier-dev/protocol/u
 import { readUsageRequestAttribution } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 import { isScopedUsageTurnDelta, readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
 import { resolveUsageContributionDimensionKey } from "@happier-dev/protocol/usage/usageCost";
+import { joinedUsageContributions, readJoinedUsageContributions, usageContextOrder, type UsageContextOrder } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import { hasWholeUsageTokenCategories, resolveObservedUsageTokenCategories } from "@happier-dev/protocol/usage/usageTokenCategories";
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from "@happier-dev/protocol/providers/ids";
 
@@ -51,6 +52,8 @@ export interface UsageResultProjectionInput {
 
 function projectScopedUsageContributionWithCategories(row: ScopedUsageContribution,
     categories: UsageObservationTokens | null): UsageAnalyticsContribution {
+    const joined = readJoinedUsageContributions(row);
+    const contextOrder = (row as UsageContextOrder)[usageContextOrder];
     return {
         id: row.id, eventCount: usageContributionEventCount(row), context: { usedTokens: row.contextUsedTokens, windowTokens: row.contextWindowTokens },
         observedAtMs: row.observedAt.getTime(), sessionId: row.sessionId, turnId: row.turnId,
@@ -58,6 +61,8 @@ function projectScopedUsageContributionWithCategories(row: ScopedUsageContributi
         ...resolveUsageContributionProviderAttribution(row),
         workspaceId: row.workspaceId, source: row.source, sourceContext: resolveUsageContributionSourceContext(row), tokens: row.tokens, cost: row.cost,
         ...(categories ? { tokenCategories: categories } : {}),
+        ...(joined ? { [joinedUsageContributions]: joined } : {}),
+        ...(contextOrder ? { [usageContextOrder]: contextOrder } : {}),
     };
 }
 
