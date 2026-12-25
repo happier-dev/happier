@@ -851,7 +851,7 @@ function artifactRecipientReadSelect(actorAccountId?: string) {
 
 function artifactReadAdmissionSelect(actorAccountId?: string) {
     const facts = artifactAccessFactsSelect(actorAccountId);
-    return { ...facts, ...artifactRecipientReadSelect(actorAccountId), bodyWrittenBy: true } as const;
+    return { ...facts, ...artifactRecipientReadSelect(actorAccountId), bodyWrittenBy: true, writtenByOthers: true } as const;
 }
 
 type ArtifactRecipientKeys = Prisma.ArtifactGetPayload<{
