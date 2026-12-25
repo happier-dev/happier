@@ -11,6 +11,11 @@ export const HAPPIER_GRID_MONTH_GAP_PX = 8;
 /** A dot grid's row labels stand in this gutter, this far from the first cell. */
 export const HAPPIER_GRID_ROW_LABEL_GAP_PX = 8;
 const COMPACT_ROW_GAP_PX = 4;
+/**
+ * A dot grid's square cell grows with its column up to this size, then stays centred in it. A day of 24 hours reaches it
+ * at the widest a Rhythm grid stands alone (879 px), so only a grid of few columns, or a wider one, is held back.
+ */
+export const HAPPIER_DOT_CELL_MAX_PX = 32;
 
 export type HappierGridBarGeometry = Readonly<{
   width: number | null;
@@ -118,7 +123,8 @@ export function resolveHappierDataGridGeometry(
 }
 
 /**
- * The drawn grid's height when it is given `widthPx` (a dot grid's cells are as tall as they are wide). The caption
+ * The drawn grid's height when it is given `widthPx` (a dot grid's cells are as tall as they are wide,
+ * up to `HAPPIER_DOT_CELL_MAX_PX`). The caption
  * above it (`annotation`) and the selection readout under it are the caller's lines, not the grid's.
  */
 export function resolveHappierDataGridContentHeightPx(
@@ -141,7 +147,7 @@ export function resolveHappierDataGridContentHeightPx(
         (cells - 1) * geometry.gap) /
         cells,
     );
-    rowHeight = Math.max(geometry.labelRowHeight, cellWidth);
+    rowHeight = Math.max(geometry.labelRowHeight, Math.min(HAPPIER_DOT_CELL_MAX_PX, cellWidth));
   } else rowHeight = geometry.cellSize;
   const cellsHeight =
     rowCount * rowHeight +

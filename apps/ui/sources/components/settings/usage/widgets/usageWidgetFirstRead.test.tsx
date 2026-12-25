@@ -150,9 +150,9 @@ it('holds Night shift with chosen hours as its hero, its night-hour dots at the 
   try {
     const screen = await renderScreen(presentAt(640, <UsageWidgetFirstRead id="usage_night_shift" input={{}} query={periodOf(30)} testID="card.night.loading" />));
     expect(screen.findAllByType(HappierDataMetric).map((metric) => [metric.props.size, metric.props.pending])).toEqual([['hero', true]]);
-    // Seven rows of eight night hours (23–06) across 640 px: the Mon label gutter and 8 px, eight cells 3 px apart as tall as they are wide, 4 px rows, the hour axis.
+    // Seven rows of eight night hours (23–06): their columns are wider than the grid's largest cell (32 px), 4 px rows, the hour axis.
     const heights = screen.findAllByType(HappierSkeletonBlock).map((block) => block.props.height);
-    expect(heights).toContain(7 * ((640 - 28 - 8 - 7 * 3) / 8) + 6 * 4 + 4 + 14);
+    expect(heights).toContain(7 * 32 + 6 * 4 + 4 + 14);
   } finally {
     await act(async () => { storage.setState(state => ({ settings: { ...state.settings, usageNightHoursV1: original } })); });
   }

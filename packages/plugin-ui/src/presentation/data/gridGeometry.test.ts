@@ -16,6 +16,8 @@ describe('resolveHappierDataGridContentHeightPx', () => {
     const dots = resolveHappierDataGridGeometry({ variant: 'dots', rows: 7, columns: 24, wideRowLabels: true, columnLabels: true });
     // (483 − 28 label − 8 gap − 23 × 3) / 24 = 15.75 per row; six 4 px row gaps; the hour axis under it.
     expect(resolveHappierDataGridContentHeightPx(dots, 7, 24, 483)).toBeCloseTo(7 * 15.75 + 6 * 4 + 4 + 14);
+    // Few columns don't stretch into tall rows.
+    expect(resolveHappierDataGridContentHeightPx({ ...dots, axisRow: false }, 7, 3, 1048)).toBe(7 * 32 + 6 * 4);
     // A narrow grid never draws its rows shorter than their labels' line.
     expect(resolveHappierDataGridContentHeightPx(dots, 7, 24, 200)).toBe(7 * 14 + 6 * 4 + 4 + 14);
   });

@@ -8,7 +8,7 @@ import type { HappierFocusable, HappierLayoutChangeEvent } from '../portableType
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { formatHappierDataValue } from './dataModel.js';
-import { HAPPIER_GRID_ROW_LABEL_GAP_PX, resolveHappierDataGridGeometry } from './gridGeometry.js';
+import { HAPPIER_DOT_CELL_MAX_PX, HAPPIER_GRID_ROW_LABEL_GAP_PX, resolveHappierDataGridGeometry } from './gridGeometry.js';
 import { ChartPlotHitTarget, chartMarkPosition, resolveChartColumnKey, type ChartControlOptions, type ChartDatumControl, type ChartPlotHit, type HappierChartDatum } from './ChartDatum.js';
 
 export type HappierGridAxis = Readonly<{ id: string; label: string }>;
@@ -225,10 +225,12 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
     const verticalGap = rowMajor ? geometry.contentGap : gap;
     // A strip or dot grid shares an axis whose measured width already excludes its gutters. Use it to
     // keep the selected ring on the visual cell rather than the flex slot (which includes its gap).
-    const measuredFlexibleWidth = geometry.axisRow ? axisWidth : null;
+    const measuredFlexibleWidth = geometry.axisRow || dots ? axisWidth : null;
     const flexibleCellWidth = measuredFlexibleWidth === null ? 1
       : Math.max(0, (measuredFlexibleWidth - Math.max(0, props.columns.length - 1) * gap) / Math.max(1, props.columns.length));
     const flexibleStride = flexibleCellWidth + (measuredFlexibleWidth === null ? 0 : gap);
+    // A wide column keeps its whole width as the target; the ring and the tooltip stand at the drawn dot cell.
+    const drawnCellWidth = dots ? Math.min(HAPPIER_DOT_CELL_MAX_PX, flexibleCellWidth) : flexibleCellWidth;
     const width = geometry.flexible ? measuredFlexibleWidth ?? Math.max(1, props.columns.length) : contentWidth;
     const height = geometry.flexible ? Math.max(1, props.rows.length) : Math.max(1, props.rows.length * cellHeight + Math.max(0, props.rows.length - 1) * verticalGap);
     const byKey = new Map<string, ChartPlotHit>();
@@ -237,7 +239,7 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
       const row = rowIndexes.get(cell.row);
       const column = columnIndexes.get(cell.column);
       if (row === undefined || column === undefined) continue;
-      const bounds = geometry.flexible ? { x: column * flexibleStride, y: row, width: flexibleCellWidth, height: 1 }
+      const bounds = geometry.flexible ? { x: column * flexibleStride + (flexibleCellWidth - drawnCellWidth) / 2, y: row, width: drawnCellWidth, height: 1 }
         : { x: column * stride, y: row * (cellHeight + verticalGap), width: cellSize, height: cellHeight };
       const datumOfCell = props.datumOfCell;
       const hit: ChartPlotHit = {
@@ -257,7 +259,7 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
       return byCoordinate.get(`${row}\u0000${column}`);
     };
     return { width, height, scaled: geometry.flexible, firstKey: firstCellId, byKey, hitAt };
-  }, [axisWidth, bar?.height, cellSize, contentWidth, exact, firstCellId, gap, geometry.axisRow, geometry.contentGap, geometry.flexible, geometry.stripCellHeight, ownsDensePlot, props.cells, props.columns, props.datumOfCell, props.rows, props.testID, rowMajor, stride, strip, visibleValue]);
+  }, [axisWidth, bar?.height, cellSize, contentWidth, dots, exact, firstCellId, gap, geometry.axisRow, geometry.contentGap, geometry.flexible, geometry.stripCellHeight, ownsDensePlot, props.cells, props.columns, props.datumOfCell, props.rows, props.testID, rowMajor, stride, strip, visibleValue]);
   const cellForNavigation = useCallback((cell: HappierGridCell, key: string) => {
     const rowIndex = props.rows.findIndex((entry) => entry.id === cell.row);
     const columnIndex = props.columns.findIndex((entry) => entry.id === cell.column);
@@ -298,12 +300,12 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
     const share = missing ? 0 : Math.max(0, cell.value ?? 0) / maximum;
     // screens-kit.js punch('dot'): r=.9 at zero, otherwise 1.3+4.4*share in a 12.4-wide slot.
     const diameterPercent = (missing || share === 0 ? 1.8 : 2.6 + 8.8 * share) / 12.4 * 100;
-    const mark = <View style={{ width: circles ? `${diameterPercent}%` : '100%', ...(bar ? { height: bar.height } : strip ? { height: geometry.stripCellHeight } : dots ? { aspectRatio: 1 } : { height: cellSize }),
+    const mark = <View style={{ width: circles ? `${diameterPercent}%` : '100%', ...(bar ? { height: bar.height } : strip ? { height: geometry.stripCellHeight } : dots ? { aspectRatio: 1, ...(circles ? null : { maxWidth: HAPPIER_DOT_CELL_MAX_PX, alignSelf: 'center' as const }) } : { height: cellSize }),
       borderRadius: circles ? 999 : bar ? bar.radius : strip || props.size === 'tile' ? 4 : dots ? 2 : 2.5,
       backgroundColor: cell.color ?? (missing || cell.value === 0 ? props.theme.colors.surface : props.theme.colors.info),
       opacity: circles || cell.color || missing || cell.value === 0 ? 1 : 0.16 + 0.84 * share,
       borderWidth: cell.emphasized || missing ? 1 : 0, borderColor: cell.emphasized ? props.theme.colors.info : props.theme.colors.divider }} />;
-    const visual = circles ? <View style={{ width: '100%', aspectRatio: 1, alignItems: 'center', justifyContent: 'center' }}>{mark}</View> : mark;
+    const visual = circles ? <View style={{ width: '100%', maxWidth: HAPPIER_DOT_CELL_MAX_PX, alignSelf: 'center', aspectRatio: 1, alignItems: 'center', justifyContent: 'center' }}>{mark}</View> : mark;
     if (props.decorative || !props.renderCell) return <View key={cell.id} style={slot}>{visual}</View>;
     const renderControl: ChartDatumControl = ({ interaction, accessibilityLabel, testID }: ChartControlOptions = {}) => <HappierPressable
       key={cell.id}
@@ -347,7 +349,10 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
   const grid = <>
     <View style={{ position: 'relative', gap: geometry.contentGap }}>
       {marks}
-      {ownsDensePlot && plotLayout ? <View pointerEvents="box-none" style={{ position: 'absolute', left: dots ? rowLabelWidth + HAPPIER_GRID_ROW_LABEL_GAP_PX : 0, right: 0, top: 0, bottom: 0 }}>
+      {ownsDensePlot && plotLayout ? <View pointerEvents="box-none"
+        // Without an axis row only this layer knows the width that the dot columns share.
+        onLayout={dots && !geometry.axisRow ? (event: HappierLayoutChangeEvent) => setAxisWidth(event.nativeEvent.layout.width) : undefined}
+        style={{ position: 'absolute', left: dots ? rowLabelWidth + HAPPIER_GRID_ROW_LABEL_GAP_PX : 0, right: 0, top: 0, bottom: 0 }}>
         <GridPlotLayer layout={plotLayout} selectedId={selectedId} onSelect={key => {
           const cell = cellById.get(key);
           if (cell) select(cell);
