@@ -114,6 +114,13 @@ describe('CLI inactive goal transport', () => {
             }
             throw new Error(`Unexpected HTTP boundary: ${url}`);
         });
+        // The Home is asked whether the caller leads the target, and says no.
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            expect(new URL(String(url)).pathname).toBe('/v2/sessions/read-batch');
+            expect(body).toMatchObject({ sessionIds: [sessionId], underSessionId: 'unrelated-session' });
+            transportReads.push('caller-leads-target');
+            return { status: 200, data: { results: [{ sessionId, detail: { status: 404, body: { error: 'Session not found' } } }] } };
+        });
         const requests: unknown[] = [];
         const handlers = new Map<string, (raw: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
         registerMachineSessionGoalRpcHandlers({ rpcHandlerManager: {
@@ -151,11 +158,11 @@ describe('CLI inactive goal transport', () => {
                     baseline: { machineId: 'target-machine', directory: '/repo' },
                     roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default',
                 },
-            } })).resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'action_scope_restricted' } });
+            } })).resolves.toMatchObject({ ok: false, errorCode: 'subtree_denied', details: { code: 'subtree_denied' } });
         expect(requests).toEqual([]);
         // A different invocation obtains fresh target facts and resolves the
         // authenticated caller's distinct Session before denying its scope.
-        expect(transportReads).toEqual(['currentness', 'session', 'currentness', 'session', 'currentness', 'caller-session']);
+        expect(transportReads).toEqual(['currentness', 'session', 'currentness', 'session', 'currentness', 'caller-session', 'caller-leads-target']);
     });
 
     it.each(['account_automation', undefined] as const)('retains automation authority and cancellation at the direct target daemon boundary (%s)', async authority => {
