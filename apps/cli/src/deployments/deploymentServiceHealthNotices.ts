@@ -377,7 +377,9 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         const row = rows.find(row => row.capabilities.restart && row.deployment && row.generation);
         const deployment = row?.deployment;
         const targetLinkId = environment.environment.runtimeTargetLinkId;
-        if (row?.generation && deployment && targetLinkId) choices.push({ actionId: 'deployments.restart', label: 'Restart service',
+        if (row?.generation && deployment && targetLinkId) choices.push({ actionId: 'deployments.restart',
+            // One press restarts one service: with several down the button names it.
+            label: rows.length > 1 ? `Restart ${deployment.service.composeService}` : 'Restart service',
             input: { serverId: input.serverId, environmentId: deployment.service.environmentId,
                 deploymentId: deployment.deploymentId, targetLinkId, machineId: deployment.service.machineId,
                 installationId: deployment.installationId, service: deployment.service, expectedGeneration: row.generation } });

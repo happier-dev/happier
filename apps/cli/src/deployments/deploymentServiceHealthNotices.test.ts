@@ -533,15 +533,16 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
     });
 
     it.each([
-        { down: 'stopped', closes: true },
-        { down: undefined, closes: false },
-    ] as const)('writes one Environment alert that names a stopped service and closes it when the service runs again only after a stop ($down)', async ({ down, closes }) => {
+        { down: 'stopped', closes: true, services: ['db'], names: 'db', restart: 'Restart service' },
+        { down: undefined, closes: false, services: ['db'], names: 'db', restart: 'Restart service' },
+        { down: 'stopped', closes: true, services: ['db', 'page'], names: 'db, page', restart: 'Restart db' },
+    ] as const)('writes one Environment alert that names a stopped service and closes it when the service runs again only after a stop ($down, $names)', async ({ down, closes, services, names, restart }) => {
         const http = createHttpHarness(accountId);
         const environment = createDeploymentEnvironmentDetailV1();
         const targetLink = environment.targetLinks[0]!.targetLink;
         const member = targetLink.members[0]!;
         const harness = createServiceHarness({ environmentId: environment.environment.id, machineId: member.machineId,
-            serverId: environment.environment.serverId, serviceNames: ['db'] });
+            serverId: environment.environment.serverId, serviceNames: services });
         const database = (status: 'down' | 'unknown', reason?: string, observedAtMs = 1) => ({ environment: environment.environment, targetLink,
             observations: [{ environmentId: environment.environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision,
                 machineId: member.machineId, installationId: member.installationId, role: 'runtime' as const, observedAtMs,
@@ -560,15 +561,16 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
         const phases = () => http.readStoredHeaders().map(header => header.healthPhase);
         try {
             await attachment.settled();
-            harness.setHealth(harness.handles[0]!, 'down', down);
+            for (const handle of harness.handles) harness.setHealth(handle, 'down', down);
             health.adopt(database('down', down, 2));
             await attachment.settled();
             expect(phases()).toEqual(['open']);
-            expect(http.readStoredHeaders()[0]).toMatchObject({ title: `Field Guide ${environment.content!.name}: db ${down === 'stopped' ? 'stopped' : 'needs attention'}` });
+            expect(http.readStoredHeaders()[0]).toMatchObject({ title: `Field Guide ${environment.content!.name}: ${names} ${down === 'stopped' ? 'stopped' : 'needs attention'}`,
+                recoveryChoices: [{ actionId: 'deployments.restart', label: restart }] });
             expect(http.readStoredTexts()[0]).toContain(down === 'stopped' ? 'db stopped on Production server.'
                 : 'db runs on Production server, but its health check fails.');
 
-            harness.setHealth(harness.handles[0]!, 'unknown', 'running_unverified');
+            for (const handle of harness.handles) harness.setHealth(handle, 'unknown', 'running_unverified');
             health.adopt(database('unknown', 'running_unverified', 3));
             await attachment.settled();
             expect(phases()).toEqual([closes ? 'recovered' : 'open']);
