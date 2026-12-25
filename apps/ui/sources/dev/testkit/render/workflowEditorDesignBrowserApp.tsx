@@ -9,7 +9,7 @@ import { DestinationInstanceHost } from '@/components/appShell/workspace/Destina
 import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { AppShellMaterialFrame } from '@/components/navigation/shell/AppShellMaterialFrame';
-import { WorkflowEditorBody } from '@/components/workflows/screens/WorkflowEditorBody';
+import { WorkflowEditorBody, type WorkflowEditorView } from '@/components/workflows/screens/WorkflowEditorBody';
 import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/editor/workflowEditorDraftStore';
 import { WorkflowEditorHostScreen } from '@/components/workflows/screens/WorkflowEditorHostScreen';
 import { WorkflowBuiltinEditorHostScreen } from '@/components/workflows/screens/WorkflowCatalogEditorHostScreen';
@@ -68,7 +68,7 @@ const HABIT_TRIGGERS = WorkflowTriggerSetV1Schema.parse({ automationId: 'qa-l10a
 function Habit() {
     const [draft, setDraft] = React.useState(habitDraft);
     const [selectedBlockId, selectBlock] = React.useState<string | null>(null);
-    const [view, setView] = React.useState<'steps' | 'flow'>('steps');
+    const [view, setView] = React.useState<WorkflowEditorView>('steps');
     const [target, setTarget] = React.useState<WorkflowAuthoringTarget>({ machineId: HABIT_MACHINE.id, directory: '/tmp' });
     const host = useWorkflowAuthoringHost({ projectTarget: target, serverId: 'home-a' });
     return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} machineName="NLDW4-5-40-40"
@@ -132,7 +132,7 @@ function releaseDraft() {
 function Release() {
     const [draft, setDraft] = React.useState<WorkflowEditorDraft>(releaseDraft);
     const [selectedBlockId, selectBlock] = React.useState<string | null>(null);
-    const [view, setView] = React.useState<'steps' | 'flow'>('steps');
+    const [view, setView] = React.useState<WorkflowEditorView>('steps');
     const [target, setTarget] = React.useState<WorkflowAuthoringTarget>({ machineId: HABIT_MACHINE.id, directory: '/home/me/src/happier' });
     const host = useWorkflowAuthoringHost({ projectTarget: target, serverId: 'home-a' });
     return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} machineName="NLDW4-5-40-40"
@@ -148,7 +148,7 @@ function Release() {
 function Pristine() {
     const [draft, setDraft] = React.useState(() => createWorkflowEditorDraft({ draftId: 'design13-pristine' }));
     const [selectedBlockId, selectBlock] = React.useState<string | null>(null);
-    const [view, setView] = React.useState<'steps' | 'flow'>('steps');
+    const [view, setView] = React.useState<WorkflowEditorView>('steps');
     const [target, setTarget] = React.useState<WorkflowAuthoringTarget | null>(null);
     const host = useWorkflowAuthoringHost({ projectTarget: target, serverId: 'home-a' });
     return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} machineName={null}
@@ -165,7 +165,7 @@ function Editor() {
         draftId: 'design12-wait', name: 'Release check', blocks: [],
     }), { request: { kind: 'wait' }, list: { kind: 'root' } }).draft);
     const [selectedBlockId, selectBlock] = React.useState<string | null>(null);
-    const [view, setView] = React.useState<'steps' | 'flow'>('steps');
+    const [view, setView] = React.useState<WorkflowEditorView>('steps');
     return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} machineName={null}
         selectedBlockId={selectedBlockId} onSelectBlock={selectBlock} onCustomizeBlock={selectBlock}
         view={view} onChangeView={setView} composerScope={{ kind: 'machine', machineId: null }}

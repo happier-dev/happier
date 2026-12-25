@@ -96,6 +96,7 @@ const HISTORY_WINDOW: WorkflowRunWindow = {
     failure: null,
     rows: [],
     runIds: [],
+    failureNewsRunIds: [],
     triggerDispositions: DISPOSITIONS,
     knownAt: NOW_MS,
     hasMore: false,
@@ -170,7 +171,7 @@ export function BrowserWorkflowsSpecimen() {
 
     const [selectedTarget, setSelectedTarget] = React.useState<BrowserTargetChoice>('userBrowser');
     const [pillOpen, setPillOpen] = React.useState(openByDefault && scene === 'session');
-    const [selectedRootPath, setSelectedRootPath] = React.useState(WORKTREES[0].path);
+    const [selectedRootPath, setSelectedRootPath] = React.useState<string>(WORKTREES[0].path);
 
     const show = (key: string) => scene === 'all' || scene === key;
 
@@ -236,7 +237,6 @@ export function BrowserWorkflowsSpecimen() {
                             onOpenPreview={NOOP}
                             onStop={NOOP}
                             onRestart={NOOP}
-                            onStopAll={NOOP}
                             testID="dev-session-programs-pill"
                         />
                     </View>
@@ -248,16 +248,14 @@ export function BrowserWorkflowsSpecimen() {
                             onShowOutput={NOOP}
                             onRestart={NOOP}
                             onStop={NOOP}
-                            onStopAll={NOOP}
                             testID="dev-session-programs-error"
                         />
                         <SessionRunningProgramsPill
                             programs={RUNNING_PROGRAMS}
                             connectionState="disconnected"
-                            lastSeenAgeMs={4 * 60_000}
+                            lastSeenAt={Date.now() - 4 * 60_000}
                             onOpenPreview={NOOP}
                             onStop={NOOP}
-                            onStopAll={NOOP}
                             testID="dev-session-programs-offline"
                         />
                     </View>

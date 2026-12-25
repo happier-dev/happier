@@ -13,7 +13,7 @@ const FOLLOWED_STATES: Partial<Record<WorkflowRunUpdateKindV1, 'succeeded' | 'fa
 
 async function isQuietForFollower(accountId: string, runId: string, updateKind: WorkflowRunUpdateKindV1): Promise<boolean> {
     const state = FOLLOWED_STATES[updateKind];
-    const event = state ? resolveWorkflowRunFollowEventV1({ state }) : null;
+    const event = state ? resolveWorkflowRunFollowEventV1({ state, attentionRequired: false }) : null;
     if (!event) return false;
     const policy = await readOwnWorkflowRunFollowPolicy({ accountId, runId });
     return policy !== null && !resolveFollowDeliveryV1({ policies: [policy], event }).person.push;

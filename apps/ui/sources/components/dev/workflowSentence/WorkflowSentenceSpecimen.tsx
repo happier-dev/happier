@@ -22,7 +22,7 @@ import {
   createWorkflowEditorDraft,
   type WorkflowEditorDraft,
 } from '@/sync/domains/workflows/workflowEditorDraft';
-import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { toWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 
 /**
  * Dev-only specimen of the workflow editor's Sentence view (workflows lab round 1116c), rendered through the
@@ -234,7 +234,7 @@ export function WorkflowSentenceSpecimen(
           status="ready"
           onRetry={() => {}}
           stepsUnsaved={false}
-          whereTarget={target}
+          whereTarget={target && toWorkflowTriggerProject(target)}
           whereSummary={null}
           inputs={[]}
           incomplete={{ state: incomplete, onChange: setIncomplete }}

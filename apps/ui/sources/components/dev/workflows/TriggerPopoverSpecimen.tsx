@@ -215,7 +215,7 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
           ) : (
             <>
               {props.scene === 'turn-off-pending' ? <TriggerTurnOffPendingCard testID="trigger-popover-specimen-turn-off-pending"
-                set={{ automationId: 'nightly', revision: 1 }} accountLifetime={null} /> : null}
+                set={{ automationId: 'nightly', revision: 1, enabled: false, health: 'available', triggers: [] }} accountLifetime={null} /> : null}
               <TriggerRunsOnRow
                 testID="trigger-popover-specimen-runs-on"
                 target={project}

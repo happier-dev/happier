@@ -152,7 +152,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     // Who would start it while the person is away, read as the trigger page reads it, so what is missing is said before the press.
     const unsaved = React.useMemo(() => composerAutomation && preset && missing === null ? buildSeed(draft, null) : null,
         [buildSeed, composerAutomation, draft, missing, preset]);
-    const custody = useTriggerPresetCustody({ accountLifetime, target: unsaved?.kind === 'ready' ? unsaved.project : null,
+    const custody = useTriggerPresetCustody({ accountLifetime, target: unsaved?.kind === 'ready' && unsaved.project ? toWorkflowTriggerProject(unsaved.project) : null,
         ...(unsaved?.kind === 'ready' ? { definition: unsaved.draft } : {}) });
     const unattended = custody?.action || custody?.cannotStart ? custody : null;
     const [created, setCreated] = React.useState<CreatedAutomation | null>(null);
