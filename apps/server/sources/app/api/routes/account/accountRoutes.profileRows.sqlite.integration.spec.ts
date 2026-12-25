@@ -28,6 +28,7 @@ import { artifactsRoutes } from '../artifacts/artifactsRoutes';
 import { inTx } from '@/storage/inTx';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { randomUUID } from 'node:crypto';
+import * as privacyKit from 'privacy-kit';
 import { writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { migrateLegacyAiLaunchProfilesV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
@@ -332,6 +333,57 @@ describe('Account Profile rows (SQLite)', () => {
                 .toMatchObject({ status: 'updated', revision: 0, referenceGuardRevision: 0 });
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ settingsVersion: 5, settings });
         } finally { await app.close(); }
+    });
+
+    it("keeps a member's own secret for a Team-owned Preset in the member's record, and refuses somebody outside the Team", async () => {
+        const [member, outsider] = await Promise.all([1, 2].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
+        const team = await db.team.create({ data: { name: 'Preset team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: member!.id, role: 'member' } });
+        const id = 'team-preset', artifactId = randomUUID(), resourceId = randomUUID(), ref = formatSharedSavedSecretRefV1(resourceId);
+        const profile = { ...record.definition.profile, id, envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: false }] };
+        const shared = await db.artifact.create({ data: { id: artifactId, ownerTeamId: team.id, teamEncryptionMode: 'plain', kind: 'launch-profile.v1',
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: id, name: profile.name })), headerVersion: 1,
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }) })), bodyVersion: 1,
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: member!.id, resourceId, displayName: 'Own', kind: 'token', encryptionMode: 'plain',
+            storedContent: { t: 'plain', v: { v: 1, name: 'Own', kind: 'token', value: 'fixture-private' } } }))).toMatchObject({ ok: true });
+        const own = ProfileRecordV1Schema.parse({ ...record, id, definition: { kind: 'artifact', artifactId }, secretBindings: { TOKEN: ref } });
+        const save = (accountId: string, value: ProfileRecordV1, refs: readonly string[]) => mutateProfileRows({ accountId, mutations: [{ id, operation: 'create', expectedRevision: 'absent',
+            content: { t: 'plain', v: value }, referencedSavedSecretIds: [...refs], savedSecretRevisions: refs.length ? [{ resourceId, expectedRevision: 1 }] : [],
+            artifactRevision: { artifactId, headerVersion: 1, bodyVersion: 1 } }] });
+
+        expect(await save(member!.id, own, [ref])).toMatchObject({ status: 'updated', rows: [{ id, revision: 0, content: { t: 'plain', v: own } }] });
+        expect(await save(outsider!.id, { ...own, secretBindings: {} }, [])).toMatchObject({ status: 'invalid-reference' });
+        expect(await db.userKVStore.count({ where: { accountId: outsider!.id } })).toBe(0);
+        expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId } })).toMatchObject({ body: shared.body, bodyVersion: 1 });
+    });
+
+    it('copies a sign-in Preset owned by the Team only while its member can open it', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Copy team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+        const artifactId = randomUUID();
+        const profile = AIBackendProfileSchema.parse({ id: 'team-login', name: 'Team login', authMode: 'machineLogin',
+            requiresMachineLoginTargetKey: 'agent:claude', isBuiltIn: false, environmentVariables: [], createdAt: 1, updatedAt: 2 });
+        await db.artifact.create({ data: { id: artifactId, ownerTeamId: team.id, teamEncryptionMode: 'plain', kind: 'launch-profile.v1',
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: profile.id, name: profile.name })), headerVersion: 1,
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }) })), bodyVersion: 1,
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const source = ProfileRecordV1Schema.parse({ ...record, id: profile.id, definition: { kind: 'artifact', artifactId } });
+        await db.userKVStore.createMany({ data: [
+            { accountId: account.id, key: buildProfilePhysicalKey(source.id), version: 0,
+                value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: source })) },
+            { accountId: account.id, key: PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, version: 0, value: null },
+        ] });
+        const copy = (id: string) => mutateProfileRows({ accountId: account.id, mutations: [{ id, operation: 'clone-legacy', expectedRevision: 'absent',
+            content: { t: 'plain', v: ProfileRecordV1Schema.parse({ ...source, id, definition: { kind: 'legacy', profile: {
+                ...profile, id, name: 'My copy', createdAt: 10, updatedAt: 10 } } }) }, referencedSavedSecretIds: [],
+            legacyCloneSource: { id: source.id, revision: 0, artifactRevision: { artifactId, headerVersion: 1, bodyVersion: 1 } } }] });
+
+        expect(await copy('first-copy')).toMatchObject({ status: 'updated' });
+        await db.teamMembership.deleteMany({ where: { teamId: team.id } });
+        expect(await copy('second-copy')).toMatchObject({ status: 'invalid-reference' });
+        expect(await db.userKVStore.count({ where: { accountId: account.id, key: buildProfilePhysicalKey('second-copy') } })).toBe(0);
     });
 
     it('imports and addresses the exact long untrimmed predecessor identity through real SQLite and HTTP', async () => {

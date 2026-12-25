@@ -251,6 +251,41 @@ describe('Account Profile transfer (SQLite)', () => {
         } finally { await app.close(); }
     });
 
+    it('moves a record for a Team-owned Preset for its member, and refuses somebody outside the Team', async () => {
+        const settings = JSON.stringify({ t: 'plain', v: { profiles: [record.definition.profile] } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain', settings } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain', settings } });
+        const team = await db.team.create({ data: { name: 'Preset team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), ownerTeamId: team.id, teamEncryptionMode: 'plain', kind: 'launch-profile.v1',
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: record.id, name: 'Example' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'launch-profile.v1', profile: record.definition.profile, secretBindings: {} }) })),
+            headerVersion: 1, bodyVersion: 1, dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const inventory = [{ kind: 'account_row', id: record.id, revision: 0 }, { kind: 'artifact', id: artifact.id, revision }];
+        const proof = { v: 1, phase: 'prepared', sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory };
+        const app = createAuthenticatedTestApp() as Fastify;
+        accountRoutes(app);
+        const post = async (accountId: string, payload: Record<string, unknown>) => (await app.inject({ method: 'POST',
+            url: '/v1/account/entity-rows/profiles/transfer', headers: { 'x-test-user-id': accountId }, payload })).json();
+        const prepare = { operation: 'prepare', sourceSettingsVersion: 0, expectedRevision: 'absent', inventory,
+            imports: [{ operation: 'import', id: record.id, expectedRevision: 'absent', artifactRevision: { artifactId: artifact.id, ...revision },
+                content: { t: 'plain', v: { ...record, definition: { kind: 'artifact', artifactId: artifact.id } } }, referencedSavedSecretIds: [] }],
+            content: { t: 'plain', v: proof } };
+        const activate = { operation: 'activate', sourceSettingsVersion: 0, expectedRevision: 0, inventory,
+            content: { t: 'plain', v: { ...proof, phase: 'active' } } };
+        try {
+            expect(await post(outsider.id, prepare)).toEqual({ status: 'invalid-reference' });
+            expect(await db.userKVStore.count({ where: { accountId: outsider.id } })).toBe(0);
+            expect(await post(member.id, prepare)).toMatchObject({ status: 'updated', revision: 0 });
+            // Who left the Team can't finish the move with it.
+            await db.teamMembership.deleteMany({ where: { teamId: team.id } });
+            expect(await post(member.id, activate)).toEqual({ status: 'invalid-reference' });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+            expect(await post(member.id, activate)).toMatchObject({ status: 'updated', revision: 1 });
+        } finally { await app.close(); }
+    });
+
     it.each(['prepare', 'activate', 'masked'] as const)('requires the complete effective Artifact secret inventory (%s)', async (scenario) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const account = await db.account.create({ data: { encryptionMode: 'plain',

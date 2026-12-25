@@ -1116,7 +1116,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             accountId: other.id, transfers: [proof] }))).resolves.toEqual({ status: 'invalid' });
     });
 
-    it.each(['body', 'header', 'access', 'unchanged'] as const)('admits only the captured explicitly selected foreign Artifact (%s)', async changed => {
+    it.each(['body', 'header', 'access', 'unchanged', 'team-access', 'team-unchanged'] as const)('admits only the captured explicitly selected foreign Artifact (%s)', async changed => {
         const sourceSettings = JSON.stringify({ t: 'plain', v: { secrets: [{ id: 'source-secret', name: 'Token', kind: 'token',
             encryptedValue: { _isSecretValue: true, value: 'private' }, createdAt: 1, updatedAt: 1 }] } });
         const owner = await db.account.create({ data: { encryptionMode: 'plain', settings: sourceSettings }, select: { id: true } });
@@ -1130,7 +1130,13 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             header: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected' }),
             body: bytes({ body: JSON.stringify(body) }), dataEncryptionKey: new Uint8Array(Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')),
         }))).toMatchObject({ ok: true });
-        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: owner.id, accessLevel: 'view', createdByAccountId: foreign.id } });
+        const teamOwned = changed === 'team-access' || changed === 'team-unchanged';
+        if (teamOwned) {
+            const team = await db.team.create({ data: { name: `Preset ${changed}` } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'member' } });
+            await db.artifact.update({ where: { id: artifactId }, data: { accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'plain',
+                header: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected' }), body: bytes({ body: JSON.stringify(body) }) } });
+        } else await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: owner.id, accessLevel: 'view', createdByAccountId: foreign.id } });
         const capturedStoredArtifact = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
         const content = { t: 'plain' as const, v: { v: 1 as const, id: 'selected',
             definition: { kind: 'artifact' as const, artifactId }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} } };
@@ -1150,6 +1156,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             }))).toMatchObject({ ok: true });
         } else if (changed === 'access') {
             await db.artifactGrant.deleteMany({ where: { principalKind: 'account', artifactId, accountId: owner.id } });
+        } else if (changed === 'team-access') {
+            await db.teamMembership.deleteMany({ where: { accountId: owner.id } });
         }
         const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: owner.id,
             source: { kind: 'personal-saved-secret', secretId: 'source-secret' } });
@@ -1162,19 +1170,20 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 referencedSavedSecretIds: [formatSharedSavedSecretRefV1(resourceId)], savedSecretRevisions: [{ resourceId, expectedRevision: 1 }],
                 artifactRevision: { artifactId, headerVersion: 1, bodyVersion: 1 } }],
         }));
-        if (changed === 'unchanged') {
+        if (changed === 'unchanged' || changed === 'team-unchanged') {
             expect(result).toEqual({ ok: true, value: { resourceId, settingsVersion: 1 } });
-            expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toMatchObject({ ownerAccountId: owner.id, revision: 1 });
+            expect(await db.savedSecretResource.findUnique({ where: { id: resourceId }, include: { accountGrants: true, teamGrants: true, groupGrants: true } }))
+                .toMatchObject({ ownerAccountId: owner.id, revision: 1, accountGrants: [], teamGrants: [], groupGrants: [] });
             const row = await db.userKVStore.findUnique({ where: { accountId_key: { accountId: owner.id, key: buildProfilePhysicalKey('selected') } } });
             expect(row?.version).toBe(1);
             expect(JSON.parse(new TextDecoder().decode(row?.value ?? new Uint8Array()))).toMatchObject({
                 t: 'plain', v: { secretBindings: { TOKEN: formatSharedSavedSecretRefV1(resourceId) } },
             });
             const artifact = await db.artifact.findUnique({ where: { id: artifactId } });
-            expect(artifact).toMatchObject({ accountId: foreign.id, headerVersion: 1, bodyVersion: 1 });
+            expect(artifact).toMatchObject({ accountId: teamOwned ? null : foreign.id, headerVersion: 1, bodyVersion: 1 });
             expect(artifact?.body).toEqual(capturedStoredArtifact.body);
             expect(artifact?.header).toEqual(capturedStoredArtifact.header);
-            expect(await db.artifactGrant.findMany({ where: { principalKind: 'account', artifactId, accountId: owner.id } })).toHaveLength(1);
+            expect(await db.artifactGrant.findMany({ where: { principalKind: 'account', artifactId, accountId: owner.id } })).toHaveLength(teamOwned ? 0 : 1);
             return;
         }
         expect(result).toEqual({ ok: false, error: 'references_conflict' });

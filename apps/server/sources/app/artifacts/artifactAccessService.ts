@@ -539,11 +539,10 @@ export function projectPlainArtifactContent(artifact: ArtifactForCaller): Pick<A
 }
 
 export function projectPlainArtifactSharingResourceV1(artifact: ArtifactForCaller): ArtifactSharingResourceV1 | null {
-    if (artifact.owner.kind !== 'account') return null;
     const content = projectPlainArtifactContent(artifact);
     if (!content) return null;
     return { artifactId: artifact.id, ...content,
-        ownerAccountId: artifact.owner.accountId, access: artifact.access,
+        ownerAccountId: artifact.ownerAccountId, access: artifact.access,
         revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } };
 }
 

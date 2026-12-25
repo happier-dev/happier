@@ -222,9 +222,9 @@ describe('exact pack assets through the server API', () => {
         }, { authentication: 'real' });
     });
 
-    it('serves only the pinned asset to a Team reader of a Plain Artifact pack', async () => {
+    it.each(['shared with', 'owned by'] as const)('serves only the pinned asset to a reader of a Plain Artifact pack %s the Team', async (relation) => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'false' });
-        const account = (role: string) => db.account.create({ data: { publicKey: `asset-private-${role}`, encryptionMode: 'plain' } });
+        const account = (role: string) => db.account.create({ data: { publicKey: `asset-private-${relation}-${role}`, encryptionMode: 'plain' } });
         const [owner, reader, outsider] = await Promise.all([account('owner'), account('reader'), account('outsider')]);
         const team = await db.team.create({ data: { name: 'Private Pack Team' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
@@ -244,6 +244,7 @@ describe('exact pack assets through the server API', () => {
                 const common = { t: 'plain', artifactId: packId, blobId, sizeBytes: bytes.length, body };
                 const metadata = version === 1 ? { ...common, kind: 'create', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
                     header: encodePlainArtifactStoredContent({ kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Private pack' }),
+                    ...(relation === 'owned by' ? { owner: { kind: 'team', teamId: team.id } } : {}),
                 } : { ...common, kind: 'update', expectedBodyVersion: 1 };
                 const result = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
                     headers: { ...ownerHeaders, 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
@@ -253,9 +254,13 @@ describe('exact pack assets through the server API', () => {
             };
             await upload(1, 'wave');
             await upload(2, 'v2-only');
-            const granted = await app.inject({ method: 'PUT', url: `/v1/artifacts/${packId}/access/grants`, headers: ownerHeaders,
-                payload: { artifactId: packId, principal: { kind: 'team', teamId: team.id }, accessLevel: 'view' } });
-            expect(granted.statusCode, granted.body).toBe(200);
+            if (relation === 'shared with') {
+                const granted = await app.inject({ method: 'PUT', url: `/v1/artifacts/${packId}/access/grants`, headers: ownerHeaders,
+                    payload: { artifactId: packId, principal: { kind: 'team', teamId: team.id }, accessLevel: 'view' } });
+                expect(granted.statusCode, granted.body).toBe(200);
+            }
+            expect(await db.artifact.findUniqueOrThrow({ where: { id: packId } }))
+                .toMatchObject({ ownerTeamId: relation === 'owned by' ? team.id : null });
 
             const read = await app.inject({ url, headers: { ...readerHeaders, 'if-none-match': '*' } });
             expect(read.statusCode, read.body).toBe(200);
