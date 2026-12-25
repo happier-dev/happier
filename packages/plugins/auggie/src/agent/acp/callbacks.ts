@@ -23,7 +23,7 @@ export function buildAuggieAcpArgvFromSessionConfiguration(params: Readonly<{
   return composeAuggieAcpArgv({
     baseArgs: params.baseArgs,
     allowIndexing: params.configuration.options.allowIndexing?.value === true,
-    permissionArgs: buildAuggiePermissionIntentArgs(params.configuration.permissionIntent.value),
+    permissionArgs: buildAuggiePermissionIntentArgs(params.configuration.permissionIntent.value, params.configuration),
     pluginRoot: params.pluginRoot,
   });
 };

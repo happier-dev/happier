@@ -3574,7 +3574,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           accountDefault: preparedParams.accountSettings?.executionRunsNotifyParentOnCompletionDefault === true,
         });
       const { runReportPolicy: _callerReportPolicy, ...runParams } = preparedParams;
-      preparedParams = { ...runParams, notifyParentOnCompletion };
+      preparedParams = { ...runParams, notifyParentOnCompletion,
+        // Later inputs carry the Run's permission too, and a Run without any tool may not act by itself.
+        ...(runParams.unlistedTools === 'deny' && !runParams.allowedTools?.length && runParams.permissionMode !== 'no_tools'
+          ? { permissionMode: 'read_only' } : {}) };
       if (preparedParams.sessionId !== null && notifyParentOnCompletion) {
         if (!this.resolveRunReportPolicy) throw createExecutionRunCodedError('execution_run_not_allowed', 'Run report preferences are unavailable');
         // Always replace caller/profile fields with the current owning Account

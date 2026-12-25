@@ -5224,8 +5224,14 @@ while the Agent asks. The shared ACP host refuses a nonempty list with
 `agent_tool_list_unsupported` in full access, and in the automatic edit mode
 when the Agent declares its own mode for it. It refuses a later switch to such a
 mode too. In the other modes the Session starts and resumes; tools the Agent uses
-without asking, such as Kilo's read tools, stay available. An empty list starts
-over ACP, because Happier's own text tasks and Workflow decisions run that way.
+without asking, such as Kilo's read tools, stay available. A closed list without
+any tool starts in every mode, because Happier's own text tasks and Workflow
+decisions run that way. `projectNativeAgentProviderBindingConfiguration` gives
+the Agent `read-only` there, at the open and at every later change, so it asks and
+the host refuses; a Run is recorded as `read_only`. What an Agent does without
+asking in Read only stays open, such as FX's page fetches,
+and Goose's own `auto` mode still wins when a person picks it. Kilo and Auggie
+deny every tool by name.
 Pi never asks the host, so it refuses every exclusive list. OpenCode over ACP refuses a nonempty
 one. All use that code; `AGENT_STARTUP_FAILURE_PREVIEWS` holds its sentence, and the one for a
 permission mode an Agent does not offer (`acp_permission_intent_unsupported`).

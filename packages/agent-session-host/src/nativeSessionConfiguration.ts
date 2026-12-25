@@ -35,9 +35,13 @@ export function projectNativeAgentProviderBindingConfiguration(
     configuration: AgentSessionConfigurationSnapshot,
     providerBinding: AgentSessionOpenRequest['providerBinding'],
 ): AgentSessionConfigurationSnapshot {
-    return providerBinding
-        ? { ...configuration, model: { ...configuration.model, value: providerBinding.model.id } }
-        : configuration;
+    // The host refuses unlisted tools when the Agent asks. Where no tool is listed, no mode may act without asking.
+    const allowsNoTool = configuration.unlistedTools === 'deny' && !configuration.allowedTools?.length;
+    return {
+        ...configuration,
+        ...(allowsNoTool ? { permissionIntent: { ...configuration.permissionIntent, value: 'read-only' as const } } : {}),
+        ...(providerBinding ? { model: { ...configuration.model, value: providerBinding.model.id } } : {}),
+    };
 }
 
 export function applyNativeAgentConfigurationUpdate(

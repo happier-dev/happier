@@ -666,14 +666,14 @@ function mergeConfigurationSnapshot(
 }
 
 // ACP has no message that limits an Agent's own tools. The host keeps a chosen list by its answers, so it holds only while
-// the Agent asks: not in full access, nor in a mode the Agent maps to approving edits itself. An empty list stays open,
-// because Happier's own text tasks and Workflow decisions arrive that way.
+// the Agent asks: not in full access, nor in a mode the Agent maps to approving edits itself. A Session or Run without any
+// tool, such as Happier's own text tasks and Workflow decisions, always arrives in Read only.
 function readToolListRefusal(
   configuration: PublicAcpOpenRequest['configuration'],
   intent: AgentSessionConfigurationSnapshot['permissionIntent']['value'],
   permissionModeMapping: NonNullable<AgentAcpRuntimeOptions['definition']>['permissionModeMapping'],
 ): Readonly<{ code: string; message: string }> | null {
-  if (configuration?.unlistedTools !== 'deny' || !configuration.allowedTools?.length) return null;
+  if (configuration?.unlistedTools !== 'deny') return null;
   if (intent !== 'yolo' && !(intent === 'safe-yolo' && permissionModeMapping?.[intent])) return null;
   return { code: 'agent_tool_list_unsupported', message: AGENT_STARTUP_FAILURE_PREVIEWS.agent_tool_list_unsupported };
 }

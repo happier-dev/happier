@@ -3702,11 +3702,9 @@ describe('createPublicAcpSession', () => {
     ['a chosen tool list where the Agent approves edits itself', 'safe-yolo', ['Read'], { 'safe-yolo': 'auto-edit' }, false],
     ['a chosen tool list where the Agent still asks', 'safe-yolo', ['Read'], undefined, true],
     ['a chosen tool list in the default mode', null, ['Read'], undefined, true],
-    // How Happier's own text tasks arrive, such as titles and commit messages.
+    // How Happier's own text tasks and Workflow decisions arrive, whatever the mode of their step.
     ['Read only without tools', 'read-only', [], undefined, true],
-    // How a Workflow decision arrives, in the mode of its step.
-    ['the default mode without tools', null, [], undefined, true],
-    ['full access without tools', 'yolo', [], undefined, true],
+    ['full access without tools', 'yolo', [], undefined, false],
   ] as const)('starts an ACP Agent only under limits it keeps: %s', async (_case, intent, allowedTools, permissionModeMapping, starts) => {
     await withTempDir('happier-public-acp-tool-list-', async (dir) => {
       const fixture = createFixture(dir, 'configuration-update');

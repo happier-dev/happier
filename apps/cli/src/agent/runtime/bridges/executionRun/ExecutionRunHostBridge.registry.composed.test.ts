@@ -567,6 +567,19 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
+  it('runs a Run without any tool in Read only, whatever permission it asks for', async () => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, run: async fixture => {
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open);
+      const started = await fixture.start({ modelId: 'requested-child-model', permissionMode: 'yolo', allowedTools: [], unlistedTools: 'deny' });
+      await vi.waitFor(() => expect([native.opens.length, fixture.bridge?.getPublic(started.runId)?.error]).toEqual([1, undefined]));
+      expect(native.opens).toMatchObject([{ configuration: { allowedTools: [], permissionIntent: { value: 'read-only' } } }]);
+      expect(fixture.bridge!.getPublic(started.runId)).toMatchObject({ permissionMode: 'read_only' });
+      await fixture.bridge!.stop(started.runId);
+      await fixture.bridge!.waitForTerminal(started.runId);
+    } });
+  });
+
   it('consumes admitted profile launch facts and refuses replaced or removed source custody', async () => {
     await withAdmittedSessionRun({ profile: true, run: async fixture => {
       const native = createNativeSessionBoundary();

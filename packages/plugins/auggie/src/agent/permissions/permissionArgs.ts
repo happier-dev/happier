@@ -1,4 +1,4 @@
-import type { AgentPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentPermissionIntent, AgentSessionConfigurationSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 
 type AuggieToolPolicy = 'allow' | 'deny' | 'ask-user';
 
@@ -31,7 +31,14 @@ function permissionArgsForRules(rules: ReadonlyArray<readonly [string, AuggieToo
   return rules.flatMap(([tool, policy]) => ['--permission', `${tool}:${policy}`]);
 }
 
-export function buildAuggiePermissionIntentArgs(intent: AgentPermissionIntent | null): string[] {
+export function buildAuggiePermissionIntentArgs(
+  intent: AgentPermissionIntent | null,
+  toolPolicy?: Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools'>,
+): string[] {
+  if (toolPolicy?.unlistedTools === 'deny' && !toolPolicy.allowedTools?.length) {
+    return ['--ask', ...permissionArgsForRules(AUGGIE_TOOL_NAMES.map((tool) => [tool, 'deny'] as const))];
+  }
+
   if (intent === 'yolo') {
     return permissionArgsForRules(AUGGIE_TOOL_NAMES.map((tool) => [tool, 'allow'] as const));
   }

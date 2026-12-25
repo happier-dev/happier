@@ -13,4 +13,12 @@ describe('Auggie permission args', () => {
     expect(buildAuggiePermissionIntentArgs('plan')).toContain('launch-process:deny');
     expect(buildAuggiePermissionIntentArgs(null)).toContain('view:allow');
   });
+
+  it('denies every tool of a Session that allows none, and only there', () => {
+    const args = buildAuggiePermissionIntentArgs('read-only', { allowedTools: [], unlistedTools: 'deny' });
+    expect(args).toEqual(expect.arrayContaining(['view:deny', 'web-search:deny', 'sub-agent-test-engineer:deny', 'save-file:deny']));
+    expect(args.some(arg => /:(?:allow|ask-user)$/.test(arg))).toBe(false);
+    expect(buildAuggiePermissionIntentArgs('read-only', { allowedTools: ['Read'], unlistedTools: 'deny' }))
+      .toEqual(buildAuggiePermissionIntentArgs('read-only'));
+  });
 });

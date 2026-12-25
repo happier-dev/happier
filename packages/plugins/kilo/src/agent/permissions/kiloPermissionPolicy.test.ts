@@ -119,8 +119,8 @@ describe('Kilo OpenCode permission policy', () => {
       expect(Object.keys(policy).indexOf('docs_*')).toBeLessThan(Object.keys(policy).indexOf('docs_search'));
     });
 
-    it('leaves an empty list open', () => {
-      expect(rules([])).toEqual(JSON.parse(buildKiloOpenCodePermissionEnv({ permissionIntent: 'default' }).KILO_PERMISSION!));
+    it('denies every tool when none is listed', () => {
+      expect(rules([], { permissionIntent: 'yolo' })).toMatchObject({ '*': 'deny', read: 'deny', bash: 'deny', edit: 'deny', webfetch: 'deny' });
     });
   });
 

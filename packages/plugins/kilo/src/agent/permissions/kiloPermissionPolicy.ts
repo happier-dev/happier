@@ -20,7 +20,7 @@ function nameEveryKiloTool(permissions: KiloPermissions): KiloPermissions {
   return { '*': others, ...Object.fromEntries(Object.keys(resolveOpenCodeStylePermissions(null, 'deny')).map(name => [name, others])), ...permissions };
 }
 
-/** The rules of a launch that may use only the listed tools. An empty list stays open, as over ACP everywhere. */
+/** The rules of a launch that may use only the listed tools. */
 function restrictKiloPermissionsToListedTools(
   permissions: KiloPermissions,
   allowedTools: readonly string[],
@@ -50,8 +50,7 @@ export function buildKiloOpenCodePermissionEnv(params: Readonly<{
   mcpServers?: AgentSessionOpenRequest['mcpServers'];
   toolPolicy?: Pick<NonNullable<AgentSessionOpenRequest['configuration']>, 'allowedTools' | 'unlistedTools'>;
 }>): Readonly<Record<string, string>> {
-  const onlyTools = params.toolPolicy?.unlistedTools === 'deny' && params.toolPolicy.allowedTools?.length
-    ? params.toolPolicy.allowedTools : null;
+  const onlyTools = params.toolPolicy?.unlistedTools === 'deny' ? params.toolPolicy.allowedTools ?? [] : null;
   if (
     typeof params.env?.[KILO_PERMISSION_ENV] === 'string'
     && params.env[KILO_PERMISSION_ENV].length > 0

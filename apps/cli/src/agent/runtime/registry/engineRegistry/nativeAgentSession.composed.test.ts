@@ -7935,6 +7935,39 @@ describe('native Agent session host adapter', () => {
         } finally { await created.operations.resetOrDisposeRuntime(); }
     });
 
+    it.each([
+        { list: 'without any tool', allowedTools: [], nativeIntent: 'read-only' },
+        { list: 'with a tool', allowedTools: ['Read'], nativeIntent: 'yolo' },
+    ])('gives an Agent in a full-access Session $list the permission $nativeIntent, at its start and at a later change', async ({ allowedTools, nativeIntent }) => {
+        const updateConfiguration = vi.fn(async () => ({ status: 'applied' as const, changed: [] }));
+        const open = vi.fn<AgentSessionRuntimeFactory['open']>(async () => ({
+            send: async () => ({ status: 'admitted' as const }), updateConfiguration,
+            watch: () => ({ dispose: () => undefined }), dispose: async () => undefined,
+        }));
+        const agentId = 'acme-closed-tool-list';
+        const contributions = createExternalContributionFixtures(agentId);
+        const plan = await createNativeAgentRuntimeSessionPlan({
+            runtime: { sessions: { open } }, lease: createLease(agentId),
+            backend: contributions.backend, agent: contributions.agent,
+            sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false, configuration: true },
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            sessionInput: buildPluginSessionBindingInput({ credentials, directory: '/repo',
+                backendTarget: { kind: 'backend', backendId: agentId } }),
+        });
+        if (!plan.config.createSessionRuntime) throw new Error('Expected native Session factory');
+        const created = await plan.config.createSessionRuntime({ directory: '/repo', metadata: { allowedTools, unlistedTools: 'deny' },
+            machineId: 'machine-1', session: createNativeSessionClientTestPort('closed-tool-list'),
+            transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+            getPermissionMode: () => 'yolo', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        } as never);
+        try {
+            expect(open.mock.calls[0]?.[0].configuration).toMatchObject({ allowedTools, permissionIntent: { value: nativeIntent } });
+            await expect(created.operations.updateSessionRuntimeConfig({ permissionMode: 'yolo' })).resolves.toMatchObject({ status: 'applied' });
+            expect(updateConfiguration).toHaveBeenCalledWith(expect.objectContaining({
+                permissionIntent: expect.objectContaining({ value: nativeIntent }) }));
+        } finally { await created.operations.resetOrDisposeRuntime(); }
+    });
+
     it.each([false, true])('uses the authored workspace ceiling for native admission and later preparation (support: %s)', async (supported) => {
         const updateConfiguration = vi.fn(async () => ({ status: 'applied' as const, changed: [] }));
         const open = vi.fn<AgentSessionRuntimeFactory['open']>(async () => ({
