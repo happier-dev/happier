@@ -71,7 +71,7 @@ export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.di
     z.strictObject({ kind: z.literal('startProject'), project: StartProjectV1Schema }),
 ]));
 export type MachineSessionSecretGrantContentV1 = z.infer<typeof MachineSessionSecretGrantContentV1Schema>;
-const envelopeSchema = z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema, content: MachineSessionSecretGrantContentV1Schema });
+const envelopeSchema = lazyZodSchema(() => z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema, content: MachineSessionSecretGrantContentV1Schema }));
 
 /** Content belongs to its subject: same kind, and Team material names the subject's exact resource revision. */
 function contentMatchesSubject(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): boolean {
@@ -188,14 +188,14 @@ const teamCredentialGrantRefusal = z.union([SessionTeamCredentialBindingRejectio
  * Session-use policy ended. Leaving or a change deletes no grant row, so `read`
  * re-checks each one; `binding_missing` means the Session's direct pick is gone.
  */
-export const SessionSecretGrantWithheldV1Schema = z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema,
-    reason: teamCredentialGrantRefusal });
+export const SessionSecretGrantWithheldV1Schema = lazyZodSchema(() => z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema,
+    reason: teamCredentialGrantRefusal }));
 export type SessionSecretGrantWithheldV1 = z.infer<typeof SessionSecretGrantWithheldV1Schema>;
-export const SessionSecretGrantResultV1Schema = z.union([
+export const SessionSecretGrantResultV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ ok: z.literal(true), grants: z.array(MachineSessionSecretGrantV1Schema),
         withheld: z.optional(z.array(SessionSecretGrantWithheldV1Schema)) }),
     z.strictObject({ ok: z.literal(false), error: SessionSecretGrantErrorV1Schema, reason: z.optional(teamCredentialGrantRefusal) }),
-]);
+]));
 export type SessionSecretGrantResultV1 = z.infer<typeof SessionSecretGrantResultV1Schema>;
 
 /**
