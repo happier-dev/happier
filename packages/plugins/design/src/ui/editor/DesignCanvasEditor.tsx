@@ -3203,7 +3203,7 @@ function Canvas(props: CanvasProps) {
         ]));
       },
       onToolPress: ({ tool, layerId, x, y }) => {
-        placedText = tool === 'text';
+        openedField = tool === 'text' || tool === 'comment';
         const under = pressed?.placement ?? placementUnder(latest.current.placements, x, y);
         if (tool === 'comment') {
           // Between the layers, a comment is about the frame as a whole: its outermost layer, as on a shared preview.
@@ -3225,11 +3225,11 @@ function Canvas(props: CanvasProps) {
       },
     });
 
-    // The browser focuses the canvas on the mousedown that follows a press; a text just placed keeps the keyboard.
-    let placedText = false;
-    const keepPlacedTextFocus = (event: MouseEvent) => {
-      if (placedText) event.preventDefault();
-      placedText = false;
+    // The browser focuses the canvas on the mousedown that follows a press; a text just placed or a comment just opened keeps the keyboard.
+    let openedField = false;
+    const keepOpenedFieldFocus = (event: MouseEvent) => {
+      if (openedField) event.preventDefault();
+      openedField = false;
     };
     // Double-click a text layer (or place one with Text) to type into it; the renderer leaves it alone until it ends.
     let inlineEdit: { finish: () => void; detach: () => void } | undefined;
@@ -3335,7 +3335,7 @@ function Canvas(props: CanvasProps) {
       if (!active || !viewport.contains(active)) viewport.focus({ preventScroll: true });
     };
     viewport.addEventListener('pointerdown', takeFocus);
-    viewport.addEventListener('mousedown', keepPlacedTextFocus);
+    viewport.addEventListener('mousedown', keepOpenedFieldFocus);
     viewport.addEventListener('dblclick', onDoubleClick);
     paint();
     return () => {
@@ -3344,7 +3344,7 @@ function Canvas(props: CanvasProps) {
       pinLayer.removeEventListener('click', openPin);
       viewport.removeEventListener('dblclick', onDoubleClick);
       viewport.removeEventListener('pointerdown', takeFocus);
-      viewport.removeEventListener('mousedown', keepPlacedTextFocus);
+      viewport.removeEventListener('mousedown', keepOpenedFieldFocus);
       beginPendingEdit.current = () => undefined;
       if (latest.current.commandsRef.current === commands) latest.current.commandsRef.current = NO_COMMANDS;
       detachGestures();

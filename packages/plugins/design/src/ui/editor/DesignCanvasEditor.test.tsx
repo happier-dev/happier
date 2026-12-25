@@ -726,6 +726,18 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('leaves the keyboard in the comment a press just opened, so typing never runs a tool shortcut', async () => {
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio' });
+    const viewport = editor.container.querySelector<HTMLElement>('[aria-label="Design canvas"]')!;
+    const press = (type: string) => viewport.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, button: 0, buttons: 1, clientX: 300, clientY: 300 }));
+    await act(async () => key({ key: 'c' }));
+    await act(async () => { press('pointerdown'); });
+    // The browser moves the keyboard to the canvas unless this mousedown is prevented.
+    expect(press('mousedown')).toBe(false);
+    await editor.unmount();
+  });
+
   it('releases the active panel drag when the editor closes', async () => {
     const add = vi.spyOn(window, 'addEventListener');
     const remove = vi.spyOn(window, 'removeEventListener');
