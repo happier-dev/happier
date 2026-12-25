@@ -1,8 +1,13 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import type { AuthoredAgentParticipantSelectionV1, AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
+import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 
+import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { readSetupEngine } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { StartAsDetailsBody } from '@/components/sessions/new/startAs/StartAsDetails';
 import { startAsChoiceKey, type StartAsRow, type StartAsSource } from '@/components/sessions/new/startAs/startAsPickerTypes';
 import { useStartAsPresetSource } from '@/components/sessions/new/startAs/useStartAsPresetSource';
@@ -11,11 +16,14 @@ import { useStartAsRowOption } from '@/components/sessions/new/startAs/useStartA
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import { projectAiLaunchProfileForLegacyUi } from '@/sync/domains/profiles/aiLaunchProfileCollection';
+import { isProfileCompatibleWithAgent } from '@/sync/domains/profiles/profileCompatibility';
 import { readProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
+import { useMachineListForServer } from '@/sync/domains/state/storage';
 import { useHomeAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import { t } from '@/text';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
 const PROFILE_PREFERENCES = ['favoriteProfiles', 'profileEnabledById'] as const;
 const NO_FAVORITES: string[] = [];
@@ -35,10 +43,24 @@ export function useParticipantStartAsSources(accountLifetime: ServerAccountScope
         .map(projectAiLaunchProfileForLegacyUi), [savedProfiles]);
     const { settings } = useScopedAccountSettingsValues(active ? scope : null, PROFILE_PREFERENCES);
     const enabled = React.useMemo(() => readProfileEnabledById(settings?.profileEnabledById), [settings?.profileEnabledById]);
-    const presets = useStartAsPresetSource({ profiles, favoriteProfileIds: settings?.favoriteProfiles ?? NO_FAVORITES,
-        profileEnabledById: enabled, defaultPresetId: DEFAULT_SESSION_PRESET_ID, machineId, serverId: scope.serverId }).source;
+    const { source: presets, profileById } = useStartAsPresetSource({ profiles, favoriteProfileIds: settings?.favoriteProfiles ?? NO_FAVORITES,
+        profileEnabledById: enabled, defaultPresetId: DEFAULT_SESSION_PRESET_ID, machineId, serverId: scope.serverId });
     const roles = useStartAsRoleSource(scope.serverId, { runsAs: 'session', accountLifetime, active });
-    return React.useMemo(() => active ? { presets, roles } : null, [active, presets, roles]);
+    const presentEngine = useRoleEnginePresentation(scope.serverId, { namesDefault: false });
+    const machines = useMachineListForServer(scope.serverId, active);
+    // Who a Preset's start brings, and on which computer. One without its own Agent starts Happier's default Agent,
+    // as the start itself does; null while either name is unknown, so the row keeps its own summary.
+    const presetStart = React.useCallback((presetId: string, startMachineId: string): string | null => {
+        const saved = savedProfiles.find(profile => profile.id === presetId);
+        const profile = profileById.get(presetId);
+        const engine = (saved && isLaunchProfileV2(saved) ? readSetupEngine(saved) : undefined)
+            ?? (profile && isProfileCompatibleWithAgent(profile, DEFAULT_AGENT_ID)
+                ? { agentTargetKey: resolveBackendTargetKeyV2({ kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID }) } : undefined);
+        const agent = engine ? presentEngine(engine).label : null;
+        const machine = machines?.find(entry => entry.id === startMachineId);
+        return agent && machine ? t('workflows.start.participantModel', { agent, machine: getMachineDisplayName(machine) }) : null;
+    }, [machines, presentEngine, profileById, savedProfiles]);
+    return React.useMemo(() => active ? { presets, roles, presetStart } : null, [active, presetStart, presets, roles]);
 }
 
 export type ParticipantStartAsSources = NonNullable<ReturnType<typeof useParticipantStartAsSources>>;
@@ -51,6 +73,8 @@ export type ParticipantStartAsInput = Readonly<{
     kinds: readonly Choice['kind'][];
     sources: ParticipantStartAsSources | null;
     placement: Placement | (() => Placement | null) | null;
+    /** False while that place can't start one: its rows stay to choose, and none is chosen for the person. */
+    canStart?: boolean;
     /** This start asks for an answer: a Role that makes changes waits in Show all. */
     answersOnly?: true;
 }>;
@@ -63,7 +87,9 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
     const { theme } = useUnistyles();
     return React.useMemo(() => {
         if (!input?.sources || !input.placement) return [];
-        const { sources, placement, kinds, answersOnly } = input;
+        const { sources, placement, kinds, answersOnly, canStart } = input;
+        const readPlacement = () => typeof placement === 'function' ? placement() : placement;
+        const startMachineId = readPlacement()?.executionTarget.machineId;
         const needle = query.trim().toLocaleLowerCase();
         const matches = (row: StartAsRow) => needle.length === 0
             || [row.title, row.summary, row.searchText].filter(Boolean).join(' ').toLocaleLowerCase().includes(needle);
@@ -83,11 +109,12 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
             }));
             const options = [...gone, ...rows].filter(matches).map(row => {
                 const saved = chosen.get(startAsChoiceKey(row));
-                return { ...present(row), disabled: row.unavailable !== undefined && !saved, pick: row.unavailable === undefined
+                const start = row.kind === 'preset' && startMachineId ? sources.presetStart(row.id, startMachineId) : null;
+                return { ...present(start ? { ...row, summary: start } : row), disabled: row.unavailable !== undefined && !saved, pick: row.unavailable === undefined && canStart !== false
                     && (!answersOnly || row.kind !== 'role' || row.handsOff === true),
                     detailContent: () => <StartAsDetailsBody row={row} composerFacts={[]} />,
                     onSelect: () => {
-                        const place = typeof placement === 'function' ? placement() : placement;
+                        const place = readPlacement();
                         if (saved) onChoose(saved);
                         else if (place) onChoose({ kind: 'agent', choice: toChoice(row), placement: place });
                     } };
@@ -100,5 +127,5 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
             ? section(category, t('newSession.startAs.rolesTitle'), sources.roles, row => ({ kind: 'role', roleId: row.id }))
             : section(category, t('newSession.startAs.presetsTitle'), sources.presets,
                 row => ({ kind: 'preset', presetId: row.id, presetName: row.title })) }));
-    }, [input?.answersOnly, input?.kinds, input?.placement, input?.sources, onChoose, present, query, selected, theme.colors.text.secondary]);
+    }, [input?.answersOnly, input?.canStart, input?.kinds, input?.placement, input?.sources, onChoose, present, query, selected, theme.colors.text.secondary]);
 }

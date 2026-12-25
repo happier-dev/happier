@@ -24,6 +24,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { getStorage, useMachineListForServer } from '@/sync/domains/state/storage';
 import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { resolvePreferredLaunchMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { resolveMachineActionCandidates } from '@/utils/sessions/resolveMachineActionCandidates';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
@@ -82,26 +84,33 @@ export function executableParticipantOptionId(
     : selection.kind === 'agent' ? participantStartAsKey(selection.choice) : null;
 }
 
-export type NewParticipantPlace = Readonly<{ machineId: string; directory?: string }>;
+/** `ready`: the Machine can start one now, as far as is known. */
+export type NewParticipantPlace = Readonly<{ machineId: string; directory?: string; ready: boolean }>;
 
 /**
- * Where a new participant starts: the consumer Session's Machine and folder, else the caller's Machine, else the
- * first launchable one. Read once when asked; nothing here subscribes to the Session.
+ * Where a new participant starts: the Machine the caller names, else New Session's own order for a start whose
+ * Machine nobody chose (online before offline), led by the consumer Session's Machine with its folder. Read once
+ * when asked; nothing here subscribes to the Session.
  */
 export function resolveNewParticipantPlace(input: Readonly<{
-  serverId: string;
-  launchMachines: readonly Readonly<{ id: string }>[];
+  scope: ServerAccountScopeLifetime['scope'];
+  launchMachines: readonly Machine[];
   consumerSessionId?: string | null;
   preferredMachineId?: string | null;
 }>): NewParticipantPlace | null {
-  const { serverId, launchMachines, consumerSessionId, preferredMachineId } = input;
-  const first = launchMachines[0];
-  if (!first) return null;
+  const { scope, launchMachines, consumerSessionId, preferredMachineId } = input;
+  const { serverId } = scope;
   const session = consumerSessionId
     ? selectHomeQualifiedSession(getStorage().getState(), consumerSessionId, serverId, getActiveServerSnapshot().serverId) : null;
   const metadata = session ? readSessionOwnerMetadataView(session) : null;
-  const machineId = [metadata?.machineId, preferredMachineId].find(id => id && launchMachines.some(machine => machine.id === id)) ?? first.id;
-  return { machineId, ...(metadata?.machineId === machineId && metadata.path ? { directory: metadata.path } : {}) };
+  const machineId = launchMachines.find(machine => machine.id === preferredMachineId)?.id
+    ?? resolvePreferredLaunchMachineId({ scope, machines: launchMachines, preferredMachineId: metadata?.machineId,
+      recentMachinePaths: getStorage().getState().authoringMemory.recentMachinePaths })
+    ?? launchMachines[0]?.id;
+  const machine = launchMachines.find(candidate => candidate.id === machineId);
+  if (!machineId || !machine) return null;
+  return { machineId, ready: readinessCause(resolveMachineSpawnReadiness({ machine, selectedMachineId: machineId, scope })) === null,
+    ...(metadata?.machineId === machineId && metadata.path ? { directory: metadata.path } : {}) };
 }
 
 /** The Agent the consumer Session already runs on this Machine; the person can still pick another. */
@@ -133,7 +142,7 @@ type ExecutableParticipantSectionsInput = Readonly<{
     requireWorkspaceWriteDenial?: boolean;
     preferredMachineId?: string | null;
     /** Where the host already runs its new agents (a Review's Machine and folder); it wins over every guess. */
-    place?: NewParticipantPlace | null;
+    place?: Omit<NewParticipantPlace, 'ready'> | null;
     /** The Session this choice is for: an added agent starts on its Machine and folder. */
     consumerSessionId?: string | null;
     /** The launch profile an added agent starts from (the New Session profile intent), still editable in its recipe. */
@@ -443,14 +452,14 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
   const hostDirectory = input.place?.directory;
   const addAgent = React.useMemo(() => launchMachines.length === 0 ? null : () => {
     const place = hostMachineId ? { machineId: hostMachineId, directory: hostDirectory }
-      : resolveNewParticipantPlace({ serverId, launchMachines, consumerSessionId, preferredMachineId });
+      : resolveNewParticipantPlace({ scope: input.accountLifetime.scope, launchMachines, consumerSessionId, preferredMachineId });
     if (!place) return;
     const { machineId, directory } = place;
     const agentTarget = readConsumerSessionAgentTarget(serverId, consumerSessionId, machineId);
     setRecipe({ seed: { permissionMode: 'read-only', ...(directory ? { directory } : {}), ...(agentTarget ? { agentTarget } : {}),
       ...(seedProfileId ? { profileId: seedProfileId } : {}) },
       target: { serverId, machineId }, onChoose });
-  }, [consumerSessionId, hostDirectory, hostMachineId, launchMachines, onChoose, preferredMachineId, seedProfileId, serverId]);
+  }, [consumerSessionId, hostDirectory, hostMachineId, input.accountLifetime.scope, launchMachines, onChoose, preferredMachineId, seedProfileId, serverId]);
   const recipeEditor = input.enabled && recipe ? <SessionServerStartDraftRecipeEditor
     seed={recipe.seed} target={recipe.target} accountLifetime={input.accountLifetime}
     requireWorkspaceWriteDenial={input.requireWorkspaceWriteDenial}

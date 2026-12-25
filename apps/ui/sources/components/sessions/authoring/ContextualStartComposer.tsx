@@ -62,16 +62,17 @@ export function useContextualStartParticipantSource(input: ContextualStartCompos
         onReadinessSessionChange: setReadinessSessionId });
     const { launchMachines } = discovery;
     const { accountLifetime, consumerSessionId, preferredMachineId } = input;
-    const { serverId } = accountLifetime.scope;
+    const { scope } = accountLifetime;
     const placement = React.useCallback(() => {
-        const place = resolveNewParticipantPlace({ serverId, launchMachines, consumerSessionId, preferredMachineId });
-        return place && { executionTarget: { serverId, machineId: place.machineId }, directory: place.directory
+        const place = resolveNewParticipantPlace({ scope, launchMachines, consumerSessionId, preferredMachineId });
+        return place && { executionTarget: { serverId: scope.serverId, machineId: place.machineId }, directory: place.directory
             ? { kind: 'path' as const, path: place.directory } : { kind: 'managed' as const } };
-    }, [consumerSessionId, launchMachines, preferredMachineId, serverId]);
-    const sources = useParticipantStartAsSources(accountLifetime, preferredMachineId ?? launchMachines[0]?.id ?? null,
+    }, [consumerSessionId, launchMachines, preferredMachineId, scope]);
+    const place = input.enabled ? resolveNewParticipantPlace({ scope, launchMachines, consumerSessionId, preferredMachineId }) : null;
+    const sources = useParticipantStartAsSources(accountLifetime, place?.machineId ?? null,
         input.enabled && input.startAs !== undefined);
     return useContextualStartParticipantSourceFromDiscovery({ ...input,
-        ...(input.startAs ? { startAs: { sources, placement: launchMachines.length > 0 ? placement : null, ...input.startAs } } : {}) }, discovery);
+        ...(input.startAs ? { startAs: { sources, placement: place && placement, canStart: place?.ready, ...input.startAs } } : {}) }, discovery);
 }
 
 /** Bind one picker's authored choices to discovery shared by all steps of its start. */
@@ -90,7 +91,7 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
     }, [input.enabled, input.showWhere, onProject, where.project]);
     const { startAs } = input;
     const startAsSections = useParticipantStartAsSections(startAs?.sources && startAs.placement
-        ? { kinds: startAs.kinds, answersOnly: startAs.answersOnly, sources: startAs.sources, placement: startAs.placement } : undefined,
+        ? { kinds: startAs.kinds, answersOnly: startAs.answersOnly, sources: startAs.sources, placement: startAs.placement, canStart: startAs.canStart } : undefined,
     input.query ?? query, input.selected, input.onChoose);
     const sections = React.useMemo(() => [...startAsSections, ...[...(who.peopleSection ? [who.peopleSection] : []), ...[...who.sections]
             .sort((a, b) => Number(a.id !== 'agents-models') - Number(b.id !== 'agents-models')).map(section => ({ ...section,

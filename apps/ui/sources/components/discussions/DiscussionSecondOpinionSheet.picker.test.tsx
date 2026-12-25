@@ -10,6 +10,7 @@ import { createSessionListQuerySourceHarness, type SessionListQuerySourceHarness
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { answerDiscussionThreadForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { ListOptionPressable } from '@/components/ui/lists/listOptionSetPosition';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -73,7 +74,7 @@ function setSharing(serverId: string, enabled: boolean) {
 }
 
 async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opinion' | 'discuss'; pane?: boolean; sheet?: boolean; longList?: boolean;
-  sourceText?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending' } = {}) {
+  sourceText?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off'>> } = {}) {
   const serverId = boundary.serverIds[1]!;
   const sourceText = options.sourceText ?? 'The source answer.';
   setSharing(serverId, options.sharingEnabled ?? true);
@@ -104,8 +105,11 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
       })) }) } };
   } });
   boundary.http.answer(serverId, 'POST /v1/discussions', { status: 503, body: { error: 'unavailable' } });
-  storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId,
-    [serverId]: [createMachineFixture({ id: 'review-machine', active: false, activeAt: 0 })] } });
+  const machines = Object.entries(options.machines ?? { 'review-machine': 'off' }).map(([id, power]) => createMachineFixture({ id, active: power === 'on',
+    activeAt: power === 'on' ? Date.now() : 0, metadata: { ...createMachineFixture().metadata!, displayName: id === 'review-machine' ? 'Review computer' : id } }));
+  storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: machines } });
+  // Otherwise nothing is known yet about whether the computer is on.
+  if (options.machines) publishMachineActivityForTest(machines);
   const sourcePaneScopeId = createSessionPaneScopeId('source-session', serverId, 'second-opinion-source');
   let setActive: (active: boolean) => void = () => {};
   let commits = 0;
@@ -766,6 +770,30 @@ it('opens ready to ask the first suitable one, and asks somebody else instead on
   // Taking the last one back leaves nobody; the start never chooses again by itself.
   await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true));
+  await screen.unmount();
+});
+
+it.each([
+  ['a computer that is on when this Session\'s own is off', { 'review-machine': 'off', 'a-spare': 'off', 'z-laptop': 'on' }, 'z-laptop'],
+  ['no new one while no computer is on', { 'review-machine': 'off', 'a-spare': 'off' }, null],
+] as const)('preselects %s', async (_case, machines, machineId) => {
+  const { screen, serverId, previewPath } = await mount({ sheet: true, suggestion: 'pending', machines });
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+  if (machineId) {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+    const { reviewers } = boundary.http.requestsFor(previewPath).at(-1)!.input as { reviewers: unknown[] };
+    expect(reviewers).toEqual([expect.objectContaining({ selection: expect.objectContaining({ kind: 'agent',
+      placement: { executionTarget: { serverId, machineId }, directory: { kind: 'managed' } } }) })]);
+  } else {
+    // The saved choices are there to pick; none is picked for the person. (Where a listed Session runs isn't known here.)
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    await vi.waitFor(() => expect(screen.findAllByType(ListOptionPressable)
+      .some(tile => String(tile.props.testID).startsWith('start-as-row:preset:'))).toBe(true));
+    const kinds = boundary.http.requestsFor(previewPath)
+      .flatMap(request => (request.input as { reviewers: Array<{ selection: { kind: string } }> }).reviewers.map(reviewer => reviewer.selection.kind));
+    expect(kinds).not.toContain('agent');
+  }
   await screen.unmount();
 });
 
