@@ -370,7 +370,7 @@ jobs:
       matrix:
         db: ${{ fromJSON(inputs.upgrade_databases || '["sqlite", "postgres", "mysql"]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       TEST_FILE: suites/core-e2e/dataContinuity.02to03.slow.e2e.test.ts
       HAPPIER_E2E_CONTINUITY_RELEASES_DIR: ${{ github.workspace }}/.project/tmp/continuity-releases
@@ -401,6 +401,32 @@ jobs:
 
       - name: Install Chromium
         uses: ./.github/actions/install-ci-chromium
+
+      # The published CLI contains this helper. Without it the computer cannot resume a Session.
+      - name: Setup process-custody Go toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.5.0
+        with:
+          go-version-file: apps/cli/native/processcustody/go.mod
+          cache-dependency-path: apps/cli/native/processcustody/go.sum
+
+      - name: Build the process-custody helper
+        run: >-
+          node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module --eval
+          "import { prepareNativeCustody } from './apps/cli/src/test-setup.ts'; await prepareNativeCustody(process.argv[1]);"
+          "$GITHUB_WORKSPACE/apps/cli"
+
+      # Longer than one test may take on this machine, so it is not part of the first one.
+      - name: Build the App
+        env:
+          HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: "2400000"
+        run: |
+          mkdir -p "$RUNNER_TEMP/app-export"
+          node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module --eval "
+            import { appendFileSync } from 'node:fs';
+            import { ensureUiWebExportBuilt } from './packages/tests/src/testkit/process/uiWebExport.ts';
+            const dir = await ensureUiWebExportBuilt({ testDir: process.argv[1], env: process.env });
+            appendFileSync(process.env.GITHUB_ENV, 'HAPPIER_E2E_CONTINUITY_CURRENT_WEB_DIR=' + dir + '\n');
+          " "$RUNNER_TEMP/app-export"
 
       - name: Open the released Homes with this source
         env:
