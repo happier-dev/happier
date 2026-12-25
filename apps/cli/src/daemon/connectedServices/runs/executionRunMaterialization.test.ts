@@ -974,7 +974,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                 prepareRequesterHome: async () => ({ env: { HOME: '/guest-home' }, cleanupOnFailure: null, cleanupOnExit: null, targetMaterializedRoot: '/guest-home' }) });
             const [agentId] = [...getResolvedContributionRegistry().agentDefinitionsById.values()]
                 .flatMap(agent => agent.identity?.pluginId === CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId ? [agent.id] : []);
-            const result = await bridge.materialize({ runId: 'run_abc', runnerPid: 4242, agentId: agentId!, cwd: home, activationId: randomUUID(), requesterHome: true });
+            const result = await bridge.materialize({ runId: 'run_abc', runnerPid: 4242, agentId: agentId!, cwd: home, activationId: randomUUID(), requesterHome: true, connectedServices: { v: 2, bindingsByServiceId: {} } });
             expect(result, JSON.stringify(result)).toMatchObject({ ok });
         } finally {
             Object.defineProperty(configuration, 'happyHomeDir', originalHome);
