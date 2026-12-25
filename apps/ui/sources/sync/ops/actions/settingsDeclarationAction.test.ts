@@ -170,7 +170,7 @@ describe('personal list Settings approval defaults', () => {
     });
     it.each([true, false])('discovers and changes Waiting sound through Voice Settings Actions (canApprove=%s)', async canApproveRequests => {
         const owner = createOwner(undefined, true, true, settingsParse({
-            voiceSettingsV1: { ...settingsDefaults.voice, canApproveRequests, waitingSound: true },
+            voiceSettingsV1: { ...settingsDefaults.voice, canApproveRequests, audibleWaitingCue: true },
         }));
         const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);
         const context = { surface: 'voice', authority: 'account_automation' } as const;
@@ -185,7 +185,7 @@ describe('personal list Settings approval defaults', () => {
             presentUserConfirmation: { actionId: 'settings.set' },
         });
         expect(write, JSON.stringify(write)).toMatchObject({ ok: true, result: { value: false } });
-        expect(owner.account().voice.waitingSound).toBe(false);
+        expect(owner.account().voice.audibleWaitingCue).toBe(false);
     });
 
     it('discovers Account choices and device availability through the connected Settings Actions', async () => {

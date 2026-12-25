@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ColorValue } from 'react-native';
 import { ownChromeHeaderLeft } from '@/components/navigation/ownChromeHeaderItems';
 import type { NativeStackNavigationOptions } from 'expo-router/build/react-navigation/native-stack/index';
 import { useLocalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -262,7 +263,7 @@ function SettingsParentBackButton({
     parentLabel,
 }: Readonly<{
     accessibilityLabel: string;
-    tintColor?: string;
+    tintColor?: ColorValue;
     hideOnTopLevel: boolean;
     /** Names the parent screen beside the arrow: the page's own large title is the only title. */
     parentLabel?: Translate;
@@ -311,7 +312,7 @@ export function getSettingsStackScreenDefinitions(
         if (isHub) options.headerShown = false;
         if ((definition.name !== 'index' || definition.navigator) && options.headerShown !== false) {
             const accessibilityLabel = t('common.back');
-            const renderBack = (tintColor: string | undefined) => React.createElement(SettingsParentBackButton, {
+            const renderBack = (tintColor: ColorValue | undefined) => React.createElement(SettingsParentBackButton, {
                 accessibilityLabel,
                 tintColor,
                 hideOnTopLevel: false,

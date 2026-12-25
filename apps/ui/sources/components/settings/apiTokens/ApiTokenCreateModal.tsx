@@ -38,7 +38,7 @@ import { ApiTokenGrantDeployApprovalRow, ApiTokenGrantEditor, ApiTokenGrantPicke
 import { API_TOKEN_LIMITED_GRANT_START_V1, API_TOKEN_READ_ONLY_GRANT_V1, areApiTokenGrantsEqual, isApiTokenGrantDraftSendable,
     readApiTokenGrantSelection, setApiTokenGrantSelection } from './grant/apiTokenGrantDraft';
 import { toggleActionId } from '@/components/settings/actions/picker/actionPickerSelection';
-import { isApiTokenGrantRestrictedV1, type API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenGrantRestrictedV1, type ApiTokenGrantV1, type API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
@@ -165,7 +165,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
     // Read only is a complete answer by itself: it needs no second step.
     const readOnly = restricted && draft.grant !== undefined && areApiTokenGrantsEqual(draft.grant, API_TOKEN_READ_ONLY_GRANT_V1);
     const limited = restricted && !readOnly;
-    const grant = draft.grant ?? API_TOKEN_LIMITED_GRANT_START_V1;
+    const grant: ApiTokenGrantV1 = draft.grant ?? API_TOKEN_LIMITED_GRANT_START_V1;
     const onAccessStage = restricted && stage === 'access' && !reveal;
     const grantPicker = useApiTokenGrantPicker();
     const deployment = props.deploymentTitle !== undefined;

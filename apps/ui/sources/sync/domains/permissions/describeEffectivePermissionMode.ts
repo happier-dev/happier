@@ -114,7 +114,9 @@ export function describeEffectivePermissionMode(_params: {
         ? getAgentSessionModeDescriptor(agentId) : _params.sessionModeDescriptor;
     const normalized = normalizePermissionModeForAgentType(selected, _params.agentType, descriptor);
     const reasons: EffectivePermissionModeReason[] = [];
-    const sandboxReason = nativeSandboxReason(_params.nativeSandbox ?? { value: _params.metadata?.nativeSandbox, availability: undefined });
+    const savedSandbox = _params.metadata?.nativeSandbox;
+    const sandboxReason = nativeSandboxReason(_params.nativeSandbox
+        ?? { value: savedSandbox === 'on' || savedSandbox === 'off' ? savedSandbox : undefined, availability: undefined });
     if (sandboxReason) reasons.push(sandboxReason);
 
     let effectiveMode: PermissionMode = normalized;

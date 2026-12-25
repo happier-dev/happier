@@ -21,7 +21,7 @@ import { confidentialAccountRpc } from './confidentialAccountRpc';
 export async function readTeamCredentialQuotaForUi(
     account: LazyActionAccountContext,
     input: Readonly<{ resourceId: string }>,
-    signal: AbortSignal,
+    signal: AbortSignal | undefined,
 ): Promise<TeamCredentialQuotaReadResult> {
     const body = { v: 4, resourceId: input.resourceId, consumer: { kind: 'quota_read' } } satisfies ProviderBrokerQuotaOpenRequestV4;
     const response = await account.request(PROVIDER_BROKER_OPEN_HTTP_PATH_V1, {

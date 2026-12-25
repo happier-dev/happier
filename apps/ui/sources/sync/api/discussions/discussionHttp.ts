@@ -7,7 +7,7 @@ export type DiscussionHttpTransport = Readonly<{
 }>;
 
 /** What a refusal names beside its code: the Team that asks for its own sign-in, or the mentioned people who are missing. */
-export function discussionRefusalDetails(parsed: Readonly<{ success: true; data: Readonly<{ error: string }> & Partial<DiscussionErrorResponseV1> }> | Readonly<{ success: false }>) {
+export function discussionRefusalDetails(parsed: Readonly<{ success: true; data: Readonly<{ error: string }> & Pick<DiscussionErrorResponseV1, 'signInTeamId' | 'missingAccountIds'> }> | Readonly<{ success: false }>) {
     if (!parsed.success) return {};
     const { signInTeamId, missingAccountIds } = parsed.data;
     return signInTeamId !== undefined ? { details: { signInTeamId } } : missingAccountIds !== undefined ? { details: { missingAccountIds } } : {};

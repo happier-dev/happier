@@ -182,6 +182,7 @@ export function resolveActionSettingsTargetWrite(
       },
     };
   }
+  if (!('actionId' in input)) return null;
   const actionId = input.actionId as ActionSettingsActionId;
   if ('change' in input) {
     if (

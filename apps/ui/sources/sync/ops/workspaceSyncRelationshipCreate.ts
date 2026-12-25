@@ -4,7 +4,7 @@ import { WorkspaceSyncRelationshipWriteActionInputV1Schema, WorkspaceSyncRelatio
 
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { buildWorkspaceSyncDestinationOpenInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
-import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { WorkspaceAddressV1, WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
@@ -33,7 +33,7 @@ export type CreateWorkspaceSyncRelationshipRequest = Readonly<{
 
 export type CreateWorkspaceSyncRelationshipOutcome =
     | Readonly<{ kind: 'linked'; result: WorkspaceSyncRelationshipCreateResultV1 }>
-    | Readonly<{ kind: 'opened'; workspace: WorkspaceAddressV1 }>
+    | Readonly<{ kind: 'opened'; workspace: WorkspaceAddressV2 }>
     | Readonly<{ kind: 'approval_required'; artifactId: string }>;
 
 /** Preserve the Action envelope and its private in-process diagnostic through thrown Sync failures. */

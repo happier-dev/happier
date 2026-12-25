@@ -589,8 +589,9 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
           };
         }
         const draft = currentDraft(row);
-        if (draft?.item?.payload.kind === 'plugin') {
-          const { listing } = draft.item.payload;
+        const payload = draft?.item?.payload;
+        if (payload?.kind === 'plugin') {
+          const { listing } = payload;
           return {
             provenance: (
               <View style={styles.note}>
@@ -612,7 +613,7 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
             },
           };
         }
-        const agent = draft?.item?.payload.kind === 'agent' ? draft.item.payload.agent : null;
+        const agent = payload?.kind === 'agent' ? payload.agent : null;
         const fits = agent
           ? resolveAgentMachineFits(agent.distributions, machines)
           : [];

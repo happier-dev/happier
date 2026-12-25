@@ -298,7 +298,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
         const parsed = result.ok ? DaemonTerminalCloseResponseSchema.safeParse(result.result) : null;
         if (parsed?.success && parsed.data.ok) return true;
         const failure = !result.ok ? result : parsed?.success && !parsed.data.ok ? parsed.data
-            : { errorCode: 'terminal_invalid_response', error: 'terminal_invalid_response' };
+            : { ok: false as const, errorCode: 'terminal_invalid_response', error: 'terminal_invalid_response' };
         if (isActionApprovalDeclinedErrorCode(failure.errorCode)) return false;
         alertActionFailure({
             reason: presentActionExecutionFailure(failure).reason,

@@ -321,7 +321,7 @@ export function useServerSettingsScreenController(): ServerSettingsController {
     }), [authStatusByServerId, onAfterSignedOutSwitch, routineSelectionScope, switchServerById]);
     const { onSwitchServer, onRenameServer, onRemoveServer } = useServerSettingsServerProfileActions(profileActionInputs);
 
-    const groupPresentation = (activeGroupProfile?.presentation ?? 'grouped') === 'flat-with-badge' ? 'flat-with-badge' : 'grouped';
+    const groupPresentation: 'grouped' | 'flat-with-badge' = (activeGroupProfile?.presentation ?? 'grouped') === 'flat-with-badge' ? 'flat-with-badge' : 'grouped';
     const groupActionInputs = React.useMemo(() => ({
         servers,
         activeServerId: activeServerIdValue,

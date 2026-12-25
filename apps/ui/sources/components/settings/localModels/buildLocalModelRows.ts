@@ -73,7 +73,7 @@ export function buildLocalModelRows(params: Readonly<{
             if (!task) continue;
             const entry = getModelPackCatalogEntry(row.packId);
             const license = entry?.license;
-            const removalBytes = entry?.kind === 'transformers_onnx'
+            const removalBytes = entry && 'manifest' in entry
                 && status?.version === entry.manifest.version
                 ? entry.manifest.files.reduce((total, file) => total + file.sizeBytes, 0)
                 : null;

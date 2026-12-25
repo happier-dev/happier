@@ -106,7 +106,8 @@ it('a native UI relocation answers SSH trust without displacing its descriptor p
             harness.emitEvent(issuedTaskId, { protocolVersion: 1, taskId: issuedTaskId, type: 'prompt', tsMs: 1,
                 data: { kind: 'ssh.trustHost', host: 'private.example', fingerprint: 'SHA256:native-key' } });
         });
-        expect(show).toHaveBeenCalledTimes(1);
+        // The question's own code loads when it is asked.
+        await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
         const [sheet] = show.mock.calls[0]!;
         expect(sheet).toMatchObject({
             chrome: { testID: 'ssh-host-key-modal' },
