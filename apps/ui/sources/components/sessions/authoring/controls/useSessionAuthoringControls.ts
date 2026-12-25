@@ -164,8 +164,8 @@ export function useSessionAuthoringControls(
     const allowedPermissionModes = input.allowedPermissionModes ?? null;
     const permissionModeOptions = React.useMemo(() => {
         const declared = getPermissionModeOptionsForSession(permissionAgentId, permissionMetadata);
-        // A start offers the shared choices when its Agent has no bundled entry, as a Run's launcher does.
-        return restrictPermissionModeOptions(declared.length === 0 && !permissionMetadata ? getGenericPermissionModeOptions() : declared, allowedPermissionModes);
+        // An Agent without a bundled entry gets the shared choices, as in a Run's launcher.
+        return restrictPermissionModeOptions(declared.length === 0 ? getGenericPermissionModeOptions() : declared, allowedPermissionModes);
     }, [permissionAgentId, allowedPermissionModes, permissionMetadata]);
 
     const permissionModeOrder = React.useMemo(() => {

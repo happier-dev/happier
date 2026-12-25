@@ -77,6 +77,15 @@ describe('useSessionAuthoringControls session modes', () => {
         await hook.unmount();
     });
 
+    it('offers the shared permission choices in a running Session of an Agent added from the registry', async () => {
+        const hook = await renderHook(() => useSessionAuthoringControls(modeInput({
+            agentId: 'custom-acp', permissionMode: 'yolo',
+            metadata: MetadataSchema.parse({ path: '/tmp', host: 'test-host', flavor: 'happier.agent.custom-acp/custom-acp', permissionMode: 'yolo' }),
+        })));
+        expect(hook.getCurrent().permissionModeOptions.map(option => option.value)).toEqual(['default', 'read-only', 'safe-yolo', 'yolo']);
+        await hook.unmount();
+    });
+
     it('renders unresolved retained Agent targets without claiming an applied model', async () => {
         for (const agentId of ['custom-acp', '', 'bad:target']) {
             const hook = await renderHook(() => useSessionAuthoringControls(modeInput({
