@@ -80,7 +80,10 @@ describe('capture Action producer bindings', () => {
                 workspace: { id: 'guest-worktree', serverId: project.serverId, machineId: project.machineId, rootPath: '/work/repo' },
                 project, requester: { accountId: 'guest', installationId: 'machine-installation' }, serviceId: 'web',
                 executionPlacement: { mode: 'spawn' as const, machineId: project.machineId },
-                physicalRootIdentity: '/physical/guest-worktree', assignedPorts: { otlp: 0 },
+                physicalRootIdentity: '/physical/guest-worktree', assignedPorts: {},
+                async requestListenerPorts(keys: readonly string[]) {
+                    return { kind: 'ready' as const, assignment: { ports: [], listenerPorts: Object.fromEntries(keys.map(key => [key, 0])) } };
+                },
                 async readEnvironment() { return { projectedEnvironment: {}, provenance: {} }; },
                 readAccountKv: requester.storage.kv.get,
             };

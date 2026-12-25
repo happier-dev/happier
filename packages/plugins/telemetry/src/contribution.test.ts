@@ -240,7 +240,7 @@ describe('local capture SDK launch contribution', () => {
    const result = await contribution.prepare({ ...input({ DATABASE_URL: `postgres://127.0.0.1:${upstream.port}/db` }),
     async requestListenerPorts(keys) {
      return { kind: 'ready', assignment: { ports: [], listenerPorts: Object.fromEntries(keys.map(key =>
-      [key, key === 'otlp' ? occupied.port : slot.port])) } };
+      [key, key.startsWith('["otlp"') ? occupied.port : slot.port])) } };
     } });
    expect(result.kind).toBe('replace');
    if (result.kind !== 'replace') throw new Error('Expected the working PostgreSQL listener');
@@ -261,6 +261,40 @@ describe('local capture SDK launch contribution', () => {
    if (rebound.listening) await new Promise<void>(resolve => rebound.close(() => resolve()));
    await release?.();
    await occupied.close();
+   await upstream.close();
+   f.close();
+  }
+ });
+ it('gives two people running the same service in one folder listeners of their own', async () => {
+  const f = createCaptureSqliteFixture();
+  for (const migration of captureMigrations) await migration.up(f.db);
+  const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+  const upstream = await listener();
+  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'],
+   acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
+  // The folder saves one port per listener key, whoever asks for it.
+  const saved: Record<string, number> = {};
+  const launch = (accountId: string) => contribution.prepare({
+   ...input({ DATABASE_URL: `postgres://127.0.0.1:${upstream.port}/db` }), requester: { accountId, installationId: 'install' },
+   async requestListenerPorts(keys) {
+    for (const key of keys) if (saved[key] === undefined) {
+     const free = await listener(); await free.close();
+     saved[key] = free.port;
+    }
+    return { kind: 'ready', assignment: { ports: [], listenerPorts: { ...saved } } };
+   } });
+  const results: Awaited<ReturnType<typeof launch>>[] = [];
+  try {
+   results.push(await launch('first'), await launch('second'));
+   const addresses = results.flatMap(result => {
+    if (result.kind !== 'replace') throw new Error('Expected both launches to be captured');
+    expect(result.warning).toBeUndefined();
+    return [result.defaults?.OTEL_EXPORTER_OTLP_ENDPOINT, result.replacements?.DATABASE_URL];
+   });
+   expect(addresses).not.toContain(undefined);
+   expect(new Set(addresses).size).toBe(4);
+  } finally {
+   for (const result of results) if (result.kind === 'replace') await result.release();
    await upstream.close();
    f.close();
   }
@@ -304,7 +338,7 @@ describe('local capture SDK launch contribution', () => {
   const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
   const supplied = { ...input(environment), serviceName };
   const result = await contribution.prepare({ ...supplied,
-   async requestListenerPorts(keys) { expect(keys).toEqual(['otlp']); return { kind: 'ready', assignment: { ports: [], listenerPorts: { otlp: slot.port } } }; } });
+   async requestListenerPorts(keys) { expect(keys).toHaveLength(1); return { kind: 'ready', assignment: { ports: [], listenerPorts: Object.fromEntries(keys.map(key => [key, slot.port])) } }; } });
   try {
    expect(result.kind).toBe('replace'); if (result.kind !== 'replace') throw new Error('Expected OTLP listener');
    expect.soft(result.defaults).toEqual({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${slot.port}`, OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf', ...defaults });
@@ -349,7 +383,7 @@ describe('local capture SDK launch contribution', () => {
     ...input({ DATABASE_URL: `postgres://127.0.0.1:${upstream.port}/db` }),
     async requestListenerPorts(keys) {
      return { kind: 'ready', assignment: { ports: [], listenerPorts: Object.fromEntries(keys.map(key =>
-      [key, key === 'otlp' ? otlp.port : postgres.port])) } };
+      [key, key.startsWith('["otlp"') ? otlp.port : postgres.port])) } };
     },
     async readWorktreeDatabaseMembers() { return [member]; },
     async admitWorktreeDatabaseAutomation(target) {

@@ -66,6 +66,10 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
   // Captures belong to the admitted launch requester; an unattributed launch records nothing.
   if (!input.requester || !input.readAccountKv || !await readCapturePreference(input.readAccountKv, scope)) return { kind: 'unchanged' };
   const ownerAccountId = input.requester.accountId;
+  const worktreeSource = { kind: 'worktree', ...scope, workspaceId: input.workspace.id } as const satisfies DatabaseCaptureSourceV1;
+  // A listener records into one partition, so people sharing this folder each need their own saved ports.
+  const partition = captureSourcePartition(worktreeSource, ownerAccountId);
+  const otlpSlot = JSON.stringify(['otlp', partition]);
   if (input.executionPlacement.machineId !== input.workspace.machineId
       || input.executionPlacement.hostLoopback === 'unverified') return unavailable('unsupported_execution_placement');
   const { projectedEnvironment: environment } = await input.readEnvironment();
@@ -82,7 +86,7 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
    }
    // One listener per service variable: the port a connection arrives on is what names its database member, so
    // services (or variables) sharing one database never collapse into rows no member owns.
-   const slot = JSON.stringify(['postgresql', input.serviceId, name, parsed.upstream.host, parsed.upstream.port]);
+   const slot = JSON.stringify(['postgresql', partition, input.serviceId, name, parsed.upstream.host, parsed.upstream.port]);
    keys.add(slot);
    selected.push({ slot, offer: { name, original, upstream: parsed.upstream, hostSpan: parsed.hostSpan } });
   }
@@ -96,7 +100,7 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
     break;
    }
   }
-  if (localOtlp) keys.add('otlp');
+  if (localOtlp) keys.add(otlpSlot);
   if (!keys.size) return skippedReason ? unavailable(skippedReason) : { kind: 'unchanged' };
   let ports = input.assignedPorts;
   if (input.requestListenerPorts) {
@@ -106,7 +110,6 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
   }
   for (const key of keys) if (ports[key] === undefined) return unavailable('project_worktree_ports_unavailable');
   const members = selected.length ? await input.readWorktreeDatabaseMembers?.() : undefined;
-  const worktreeSource = { kind: 'worktree', ...scope, workspaceId: input.workspace.id } as const satisfies DatabaseCaptureSourceV1;
   const admitFinding = input.admitWorktreeDatabaseAutomation;
   const databaseMembers = new Map(members?.map(member => [member.source.variable, member]));
   const urls = selected.map(({ slot, offer }) => ({ ...offer, assignedPort: ports[slot]!,
@@ -129,11 +132,11 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
   try {
    lease = await options.acquireLocalCapture({ enabled: true,
     projectScope: scope, ownerAccountId, physicalRootIdentity: input.physicalRootIdentity,
-    partition: captureSourcePartition(worktreeSource, ownerAccountId),
+    partition,
     ...(admitFinding && { worktreeSource }),
     ...(candidates?.length && { findingSubjects: new Map(candidates) }),
     urls,
-    ...(localOtlp ? { otlpPort: ports.otlp! } : {}), signal: options.signal ?? controller.signal });
+    ...(localOtlp ? { otlpPort: ports[otlpSlot]! } : {}), signal: options.signal ?? controller.signal });
   } catch (error) {
    controller.abort();
    return unavailable(error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed');
