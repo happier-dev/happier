@@ -304,7 +304,7 @@ export function resolveWorkflowRepositoryCheckoutProblem(refusal: ManagedWorkspa
 /** Localize Workflow repairs and preserve shared Action refusals with their diagnostics. */
 export function resolveWorkflowProblemPresentation(
     error: unknown,
-    scope?: 'run',
+    scope?: 'run' | 'start',
     target?: Readonly<{ machineName?: string | null }>,
 ): WorkflowProblemPresentation {
     const problem = resolveWorkflowProblemCopy(error, scope);
@@ -365,8 +365,9 @@ function resolveWorkflowProblemCopy(
     /**
      * `run`: a control on a Run (Stop, Pause, a hold's answer). A Run has no local work to keep, so a
      * revision conflict there says the Run moved on rather than the editor's reassurance.
+     * `start`: a Run its computer should have started later, for which the Workflow changed meanwhile.
      */
-    scope?: 'run',
+    scope?: 'run' | 'start',
 ): WorkflowProblemPresentation {
     if (isDemoUnavailable(error)) return {
         code: DEMO_UNAVAILABLE, title: t('common.demo.notInDemo'), message: t('common.demo.notInDemoReason'),
@@ -429,8 +430,9 @@ function resolveWorkflowProblemCopy(
     }
     const exactTurn = formatExactTurnAutomationError(error);
     if (exactTurn) return { ...present(code, workflowProblemShape('ineligible_state')), message: exactTurn.message };
-    if (scope === 'run' && code === 'currentness_conflict') {
-        return present(code, { ...workflowProblemShape('currentness_conflict'), messageKey: 'workflows.problem.runMovedOn' });
+    if (scope && code === 'currentness_conflict') {
+        return present(code, { ...workflowProblemShape('currentness_conflict'),
+            messageKey: scope === 'run' ? 'workflows.problem.runMovedOn' : 'workflows.problem.changedAfterStart' });
     }
     // Only a control on a Run waits for earlier work to stop; a save or a start just got no answer.
     if (scope !== 'run' && code === 'workflow_outcome_unresolved') {
@@ -647,8 +649,8 @@ export function formatWorkflowConversationProblem(details: WorkflowConversationU
 }
 
 /** Convenience for the surfaces that show one sentence rather than a state card. */
-export function formatWorkflowProblemMessage(error: unknown): string {
-    return resolveWorkflowProblemPresentation(error).message;
+export function formatWorkflowProblemMessage(error: unknown, scope?: 'start'): string {
+    return resolveWorkflowProblemPresentation(error, scope).message;
 }
 
 /**

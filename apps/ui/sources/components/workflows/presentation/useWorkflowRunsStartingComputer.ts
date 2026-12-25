@@ -78,7 +78,7 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
         const shown = new Set(known.split(' '));
         return starting.flatMap(({ machine, run }, index): WorkflowRunStartingComputer[] => shown.has(keys[index]!) ? [] : [{
             runId: run.runId, title: run.title ?? (run.workflow ? readTitle(run.workflow) : null) ?? t('workflows.run.untitled'),
-            ...(run.errorCode ? { state: 'failed', line: describeFailure(run.errorCode) }
+            ...(run.errorCode ? { state: 'failed', line: describeFailure(run.errorCode, 'start') }
                 : { state: 'queued', line: (isManagedMachineAsleep(machine) ? t('managedWake.starting', { machine: readManagedLaunchName(machine) ?? t('common.machine') }) : null)
                     ?? describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
             route: `/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId!)}`,
@@ -88,8 +88,8 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
     }, [cancel, cancelling, keys, known, readTitle, serverId, starting]);
 }
 
-function describeFailure(rawCode: string): string {
+function describeFailure(rawCode: string, scope?: 'start'): string {
     // Nobody tells the computer the answer, so this stays true after a no as well.
     if (rawCode === 'approval_required') return t('workflows.destination.now.newComputerAsks');
-    return formatWorkflowProblemMessage(new WorkflowActionError({ message: rawCode, rawCode }));
+    return formatWorkflowProblemMessage(new WorkflowActionError({ message: rawCode, rawCode }), scope);
 }

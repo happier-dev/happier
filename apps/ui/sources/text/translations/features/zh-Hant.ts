@@ -26058,6 +26058,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         automationResourceConsentRequired: '共用資源需取得許可才能在無人值守時使用。請資源擁有者或團隊管理員允許團隊自動化使用該資源。',
         encryptedContentUnavailable: '執行此操作的電腦無法開啟或儲存所需的加密內容。如果那台電腦沒有你的加密金鑰，在工作階段開始前等待你回答的自動化，只有當你自己在 Happier 應用程式中啟動此操作時才能在那裡執行。步驟只能在那裡使用在那台電腦上執行且由工作流程指定的工作階段。',
         runMovedOn: '執行已繼續推進。請重新整理後再試一次。',
+        changedAfterStart: '未啟動：工作流程在你啟動之後有變更。再次啟動即可使用目前的版本。',
         custodyPending: 'Happier 仍在等待該機器確認。',
         executionNotStarted: '還沒有任何步驟開始。',
         unavailableHere: '目前無法使用。',

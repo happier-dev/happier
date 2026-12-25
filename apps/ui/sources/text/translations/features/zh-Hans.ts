@@ -26038,6 +26038,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         automationResourceConsentRequired: '共享资源需要获得许可才能在无人值守时使用。请让资源所有者或团队管理员允许团队自动化使用该资源。',
         encryptedContentUnavailable: '执行此操作的电脑无法打开或保存所需的加密内容。如果那台电脑没有你的加密密钥，在会话开始前等待你回答的自动化，只有当你自己在 Happier 应用中启动此操作时才能在那里运行。步骤只能在那里使用在那台电脑上运行且由工作流指定的会话。',
         runMovedOn: '运行已继续推进。请刷新后重试。',
+        changedAfterStart: '未启动：工作流在你启动之后有更改。再次启动即可使用当前版本。',
         custodyPending: 'Happier 仍在等待该机器确认。',
         executionNotStarted: '还没有任何步骤开始。',
         unavailableHere: '目前无法使用。',

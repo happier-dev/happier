@@ -26179,6 +26179,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         automationResourceConsentRequired: 'Un recurs compartit necessita permís per executar-se sense supervisió. Demana al propietari o a un administrador de l’equip que permeti les automatitzacions de l’equip.',
         encryptedContentUnavailable: 'L’ordinador que executa això no ha pogut obrir o desar un contingut xifrat que cal aquí. Si aquest ordinador no té la teva clau de xifratge, una automatització que espera la teva resposta abans d’iniciar una sessió només hi funciona si ho inicies tu a l’app de Happier. Un pas només hi pot fer servir una sessió si s’executa en aquell ordinador i el flux de treball la indica.',
         runMovedOn: 'L’execució ha avançat. Actualitza i torna-ho a provar.',
+        changedAfterStart: 'No ha començat: el workflow ha canviat després d’iniciar-la. Torna-la a iniciar per fer servir la versió actual.',
         custodyPending: 'Happier encara espera la confirmació de la màquina.',
         executionNotStarted: 'Encara no ha començat cap pas.',
         unavailableHere: 'Això no està disponible ara mateix.',

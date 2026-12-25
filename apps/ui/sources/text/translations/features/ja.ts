@@ -26098,6 +26098,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         automationResourceConsentRequired: '共有リソースを無人で使用するには許可が必要です。所有者またはチーム管理者に、チームの自動化を許可するよう依頼してください。',
         encryptedContentUnavailable: 'これを実行しているコンピューターは、必要な暗号化された内容を開けなかったか、保存できませんでした。そのコンピューターにあなたの暗号化キーがない場合、セッションの開始前にあなたの回答を待つ自動化は、あなた自身が Happier アプリでこれを開始した場合にのみ、そこで動作します。そこでステップがセッションを使えるのは、そのコンピューターで実行されていて、ワークフローで指定されている場合だけです。',
         runMovedOn: '実行が進みました。更新してもう一度お試しください。',
+        changedAfterStart: 'まだ開始していません。開始したあとにワークフローが変更されました。もう一度開始すると、現在のバージョンが使われます。',
         custodyPending: 'Happier はまだマシンからの確認を待っています。',
         executionNotStarted: 'まだどのステップも始まっていません。',
         unavailableHere: '今は利用できません。',

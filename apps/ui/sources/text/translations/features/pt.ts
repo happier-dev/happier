@@ -26147,6 +26147,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         automationResourceConsentRequired: 'Um recurso compartilhado precisa de permissão para uso sem supervisão. Peça ao proprietário ou a um administrador da equipe que permita as automações da equipe.',
         encryptedContentUnavailable: 'O computador que executa isto não conseguiu abrir ou salvar algo criptografado necessário aqui. Se esse computador não tiver sua chave de criptografia, uma automação que espera sua resposta antes de iniciar uma sessão só funciona nele se você mesmo iniciar isto no app Happier. Lá, um passo só pode usar uma sessão se ela estiver em execução nesse computador e o fluxo de trabalho a indicar.',
         runMovedOn: 'A execução avançou. Atualize e tente novamente.',
+        changedAfterStart: 'Não começou: o workflow foi alterado depois do início. Inicie de novo para usar a versão atual.',
         custodyPending: 'O Happier ainda está à espera da confirmação da máquina.',
         executionNotStarted: 'Ainda não começou nenhum passo.',
         unavailableHere: 'Isto não está disponível agora.',

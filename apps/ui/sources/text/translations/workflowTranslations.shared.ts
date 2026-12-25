@@ -1382,6 +1382,7 @@ export const en = {
         automationResourceConsentRequired: 'A shared resource needs permission for unattended use. Ask its owner or Team admin to allow Team automations.',
         encryptedContentUnavailable: 'The computer running this couldn’t open or save something encrypted that this needs. If that computer doesn’t have your encryption key, an Automation that waits for your answer before a Session starts works there only when you start this yourself in the Happier App. A step there can use a Session only if it runs on that computer and the Workflow names it.',
         runMovedOn: 'The run moved on. Refresh and try again.',
+        changedAfterStart: 'Not started: the workflow was changed after you started it. Start it again to use the current version.',
         custodyPending: 'Happier is still waiting for the machine to confirm.',
         executionNotStarted: 'No step has started yet.',
         unavailableHere: 'This is not available right now.',

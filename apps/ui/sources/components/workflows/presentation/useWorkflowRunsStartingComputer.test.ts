@@ -82,6 +82,10 @@ it('shows a Run from the press until it exists, with its reason when its compute
         await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ state: 'failed',
             line: t('workflows.destination.now.newComputerAsks'), route: waiting.route }]));
 
+        // Somebody saved the Workflow between the press and its computer: neither version runs, and the person starts it again.
+        await push(row({ homeCreation: { errorCode: 'currentness_conflict', run } }));
+        await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ state: 'failed', line: t('workflows.problem.changedAfterStart') }]));
+
         // Its sleeping computer is woken: Stop turns that computer off again, and never removes it.
         const known = { enrolledMachineId: 'guest', allocation: 'bound' as const, observation: { availability: 'present' as const, power: 'stopped' as const, storage: 'retained' as const, observedAt: 1 },
             resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } }, preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' as const } };

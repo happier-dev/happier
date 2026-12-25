@@ -26190,6 +26190,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         automationResourceConsentRequired: 'Używanie udostępnionego zasobu bez nadzoru wymaga zgody. Poproś właściciela lub administratora zespołu o zezwolenie na automatyzacje zespołu.',
         encryptedContentUnavailable: 'Komputer, który to wykonuje, nie mógł otworzyć lub zapisać potrzebnej tu zaszyfrowanej treści. Jeśli nie ma twojego klucza szyfrowania, automatyzacja, która przed rozpoczęciem sesji czeka na twoją odpowiedź, działa tam tylko wtedy, gdy uruchomisz to samodzielnie w aplikacji Happier. Krok może tam użyć sesji tylko wtedy, gdy działa ona na tamtym komputerze i przepływ pracy ją wskazuje.',
         runMovedOn: 'Uruchomienie poszło dalej. Odśwież i spróbuj ponownie.',
+        changedAfterStart: 'Nie uruchomiono: przepływ pracy zmienił się po uruchomieniu. Uruchom ponownie, aby użyć bieżącej wersji.',
         custodyPending: 'Happier wciąż czeka na potwierdzenie od maszyny.',
         executionNotStarted: 'Żaden krok jeszcze się nie zaczął.',
         unavailableHere: 'To jest teraz niedostępne.',

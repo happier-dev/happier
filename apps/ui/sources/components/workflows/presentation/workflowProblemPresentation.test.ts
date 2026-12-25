@@ -542,6 +542,7 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowProblemPresentation(actionError('currentness_conflict'), 'run'))
             .toMatchObject({ message: 'workflows.problem.runMovedOn', repair: 'refresh', repairLabel: 'common.refresh' });
         expect(resolveWorkflowProblemPresentation(actionError('currentness_conflict')).message).toBe('workflows.problem.conflict');
+        expect(resolveWorkflowProblemPresentation(actionError('currentness_conflict'), 'start').message).toBe('workflows.problem.changedAfterStart');
     });
 
     it('keeps the owner refusal code in Technical details for non-workflow machine refusal codes', () => {
