@@ -48,7 +48,10 @@ async function withGuestRunner(overrides: AccountRoleOverridesReadV1,
         const settings = accountSettingsParse({});
         const startRoles = RequesterRolesV1Schema.parse(JSON.parse(JSON.stringify(projectRequesterRolesV1({ overrides,
             inventory: { status: 'ready', diagnostics: [], entries: [{ roleId: 'own-scout', shared: false, viewOnly: false, migratedFromV0_2: false,
-                role: RoleArtifactV1Schema.parse({ ...BUILT_IN_ROLES_V1.scout, name: 'Own Scout' }) }] } }))));
+                role: RoleArtifactV1Schema.parse({ ...BUILT_IN_ROLES_V1.scout, name: 'Own Scout' }) },
+            { roleId: 'own-guide', shared: false, viewOnly: false, migratedFromV0_2: false, role: RoleArtifactV1Schema.parse({ ...BUILT_IN_ROLES_V1.scout,
+                name: 'Own Guide', instructions: [{ kind: 'reference', id: 'guide', scope: 'user_prompt', enabled: true,
+                    ref: { kind: 'doc', artifactId: 'library-document' } }] }) }] } }))));
         // The computer's background program is another process. Its Role answer is the real one.
         const authority = await createSessionDaemonAuthorityFixture({ sessionId, dispatchService: async ({ operation }) =>
             operation.kind === 'agent_start.policy.read'
@@ -138,6 +141,22 @@ it.each([
                 { surface, authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true }))
                 .toMatchObject({ ok: false, errorCode: reaches });
         }
+    });
+});
+
+// The App starts with the second method when the start names a model.
+it.each([SESSION_RPC_METHODS.EXECUTION_RUN_START, SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1])(
+'says which Role of the guest stayed behind, and why: %s', async (method) => {
+    await withGuestRunner({ status: 'ready', overrides: {} }, async ({ rpc, sessionId }) => {
+        const start = { ...delegate, roleId: 'own-guide', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } as const;
+        const answer = await rpc.handleRequest({ method: `${sessionId}:${method}`,
+            params: method === SESSION_RPC_METHODS.EXECUTION_RUN_START ? start : { runId: null, resume: false, start },
+            authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' }, callerAuthority: 'present_user',
+        }, undefined, 'authenticated_home_socket');
+        expect(answer).toMatchObject({ ok: false, errorCode: 'role_target_unavailable',
+            details: { executionRunStart: { runCreation: 'noRunCreated' },
+                roleLeftOut: { roleId: 'own-guide', name: 'Own Guide', reason: 'library_document' } } });
     });
 });
 

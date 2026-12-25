@@ -1662,6 +1662,10 @@ export function createExecutionRunRpcActionExecutor(
         if ('ok' in qualified) return { ...qualified, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
         requesterQualification = qualified;
       }
+      const retainedRunId = input && typeof input === 'object' && 'runId' in input
+        && typeof input.runId === 'string' ? input.runId.trim() : '';
+      const startsRun = actionId === EXECUTION_RUN_START_ACTION_ID_V1
+        || (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !retainedRunId);
       const { readProtectedRunSettings } = params.context;
       const observesProtectedRun = isProtectedRunObservation(params.context, actionId);
       let protectedSettings: RunInvocation['protectedSettings'];
@@ -1704,15 +1708,11 @@ export function createExecutionRunRpcActionExecutor(
           const failure = carryActionFailureDiagnostic(typed ?? (isPluginError(error)
             ? { ok: false as const, error: error.message, errorCode: error.code }
             : executionRunSetupFailure(error)), error);
-          return isAgentStartActionV1(actionId)
+          return startsRun || isAgentStartActionV1(actionId)
             ? { ...failure, details: withExecutionRunStartFailureDetails(typed?.details, 'noRunCreated') }
             : failure;
         }
       }
-      const retainedRunId = input && typeof input === 'object' && 'runId' in input
-        && typeof input.runId === 'string' ? input.runId.trim() : '';
-      const startsRun = actionId === EXECUTION_RUN_START_ACTION_ID_V1
-        || (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !retainedRunId);
       const createsRun = startsRun
         || (actionId === 'execution.run.action' && input && typeof input === 'object'
           && 'actionId' in input && typeof input.actionId === 'string'
