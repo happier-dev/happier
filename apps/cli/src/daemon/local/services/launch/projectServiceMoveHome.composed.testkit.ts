@@ -101,13 +101,13 @@ export async function createProjectServiceMoveHome(input: Readonly<{
                 const root = external?.context.externalActionExecutionAuthorization;
                 const seal = root?.requesterAccountProjection?.sealRequesterAccountContext;
                 if (external && (!root || !seal)) throw new Error('Move child requires installed requester custody');
-                const authorization = root && seal ? await seal({ authorization: root, purpose: { kind: 'machine_rpc', method: call.method,
-                    params: call.request, recipient: { machineId, installationId: receiverInstallation.installationId } },
-                    installationPublicKey: receiverPublicKey }) : undefined;
-                if (external && !authorization) throw new Error('Move child requester sealing failed');
-                expect(call.credentials.token).toBe(input.credentials.token);
                 const admission = await resolveMachineAdmission({ actorAccountId: root?.binding.accountId ?? 'owner', machineId, requiredRole: 'manage' });
                 if (admission.kind !== 'admitted') throw new Error(`Move receiver unavailable: ${JSON.stringify(admission)}`);
+                const authorization = root && seal ? await seal({ authorization: root, purpose: { kind: 'machine_rpc', method: call.method,
+                    params: call.request, recipient: { machineId, installationId: receiverInstallation.installationId } },
+                    installationPublicKey: receiverPublicKey, destinationCustodianAccountId: admission.custodianAccountId }) : undefined;
+                if (external && !authorization) throw new Error('Move child requester sealing failed');
+                expect(call.credentials.token).toBe(input.credentials.token);
                 const machineAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: admission.actorAccountId,
                     custodianAccountId: admission.custodianAccountId, machineId: admission.machineId,
                     installationId: admission.installationId, role: admission.role, encryptionMode: admission.encryptionMode });

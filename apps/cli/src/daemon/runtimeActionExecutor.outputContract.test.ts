@@ -336,7 +336,7 @@ for (const id of ACTION_ID_FAMILIES_V1.devices_simulator) {
 }
 for (const id of ['localServices.launcher.start', 'localServices.actions.stopManaged', 'localServices.actions.restartManaged', 'projects.service.relocate'] as const) {
     cases.delete(id);
-    exclusions.set(id, 'Managed process/Start admission and cross-Machine Move fixture lives in projectDeclarations.item2Head.composed.test.ts; retain its stateful output assertions.');
+    exclusions.set(id, 'Managed process/Start admission lives in projectDeclarations.composed.test.ts and the cross-Machine Move in projectServiceMove.composed.test.ts; retain their stateful output assertions.');
 }
 for (const id of ACTION_ID_FAMILIES_V1.browser_automation) {
     if (id === 'browser.automation.secret.fill') {

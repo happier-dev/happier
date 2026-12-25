@@ -485,6 +485,29 @@ describe('accepted Project Service declaration starter', () => {
         await h.owner.listProjectServices()[0]!.stop();
     });
 
+    it.each(['authority withdrawal', 'local cancellation'] as const)('keeps one admitted setup review sensitive only to local cancellation (%s)', async change => {
+        const h = await fixture(true);
+        let current = true;
+        let admissions = 0;
+        const cancellation = new AbortController();
+        const post = h.post.getMockImplementation()!;
+        h.post.mockImplementation(async (url, body, options) => {
+            const response = await post(url, body, options);
+            if (String(url).endsWith('/project-trust/read')) {
+                current = false;
+                if (change === 'local cancellation') cancellation.abort();
+            }
+            return response;
+        });
+        const result = await h.starter.prepareStartApproval(h.request,
+            { ...h.ingress, signal: cancellation.signal, verifyMachineAdmissionCurrent: async () => { admissions++; return current; } }, h.context);
+        expect(current).toBe(false);
+        expect(admissions).toBe(1);
+        if (change === 'local cancellation') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
+        else expect(result).toMatchObject({ reviewedEffectDigest: expect.any(String), setup: { required: true } });
+        expect(h.setupProcesses).toEqual([]);
+    });
+
     it('finishes an admitted setup review and refuses the next request after revocation', async () => {
         const h = await fixture(true);
         let current = true;
