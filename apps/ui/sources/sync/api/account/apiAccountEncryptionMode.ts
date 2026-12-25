@@ -778,7 +778,7 @@ async function followEncryptionOffStatement(
     const accountId = tryReadAccountIdFromToken(credentials.token);
     if (!serverId || !profile?.serverIdentityId || !accountId) return;
     const encryptionOffAtMs = readAccountEncryptionOffAtMsV1({ ciphertext, accountId, homeId: profile.serverIdentityId,
-        material: resolveAccountScopedCryptoMaterialFromCredentials(credentials) });
+        material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true) });
     if (encryptionOffAtMs === null || encryptionOffAtMs <= (credentials.encryptionOffAtMs ?? -1)) return;
     const { followAccountEncryptionChange } = await import('@/sync/ops/account/accountE2eeMaterialCustody');
     await followAccountEncryptionChange({ credentials, target: { serverUrl: profile.serverUrl, serverId }, custody: 'historical', encryptionOffAtMs });

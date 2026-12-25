@@ -10,6 +10,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import tweetnacl from 'tweetnacl';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -1833,8 +1834,8 @@ describe('switchConnectionToActiveServer', () => {
         });
     });
 
-    it('follows encryption turned off and on again on another device, and never the Home’s word alone', async () => {
-        const name = 'followed-choice';
+    it.each([['an Account from 0.2', null], ['a new Account', 1]] as const)('follows encryption turned off and on again on another device, and never the Home’s word alone (%s)', async (_account, accountScopedWriteV2At) => {
+        const name = `followed-choice-${accountScopedWriteV2At ?? 'older'}`;
         const homeId = `srv_${name}`;
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const accountId = `account-${name}`;
@@ -1847,8 +1848,8 @@ describe('switchConnectionToActiveServer', () => {
         const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
         const stored = async () => (await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId }))!;
         const statement = (offAtMs: number, foreign: Partial<{ accountId: string; homeId: string }> = {}) => sealAccountEncryptionOffStatementV1({
-            accountId: foreign.accountId ?? accountId, homeId: foreign.homeId ?? homeId, offAtMs, material: { type: 'legacy', secret },
-            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), randomBytes: length => tweetnacl.randomBytes(length) });
+            accountId: foreign.accountId ?? accountId, homeId: foreign.homeId ?? homeId, offAtMs, material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }), randomBytes: length => tweetnacl.randomBytes(length) });
         const reportPlain = (encryptionOffStatement?: string) => homes.answer(serverId, '/v1/account/encryption/currentness', {
             body: { ...createPlainAccountEncryptionCurrentnessFixture(), ...(encryptionOffStatement ? { encryptionOffStatement } : {}) } });
 
