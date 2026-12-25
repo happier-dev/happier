@@ -15009,7 +15009,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
                     machines: "Macchine scelte",
                 },
                 descriptions: {
-                    any: "Qualsiasi tua macchina, ovunque giri l’agente.",
+                    any: "Qualsiasi macchina tua o condivisa con te, ovunque giri l’agente.",
                     ownMachine: "Solo la macchina su cui gira l’agente.",
                     machines: "Solo le macchine qui sotto, ovunque giri l’agente.",
                 },

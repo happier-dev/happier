@@ -14780,7 +14780,7 @@ deleteWarning: "Se borran los inicios de sesión y datos de sitios guardados en 
                     machines: "Máquinas elegidas",
                 },
                 descriptions: {
-                    any: "Cualquiera de tus máquinas, donde sea que se ejecute el agente.",
+                    any: "Cualquiera de tus máquinas y de las compartidas contigo, donde sea que se ejecute el agente.",
                     ownMachine: "Solo la máquina donde se ejecuta el agente.",
                     machines: "Solo las máquinas de abajo, donde sea que se ejecute el agente.",
                 },

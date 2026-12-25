@@ -12411,7 +12411,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     machines: "選定的機器",
                 },
                 descriptions: {
-                    any: "你的任何機器，無論代理在哪裡執行。",
+                    any: "你的任何機器和與你共享的任何機器，無論代理在哪裡執行。",
                     ownMachine: "僅限代理執行所在的機器。",
                     machines: "僅限下方的機器，無論代理在哪裡執行。",
                 },

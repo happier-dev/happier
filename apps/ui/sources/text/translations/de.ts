@@ -14675,7 +14675,7 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
                     machines: "Ausgewählte Rechner",
                 },
                 descriptions: {
-                    any: "Jeder deiner Rechner, egal wo der Agent läuft.",
+                    any: "Jeder deiner Rechner und jeder mit dir geteilte, egal wo der Agent läuft.",
                     ownMachine: "Nur der Rechner, auf dem der Agent läuft.",
                     machines: "Nur die Rechner unten, egal wo der Agent läuft.",
                 },

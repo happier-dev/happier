@@ -14891,7 +14891,7 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
                     machines: "Máquinas escolhidas",
                 },
                 descriptions: {
-                    any: "Qualquer uma das suas máquinas, onde quer que o agente rode.",
+                    any: "Qualquer uma das suas máquinas e das compartilhadas com você, onde quer que o agente rode.",
                     ownMachine: "Só a máquina onde o agente roda.",
                     machines: "Só as máquinas abaixo, onde quer que o agente rode.",
                 },

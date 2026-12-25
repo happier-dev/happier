@@ -14610,7 +14610,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
                     machines: "Wybrane maszyny",
                 },
                 descriptions: {
-                    any: "Dowolna z twoich maszyn, niezależnie od tego, gdzie działa agent.",
+                    any: "Dowolna z twoich maszyn i maszyn udostępnionych tobie, niezależnie od tego, gdzie działa agent.",
                     ownMachine: "Tylko maszyna, na której działa agent.",
                     machines: "Tylko maszyny poniżej, niezależnie od tego, gdzie działa agent.",
                 },

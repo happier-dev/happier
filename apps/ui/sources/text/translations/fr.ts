@@ -14618,7 +14618,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
                     machines: "Machines choisies",
                 },
                 descriptions: {
-                    any: "N’importe laquelle de vos machines, où que tourne l’agent.",
+                    any: "N’importe laquelle de vos machines et de celles partagées avec vous, où que tourne l’agent.",
                     ownMachine: "Seulement la machine où tourne l’agent.",
                     machines: "Seulement les machines ci-dessous, où que tourne l’agent.",
                 },

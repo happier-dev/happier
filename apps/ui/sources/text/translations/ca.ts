@@ -13995,7 +13995,7 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
                     machines: "Màquines triades",
                 },
                 descriptions: {
-                    any: "Qualsevol de les teves màquines, sigui on sigui l’agent.",
+                    any: "Qualsevol de les teves màquines i de les compartides amb tu, sigui on sigui l’agent.",
                     ownMachine: "Només la màquina on s’executa l’agent.",
                     machines: "Només les màquines de sota, sigui on sigui l’agent.",
                 },

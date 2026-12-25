@@ -15830,7 +15830,7 @@ const enSettingsActions = {
         machines: "Chosen machines",
       },
       descriptions: {
-        any: "Any of your machines, wherever the agent runs.",
+        any: "Any of your machines and those shared with you, wherever the agent runs.",
         ownMachine: "Only the machine the agent runs on.",
         machines: "Only the machines below, wherever the agent runs.",
       },
