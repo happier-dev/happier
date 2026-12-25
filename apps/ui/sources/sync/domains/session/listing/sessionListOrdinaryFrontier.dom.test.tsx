@@ -229,7 +229,8 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
             if (!write) throw new Error('Could not save the secondary test Home Account');
             secondaryCredentialWrites.push(write);
         }
-        const request = createCompactSessionListFetchBoundary(async (path, init) => await respond(path, init) ?? undefined);
+        const request = createCompactSessionListFetchBoundary(async (path, init) => await respond(path, init) ?? undefined,
+            { preferExactSnapshot: true });
         setRuntimeFetch(request);
         await Promise.all(homes.map((home) => getServerFeaturesSnapshot({ serverId: home.id, force: true })));
         await updateEffectiveHomeViewState((current) => ({
@@ -351,6 +352,7 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
 
     it('pages a managed secondary Home only on demand through its incumbent frontier', async () => {
         const serverId = homes[1]!.id;
+        await sync.refreshSessions({ awaitSessionListHydration: true });
         // Hold the final HTTP response to exercise concurrent demands through the
         // real transport, owner, membership publication and mounted source.
         secondaryPageThreeGate = new Promise<void>((resolve) => { releaseSecondaryPageThree = resolve; });
@@ -383,7 +385,7 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
             await act(async () => { await harness.read()?.loadNext(); });
             expect(requestsFor(HOME_B_URL)).toEqual([null, 'page-2']);
             expect(harness.read()?.statesByServerId[serverId]).toMatchObject({ phase: 'ready', nextCursor: 'page-3' });
-            // A remote content update refreshes the already-visible head. It
+            // A remote content update reads that one row again, not the list. It
             // must keep both the acquired second page and the next demand cursor.
             secondaryHeadRevision = 2;
             const secondarySocket = socketsByOrigin.get(HOME_B_URL);
@@ -394,8 +396,6 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
                         body: { t: 'update-session', id: 'session-page-1' } });
                 }
                 await vi.waitFor(() => {
-                    // The compact list advertises the changed metadata version;
-                    // its full read must publish the updated head.
                     const head = storage.getState().sessionListRowsByServerId[serverId]?.['session-page-1'];
                     expect(head).toBeDefined();
                     expect(head?.metadataVersion).toBe(2);
@@ -403,7 +403,7 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
                     expect(readConcurrentOrdinarySessionListLifecycle(serverId).fetchMoreInFlight).toBe(false);
                 });
             });
-            expect(requestsFor(HOME_B_URL)).toEqual([null, 'page-2', null]);
+            expect(requestsFor(HOME_B_URL)).toEqual([null, 'page-2']);
             expect(harness.read()?.statesByServerId[serverId]?.nextCursor).toBe('page-3');
             expect(harness.read()?.statesByServerId[serverId]?.addresses.map((address) => address.sessionId))
                 .toEqual(['session-page-1', 'session-page-2']);
@@ -414,7 +414,7 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
                 releaseSecondaryPageThree?.();
                 await Promise.all([acquisition, sameAcquisition]);
             });
-            expect(requestsFor(HOME_B_URL)).toEqual([null, 'page-2', null, 'page-3']);
+            expect(requestsFor(HOME_B_URL)).toEqual([null, 'page-2', 'page-3']);
             expect(harness.read()?.statesByServerId[serverId]?.addresses.map((address) => address.sessionId))
                 .toEqual(['session-page-1', 'session-page-2', 'session-page-3']);
             const activeHomeRow = storage.getState().sessionListRowsByServerId[homes[0]!.id]?.['session-page-1'];
@@ -435,6 +435,7 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
 
     it('retires a revoked direct share only from its validated secondary Home socket identity', async () => {
         const serverId = homes[1]!.id;
+        await sync.refreshSessions({ awaitSessionListHydration: true });
         await updateEffectiveHomeViewState((current) => ({ ...current,
             activeTargetKind: 'group', activeTargetId: 'ordinary-homes',
             groups: [{ id: 'ordinary-homes', name: 'Ordinary Homes',
@@ -465,6 +466,7 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
 
     it('moves a retained secondary row between ordinary and archived membership from validated socket updates', async () => {
         const serverId = homes[1]!.id;
+        await sync.refreshSessions({ awaitSessionListHydration: true });
         await updateEffectiveHomeViewState((current) => ({ ...current,
             activeTargetKind: 'group', activeTargetId: 'ordinary-homes',
             groups: [{ id: 'ordinary-homes', name: 'Ordinary Homes',
