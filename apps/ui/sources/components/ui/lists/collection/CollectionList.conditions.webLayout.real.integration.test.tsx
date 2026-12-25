@@ -125,9 +125,14 @@ it.each([256, 390])(
           </View>,
         ),
       );
+      // A long name keeps its end when it shortens (44918332229), so it is drawn in more than one piece.
+      const words = [...host.querySelectorAll(`[data-testid="${prefix}-token:machine:value"] *`)]
+        .filter((node) => node.childElementCount === 0 && node.textContent)
+        .map((node) => node.textContent!);
+      expect(words.join('')).toBe(longHost);
       const layout = await measureWebLayout(host, {
         viewport: { width: 1440, height: 900 },
-        texts: [longHost],
+        texts: words,
         settle: (replay) => act(replay),
       });
       const list = layout.rect('agents-list');
@@ -147,7 +152,8 @@ it.each([256, 390])(
       expect.soft(remove.clipped ?? false, detail).toBe(false);
       // The value's words give way, not the ×.
       expect.soft(value.right, detail).toBeLessThanOrEqual(remove.left + 0.5);
-      expect.soft(layout.textRects(longHost)[0]?.right ?? Infinity, detail).toBeLessThanOrEqual(remove.left + 0.5);
+      for (const word of words)
+        expect.soft(layout.textRects(word)[0]?.right ?? Infinity, detail).toBeLessThanOrEqual(remove.left + 0.5);
     } finally {
       await act(async () => root.unmount());
       host.remove();

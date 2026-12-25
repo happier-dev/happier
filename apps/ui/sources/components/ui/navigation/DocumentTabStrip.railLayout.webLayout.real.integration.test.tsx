@@ -23,7 +23,16 @@ vi.mock(
 );
 
 installWebLayoutBridge();
-// jsdom has no scrollBy; the real Legend runtime scrolls the rail with it (a platform gap, not app logic).
+// jsdom has no element scrollTo or scrollBy; the real Legend runtime scrolls the rail with them (a platform gap, not
+// app logic).
+Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+  configurable: true,
+  value(this: HTMLElement, options: ScrollToOptions) {
+    this.scrollLeft = options.left ?? this.scrollLeft;
+    this.scrollTop = options.top ?? this.scrollTop;
+    this.dispatchEvent(new Event('scroll'));
+  },
+});
 Object.defineProperty(HTMLElement.prototype, 'scrollBy', {
   configurable: true,
   value(this: HTMLElement, options: ScrollToOptions) {
@@ -50,7 +59,7 @@ const { DocumentTabStrip } = await import('./DocumentTabStrip');
 const { createEntityDragDropRuntime } = await import('@/components/ui/treeDragDrop/entityDragDropRuntime');
 const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
 
-async function renderRail(activeTabKey: string) {
+async function renderRail(...openTabs: readonly string[]) {
   const scope = { serverId: 'home', accountId: 'account' };
   const runtime = createEntityDragDropRuntime();
   const tabs = Array.from({ length: TAB_COUNT }, (_, index) => ({
@@ -62,7 +71,7 @@ async function renderRail(activeTabKey: string) {
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () =>
+  const draw = (activeTabKey: string) => act(async () =>
     root!.render(
       <HappierUiPlatformProvider
         platform={{ platform: 'ios', colorScheme: 'light' }}
@@ -95,10 +104,15 @@ async function renderRail(activeTabKey: string) {
       </HappierUiPlatformProvider>,
     ),
   );
-  const layout = await measureWebLayout(host, {
+  const measure = () => measureWebLayout(host!, {
     viewport: { width: 390, height: 300 },
     settle: (replay) => act(replay),
   });
+  let layout!: Awaited<ReturnType<typeof measure>>;
+  for (const tab of openTabs) {
+    await draw(tab);
+    layout = await measure();
+  }
   // The rail is virtualized: only the pills near its viewport are mounted (and measured).
   const mounted = tabs.flatMap((tab) => {
     const frame = layout.rects.get(`document-tab-frame-${tab.key}`)?.[0];
@@ -125,11 +139,15 @@ it('mounts a window of a crowded rail, each tab at its own width with a 44 pt fi
   expect(layout.rect('tab-t2').receivesPointer).toBe(true);
 });
 
-it('mounts and shows the open tab deep in a crowded rail', async () => {
-  const { mounted } = await renderRail('t40');
+it('scrolls a crowded rail to the tab opened deep in it', async () => {
+  // The measuring page reports the rail's length from the last measurement, so the rail is measured once first.
+  const { mounted } = await renderRail('t1', 't40');
   expect(mounted.length).toBeLessThan(TAB_COUNT / 2);
-  // The rail scrolled its window to the open tab: it is mounted, and the start of the rail is not.
-  // (The measuring page does not keep the list's scroll offset, so positions are content positions.)
-  expect(mounted.map((entry) => entry.key)).toContain('t40');
+  const open = mounted.find((entry) => entry.key === 't40');
+  // The open tab starts inside the phone's width, and the start of the rail has scrolled away. The measuring page
+  // replays one scroll with the pill widths known before it, so the final correction to a whole pill is a browser's.
+  expect(open).toBeDefined();
+  expect(open!.frame.left).toBeGreaterThanOrEqual(0);
+  expect(open!.frame.left).toBeLessThan(390);
   expect(mounted.map((entry) => entry.key)).not.toContain('t5');
 });

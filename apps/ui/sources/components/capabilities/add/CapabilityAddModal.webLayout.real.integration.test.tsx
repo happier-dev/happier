@@ -174,12 +174,13 @@ it.each([1440, 390])('lands once on asynchronously admitted results without push
         if (width === 1440) {
             current = { ...current, catalog: { ...current.catalog, items: [...entries].reverse() } };
             await render();
-            expect(preview('docx')).not.toBeNull();
-            expect(preview('webapp-testing')).toBeNull();
+            // The person hasn't chosen yet, so the shown entry follows the first row as the catalog arrives (49aa78e2fbc).
+            expect(preview('webapp-testing')).not.toBeNull();
+            expect(preview('docx')).toBeNull();
             await act(async () => setViewport(390));
             measuredWidth = 390;
             await render();
-            expect(preview('docx')).toBeNull();
+            expect(preview('webapp-testing')).toBeNull();
         }
     } finally {
         await act(async () => root.unmount());

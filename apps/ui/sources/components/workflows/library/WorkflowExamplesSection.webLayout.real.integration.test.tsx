@@ -24,6 +24,9 @@ installWebLayoutBridge();
 
 // Collect the subject before case timing: a cold source transform is suite setup.
 const { WorkflowExamplesSection } = await import('./WorkflowExamplesSection');
+// The catalog arrives through the `workflow.starters.list` Action; its first call loads the Action modules.
+const { listWorkflowStarters } = await import('@/sync/domains/workflows/resolveWorkflowStarter');
+await listWorkflowStarters(undefined, new AbortController().signal);
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
