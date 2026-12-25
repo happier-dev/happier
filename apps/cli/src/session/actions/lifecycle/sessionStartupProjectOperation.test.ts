@@ -158,6 +158,29 @@ describe('resume native startup observation', () => {
         } });
         expect(signedByOriginalRequester).toBe(true);
     });
+    it.each(['their computer connection', "the owner's own ingress"] as const)(
+        "carries a Team member's own request and what they signed through a start on another person's computer, over %s", async route => {
+        const target = { kind: 'machine' as const, machineId: 'owner-machine' };
+        const originalActionEnvelope = { v: 1 as const, requestId: 'member-start', target, input: { directory: '/repo' } };
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'member-root', binding: {
+            accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+            accountEncryptionMode: 'plain', serverIdentityId: 'home', actionId: 'session.spawn_new', requestId: 'member-start',
+            machineId: target.machineId, installationId: 'installation', target, requestEnvelopeDigest: 'a'.repeat(43),
+        } });
+        const operations = createHostActionOperationRuntime({ machineId: target.machineId, resolveAccountId: async () => 'member' });
+        const launched: unknown[] = [];
+        await operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('member-start'), execute: async operation => {
+            await createSessionStartupProjectSpawn({ stopSession: async () => true,
+                context: { signal: operation.signal, ...(route === 'their computer connection'
+                    ? { callerInputAuthorization: authorization, originalActionEnvelope, localActionContext: operation }
+                    : { localActionContext: { ...operation, externalActionExecutionAuthorization: authorization, originalActionEnvelope } }) },
+                spawnSession: async options => { launched.push(options.projectSetupOperation); return { type: 'success', sessionId: 'started' }; },
+                awaitAgentSessionOpen: async () => ({ status: 'opened', request: { kind: 'create', sessionId: 'started', cwd: '/repo' } }),
+            })({ directory: '/repo' });
+            return { ok: true, result: {} };
+        } });
+        expect(launched).toEqual([expect.objectContaining({ externalActionExecutionAuthorization: authorization, originalActionEnvelope })]);
+    });
     it('refuses resume when native startup observation is unavailable', async () => {
         const spawn = createSessionStartupProjectSpawn({ context: undefined,
             spawnSession: async () => { throw new Error('must not launch without observation'); } });

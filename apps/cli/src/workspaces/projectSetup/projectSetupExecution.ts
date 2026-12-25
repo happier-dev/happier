@@ -36,7 +36,7 @@ import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
 import { createProjectDotenvPreparation } from './projectDotenv';
 
 export type ProjectSetupOperationContext = Parameters<Parameters<HostActionOperationRuntime['observeExecution']>[0]['execute']>[0]
-    & Pick<ActionExecutorContext, 'externalActionExecutionAuthorization' | 'externalActionTarget'>
+    & Pick<ActionExecutorContext, 'externalActionExecutionAuthorization' | 'externalActionTarget' | 'originalActionEnvelope'>
     & Readonly<{
         setupAutostart?: import('./projectSetupAutostart').ProjectSetupAutostartContext;
         remainingStartupMs?: () => number;

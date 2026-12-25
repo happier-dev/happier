@@ -13,6 +13,7 @@ import { SessionTeamCredentialBindingIntentV1Schema } from '@happier-dev/protoco
 import { sealExternalActionRequestV2, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { updateSettings } from '@/persistence';
@@ -21,6 +22,7 @@ import { TeamCredentialProviderModelCatalogEntryV1Schema } from '@happier-dev/pr
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createDaemonSessionTeamCredentialNativeOpen } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
 import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
+import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { releaseDaemonSessionTeamCredentialNativeBindings } from '@/daemon/providers/sessionTeamCredentialNativeLifetime';
 import { createOnChildExited } from '@/daemon/sessions/onChildExited';
@@ -91,6 +93,8 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
   let releasing = false;
   let unavailable = false;
   let accountControlled = false;
+  let withoutTeamKey = false;
+  let refusedByHome = 0;
   let refuseRemoval = false;
   let loseRemovalAcknowledgement = false;
   let removalGate: Promise<void> | undefined;
@@ -156,6 +160,8 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
       expect(carrier.envelope.input).toEqual(expectedInput);
       return { status: 200, data: { v: 1, actionId: binding.actionId, requestId: binding.requestId, execution } };
     }
+    // Home lets only a person who may use the Team's key hand it to the new computer.
+    if (withoutTeamKey && ++refusedByHome) return { status: 403, data: { error: 'credential_scope_denied' } };
     mintBody = body;
     const envelope = (body as { envelope: typeof originalActionEnvelope }).envelope;
     const { machineRuntimeDemand: _spawnDemand, ...spawnBinding } = root.binding;
@@ -192,10 +198,12 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
       originalActionEnvelope }, machineId: 'guest', installationId: 'guest-installation', privateKey: keys.secretKey,
       binding: bornBinding, agentTargetKey, modelId: row.ref.modelId },
   } as const;
-  const open = createDaemonSessionTeamCredentialNativeOpen({ machineId: 'guest', accountId: 'member', credentials,
+  const openFor = (spawnActionContext: Parameters<typeof createDaemonSessionTeamCredentialNativeOpen>[0]['spawnActionContext']) =>
+    createDaemonSessionTeamCredentialNativeOpen({ machineId: 'guest', accountId: 'member', credentials,
     serverHttpBaseUrl: 'https://home.example', installationIdentity: { installationId: 'guest-installation', privateKey: keys.secretKey },
     resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'guest', serverIdentityId: 'srv_home' }),
-    spawnActionContext: request.nativeCredentialSpawnChild.context });
+    spawnActionContext });
+  const open = openFor(request.nativeCredentialSpawnChild.context);
   const nativeInput = { consumer: { kind: 'session' as const, sessionId: 'spawned-session' }, agentTargetKey,
     modelId: row.ref.modelId, binding: bornBinding, signal: new AbortController().signal };
   const preparedOpen: { value?: Awaited<ReturnType<typeof open>> } = {};
@@ -205,25 +213,50 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
     const rawSession = createSessionRecordFixture({ id: 'spawned-session', encryptionMode: 'plain', share: null,
       metadata: JSON.stringify({ path: '/repo', host: 'guest' }), acceptedTeamCredentialBinding: bornBinding });
     const operations = createHostActionOperationRuntime({ serverId: 'home', machineId: 'guest', resolveAccountId: async () => 'member' });
-    const result = await operations.observeExecution({ actionId: 'session.spawn_new',
-      input: { ...spawnInput, creationKey: 'native-birth', observeSessionCommit: true }, execute: async operation => {
-        const committed = await commitDaemonLaunchSession({ api: { getOrCreateSession: async () => {
-          phases.push('born'); return { id: 'spawned-session', metadata: { path: '/repo', host: 'guest' },
-            sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
-            launchWitness: { accountEncryptionMode: 'plain', rawSession } };
-        } } as never, credentials, accountSettings: {}, directory: '/repo',
-        options: { directory: '/repo', teamCredentialBindings: [selectedBinding], projectSetupOperation: operation },
-        prepareNativeTeamCredentialBinding: async accepted => {
-          expect(accepted).toEqual({ sessionId: 'spawned-session', created: true, binding: bornBinding });
-          preparedOpen.value = await open(nativeInput);
-          phases.push('installed');
-          return async () => { await preparedOpen.value?.cleanup(); };
-        } });
-        if (!committed.ok) throw new Error(`Expected committed native birth: ${JSON.stringify(committed.result)}`);
-        return { ok: true, result: { type: 'success', disposition: 'created', sessionId: committed.session.sessionId,
+    // The person's ordinary start: nothing scopes it, so only its operation still says who asked.
+    const start = async (creationKey: string, authorization: typeof root) => await operations.observeExecution({ actionId: 'session.spawn_new',
+      input: { ...spawnInput, creationKey, observeSessionCommit: true }, execute: async operation => {
+        const handler = createSpawnNewSessionLifecycleActionHandler({ serverId: 'home', stopSession: async () => true,
+          awaitAgentSessionOpen: async () => ({ status: 'opened', request: { kind: 'create', sessionId: 'spawned-session', cwd: '/repo' } }), spawnSession: async options => {
+            expect(options.spawnActionContext).toBeUndefined();
+            const committed = await commitDaemonLaunchSession({ api: { getOrCreateSession: async () => {
+              phases.push('born'); return { id: 'spawned-session', metadata: { path: '/repo', host: 'guest' },
+                sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+                launchWitness: { accountEncryptionMode: 'plain', rawSession } };
+            } } as never, credentials, accountSettings: {}, directory: '/repo', options,
+            prepareNativeTeamCredentialBinding: async ({ spawnActionContext, ...accepted }) => {
+              expect(accepted).toEqual({ sessionId: 'spawned-session', created: true, binding: bornBinding });
+              const prepared = await openFor(spawnActionContext)(nativeInput);
+              preparedOpen.value = prepared;
+              phases.push('installed');
+              return async () => { await prepared.cleanup(); };
+            } });
+            return committed.ok ? { type: 'success', sessionId: committed.session.sessionId } : committed.result;
+          } });
+        const started = await handler({ directory: '/repo', agentTarget: spawnInput.agentTarget, modelSelection: spawnInput.modelSelection,
+          teamCredentialBindings: [selectedBinding] }, { signal: operation.signal, localActionContext: { surface: 'ui', authority: 'present_user',
+          serverId: 'home', ...operation, externalActionExecutionAuthorization: authorization, originalActionEnvelope } });
+        if (!started || typeof started !== 'object' || !('type' in started) || started.type !== 'success') {
+          throw new Error(`Expected committed native birth: ${JSON.stringify(started)}`);
+        }
+        return { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'spawned-session',
           executionTarget: spawnInput.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
           initialInput: { status: 'accepted', localId: 'original-input' } } };
       } });
+    // A token's start carries nobody's sign-in, so it hands out no Team key, just as before.
+    const { authentication: _signIn, ...signedByToken } = root.binding;
+    const token = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...signedByToken,
+      principalId: 'token-principal', credentialId: 'token-credential', grant: API_TOKEN_FULL_GRANT_V1 } });
+    await expect(start('token-birth', token)).rejects.toThrow('Team credential');
+    expect(refusedByHome).toBe(0);
+    withoutTeamKey = true;
+    await expect(start('no-key-birth', admitted)).rejects.toThrow('Team credential');
+    expect(refusedByHome).toBe(1);
+    withoutTeamKey = false;
+    expect(phases).toEqual(['born', 'born']);
+    expect(installs).toBe(0);
+    phases.length = 0;
+    const result = await start('native-birth', admitted);
     phases.push('observed');
     expect(result).toMatchObject({ ok: true });
     expect(phases).toEqual(['born', 'installed', 'observed']);

@@ -1518,12 +1518,12 @@ export async function executeSpawnSessionRequest(
                             await managedDirectoryOwner.bind({ allocationId: managedAllocation.allocationId, sessionId: birth.sessionId });
                         }
                     },
-                    ...(params.prepareNativeTeamCredentialBinding ? { prepareNativeTeamCredentialBinding: async ({ sessionId: committedSessionId, created, binding }) => {
+                    ...(params.prepareNativeTeamCredentialBinding ? { prepareNativeTeamCredentialBinding: async ({ sessionId: committedSessionId, created, binding, spawnActionContext }) => {
                         const model = optionsWithProviderIsolation.modelSelection?.ref;
                         if (!model) throw new SessionTeamCredentialLaunchUnavailableError();
                         return await params.prepareNativeTeamCredentialBinding!({ sessionId: committedSessionId, created, binding,
                             agentTargetKey: model.agentTargetKey, modelId: model.modelId,
-                            spawnActionContext: options.spawnActionContext,
+                            spawnActionContext,
                             providerSettingsOperationContext: acpOperationContext,
                             signal: optionsWithProviderIsolation.projectSetupOperation?.signal ?? params.signal });
                     } } : {}),

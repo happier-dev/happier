@@ -112,6 +112,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     sessionId: string;
     created: boolean;
     binding: Exclude<SessionTeamCredentialBindingIntentV1, { resourceId: null }>;
+    spawnActionContext: SpawnSessionOptions['spawnActionContext'];
   }>) => Promise<() => Promise<void>>;
 }>): Promise<
   | Readonly<{ ok: true; session: CommittedDaemonLaunchSession }>
@@ -407,7 +408,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   let releaseNativeBindingOnLaunchFailure: (() => Promise<void>) | undefined;
   if (acceptedTeamModel?.resourceId && acceptedTeamModel.deliveryMode === 'vendor-native') {
     if (!input.prepareNativeTeamCredentialBinding) throw new SessionTeamCredentialLaunchUnavailableError();
-    releaseNativeBindingOnLaunchFailure = await input.prepareNativeTeamCredentialBinding({ sessionId: created.id, created: createdHere, binding: acceptedTeamModel });
+    releaseNativeBindingOnLaunchFailure = await input.prepareNativeTeamCredentialBinding({ sessionId: created.id, created: createdHere, binding: acceptedTeamModel,
+      // A person's own start stays unscoped; its operation still names who asked and what they signed.
+      spawnActionContext: options.spawnActionContext ?? options.projectSetupOperation });
   }
 
   // The same operation continues launch, native open and original-input admission.
