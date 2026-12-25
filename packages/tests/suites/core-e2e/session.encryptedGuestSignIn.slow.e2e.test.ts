@@ -202,10 +202,13 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
 
     // What the Agent of a Session was started with, in its own words.
     const agentHas = async (sessionId: string, name: string, value: string | undefined) => {
-      const said = async () => JSON.stringify(await act('session.transcript.get', { sessionId })).split(`said ${value}`).length;
+      let transcript = '';
+      const said = async () => (transcript = JSON.stringify(await act('session.transcript.get', { sessionId }))).split(`said ${value}`).length;
       const before = await said();
       await act('session.message.send', { sessionId, message: `say environment ${name}`, reply: 'none' });
-      await waitFor(async () => await said() > before, { timeoutMs: 60_000, context: `${name} of the Agent` });
+      await waitFor(async () => await said() > before, { timeoutMs: 60_000, context: `${name} of the Agent` }).catch(cause => {
+        throw new Error(`The Agent did not say ${name}: ${transcript}`, { cause });
+      });
     };
     const inShop = await start({ directory: { kind: 'path', path: shop }, environmentVariables: { SHOP_FROM_START: 'typed-for-this-start' } });
     await agentHas(inShop, 'SHOP_TOKEN', own.SHOP_TOKEN);
