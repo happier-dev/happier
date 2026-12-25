@@ -6,7 +6,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAu
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
@@ -167,6 +167,10 @@ it.each(['plain', 'e2ee'] as const)(
       // Work on that Machine itself stays refused.
       expect.soft(forked, seen).toMatchObject({ ok: false, failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
       expect.soft(routed, seen).toEqual([]);
+      // The person's own device starts the Review: it reads the changes from the running Session, and nothing about it is signed for that Machine.
+      const review = await executor.execute('review.start', { sessionId, instructions: 'Check it', permissionMode: 'read_only',
+        reviewers: [{ kind: 'engine', engineId: 'agent:happier.agent.claude/claude' }], source: { kind: 'workingTree' } }, { surface: 'cli', authority: 'present_user' });
+      expect.soft(routed.splice(0), JSON.stringify({ review, signedActions, unexpected })).toEqual([{ method: `${sessionId}:scm.status.snapshot`, hostUp: true }]);
       // A person's own message is not automated input.
       expect.soft(waiting.map(entry => Reflect.get(Object(entry), 'automatedInput')), seen).toEqual([undefined]);
       // The Session stopped. A message starts it again, and so does Resume, which waits at the Home without one.
@@ -259,6 +263,7 @@ it.each(['account', 'terminal'] as const)(
       const metadata = { machineId, path: '/repo', claudeSessionId: 'native-1', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
       const session: Record<string, unknown> = { ...createSessionNotificationContextFixture(sessionId), active: false, encryptionMode: 'plain',
         metadataLayoutVersion: 0, metadata: JSON.stringify(metadata), machineId, dataEncryptionKey: null };
+      let computerOff = false, custodian = 'owner';
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const { pathname } = new URL(String(url), home);
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
@@ -267,10 +272,11 @@ it.each(['account', 'terminal'] as const)(
           signingKeyFingerprint: null, contentKeyFingerprint: null } };
         if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-        if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: true, kind: 'persistent',
+        if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: !computerOff, presenceProtocolVersion: 1, kind: 'persistent',
+          metadata: encodePlainMachineStoredContent({ host: 'studio', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
           storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null, managedMachineRef: null,
           installationId, installationPublicKey: Buffer.from(key.publicKey).toString('base64'), accessClass: 'full',
-          access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } } };
+          access: { custodian: { accountId: custodian, displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } } };
         throw Object.assign(new AxiosError(`GET ${pathname}`), { response: { status: 404, data: { error: 'not found' } } });
       });
       let refusal: { ok: false; errorCode: string; error: string } | undefined;
@@ -283,16 +289,21 @@ it.each(['account', 'terminal'] as const)(
         asked.push(pathname);
         if (pathname === '/v1/actions/session.open/execution-authorization') {
           const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+          if (computerOff) return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId,
+            diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } };
           return { status: 200, data: { v: 1, token: 'signed-start', binding: { accountId: 'guest', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
             admittedMachineRole: 'use', authentication: { kind: signIn, tokenEpoch: 0 }, serverIdentityId, machineId, installationId, actionId: 'session.open',
             requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         }
         if (pathname === '/v1/actions/session.open') {
-          const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-          // The owner's computer answers once the Session's host has reported.
-          if (!refusal) session.active = true;
-          return { status: 200, data: { v: 1, actionId: 'session.open', requestId: envelope.requestId,
-            execution: refusal ?? { ok: true, result: { status: 'opened', sessionId, serverId: serverIdentityId } } } };
+          // A person's own computer is asked without a signed start.
+          const signed = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+          const requestId = signed.success ? signed.data.envelope.requestId : Reflect.get(Object(body), 'requestId');
+          // The owner's computer answers once the Session's host has reported; the Home answers for a computer that is off.
+          if (!refusal && !computerOff) session.active = true;
+          return { status: 200, data: { v: 1, actionId: 'session.open', requestId,
+            execution: computerOff ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+              details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } : refusal ?? { ok: true, result: { status: 'opened', sessionId, serverId: serverIdentityId } } } };
         }
         throw Object.assign(new AxiosError(`POST ${pathname}`), { response: { status: 404, data: { error: 'not found' } } });
       });
@@ -301,8 +312,9 @@ it.each(['account', 'terminal'] as const)(
       const answerCall = (event: string, payload: unknown) => {
         if (event !== 'rpc-call') return { ok: true };
         const method = String(Reflect.get(Object(payload), 'method'));
-        // The Home turns a direct call to somebody else's computer away.
-        if (method.startsWith(`${machineId}:`)) return { ok: false, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' };
+        // The Home turns a direct call to somebody else's computer away. Nothing answers for a person's own computer that is off.
+        if (method.startsWith(`${machineId}:`)) return custodian === 'guest'
+          ? { ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' } : { ok: false, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' };
         routed.push({ method, hostUp: session.active });
         return { ok: false, error: 'test_host_answered', errorCode: 'test_host_answered' };
       };
@@ -334,6 +346,25 @@ it.each(['account', 'terminal'] as const)(
           expect.soft(routed, facts).toEqual([{ method: `${sessionId}:${actionId}`, hostUp: true }]);
         }
       }
+      // With that computer off, the person hears exactly that, at once, whose computer it is or what stopped the Session. Nothing waits or starts.
+      computerOff = true;
+      const offline = '"studio" is offline. Nothing was started. Try again when it is on.';
+      for (const owner of ['owner', 'guest']) {
+        custodian = owner;
+        for (const stopped of [{}, { sessionExplicitStopV1: hold.stop }]) {
+          for (const [actionId, input, code] of [[...work[0], 'execution_run_target_unavailable'], [...work[1], 'machine_offline'],
+            ['session.open', { serverId: serverIdentityId, sessionId, intent: 'resume' }, 'machine_offline']] as const) {
+            Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, ...stopped }) });
+            asked.length = 0; routed.length = 0;
+            const answer = await executor.execute(actionId, input, person);
+            const facts = JSON.stringify({ owner, actionId, stopped, answer, asked });
+            expect.soft(answer, facts).toMatchObject({ ok: false, errorCode: code, error: offline });
+            expect.soft({ hostUp: session.active, waiting: asked.filter(path => path.endsWith('/pending')), routed }, facts)
+              .toEqual({ hostUp: false, waiting: [], routed: [] });
+          }
+        }
+      }
+      computerOff = false; custodian = 'owner';
       // Their Agent can't lift this person's own Stop there: nothing is asked of the Home or of that computer.
       Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, sessionExplicitStopV1: hold.stop }) });
       asked.length = 0; routed.length = 0;

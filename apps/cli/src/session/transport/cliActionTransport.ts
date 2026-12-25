@@ -19,6 +19,7 @@ import { type SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/cont
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { enqueueSessionOpenRequest, waitForRequestedSessionStart } from '@/session/services/enqueueSessionOpenRequest';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { readSessionStopHoldCauseV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { callSessionRpc, resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
@@ -280,16 +281,24 @@ export function createCliSessionActionTransport(
         effectActionId: input.effectActionId,
       }),
     });
-    // Someone else's Machine starts their Session as `session.open` does: with their own sign-in, or, where it runs without
-    // one, by a request that waits at the Home. A message is that request itself.
-    if (resumed.ok || resumed.effectAttempted === true || input.resumeRequest || input.effectActionId === 'session.message.send'
-      || params.machineActionDirectTargetTransport) return resumed;
+    // A message is a request that waits at the Home; its sender decides what follows.
+    if (resumed.ok || resumed.effectAttempted === true || input.resumeRequest || input.effectActionId === 'session.message.send') return resumed;
     const { sessionId, rawSession } = input.transport;
     const machineId = normalizeStringValue(rawSession.machineId) ?? normalizeStringValue(metadata.machineId);
     const intent = resolveSessionResumeControlIntent({ rawSession, metadata, ...author });
     if (!machineId || intent !== 'person' && intent !== 'manager' && intent !== 'automatic') return resumed;
-    const requestId = normalizeStringValue(input.context?.actionRequestId) ?? randomUUID();
     const signal = input.signal ? { signal: input.signal } : {};
+    // Nothing answers on a computer that is off, and the Home's words for that differ by whose it is. Its own row says so for both.
+    const { listCurrentAccountMachines } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
+    const [machine] = await listCurrentAccountMachines({ token: params.credentials.token, credentials: params.credentials, machineIds: [machineId],
+      serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), ...signal }).catch(() => []);
+    input.signal?.throwIfAborted();
+    if (machine && isMachineReportedOfflineV1(machine)) return { ok: false, code: 'machine_offline', effectAttempted: false,
+      message: `${machine.label === machine.id ? 'The computer of this Session' : `"${machine.label}"`} is offline. Nothing was started. Try again when it is on.` };
+    // Someone else's Machine starts their Session as `session.open` does: with their own sign-in, or, where it runs without
+    // one, by a request that waits at the Home.
+    if (params.machineActionDirectTargetTransport) return resumed;
+    const requestId = normalizeStringValue(input.context?.actionRequestId) ?? randomUUID();
     const { prepareOriginalAccountPendingSessionResume } = await import('@/api/externalActionExecutionAuthorization');
     const preparation = await prepareOriginalAccountPendingSessionResume({ credentials: params.credentials, sessionId,
       machineId, requestId, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),

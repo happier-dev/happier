@@ -1,5 +1,5 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isMachineManagedInstallationActionIdV1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
@@ -183,7 +183,7 @@ import { readExternalActionRequesterPolicy, resolveActionApprovalRouting } from 
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { readInitiatingActionCallerV1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Schema, MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
@@ -2778,12 +2778,17 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           const result = await invocation.run();
           // That Machine runs the Session without this sign-in. What the CLI does itself, over the Home and the
           // Session's own channel, continues below; work declared for the Machine stays refused.
-          const spec = isActionRefusedWithoutRequesterSignInV1(result) ? await loadActionSpec(ActionIdSchema.parse(actionId)) : null;
+          // For a computer that is off, opening a Session continues too: it says so, by the computer's name.
+          const opensOnOfflineMachine = !result.ok && actionId === SESSION_OPEN_ACTION_ID_V1
+            && MachineAvailabilityDiagnosticV1Schema.safeParse(result.details).data?.reason === 'machine_offline';
+          const spec = isActionRefusedWithoutRequesterSignInV1(result) || opensOnOfflineMachine ? await loadActionSpec(ActionIdSchema.parse(actionId)) : null;
           const machineAdmission = spec?.originalExecution?.machineAdmission;
           // An input's result is a Home read; that Machine adds nothing to it. A Resume waits at the Home.
           // What the running Session serves itself (a goal, a rewind and more) is asked of it. The Home decides each call by that method's own rule.
           const servedWithoutMachine = spec !== null && (spec.id === SESSION_INPUT_RESULT_GET_ACTION_ID_V1
-            || spec.id === SESSION_OPEN_ACTION_ID_V1 || isSessionChannelActionV1(spec.id));
+            || spec.id === SESSION_OPEN_ACTION_ID_V1 || isSessionChannelActionV1(spec.id)
+            // The person's own device starts a Review in their Session; only the Runs inside it are asked of that Machine.
+            || spec.id === REVIEW_START_ACTION_ID_V1);
           if (spec?.executionPlacement !== 'session' || !servedWithoutMachine && (machineAdmission === 'requester_own_work'
             || machineAdmission === 'custodian_only' || spec.originalExecution?.accountRoot)) return result;
         }
