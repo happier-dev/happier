@@ -2382,11 +2382,13 @@ describe('GitHub pull-request review publication', () => {
   it.each([
     { verdict: 'approve', event: 'APPROVE', status: 422, message: 'Can not approve your own pull request', code: 'github_review_own_pull_request' },
     { verdict: 'requestChanges', event: 'REQUEST_CHANGES', status: 422, message: 'Can not request changes on your own pull request', code: 'github_review_own_pull_request' },
+    { verdict: 'approve', event: 'APPROVE', status: 422, error: 'Can not approve your own pull request', code: 'github_review_own_pull_request' },
+    { verdict: 'approve', event: 'APPROVE', status: 422, error: 'Review Can not approve your own pull request', code: 'github_review_own_pull_request' },
     { verdict: 'approve', event: 'APPROVE', status: 403, message: 'Resource not accessible by integration', code: 'github_forbidden' },
-  ])('surfaces $code for the requested $event without retrying as a comment', async ({ verdict, event, status, message, code }) => {
+  ])('surfaces $code for the requested $event without retrying as a comment', async ({ verdict, event, status, message, error, code }) => {
     const stub = transportFor({
       reads: [pullRequestBody(), pullRequestBody()],
-      write: json({ message: 'Validation Failed', errors: [{ message }] }, status),
+      write: json({ message: 'Validation Failed', errors: [error ?? { message }] }, status),
     });
     const result = GithubPullRequestReviewPublicationResultV1Schema.parse(
       await publishGithubPullRequestReviewAction(publicationInput({ publicationPlan: publicationPlan({

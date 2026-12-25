@@ -337,7 +337,9 @@ function readGithubBodyMessages(value: unknown): readonly string[] {
   const messages = typeof value.message === 'string' ? [value.message] : [];
   if (!Array.isArray(value.errors)) return messages;
   for (const detail of value.errors) {
-    if (isRecord(detail) && typeof detail.message === 'string') messages.push(detail.message);
+    // GitHub lists an error either as a record or as its plain sentence.
+    if (typeof detail === 'string') messages.push(detail);
+    else if (isRecord(detail) && typeof detail.message === 'string') messages.push(detail.message);
   }
   return messages;
 }

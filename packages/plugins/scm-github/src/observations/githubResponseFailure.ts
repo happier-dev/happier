@@ -79,7 +79,7 @@ export const GITHUB_RESPONSE_FAILURE_CODE = Object.freeze({
 
 /** GitHub names the permission a rejected request required on this response header. */
 const ACCEPTED_PERMISSIONS_HEADER = 'x-accepted-github-permissions';
-const OWN_PULL_REQUEST_REVIEW_MESSAGE = /^can\s*not (?:approve|request changes on) your own pull request[.!]?$/iu;
+const OWN_PULL_REQUEST_REVIEW_MESSAGE = /^(?:review )?can\s*not (?:approve|request changes on) your own pull request[.!]?$/iu;
 
 /** GitHub header grammar: commas form a required set; semicolons separate alternatives. */
 function readAcceptedGithubPermissions(headers: Readonly<Record<string, string>>): string | undefined {
