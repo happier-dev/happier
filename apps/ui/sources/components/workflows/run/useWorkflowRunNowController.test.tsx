@@ -6,6 +6,8 @@ import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows
 import { bindManagedRunStartV1, ManagedAcquireRunStartV1Schema } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowRunsOnTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
@@ -222,11 +224,11 @@ describe('useWorkflowRunNowController', () => {
     const baseBoundary = savedDefinitions;
     savedDefinitions = {
       ...baseBoundary,
-      handle: async (pathAndSearch, init) => {
+      handle: (pathAndSearch, init) => {
         if ((init?.method ?? 'GET').toUpperCase() === 'GET' && pathAndSearch.startsWith('/v1/artifacts')) {
           listArtifactCalls.push(pathAndSearch);
         }
-        return await baseBoundary.handle(pathAndSearch, init);
+        return baseBoundary.handle(pathAndSearch, init);
       },
     };
     const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
@@ -564,7 +566,7 @@ describe('useWorkflowRunNowController', () => {
     } });
     homes.answer(homeA, '/v1/machines/presets/get', { select: (input) => ({ body: {
       kind: 'found', preset: presets.find(preset => preset.id === (input as { id: string }).id) } }) });
-    type Row = Record<string, unknown> & { id: string; preset: { id: string } };
+    type Row = Record<string, unknown> & { id: string; preset: NonNullable<ManagedMachineV1['preset']> };
     const made: { requestId: string; agentStart?: unknown; row: Row; answer: () => ReturnType<typeof answer> }[] = [];
     const answer = (row: Row) => ({ body: { machine: ManagedMachineV1Schema.parse(row),
       presetContent: { content: presets.find(preset => preset.id === row.preset.id)!.content, recipientEnvelope: null } } });
@@ -598,10 +600,12 @@ describe('useWorkflowRunNowController', () => {
       press: async (sessionPlacement: ReturnType<typeof poolPlace> | { kind: 'preset'; homeId: string; presetId: string }, ends: 'refused' | 'starts', runId?: string) => {
         executeMock.mockReset();
         executeMock.mockResolvedValueOnce(ends === 'starts' ? admitted('created') : { ok: false, errorCode: 'target_unavailable', error: 'refused' });
-        await act(async () => { await hook.getCurrent().runNow({ ...(runId ? { runId } : {}), source, refusal: 'inline', project: { directory: '~', sessionPlacement } }); });
+        const project = WorkflowRunsOnTargetV1Schema.parse({ directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, sessionPlacement });
+        await act(async () => { await hook.getCurrent().runNow({ ...(runId ? { runId } : {}), source, refusal: 'inline', project }); });
         const target = hook.getCurrent().refusal?.machineLink?.target;
         const link = target && 'machineId' in target ? target.machineId : undefined;
-        return link ?? executeMock.mock.calls[0]?.[0].target.machineId ?? null;
+        const executionTarget = executeMock.mock.calls[0]?.[0].target;
+        return link ?? (executionTarget?.kind === 'machine' ? executionTarget.machineId : null);
       } };
   }
   it.each([['of its own', undefined], ['that its screen keeps', RUN_ID]])('goes where the person chose last, and back to the computer it already had there, with a Run id %s', async (_, runId) => {
