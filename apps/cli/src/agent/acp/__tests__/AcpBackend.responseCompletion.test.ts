@@ -2237,4 +2237,54 @@ describe('AcpBackend.waitForResponseComplete', () => {
       });
     });
   }, 20_000);
+
+  it('keeps the answer streamed after the Agent ended the prompt before it by itself', async () => {
+    await withTempDir('happier-acp-agent-ended-prompt-', async (dir) => {
+      const scriptPath = join(dir, 'fake-acp-agent-ends-first-prompt.mjs');
+      // Droid answers a prompt with `cancelled` after a refused tool. Like it, this Agent
+      // streams the next answer in full, without a user echo, before it answers that prompt.
+      writeFileSync(scriptPath, `
+        import { createInterface } from 'node:readline';
+        const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+        let prompts = 0;
+        createInterface({ input: process.stdin }).on('line', (line) => {
+          const { id, method } = JSON.parse(line);
+          if (id === undefined || !method) return;
+          if (method === 'initialize') return send({ id, result: { protocolVersion: 1, authMethods: [] } });
+          if (method === 'session/new') return send({ id, result: { sessionId: 'test-session' } });
+          if (method !== 'session/prompt') return send({ id, result: {} });
+          prompts += 1;
+          if (prompts === 1) return send({ id, result: { stopReason: 'cancelled' } });
+          for (const text of ['the whole ', 'answer']) {
+            send({ method: 'session/update', params: { sessionId: 'test-session',
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+          }
+          setTimeout(() => send({ id, result: { stopReason: 'end_turn' } }), 30);
+        });
+      `, 'utf8');
+      const backend = new AcpBackend({
+        agentName: 'test',
+        cwd: dir,
+        command: process.execPath,
+        args: [scriptPath],
+        transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 1, promptLivenessTimeoutMs: 500 }),
+      });
+      try {
+        const chunks: string[] = [];
+        backend.onMessage((msg) => {
+          if (msg.type === 'model-output' && typeof msg.textDelta === 'string') chunks.push(msg.textDelta);
+        });
+        const started = await backend.startSession();
+        await backend.sendPrompt(started.sessionId, 'first prompt');
+        await expect(backend.waitForResponseComplete(5_000)).resolves.toMatchObject({ kind: 'aborted' });
+
+        await backend.sendPrompt(started.sessionId, 'second prompt');
+        await backend.waitForResponseComplete(5_000);
+
+        expect(chunks.join('')).toBe('the whole answer');
+      } finally {
+        await backend.dispose().catch(() => {});
+      }
+    });
+  }, 20_000);
 });
