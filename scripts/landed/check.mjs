@@ -263,16 +263,19 @@ export function importersOf(files, read) {
 const sourceFiles = () => lines(git('ls-files', 'apps', 'packages')).filter(path => SOURCE.test(path));
 const textOf = path => { try { return readFileSync(join(root, path), 'utf8'); } catch { return ''; } };
 
-/** Test files from nearest to farthest: a changed test, then tests that import a changed file, then through one more file, ... */
+/** Test files from nearest to farthest: a changed test, then tests that import a changed file, then through one more file, ...
+ *  A file that few import comes before one that a thousand tests import: its tests are about it. */
 export function nearestTests(changed, files, read) {
   const importers = importersOf(files, read);
-  const seen = new Set(changed);
+  const readers = file => TEST.test(file) ? -1 : importers.get(file)?.length ?? 0;
+  const seen = new Set([...changed].sort((a, b) => readers(a) - readers(b)));
   for (const file of seen) for (const next of importers.get(file) ?? []) seen.add(next); // a Set visits what is added on the way
   const known = new Set(files);
   return [...seen].filter(file => TEST.test(file) && known.has(file));
 }
 
 async function tests({ entry, sha, tell }) {
+  const started = Date.now();
   const waiting = next => Object.entries(entry.open ?? {}).filter(([, one]) => next.includes(one.next)).map(([file]) => file);
   if (entry.sha === sha && !waiting(['round']).length) return;
   const files = lines(git('ls-files', 'apps', 'packages')).filter(path => SOURCE.test(path) && existsSync(join(root, path)));
@@ -282,13 +285,16 @@ async function tests({ entry, sha, tell }) {
     Object.assign(entry, { sha, notRun: ['tests: not run yet, they start with the next change'] });
     return tell();
   }
-  const near = nearestTests(lines(git('diff', '--name-only', entry.sha, sha)), files, path => readFileSync(join(root, path), 'utf8'));
+  const changed = lines(git('diff', '--name-only', entry.sha, sha));
+  const near = nearestTests(changed, files, path => readFileSync(join(root, path), 'utf8'));
   const failed = entry.sha === sha ? [] : Object.values(entry.failures).map(failure => failure.file);
   const due = [...new Set([...failed, ...near, ...waiting(entry.sha === sha ? ['round'] : ['round', 'revision'])])].filter(file => known.has(file));
   const chosen = due.slice(0, TESTS_PER_ROUND);
   const open = Object.fromEntries(Object.entries(entry.open ?? {}).filter(([file]) => known.has(file)));
   const leave = (group, reason, next) => { for (const file of group) open[file] = { reason, next }; };
-  leave(due.slice(TESTS_PER_ROUND), 'wait for the next rounds', 'round');
+  // Through enough files nearly every test is reached. Those far away are a number, a list of them would never get shorter.
+  const later = due.slice(TESTS_PER_ROUND);
+  leave(later.filter(file => failed.includes(file) || changed.includes(file) || open[file]), 'wait for the next rounds', 'round');
   // A failure is somebody's only when the same file ran before, or did not exist.
   const before = new Set(lines(git('ls-tree', '-r', '--name-only', entry.sha, 'apps', 'packages')));
   const from = file => entry.ran?.[file] ?? (before.has(file) ? null : entry.sha);
@@ -338,7 +344,7 @@ async function tests({ entry, sha, tell }) {
   }
   rmSync(out, { recursive: true, force: true });
   const events = compare(entry, { failures, keep: (failure, key) => known.has(failure.file) && (!ran.has(failure.file) || skipped.has(key)) }, sha, 'tests');
-  Object.assign(entry, { sha, notRun: [], open, ran: { ...entry.ran, ...Object.fromEntries([...ran].map(file => [file, sha])) }, notes: [`${ran.size} test files near the last changes`] });
+  Object.assign(entry, { sha, notRun: [], open, ran: { ...entry.ran, ...Object.fromEntries([...ran].map(file => [file, sha])) }, notes: [`${ran.size} test files near the last changes`, ...later.length ? [`${later.filter(file => !open[file]).length} farther away not run`] : [], `${Math.round((Date.now() - started) / 1000)} s`] });
   tell({ events });
 }
 

@@ -276,6 +276,8 @@ test('reads messages with and without a file, takes the nearest tests first, sho
   const text = { 'apps/ui/sources/a.ts': '', 'apps/ui/sources/b.ts': "import '@/a'", 'apps/ui/sources/b.test.ts': "import './b'",
     'apps/ui/sources/a.test.ts': "import { a } from './a'", 'apps/ui/sources/c.test.ts': "import './c'" };
   assert.deepEqual(nearestTests(['apps/ui/sources/a.ts'], Object.keys(text), path => text[path]), ['apps/ui/sources/a.test.ts', 'apps/ui/sources/b.test.ts']);
+  const hub = { 'packages/a/src/hub.ts': '', 'packages/a/src/own.ts': '', 'packages/a/src/x.test.ts': "import './hub'", 'packages/a/src/y.test.ts': "import './hub'", 'packages/a/src/own.test.ts': "import './own'" };
+  assert.equal(nearestTests(['packages/a/src/hub.ts', 'packages/a/src/own.ts'], Object.keys(hub), path => hub[path])[0], 'packages/a/src/own.test.ts', 'the test of a file few import comes first');
   assert.match(render({ types: { failures: {}, stopped: 'only 7 GB disk free' } }, { restart: 'R' }), /types\*\*: not run yet[\s\S]*only 7 GB/u);
   assert.match(render({ tests: { sha: 'new', failures: { x: { text: 'x fails', known: true, since: 'new' }, y: { file: 'apps/a/b/c/d/e/f.ts', text: 'y fails', since: 'new' } } } }, { restart: 'R' }),
     /New at this revision \(1\)\n\n### no Lane \(1\)\n- x fails[\s\S]*\n- 1 apps\/a\/b\/c\/d\n/u);
