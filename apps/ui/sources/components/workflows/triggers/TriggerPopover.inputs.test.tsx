@@ -1256,6 +1256,7 @@ describe('Run a workflow trigger inputs', () => {
                 optionsSourceId: 'deployments.environments.telemetry', presentation: { title: 'Environment' } }),
             WorkflowInputDefinitionSchema.parse({ name: 'release', valueType: 'string', required: false, enum: ['stable', 'canary'],
                 presentation: { title: 'Release', description: 'Compared without one.' } }),
+            WorkflowInputDefinitionSchema.parse({ name: 'folder', valueType: 'json', required: true, inputType: { hostType: 'workspace' } }),
         ];
         const change = vi.fn();
         const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="chosen-workflow" set={null} presentation={presentation === 'sentence' ? 'sentence' : undefined}
@@ -1264,6 +1265,8 @@ describe('Run a workflow trigger inputs', () => {
         // No Environment sends telemetry yet: the field offers where one is made, never a box for stored values.
         await waitForHomeGovernance(() => expect(screen.findByTestId('chosen-workflow-trigger-input-environment-empty'), screen.getTextContent()).not.toBeNull());
         expect(screen.findAll(node => node.type === 'TextInput' && node.props.accessibilityLabel === 'environment')).toHaveLength(0);
+        // A person without a Project folder can add the first one.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('chosen-workflow-trigger-input-folder-empty'), screen.getTextContent()).not.toBeNull());
         // An optional choice says what happens without one.
         expect(screen.getTextContent()).toContain('Compared without one.');
         const canary = screen.findAll(node => node.props.accessibilityLabel === 'canary' && typeof node.props.onPress === 'function')[0];
