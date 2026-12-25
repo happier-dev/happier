@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { encodeBase64 } from '@/encryption/base64';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { answerAttemptTransaction, prepareAuthenticationInventory } from '@/dev/testkit/fixtures/connectedAccountAuthentication';
@@ -30,6 +30,14 @@ vi.mock('expo-file-system', () => ({ File: class {
     }
 } }));
 
+// Which client issues the requests. A browser cannot reach every sign-in address; the desktop and phone apps can.
+const runtimeHost = vi.hoisted(() => ({ current: null as 'browser' | 'native' | null }));
+vi.mock('@/utils/system/runtimeFetch', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/utils/system/runtimeFetch')>();
+    return { ...actual, readRuntimeFetchHost: async (input: RequestInfo | URL) =>
+        runtimeHost.current ?? await actual.readRuntimeFetchHost(input) };
+});
+
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
@@ -45,7 +53,14 @@ afterEach(async () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     packaged.reads = 0;
+    runtimeHost.current = null;
 });
+
+/** An encrypted Account keeps its approval and attempt under its own signed recipient. */
+async function sealingCurrentness(homeId: string, accountId: string, secret: Uint8Array) {
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    return createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId });
+}
 
 async function prepareCodexInventory() {
     const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/codex/src/manifest');
@@ -73,18 +88,18 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     const { replacePluginAccountAvailabilityProjection, readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
     const { reconcileProjectedPluginUiClientExecutables } = await import('@/components/plugins/reactNative/clientExecutableActivation');
     const { createPluginUiCommonJsLoaderBackend } = await import('@/components/plugins/reactNative/commonJsLoaderBackend');
-    const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+    const { approveAgentRequestAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');
     const accountId = `codex-${mode}`;
     const credentials = { token: createAccountTokenForTests(accountId),
         ...(mode === 'e2ee' ? { secret: encodeBase64(new Uint8Array(32).fill(29), 'base64url') } : {}) };
     const url = `https://codex-auth-${mode}.test`;
-    const serverId = await homes.addHome({ name: 'Codex auth', serverUrl: url, accountId, credentials, accountEncryptionMode: mode });
+    const serverIdentityId = `srv_codex_auth_${mode}`;
+    const serverId = await homes.addHome({ name: 'Codex auth', serverUrl: url, serverIdentityId, accountId, credentials, accountEncryptionMode: mode });
     if (mode === 'e2ee') {
-        const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         homes.answer(serverId, '/v1/account/encryption/currentness', {
-            body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+            body: await sealingCurrentness(serverIdentityId, accountId, new Uint8Array(32).fill(29)),
         });
     }
     const sentinel = 'codex-auth-fixture-sensitive-token';
@@ -100,7 +115,7 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     const bootstrapMachineRead = createDeferred<void>();
     const observations: unknown[][] = [];
     for (const method of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation((...values) => { observations.push(values); });
-    connection = await restoreServerAccountForTest({ serverUrl: url, accountId, credentials,
+    connection = await restoreServerAccountForTest({ serverUrl: url, serverIdentityId, accountId, credentials,
         additionalRequestOrigins: [OPENAI_CODEX_OAUTH_PROFILE.authBaseUrl],
         configureSocket: socket => {
             configureConnectedServerSocketBoundary(socket);
@@ -125,7 +140,8 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
                 return Response.json({ access_token: sentinel, refresh_token: `${sentinel}-refresh`, id_token: idToken, expires_in: 3600 });
             }
             if (request.pathname.startsWith('/v1/machines')) {
-                machineReads += 1;
+                // Sharing owed Machine preset keys is the Home's own background work, not part of signing in.
+                if (!request.pathname.startsWith('/v1/machines/presets/')) machineReads += 1;
                 if (request.pathname === '/v1/machines') bootstrapMachineRead.resolve();
                 return Response.json([]);
             }
@@ -163,13 +179,15 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     machineReads = 0;
     const context = { surface, authority: surface === 'ui' ? 'present_user' as const : 'account_automation' as const,
         serverId, expectedAccountId: accountId,
-        ...(surface === 'agent' ? { actionCaller: { kind: 'host' as const }, actionRequestId: 'codex-device-agent-sign-in' } : {}) };
+        ...(surface === 'agent' ? { actionCaller: { kind: 'host' as const } } : {}) };
     let approvals = 0;
-    const executor = () => createDefaultActionExecutor({ onBlockingApprovalPending: async ({ artifactId }) => {
+    const executor = () => createDefaultActionExecutor();
+    const execute = async (...[actionId, input]: Parameters<ReturnType<typeof createDefaultActionExecutor>['execute']>) => {
+        if (surface !== 'agent') return await executor().execute(actionId, input, context);
+        const result = await executor().execute(actionId, input, { ...context, actionRequestId: `codex-device-agent-${approvals}` });
         approvals += 1;
-        expect(vendorPolls).toBe(0);
-        expect(await decideApprovalAsInbox(serverId, artifactId, 'approve')).toMatchObject({ ok: true });
-    } });
+        return await approveAgentRequestAsInbox(serverId, result);
+    };
     if (surface === 'agent') {
         const { PUBLIC_ACTION_OUTPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/actionSpecs');
         for (const id of ['connectedServices.authentication.beginConnect', 'connectedServices.authentication.pollDevice']) {
@@ -181,7 +199,7 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
             if (id.endsWith('pollDevice')) expect(published?.inputSchema).not.toHaveProperty('properties.machineId');
         }
     }
-    const begin = await executor().execute('connectedServices.authentication.beginConnect', { service, modeId: 'device' }, context);
+    const begin = await execute('connectedServices.authentication.beginConnect', { service, modeId: 'device' });
     const diagnostic = begin.ok && begin.result && typeof begin.result === 'object'
         ? { ok: true, ...('status' in begin.result ? { status: begin.result.status } : {}), ...('code' in begin.result ? { code: begin.result.code } : {}) }
         : { ok: begin.ok, ...('errorCode' in begin ? { code: begin.errorCode } : {}) };
@@ -199,13 +217,14 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     let outcome: unknown;
     for (let index = 0; index < 3; index += 1) {
         vi.setSystemTime(Date.now() + 10_000);
-        outcome = await executor().execute('connectedServices.authentication.pollDevice', { attemptId }, context);
+        outcome = await execute('connectedServices.authentication.pollDevice', { attemptId });
         expect(outcome).toMatchObject({ ok: true, result: { status: index < 2 ? 'pending' : 'connected' } });
     }
     expect(vendorPolls).toBe(3);
     expect(exchanges).toBe(1);
     expect(writes).toBe(1);
-    expect(approvals).toBe(surface === 'agent' ? 1 : 0);
+    // Every step of an agent's sign-in is the person's to approve.
+    expect(approvals).toBe(surface === 'agent' ? 4 : 0);
     expect(machineReads).toBe(0);
     expect(JSON.stringify([begin, outcome, observations])).not.toContain(sentinel);
     expect(saved.current?.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
@@ -222,7 +241,7 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
         const { parseQualifiedConnectedAccountCredentialPlaintextV1 } = await import('@happier-dev/protocol/connect/legacyConnectedServiceCompatibility');
         expect(parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: reopened.ref,
             authenticationModeId: reopened.authenticationModeId,
-            plaintext: persistence.content.open('credential', await persistence.content.resolveAccountMode(), reopened.content),
+            plaintext: await persistence.content.open('credential', await persistence.content.resolveAccountMode(), reopened.content),
             metadata: reopened.metadata }).values).toEqual(expect.objectContaining({ accessToken: sentinel }));
     } finally { fresh.dispose(); }
 });
@@ -231,7 +250,6 @@ it('completes a pasted Codex OAuth callback on a fresh encrypted Account lifetim
     const { service, descriptor } = codexInventory;
     const { OPENAI_CODEX_OAUTH_PROFILE } = await import('@happier-dev/protocol/agents/codex/oauth-profile');
     const { createHash } = await import('node:crypto');
-    const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
     const { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema,
         QualifiedConnectedAccountCredentialMutationSuccessV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
     const { captureActiveServerAccountScopeLifetime, captureActiveServerAccountScopeCurrentness } =
@@ -251,9 +269,10 @@ it('completes a pasted Codex OAuth callback on a fresh encrypted Account lifetim
     const credentials = { token: createAccountTokenForTests(accountId),
         secret: encodeBase64(new Uint8Array(32).fill(53), 'base64url') };
     const url = 'https://codex-callback-e2ee.test';
-    const serverId = await homes.addHome({ name: 'Codex callback', serverUrl: url, accountId, credentials, accountEncryptionMode: 'e2ee' });
+    const serverIdentityId = 'srv_codex_callback_e2ee';
+    const serverId = await homes.addHome({ name: 'Codex callback', serverUrl: url, serverIdentityId, accountId, credentials, accountEncryptionMode: 'e2ee' });
     homes.answer(serverId, '/v1/account/encryption/currentness', {
-        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        body: await sealingCurrentness(serverIdentityId, accountId, new Uint8Array(32).fill(53)),
     });
     const sentinel = 'codex-callback-fixture-sensitive-token';
     const authorizationCode = 'codex-callback-fixture-authorization-code';
@@ -286,7 +305,8 @@ it('completes a pasted Codex OAuth callback on a fresh encrypted Account lifetim
             return Response.json({ access_token: sentinel, refresh_token: `${sentinel}-refresh`, id_token: idToken, expires_in: 3600 });
         }
         if (incoming.pathname.startsWith('/v1/machines')) {
-            machineReads += 1;
+            // Sharing owed Machine preset keys is the Home's own background work, not part of signing in.
+            if (!incoming.pathname.startsWith('/v1/machines/presets/')) machineReads += 1;
             if (incoming.pathname === '/v1/machines') markMachineBootstrapRead?.();
             return Response.json([]);
         }
@@ -311,7 +331,7 @@ it('completes a pasted Codex OAuth callback on a fresh encrypted Account lifetim
     };
     const restore = async () => {
         const machineBootstrapRead = new Promise<void>(resolve => { markMachineBootstrapRead = resolve; });
-        connection = await restoreServerAccountForTest({ serverUrl: url, accountId, credentials,
+        connection = await restoreServerAccountForTest({ serverUrl: url, serverIdentityId, accountId, credentials,
             additionalRequestOrigins: [OPENAI_CODEX_OAUTH_PROFILE.authBaseUrl], request,
             configureSocket: socket => {
                 configureConnectedServerSocketBoundary(socket);
@@ -321,6 +341,7 @@ it('completes a pasted Codex OAuth callback on a fresh encrypted Account lifetim
                 });
             } });
         await machineBootstrapRead;
+        await settleInitialHomeReadsForTest();
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Missing restored Codex callback Account lifetime');
         replacePluginAccountAvailabilityProjection({ scope: lifetime.scope,
@@ -347,6 +368,8 @@ it('completes a pasted Codex OAuth callback on a fresh encrypted Account lifetim
                 expectedAccountId: accountId, ...(operation?.signal ? { signal: operation.signal } : {}) }),
         });
     };
+    // Signing in at the provider's own address needs an app that can reach it without a Machine.
+    runtimeHost.current = 'native';
     const originalLifetime = await restore();
     const begin = await action({ operation: 'beginConnect', service, modeId: 'oauth' });
     expect({ status: begin.status, ...('code' in begin ? { code: begin.code } : {}) }).toEqual({ status: 'awaitingOAuth' });
@@ -409,7 +432,7 @@ it('completes a pasted Codex OAuth callback on a fresh encrypted Account lifetim
         const { parseQualifiedConnectedAccountCredentialPlaintextV1 } = await import('@happier-dev/protocol/connect/legacyConnectedServiceCompatibility');
         const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: reopened.ref,
             authenticationModeId: reopened.authenticationModeId,
-            plaintext: persistence.content.open('credential', await persistence.content.resolveAccountMode(), reopened.content),
+            plaintext: await persistence.content.open('credential', await persistence.content.resolveAccountMode(), reopened.content),
             metadata: reopened.metadata });
         expect(payload.values.accessToken === sentinel).toBe(true);
         expect(payload.values.refreshToken === `${sentinel}-refresh`).toBe(true);

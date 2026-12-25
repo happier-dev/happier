@@ -124,6 +124,21 @@ export async function decideApprovalAsInbox(
 }
 
 /**
+ * An agent's changing Action leaves a request; the person who approves it receives the fresh result.
+ * Approves that request and answers what the person's approval screen receives.
+ */
+export async function approveAgentRequestAsInbox(serverId: string, requested: ExecuteResult): Promise<ExecuteResult> {
+    const asked = requested.ok ? requested.result as Readonly<{ kind?: unknown; artifactId?: unknown }> : null;
+    if (asked?.kind !== 'approval_request_created' || typeof asked.artifactId !== 'string') {
+        throw new Error(`approval_request_not_created:${JSON.stringify(requested)}`);
+    }
+    const decided = await decideApprovalAsInbox(serverId, asked.artifactId, 'approve');
+    const live = decided.ok ? (decided.result as Readonly<{ liveExecution?: ExecuteResult }>).liveExecution : undefined;
+    if (!live) throw new Error(`approval_not_executed:${JSON.stringify(decided)}`);
+    return live;
+}
+
+/**
  * Runs an Action the way a document an agent wrote does: through the shipped HTML request
  * controller, or through the shipped Board button binding. Both use the app's default Action
  * front door, so the host builds the whole context and a test supplies only the author's choice.
