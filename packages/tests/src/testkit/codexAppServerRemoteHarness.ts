@@ -99,7 +99,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   /** Send inference through the provider config supplied to the native thread. */
   answerFromConfiguredResponses?: boolean;
   distinctThreadStarts?: boolean;
-  /** Persist the native rollout on thread/start and report its path, for tests that restart Codex or read its conversation. */
+  /** Keep the native rollout with its messages and report its path, for tests that restart Codex or read its conversation. */
   persistThreadRollouts?: boolean;
   /** Optional provider-boundary fixture, reread on each model/list request. */
   modelListStatePath?: string;
@@ -136,7 +136,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'const { WebSocketServer } = WebSocketPackage;',
     `const nativeVersion = ${JSON.stringify(FAKE_CODEX_APP_SERVER_VERSION)};`,
     'if (process.argv.includes("--version")) { console.log(`codex-cli ${nativeVersion}`); process.exit(0); }',
-    'if (process.argv[2] === "features") process.exit(0);',
+    'if (process.argv[2] === "features" || process.argv[2] === "login") process.exit(0);',
     'if (process.argv[3] === "proxy") {',
     '  const socket = connect(process.argv[process.argv.indexOf("--sock") + 1]);',
     '  process.stdin.pipe(socket); socket.pipe(process.stdout);',
@@ -147,6 +147,12 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     `const requestLogPath = ${JSON.stringify(params.requestLogPath)};`,
     `const distinctThreadStarts = ${JSON.stringify(params.distinctThreadStarts === true)};`,
     `const persistThreadRollouts = ${JSON.stringify(params.persistThreadRollouts === true)};`,
+    'const rollouts = new Map();',
+    'const keepMessage = async (threadId, role, text) => {',
+    '  const rollout = rollouts.get(threadId);',
+    '  if (rollout) await appendFile(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type: "response_item", payload: { type: "message", role,',
+    '    content: [{ type: role === "user" ? "input_text" : "output_text", text }] } }) + "\\n");',
+    '};',
     'let threadStarts = 0;',
     `const captureTerminalEnvironment = ${params.captureTerminalEnvironment === true};`,
     `const assistantReply = ${JSON.stringify(params.assistantReply ?? null)};`,
@@ -302,6 +308,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    return;',
     '  }',
     '  if (msg.method === "initialized") return;',
+    '  if (msg.method === "skills/extraRoots/set") { write(JSON.stringify({ id: msg.id, result: {} }) + "\\n"); return; }',
+    '  if (msg.method === "configRequirements/read") { write(JSON.stringify({ id: msg.id, result: { requirements: null } }) + "\\n"); return; }',
     '  if (msg.method === "account/login/start" && msg.params?.type === "chatgptAuthTokens") {',
     '    const valid = typeof msg.params.accessToken === "string" && msg.params.accessToken.length > 0 && typeof msg.params.chatgptAccountId === "string" && msg.params.chatgptAccountId.length > 0;',
     '    const response = valid ? { result: { type: "chatgptAuthTokens" } } : { error: { code: -32602, message: "Invalid connected Account credentials" } };',
@@ -334,6 +342,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      await mkdir(sessions, { recursive: true });',
     '      await writeFile(rollout, JSON.stringify({ timestamp, type: "session_meta", payload: { id: threadId, timestamp, cwd: msg.params?.cwd ?? process.cwd() } }) + "\\n");',
     '      thread = { id: threadId, path: rollout };',
+    '      rollouts.set(threadId, rollout);',
     '    }',
     '    write(JSON.stringify({ id: msg.id, result: { threadId, thread, model: answerFromConfiguredResponses ? selectedModel : "gpt-5.4", serviceTier: null } }) + "\\n");',
     '    return;',
@@ -471,6 +480,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      })();',
     '      return;',
     '    }',
+    '    await keepMessage(threadId, "user", promptText);',
     '    let responseText = assistantReply;',
     '    if (answerFromConfiguredResponses) {',
     '      if (!selectedProvider?.base_url || !selectedModel) throw Error("No native Responses provider was supplied");',
@@ -480,6 +490,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      if (!response.ok) throw Error("Native Responses inference returned " + response.status);',
     '      responseText = (await response.json()).output[0].content[0].text;',
     '    }',
+    '    await keepMessage(threadId, "assistant", responseText ?? `reply:${promptText}:done`);',
     '    setTimeout(() => {',
     '      write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '    }, turnDelayMs + 5);',

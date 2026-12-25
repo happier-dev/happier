@@ -52,6 +52,7 @@ export async function executeExternalSessionTranscriptPageAction(
         admittedMachineId?: string;
         signal?: AbortSignal;
         deadlineAtMs?: number;
+        recordedByAgent?: Parameters<typeof validateExternalMachineSource>[0]['recordedByAgent'];
     }>,
 ): Promise<ExternalSessionTranscriptPageResponse> {
     const parsed = ExternalSessionTranscriptPageRequestSchema.safeParse(raw);
@@ -71,6 +72,7 @@ export async function executeExternalSessionTranscriptPageAction(
             agentId: parsed.data.agentId,
             source: parsed.data.source,
             env: process.env,
+            ...(context?.recordedByAgent ? { recordedByAgent: context.recordedByAgent } : {}),
             ...(context?.cloudRead ? { cloudRead: context.cloudRead } : {}),
             ...(retainedSessionId !== undefined && credentials ? { retainedNative: {
                 sessionId: retainedSessionId,
@@ -163,7 +165,8 @@ export async function executeExternalSessionTranscriptReadAfterAction(
     context?: Pick<
         ExternalSessionActionContext,
         'deviceLocalSecretStorage' | 'transientMediaReadAllowance'
-    > & Readonly<{ cloudRead?: ExternalSessionCloudReadScope }>,
+    > & Readonly<{ cloudRead?: ExternalSessionCloudReadScope;
+        recordedByAgent?: Parameters<typeof validateExternalMachineSource>[0]['recordedByAgent'] }>,
 ): Promise<ExternalSessionTranscriptReadAfterResponse | ExternalSessionTranscriptRefreshReadAfterResponseV1> {
     const refreshRequest = ExternalSessionTranscriptRefreshReadAfterRequestV1Schema.safeParse(raw);
     if (refreshRequest.success) {
@@ -268,6 +271,7 @@ export async function executeExternalSessionTranscriptReadAfterAction(
             agentId: parsed.data.agentId,
             source: parsed.data.source,
             env: process.env,
+            ...(context?.recordedByAgent ? { recordedByAgent: context.recordedByAgent } : {}),
             ...(context?.cloudRead ? { cloudRead: context.cloudRead } : {}),
         });
         if (validatedSource.ok && context?.cloudRead) {

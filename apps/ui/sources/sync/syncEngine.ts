@@ -542,6 +542,8 @@ import { runWithInFlightDedupe } from '@/sync/runtime/orchestration/runWithInFli
 import { createTaskLimiter, runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { decideMessageCatchUpPolicy } from '@/sync/runtime/orchestration/messageCatchUpPolicy';
 import { applyMessageCatchUpDecision } from '@/sync/runtime/orchestration/applyMessageCatchUpDecision';
+import { isMachineHiddenError } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
+import { isRunningSessionConversation, readOutsideConversationAfter, readOutsideConversationPage, readSessionConversationLink } from '@/sync/ops/runningSessionConversation';
 import { readExternalSessionLink, type ExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import {
     deriveExternalSessionObservedProgress,
@@ -593,8 +595,6 @@ import { isRunningOutsideHome, waitForRunningSessionContent } from '@/sync/ops/r
 import {
     externalSessionTranscriptReadAfterRequiresResyncV1,
     machineExternalSessionLinkEnsure,
-    machineExternalSessionTranscriptPage,
-    machineExternalSessionTranscriptReadAfter,
     machineExternalSessionTranscriptRefreshReadAfter,
 } from '@/sync/ops/machineExternalSessions';
 import {
@@ -1190,9 +1190,7 @@ function composerAttachmentRuntimeRequiredError(): HappyError {
 function readExternalSessionLinkFromSession(
     session: Session | null | undefined,
 ): ExternalSessionLink | null {
-    return readExternalSessionLink(
-        session ? readSessionOwnerMetadataView(session) : null,
-    );
+    return session ? readSessionConversationLink(storage.getState(), session) : null;
 }
 
 function ensureSessionRuntimeAfterCommittedPrompt(params: Readonly<{
@@ -7028,9 +7026,7 @@ class Sync {
     ): Promise<boolean> {
         if (this.externalSessionTailStateBySessionId.get(sessionId)?.recoveryRequired) return false;
         const session = storage.getState().sessions[sessionId] ?? null;
-        const externalSessionLink = readExternalSessionLink(
-            session ? readSessionOwnerMetadataView(session) : null,
-        );
+        const externalSessionLink = readExternalSessionLinkFromSession(session);
         if (!externalSessionLink) return false;
         if (
             options?.expectedAuthorityKey !== undefined
@@ -7084,9 +7080,7 @@ class Sync {
         if (options?.replaceExisting !== true
             && this.externalSessionTailStateBySessionId.get(sessionId)?.recoveryRequired) return null;
         const session = storage.getState().sessions[sessionId] ?? null;
-        const externalSessionLink = readExternalSessionLink(
-            session ? readSessionOwnerMetadataView(session) : null,
-        );
+        const externalSessionLink = readExternalSessionLinkFromSession(session);
         if (!session || !externalSessionLink) return null;
         if (
             this.isExternalSessionTranscriptAuthorityFenced(sessionId, expectedAuthorityKey) ||
@@ -12752,6 +12746,7 @@ class Sync {
             linked: externalSessionLink !== null,
             ownerMetadataAvailable: !externalSessionLink && session.currentStorageState === 'machine_only'
                 && readSessionOwnerMetadataView(session) !== null,
+            sessionAsleep: isRunningSessionConversation(externalSessionLink) && session.active !== true,
             // Unknown presence keeps the live read path, whose RPC returns the typed availability outcome.
             agentReachable: machineReachability === 'unknown' ? null : machineReachability === 'reachable',
             liveSourceKey: externalSessionLink
@@ -12860,7 +12855,10 @@ class Sync {
                 const wasProjectedByCurrentAttempt = currentIssue !== null && currentIssue !== priorIssue;
                 const issue = currentIssue && wasProjectedByCurrentAttempt
                     ? currentIssue
-                    : projectSessionTranscriptReadFailure(error);
+                    : isMachineHiddenError(error)
+                        // The conversation's computer is no longer open to this person.
+                        ? { kind: 'authority_unavailable' as const, reason: 'session_asleep' as const }
+                        : projectSessionTranscriptReadFailure(error);
                 logSessionTranscriptReadFailure(sessionId, error, issue);
                 if (!wasProjectedByCurrentAttempt) {
                     storage.getState().setSessionTranscriptLoadIssue(sessionId, issue);
@@ -13515,7 +13513,7 @@ class Sync {
               shouldContinue,
               direction: readBuiltInExternalSessionTranscriptInitialDirection(externalSessionLink.source),
               pageInitial: async ({ direction }) => {
-                  const page = await this.withSessionRequestLifetime(transcriptSignal, signal => machineExternalSessionTranscriptPage({
+                  const page = await this.withSessionRequestLifetime(transcriptSignal, signal => readOutsideConversationPage({
                       machineId: externalSessionLink.machineId,
                       agentId: externalSessionLink.agentId,
                       remoteSessionId: externalSessionLink.remoteSessionId,
@@ -13541,7 +13539,7 @@ class Sync {
                   };
               },
               readAfter: async ({ cursor }) => {
-                  const tail = await this.withSessionRequestLifetime(transcriptSignal, signal => machineExternalSessionTranscriptReadAfter({
+                  const tail = await this.withSessionRequestLifetime(transcriptSignal, signal => readOutsideConversationAfter({
                       machineId: externalSessionLink.machineId,
                       agentId: externalSessionLink.agentId,
                       remoteSessionId: externalSessionLink.remoteSessionId,
@@ -13744,7 +13742,7 @@ class Sync {
                   cursor,
                   shouldContinue,
                   readAfter: async ({ cursor: nextCursor }) => {
-                      const response = await this.withSessionRequestLifetime(transcriptSignal, signal => machineExternalSessionTranscriptReadAfter({
+                      const response = await this.withSessionRequestLifetime(transcriptSignal, signal => readOutsideConversationAfter({
                           machineId: externalSessionLink.machineId,
                           agentId: externalSessionLink.agentId,
                           remoteSessionId: externalSessionLink.remoteSessionId,
@@ -13813,9 +13811,7 @@ class Sync {
               if (messages?.isLoaded !== true) continue;
               if (!resolveSessionLiveConsumption(sessionId, this.getExternalSessionServerScope(sessionId)).isFullContentConsumer) continue;
               const session = state.sessions[sessionId] ?? null;
-              const externalSessionLink = readExternalSessionLink(
-                  session ? readSessionOwnerMetadataView(session) : null,
-              );
+              const externalSessionLink = readExternalSessionLinkFromSession(session);
               if (!externalSessionLink) continue;
               loadedExternalSessions.push({ sessionId, externalSessionLink });
           }
@@ -13850,9 +13846,7 @@ class Sync {
       }>): Promise<TranscriptOlderPageLoadResult> {
           if (params.scope === 'main') {
               const session = storage.getState().sessions[params.sessionId] ?? null;
-              const externalSessionLink = readExternalSessionLink(
-                  session ? readSessionOwnerMetadataView(session) : null,
-              );
+              const externalSessionLink = readExternalSessionLinkFromSession(session);
               const transcriptAuthority = session
                   ? this.resolveTranscriptAuthority(session, externalSessionLink)
                   : null;
@@ -13926,7 +13920,7 @@ class Sync {
                           typeof params.limit === 'number' && Number.isFinite(params.limit)
                               ? resolveSessionMessagesPageSize({ limit: params.limit })
                               : null;
-                      const page = await this.withSessionRequestLifetime(undefined, signal => machineExternalSessionTranscriptPage({
+                      const page = await this.withSessionRequestLifetime(undefined, signal => readOutsideConversationPage({
                           machineId: externalSessionLink.machineId,
                           agentId: externalSessionLink.agentId,
                           remoteSessionId: externalSessionLink.remoteSessionId,
@@ -14379,9 +14373,7 @@ class Sync {
           }
 
           const session = storage.getState().sessions[normalizedSessionId] ?? null;
-          const externalSessionLink = readExternalSessionLink(
-              session ? readSessionOwnerMetadataView(session) : null,
-          );
+          const externalSessionLink = readExternalSessionLinkFromSession(session);
           const transcriptAuthority = session
               ? this.resolveTranscriptAuthority(session, externalSessionLink)
               : null;
@@ -16595,9 +16587,7 @@ class Sync {
         if (changedMachineIds.size === 0) return;
         for (const sessionId of this.messagesSync.keys()) {
             const session = storage.getState().sessions[sessionId] ?? null;
-            const link = readExternalSessionLink(
-                session ? readSessionOwnerMetadataView(session) : null,
-            );
+            const link = readExternalSessionLinkFromSession(session);
             if (link && changedMachineIds.has(link.machineId)) {
                 this.getOrCreateMessagesSync(sessionId).invalidateCoalesced();
             }
@@ -16925,9 +16915,7 @@ class Sync {
     ) => {
         const session = storage.getState().sessions[sessionId] ?? null;
         const notificationAddress = normalizeSessionAddress(session?.serverId, sessionId);
-        const externalSessionLink = readExternalSessionLink(
-            session ? readSessionOwnerMetadataView(session) : null,
-        );
+        const externalSessionLink = readExternalSessionLinkFromSession(session);
         const authorityFilteredMessages = session && externalSessionLink
             ? filterExternalSessionTranscriptAuthorityMessages(
                 messages,

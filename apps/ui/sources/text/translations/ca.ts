@@ -14984,6 +14984,7 @@ settingsSession: {
               globalTitle: 'Predeterminat global',
               noDirectAgents: '«Directes» no està disponible aquí. Els missatges d’aquesta sessió es desen al teu Home.',
               directUnavailable: 'Aquest agent no pot iniciar sessions directes.',
+              directNotOnCloudComputer: 'No està disponible en un ordinador al núvol o temporal.',
               directOwnComputerOnly: 'Només al teu propi ordinador.',
               persistedSubtitle: 'Desa les sessions noves a Happier i sincronitza-les entre dispositius per defecte.',
               directSubtitle: 'Els missatges es queden amb l’agent en aquell ordinador. Els pots llegir mentre està encès.',

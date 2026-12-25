@@ -95,7 +95,7 @@ export function readRestrictedMachineSessionSignedRequest(request: Authenticated
 // A fresh originless birth can write its own content. Relation and placement
 // fields require their separately authorized birth paths.
 const restrictedBirthFields = new Set(["tag", "metadataLayoutVersion", "sharedMetadata", "ownerMetadata",
-    "displayProjectionV1", "agentState", "dataEncryptionKey", "encryptionMode", "usageTimingV1", "originKind", "workDepth"]);
+    "displayProjectionV1", "agentState", "dataEncryptionKey", "encryptionMode", "usageTimingV1", "originKind", "workDepth", "currentStorageState"]);
 
 /** Admit one exact foreign spawn relay, its native birth, and the newly born Session's first reads. */
 export async function admitRestrictedMachineActionRoute(

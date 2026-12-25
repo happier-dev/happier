@@ -12,6 +12,7 @@ import { readExternalSessionLink } from '@/sync/domains/session/external/readExt
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { Metadata } from '@happier-dev/session-core/state';
+import { isRunningSessionConversation, readSessionConversationLink } from '@/sync/ops/runningSessionConversation';
 import {
     machineExternalSessionAttach,
     machineExternalSessionDetach,
@@ -92,17 +93,23 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
         () => readExternalAgentObservationSessionState(params.metadata ?? {}).value,
         [params.metadata],
     );
+    const onlySessionAnswers = useStorage(React.useCallback((state: StorageState) => {
+        const session = state.sessions[normalizedSessionId];
+        return session !== undefined && isRunningSessionConversation(readSessionConversationLink(state, session));
+    }, [normalizedSessionId]));
+    // The computer is asked only for what it answers this person.
+    const machineLink = onlySessionAnswers ? null : externalSessionLink;
     const externalSessionTargetKey = React.useMemo(() => {
-        if (!externalSessionLink) return null;
-        return createExternalSessionTranscriptLeaseScopeKeyFromLink(externalSessionLink);
-    }, [externalSessionLink]);
+        if (!machineLink) return null;
+        return createExternalSessionTranscriptLeaseScopeKeyFromLink(machineLink);
+    }, [machineLink]);
     const externalSessionTarget = React.useMemo<ExternalSessionTarget | null>(() => {
-        if (!externalSessionLink) return null;
+        if (!machineLink) return null;
         return {
-            machineId: externalSessionLink.machineId,
-            agentId: externalSessionLink.agentId,
-            remoteSessionId: externalSessionLink.remoteSessionId,
-            source: externalSessionLink.source,
+            machineId: machineLink.machineId,
+            agentId: machineLink.agentId,
+            remoteSessionId: machineLink.remoteSessionId,
+            source: machineLink.source,
         };
     }, [externalSessionTargetKey]);
     const [status, setStatus] = React.useState<ExternalSessionRuntimeStatus | null>(null);
@@ -138,10 +145,10 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
     }, [activity, externalSessionTargetKey, normalizedSessionId, runtimeEnabled, sessionServerId]);
     const statusDemandViewportId = React.useId();
     const statusDemandEntry = React.useMemo(() => {
-        const linkGeneration = externalSessionLink?.linkedAtMs;
+        const linkGeneration = machineLink?.linkedAtMs;
         if (
             !runtimeEnabled
-            || !externalSessionLink
+            || !machineLink
             || typeof linkGeneration !== 'number'
             || !Number.isFinite(linkGeneration)
         ) {
@@ -156,13 +163,13 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
         return {
             serverId,
             sessionId: normalizedSessionId,
-            machineId: externalSessionLink.machineId,
+            machineId: machineLink.machineId,
             linkGeneration: String(linkGeneration),
             demand: 'open' as const,
         };
     }, [
-        externalSessionLink?.linkedAtMs,
-        externalSessionLink?.machineId,
+        machineLink?.linkedAtMs,
+        machineLink?.machineId,
         normalizedSessionId,
         runtimeEnabled,
         sessionServerId,

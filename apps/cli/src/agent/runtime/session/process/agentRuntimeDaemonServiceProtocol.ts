@@ -31,6 +31,9 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { TeamCredentialRouteV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
+import { ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptPageResponseSchema,
+  ExternalSessionTranscriptReadAfterRequestSchema, ExternalSessionTranscriptReadAfterResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeCarrierFailureV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
@@ -294,6 +297,10 @@ export const REQUESTER_ADMITTED_FACTS_UNAVAILABLE = 'requester_admitted_facts_un
 /** In a protected Session, this Run was not requested by the person whose Account its Actions would use. */
 export const EXECUTION_RUN_REQUESTER_REFUSED_CODE = 'execution_run_requester_refused';
 
+/** The conversation the Session's own Agent named. The daemon holds the Agents' readers. */
+// `agentRunsAsAnotherUser` says how this process started its Agent, whatever the computer is set to now.
+const OWN_CONVERSATION_MATERIALIZATION = z.optional(asHostProtocolZod(ConnectedServiceMaterializationIdentityV1Schema));
+
 const SESSION_IDENTITY_OPERATIONS = [
   z.strictObject({ kind: z.literal('admitted_facts.read'), demand: AdmittedFactsDemandSchema }),
   z.strictObject({ kind: z.literal('admitted_facts.release'), demand: AdmittedFactsReleaseDemandSchema }),
@@ -303,6 +310,10 @@ const SESSION_IDENTITY_OPERATIONS = [
   z.strictObject({ kind: z.literal('native_realtime.input.admit'), admission: NativeRealtimeInputAdmissionV1Schema }),
   z.strictObject({ kind: z.literal('native_realtime.input.retire'), admission: NativeRealtimeInputAdmissionV1Schema }),
   z.strictObject({ kind: z.literal('agent_start.policy.read') }),
+  z.strictObject({ kind: z.literal('own_conversation.page'), request: asHostProtocolZod(ExternalSessionTranscriptPageRequestSchema),
+    materialization: OWN_CONVERSATION_MATERIALIZATION, agentRunsAsAnotherUser: z.optional(z.literal(true)) }),
+  z.strictObject({ kind: z.literal('own_conversation.read_after'), request: asHostProtocolZod(ExternalSessionTranscriptReadAfterRequestSchema),
+    materialization: OWN_CONVERSATION_MATERIALIZATION, agentRunsAsAnotherUser: z.optional(z.literal(true)) }),
 ] as const;
 
 const ActionExecuteOperationSchema = z.strictObject({
@@ -569,6 +580,9 @@ export const AgentRuntimeDaemonServiceRequestV1Schema: z.ZodMiniType<AgentRuntim
   ]),
 }));
 
+const OwnConversationPageAnswerSchema = asHostProtocolZod(ExternalSessionTranscriptPageResponseSchema);
+const OwnConversationReadAfterAnswerSchema = asHostProtocolZod(ExternalSessionTranscriptReadAfterResponseSchema);
+
 type KindSchema<Kind extends string, Fields extends z.core.$ZodShape = Record<never, never>> =
   z.ZodMiniObject<{ kind: z.ZodMiniLiteral<Kind> } & Fields, z.core.$strict>;
 
@@ -580,6 +594,8 @@ export type AgentRuntimeDaemonServiceSessionIdentityResultSchemas = readonly [
   KindSchema<'native_realtime.input.admission', { admission: typeof NativeRealtimeInputAdmissionV1Schema }>,
   KindSchema<'native_realtime.input.retired'>,
   KindSchema<'agent_start.policy', { policy: typeof AgentStartPolicyV1Schema }>,
+  KindSchema<'own_conversation.page', { answer: typeof OwnConversationPageAnswerSchema }>,
+  KindSchema<'own_conversation.read_after', { answer: typeof OwnConversationReadAfterAnswerSchema }>,
   ...typeof RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS,
   typeof McpRequestAuthResultV1Schema,
   typeof McpRequestAuthClosedV1Schema,
@@ -595,6 +611,8 @@ function createSessionIdentityResultSchemas(): AgentRuntimeDaemonServiceSessionI
     z.strictObject({ kind: z.literal('native_realtime.input.admission'), admission: NativeRealtimeInputAdmissionV1Schema }),
     z.strictObject({ kind: z.literal('native_realtime.input.retired') }),
     z.strictObject({ kind: z.literal('agent_start.policy'), policy: AgentStartPolicyV1Schema }),
+    z.strictObject({ kind: z.literal('own_conversation.page'), answer: OwnConversationPageAnswerSchema }),
+    z.strictObject({ kind: z.literal('own_conversation.read_after'), answer: OwnConversationReadAfterAnswerSchema }),
     ...RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS,
     McpRequestAuthResultV1Schema,
     McpRequestAuthClosedV1Schema,

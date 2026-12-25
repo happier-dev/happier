@@ -9,7 +9,7 @@ Browse existing agent sessions on your machines, open them directly in Happier w
 
 Direct sessions are on by default. In 0.3 development, the switch is **Settings → Features → External Sessions**. In released 0.2, look for **Direct sessions** under **Features**. Available agents depend on the sources your machine supports, including Codex, Claude, and OpenCode.
 
-In 0.3 development, you can start a new session as **Direct** with Claude, Codex and OpenCode, on your own computer. See [Choose Happier or Direct](#choose-happier-or-direct-when-starting-a-new-session). Conversations you open from an agent's own history stay direct with every agent.
+In 0.3 development, you can start a new session as **Direct** with Claude, Codex and OpenCode. See [Choose Happier or Direct](#choose-happier-or-direct-when-starting-a-new-session). Conversations you open from an agent's own history stay direct with every agent.
 
 ## Happier vs Direct sessions
 
@@ -50,7 +50,8 @@ In released 0.2, when **Direct sessions** is enabled and the selected agent supp
 In 0.3 development, **Direct** works with Claude, Codex and OpenCode. Choose it in the input controls of a new session, set it as your default under **Settings → Permissions → Default session type**, or pass `--transcript-storage direct` to `happier session create`. With OpenCode set to its older [ACP mode](/agents/opencode#how-happier-runs-opencode), New Session offers only **Happier**.
 
 - **Where messages are:** they stay with the agent on that computer, so you can read them only while it is on. [What your Home stores](/sessions/continuing-a-session#what-your-home-stores-for-a-direct-session) lists the rest.
-- **Your own computer only:** on a computer someone shared with you, in the cloud, or on a temporary computer, the session couldn't show you its conversation. New Session offers **Happier** there.
+- **On a computer someone shared with you:** only the running session can show you the conversation. While it is stopped, Happier keeps showing what you already have open; anything else appears again after your next message starts the session. If you lose access to that computer, you can't start it yourself. If its owner lets agents run as a separate user there, New Session offers you only **Happier**.
+- **Not in the cloud:** a cloud or temporary computer goes away, and the conversation with it. New Session offers **Happier** there.
 - **Saved defaults:** a saved **Direct** default counts again. Where **Direct** isn't available, New Session starts the session as **Happier** and says so before you send. A preset's saved **Direct** works the same when the CLI, a workflow or an agent starts it. A start that asks for **Direct** itself, such as `--transcript-storage direct`, is refused there instead.
 - **When another agent asks:** an agent that sends a direct session a message and waits for the reply learns that the turn ended, but not what the reply said. The reply stays on the computer.
 - **After a stop:** send a message and Happier starts the agent again. There is nothing to take over.

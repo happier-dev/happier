@@ -49,6 +49,7 @@ export type DeferredApiSessionTarget = Readonly<{
   getMetadataSnapshot: () => Metadata | null;
   getProjectKey?: () => Session['projectKey'];
   isTranscriptKeptOutsideHome?: () => boolean;
+  setOwnConversationAddress?: ApiSessionClient['setOwnConversationAddress'];
   getProtectedSessionSettings?: ApiSessionClient['getProtectedSessionSettings'];
   getPendingMessageEditHoldIds?: () => readonly string[] | null;
   getAgentStateSnapshot: () => AgentState | null;
@@ -505,6 +506,10 @@ export class DeferredApiSessionClient {
 
   isTranscriptKeptOutsideHome(): boolean {
     return this.target?.isTranscriptKeptOutsideHome?.() ?? false;
+  }
+
+  setOwnConversationAddress(address: Parameters<ApiSessionClient['setOwnConversationAddress']>[0]): void {
+    this.target?.setOwnConversationAddress?.(address);
   }
 
   getProjectKey(): Session['projectKey'] {

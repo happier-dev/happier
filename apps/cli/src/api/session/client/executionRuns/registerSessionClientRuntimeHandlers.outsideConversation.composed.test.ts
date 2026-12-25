@@ -1,0 +1,116 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import type { OwnConversationAddress } from '@/api/session/readOutsideConversation';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { reloadConfiguration } from '@/configuration';
+import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { readOwnConversation } from '@/daemon/agentRuntime/readOwnConversation';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { createSessionRpcAuthorization } from '../sessionRpcAuthorization';
+import { registerSessionClientRuntimeHandlers } from './registerSessionClientRuntimeHandlers';
+
+const [guests, others] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+
+// The guest's Session runs on somebody else's computer. The Home holds no message and doesn't answer here at all.
+it('answers a guest from the conversation its running Agent named, whatever conversation the request names', async () => {
+    await withTempDir('happier-outside-conversation-', async (directory) => {
+        const codexHome = join(directory, 'codex');
+        vi.stubEnv('HAPPIER_HOME_DIR', join(directory, 'home'));
+        vi.stubEnv('CODEX_HOME', codexHome);
+        reloadConfiguration();
+        const folder = join(codexHome, 'sessions', '2026', '12', '25');
+        await mkdir(folder, { recursive: true });
+        const timestamp = '2026-12-25T00:00:00.000Z';
+        for (const [id, texts] of [[guests, ['guest question', 'guest answer']], [others, ['owner question', 'owner answer']]] as const) {
+            await writeFile(join(folder, `rollout-2026-12-25T00-00-00-${id}.jsonl`), [
+                { timestamp, type: 'session_meta', payload: { id, timestamp, cwd: directory } },
+                { timestamp, type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: texts[0] }] } },
+                { timestamp, type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: texts[1] }] } },
+            ].map(line => `${JSON.stringify(line)}\n`).join(''));
+        }
+        const [machineId, homeId, sessionId] = ['owner-machine', 'home', 'guest-session'];
+        const serverUrl = 'http://127.0.0.1:1';
+        const metadata = createTestMetadata({ path: directory, machineId });
+        let address: OwnConversationAddress | null = null;
+        const rpc = new RpcHandlerManager({
+            scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain',
+            authorizeRequest: createSessionRpcAuthorization({ sessionId, localMachineId: machineId, serverUrl,
+                isClosed: () => false, readHomeServerIdentityId: () => homeId }),
+            logger: () => {},
+        });
+        const session = createMutableApiSessionClientFixture({ sessionId, metadata, serverBinding: { serverId: homeId, serverUrl }, overrides: {
+            setExecutionRunWorkerUpdateSource: () => {},
+            isTranscriptKeptOutsideHome: () => true,
+            readOwnConversationAddress: () => address,
+            observeOutsideConversationContent: () => () => {},
+        } });
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected Session write'); };
+        // The background program holds the Agents' readers; only its process boundary is a fixture.
+        const agents = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+        const startedSeparately: unknown[] = [];
+        const daemon = await createSessionDaemonAuthorityFixture({ sessionId, execute: unexpected, dispatchService: async ({ operation }) => {
+            if (operation.kind !== 'own_conversation.page' && operation.kind !== 'own_conversation.read_after') throw new Error(operation.kind);
+            startedSeparately.push(operation.agentRunsAsAnotherUser);
+            return await readOwnConversation(operation);
+        } });
+        const environment = { ...process.env };
+        const registration = hostedSessionScope.run({
+            sessionId, environment, termination: undefined, runtimeConfiguration: new SessionRuntimeConfiguration(environment),
+        }, () => registerSessionClientRuntimeHandlers({
+            rpcHandlerManager: rpc, session, sessionId, serverId: homeId, serverUrl, localMachineId: machineId,
+            token: `header.${Buffer.from(JSON.stringify({ sub: 'guest-account' })).toString('base64url')}.signature`,
+            metadata, metadataPath: directory, getSessionMetadata: () => metadata,
+            readOwnerAccountCredentials: async () => null,
+            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
+            enqueueSessionUserMessage: unexpected, enqueueUserTextMessageCommitted: unexpected,
+            enqueueAgentMessageCommitted: unexpected, enqueueVoiceAgentTranscriptTurnCommitted: unexpected,
+            sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
+            getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
+            persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+        }));
+        const page = async (input: Readonly<Record<string, unknown>> = {}) => JSON.stringify(await rpc.handleRequest({
+            method: `${sessionId}:${RPC_METHODS.TRANSCRIPT_PAGE}`, callerAuthority: 'present_user',
+            params: { sessionId, maxBytes: 1_000_000, ...input },
+            authorization: { kind: 'session.read', sessionId },
+        }, undefined, 'authenticated_home_socket'));
+        try {
+            expect(JSON.parse(await page()), 'the Agent has named no conversation yet').toMatchObject({ ok: false });
+
+            address = { agentId: 'codex', remoteSessionId: guests, source: { kind: 'codexHome', home: 'user', homePath: codexHome } };
+            const whole = await page();
+            expect(whole).toContain('guest question');
+            expect(whole).toContain('guest answer');
+
+            const newest = await page({ maxItems: 1 });
+            expect(newest).not.toContain('guest question');
+            expect(await page({ maxItems: 1, cursor: JSON.parse(newest).nextCursor })).toContain('guest question');
+
+            const named = await page({ agentId: 'codex', remoteSessionId: others, machineId,
+                source: { kind: 'codexHome', home: 'user', homePath: codexHome } });
+            expect(named).toContain('guest answer');
+            expect(named).not.toContain('owner');
+
+            address = { ...address, agentRunsAsAnotherUser: true };
+            startedSeparately.length = 0;
+            await page({ agentRunsAsAnotherUser: false });
+            expect(startedSeparately, 'the computer learns how the Agent was started, not what a reader says').toEqual([true]);
+        } finally {
+            await registration.disposeExecutionRuns();
+            await registration.dispose();
+            await daemon.close();
+            try { await agents.dispose(); } finally { await pluginReloadController.shutdown(); }
+            vi.unstubAllEnvs();
+            reloadConfiguration();
+        }
+    });
+});

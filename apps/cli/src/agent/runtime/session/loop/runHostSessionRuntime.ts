@@ -3222,6 +3222,7 @@ async function runHostedSessionRuntime(
     }));
   });
   let nativeMcpRuntime: ReturnType<typeof createSessionMcpStdioRuntime> | undefined;
+  let agentRunsAsAnotherUser = config.machineMetadata.agentIsolation?.enabled === true;
   let nativeAttachmentRequester: import('@/rpc/handlers/fileSystem/sessionAttachmentIntake').SessionAttachmentRequester | undefined;
   let nativeMcpLaunchMaterial: HostSessionRuntimeFactoryParams['mcpLaunchMaterial'];
   const mcpPreparation = traceCapabilityPreparation('mcp_preparation', async () => {
@@ -3312,6 +3313,7 @@ async function runHostedSessionRuntime(
       ? (await readRunnerAgentSessionBootstrap(bootstrapFile)).launch
       : undefined;
     const isolationEnabled = config.machineMetadata.agentIsolation?.enabled === true;
+    agentRunsAsAnotherUser ||= launch?.agentIsolationRuntimeHome !== undefined;
     const nativeExecutionSource = launch?.agentIsolationMemberIdentity || launch?.agentIsolationRuntimeHome || isolationEnabled
       ? await readSessionAgentExecutionSource() : { kind: 'local_user' as const };
     const isolatedMaterial = await resolveSessionMcpNativeLaunchMaterial({
@@ -4422,6 +4424,8 @@ async function runHostedSessionRuntime(
     readDaemonIdentityPublication: () => daemonIdentityPublication,
     readSavedProviderSessionId,
     ...(publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts } : {}),
+    observeOwnConversation: ({ providerSessionId, source }) => currentLifecycleSession.setOwnConversationAddress?.({
+      agentId: policyAgentId, remoteSessionId: providerSessionId, source, ...(agentRunsAsAnotherUser ? { agentRunsAsAnotherUser } : {}) }),
     capabilitySelection: capabilitySelectionAgentFacts,
     resolveCapabilitySelectionForDescriptor: async descriptor => (await capabilityApplyAgentFacts)({ runtimeDescriptorV1: descriptor }),
   });

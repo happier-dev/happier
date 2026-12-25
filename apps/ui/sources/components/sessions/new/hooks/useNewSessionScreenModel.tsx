@@ -3241,7 +3241,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         resolvedBackendTargets,
         agentType: agentPolicyType,
         selectedMachineId,
-        onOwnComputer: !selectedMachine?.isShared && !managedMachineSelection && !cloudSelected && executionTarget?.kind !== 'temporary_computer',
+        computerStays: !managedMachineSelection && !cloudSelected && executionTarget?.kind !== 'temporary_computer',
+        machine: selectedMachine,
         backendTarget,
         externalSessionsFeatureEnabled,
     });

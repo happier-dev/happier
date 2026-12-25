@@ -15,6 +15,7 @@ import {
   AgentRuntimeDaemonServiceRequestV1Schema,
   AgentRuntimeDaemonServiceResponseV1Schema,
   isTurnPreparationOperation,
+  type AgentRuntimeDaemonServiceOperationV1,
   type AgentRuntimeDaemonServiceRequestV1,
   type AgentRuntimeDaemonServiceResponseV1,
   type RunnerDaemonPluginServicesPreparationCauseV1,
@@ -142,6 +143,23 @@ export async function readCurrentRunnerAgentStartPolicyV1(
     createRequest: token => ({ v: 1, context: { token, sessionId }, operation: { kind: 'agent_start.policy.read' } }),
   });
   return response?.ok && response.result.kind === 'agent_start.policy' ? response.result.policy : null;
+}
+
+/** The daemon reads this Session's own conversation: it holds the Agents' readers, this process names the conversation. */
+export async function readCurrentRunnerOwnConversation(
+  sessionId: string,
+  operation: Extract<AgentRuntimeDaemonServiceOperationV1, { kind: 'own_conversation.page' | 'own_conversation.read_after' }>,
+  options: Readonly<{ signal?: AbortSignal; environment?: NodeJS.ProcessEnv }> = {},
+) {
+  const path = (options.environment ?? sessionProcessEnvironment())[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  if (!path) return null;
+  const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
+    authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId },
+    signal: options.signal,
+    timeoutMs: null,
+    createRequest: token => ({ v: 1, context: { token, sessionId }, operation }),
+  });
+  return response?.ok ? response.result : null;
 }
 
 function createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError():

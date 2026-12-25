@@ -15650,6 +15650,7 @@ settingsSession: {
               globalTitle: 'Valeur par défaut globale',
               noDirectAgents: '« Direct » n’est pas disponible ici. Les messages de cette session sont stockés sur ton Home.',
               directUnavailable: 'Cet agent ne peut pas démarrer de sessions directes.',
+              directNotOnCloudComputer: 'Pas sur un ordinateur cloud ou temporaire.',
               directOwnComputerOnly: 'Uniquement sur ton propre ordinateur.',
               persistedSubtitle: 'Stocke les nouvelles sessions dans Happier et les synchronise entre tes appareils par défaut.',
               directSubtitle: 'Les messages restent avec l’agent sur cet ordinateur. Tu peux les lire tant qu’il est allumé.',

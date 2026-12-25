@@ -7085,6 +7085,10 @@ const externalSessionOperationTranslations = { zhHans: {
     transcriptUnreachable: 'Happier 无法从这里连接。请检查网络连接，然后重试。',
     transcriptLoadFailed: 'Happier 无法加载此会话记录。',
     retainedSessionSourceNotRecorded: 'Happier 没有记录此会话记录的确切位置。无法从此存储位置重新打开会话。',
+    conversationOnComputer: ({ machine }: { machine: string }) => `此对话位于 ${machine}`,
+    conversationOnOtherComputer: '此对话位于你无法使用的电脑上',
+    sessionAsleep: '会话运行时会显示。你的下一条消息会启动它。',
+    sessionAsleepNoComputer: '会话运行时会显示，但你无法自行启动它。',
     retainedSessionNativeTranscriptMissing: '在这台机器上找不到原始会话记录。',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `在这台机器上找不到原始会话记录。云端副本已于 ${date} 删除。`,

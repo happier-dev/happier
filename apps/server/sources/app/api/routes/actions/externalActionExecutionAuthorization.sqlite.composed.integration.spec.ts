@@ -4382,7 +4382,7 @@ describe("external Action execution authorization", () => {
             const dataKey = randomBytes(32);
             const preparedFinalSessionId = crypto.randomUUID();
             const birth = { tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding), metadataLayoutVersion: 1,
-                preparedFinalSessionId,
+                preparedFinalSessionId, currentStorageState: 'machine_only',
                 sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)) },
                 ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, randomBytes,
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: currentPolicyAt.getTime() }),
@@ -4398,6 +4398,8 @@ describe("external Action execution authorization", () => {
             expect(created.json()).toMatchObject({ created: true });
             const sessionId: string = created.json().session.id;
             expect(sessionId).toBe(preparedFinalSessionId);
+            expect(await db.session.findUnique({ where: { id: sessionId }, select: { currentStorageState: true } }))
+                .toEqual({ currentStorageState: 'machine_only' });
             const issuer = await auth.createToken(requester.id, undefined,
                 { signIn: 'new', kind: 'account', authority: 'present_user' });
             const requesterHeaders = { authorization: `Bearer ${issuer}` };

@@ -13274,6 +13274,7 @@ settingsSession: {
               globalTitle: '全域預設',
               noDirectAgents: '「直接」在此處不可用。此工作階段的訊息會儲存在你的 Home 上。',
               directUnavailable: '此代理程式無法啟動直接工作階段。',
+              directNotOnCloudComputer: '無法用於雲端或臨時電腦。',
               directOwnComputerOnly: '僅限你自己的電腦。',
               persistedSubtitle: '預設將新工作階段儲存在 Happier 中，並在裝置間同步。',
               directSubtitle: '訊息保留在那台電腦上的代理程式中。電腦開機時才能閱讀。',

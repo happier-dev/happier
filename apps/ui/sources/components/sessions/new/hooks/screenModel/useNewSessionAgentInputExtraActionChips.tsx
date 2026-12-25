@@ -1,6 +1,7 @@
 import { createSessionAccessActionChip } from '@/components/sessions/agentInput/definitions/createSessionAccessActionChip';
 import * as React from 'react';
 import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
+import type { DirectUnavailable } from '@/components/sessions/agentInput/definitions/createTranscriptStorageActionChip';
 import type { SessionInitialTriggerV1} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 
@@ -55,7 +56,7 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
     targetServerName: string;
     capabilitiesChip?: AgentInputExtraActionChip | null;
     externalSessionsFeatureEnabled: boolean;
-    directUnavailable: 'agent' | 'computer' | null;
+    directUnavailable: DirectUnavailable;
     transcriptStorage: NewSessionTranscriptStorage;
     onTranscriptStorageChange: (next: NewSessionTranscriptStorage) => void;
     selectedMachineIsWindows: boolean;

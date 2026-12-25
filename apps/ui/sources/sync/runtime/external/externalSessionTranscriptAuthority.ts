@@ -29,6 +29,7 @@ export function readExternalSessionTranscriptStorageState(
 
 export type ExternalSessionTranscriptUnavailableReason =
     | 'machine_offline'
+    | 'session_asleep'
     | 'native_source_not_recorded'
     | 'native_transcript_missing'
     | 'initial_partial_not_permitted'
@@ -78,6 +79,8 @@ export type ExternalSessionTranscriptAuthorityState = Readonly<{
 export type ExternalSessionTranscriptAuthorityInput = Readonly<{
     linked: boolean;
     ownerMetadataAvailable?: boolean;
+    /** Only the running Session can show this conversation, and it is not running. */
+    sessionAsleep?: boolean;
     /** `null` means reachability is not yet known and keeps the live read authoritative. */
     agentReachable: boolean | null;
     liveSourceKey: string | null;
@@ -312,6 +315,7 @@ function resolveAuthority(
     )) {
         return { kind: 'unavailable', reason: 'invalid_authority_state' };
     }
+    if (input.sessionAsleep) return { kind: 'unavailable', reason: 'session_asleep' };
     if (input.linked && input.agentReachable !== false) {
         const sourceKey = readNonEmptyString(input.liveSourceKey);
         return sourceKey

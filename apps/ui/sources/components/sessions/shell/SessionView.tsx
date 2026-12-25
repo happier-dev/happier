@@ -850,7 +850,8 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     const cloudCopyLeftDate = needsNativeLocation && cloudCopyLeftAt !== undefined
         ? new Date(cloudCopyLeftAt).toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })
         : null;
-    const presented = issue ? presentTranscriptLoadIssue(issue, {
+    // What is already on screen stays, and needs no explanation while its Session sleeps.
+    const presented = issue && !(retainedTranscriptVisible && issue.kind === 'authority_unavailable' && issue.reason === 'session_asleep') ? presentTranscriptLoadIssue(issue, {
         retainedTranscriptVisible, machineName, homeName, agentName, cloudCopyLeftDate,
     }) : null;
     const retryable = presented?.retryable ?? false;

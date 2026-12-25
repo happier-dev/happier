@@ -1236,11 +1236,11 @@ describe('commitDaemonLaunchSession', () => {
   it.each([
     ['asked for: the Home stores no message', 'codex', 'own-machine', 'direct', false, ['machine_only']],
     ['asked for with an Agent that cannot do it: refused', 'cursor', 'own-machine', 'direct', false, []],
-    ['asked for on a shared computer: refused', 'codex', null, 'direct', false, []],
+    ['asked for on a shared computer: the Home stores no message', 'codex', null, 'direct', false, ['machine_only']],
     ['asked for on a cloud computer: refused', 'codex', 'cloud', 'direct', false, []],
     ['saved: the Home stores no message', 'codex', 'own-machine', undefined, true, ['machine_only']],
     ['saved, with an Agent that cannot do it: an ordinary Session', 'cursor', 'own-machine', undefined, true, [undefined]],
-    ['saved, on a shared computer: an ordinary Session', 'codex', null, undefined, true, [undefined]],
+    ['saved, on a shared computer: the Home stores no message', 'codex', null, undefined, true, ['machine_only']],
     ['saved, on a cloud computer: an ordinary Session', 'codex', 'cloud', undefined, true, [undefined]],
     ['saved, but this start asks for the Home: an ordinary Session', 'codex', 'own-machine', 'persisted', true, [undefined]],
     ['neither: an ordinary Session', 'codex', 'own-machine', undefined, false, [undefined]],
@@ -1260,6 +1260,31 @@ describe('commitDaemonLaunchSession', () => {
     if (asked.length === 0) expect(result).toMatchObject({ ok: false, result: {
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorDetail: { kind: 'launch_error', code: 'direct_session_unavailable' },
     } });
+  });
+
+  // Whose start it is comes from the start itself; the computer's setting says which user its Agent works as.
+  it.each([
+    ['a guest asks for it where Agents run as a separate user: refused', false, true, 'direct', []],
+    ['a guest saved it there: an ordinary Session', false, true, undefined, [undefined]],
+    ['the owner asks for it there: the Home stores no message', true, true, 'direct', ['machine_only']],
+    ['a guest asks for it where Agents run as the owner: the Home stores no message', false, false, 'direct', ['machine_only']],
+  ] as const)('Direct when %s', async (_case, ownStart, enabled, transcriptStorage, asked) => {
+    const getOrCreateSession = vi.fn(async (_request: { currentStorageState?: 'machine_only' }) => {
+      throw new Error('creation reached the Home');
+    });
+    const result = await commitDaemonLaunchSession({
+      api: { getOrCreateSession } as never, credentials, agentId: 'codex', startingMachineId: ownStart ? 'own-machine' : null,
+      agentIsolation: { read: () => ({ enabled, ...(enabled ? { memberProvisioning: 'linuxUsersV1' as const } : {}),
+        status: enabled ? { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } : { kind: 'disabled' } }) },
+      options: { directory: '/repo', transcriptStorage,
+        requesterSessionBootstrap: { allowNativeAccountCredentials: ownStart } as never,
+        spawnActionContext: { surface: 'rpc' as const, admittedPresetSecretBindingsV1: { requirements: [], bindings: {},
+          directTargets: ['agent:happier.agent.codex/codex'] } } },
+      directory: '/repo', accountSettings: {},
+    }).catch((error: unknown) => ({ ok: false as const, error }));
+    expect(getOrCreateSession.mock.calls.map(([request]) => request.currentStorageState)).toEqual(asked);
+    if (asked.length === 0) expect(result).toMatchObject({ ok: false, result: {
+      errorDetail: { kind: 'launch_error', code: 'direct_session_unavailable' } } });
   });
 
   it.each([['created', 'hosted'], ['rejoined', 'hosted'], ['created', undefined]] as const)(

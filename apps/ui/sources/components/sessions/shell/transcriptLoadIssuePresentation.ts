@@ -42,6 +42,9 @@ function resolveTranscriptLoadIssueReason(
         ? t('externalSessions.retainedSessionNativeTranscriptMissingSince', { date: cloudCopyLeftDate })
         : t('externalSessions.retainedSessionNativeTranscriptMissing');
     }
+    if (issue.reason === 'session_asleep') {
+      return machineName ? t('externalSessions.sessionAsleep') : t('externalSessions.sessionAsleepNoComputer');
+    }
     return issue.reason === 'machine_offline'
       ? machineOffline()
       : t('externalSessions.sharingTranscriptUnavailable');
@@ -97,7 +100,9 @@ export function presentTranscriptLoadIssue(
         ? context.homeName
         : null;
   const reason = resolveTranscriptLoadIssueReason(issue, context.agentName, context.cloudCopyLeftDate, context.machineName);
-  const title = context.retainedTranscriptVisible
+  const title = issue.kind === 'authority_unavailable' && issue.reason === 'session_asleep'
+    ? context.machineName ? t('externalSessions.conversationOnComputer', { machine: context.machineName }) : t('externalSessions.conversationOnOtherComputer')
+    : context.retainedTranscriptVisible
     ? t('externalSessions.transcriptRetainedRefreshFailedTitle')
     : place
       ? t('externalSessions.transcriptLoadFailedFrom', { place })

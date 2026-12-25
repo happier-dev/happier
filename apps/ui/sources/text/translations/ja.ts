@@ -16037,6 +16037,7 @@ settingsSession: {
               globalTitle: "グローバル既定",
               noDirectAgents: '「ダイレクト」はここでは利用できません。このセッションのメッセージは Home に保存されます。',
               directUnavailable: 'このエージェントはダイレクトセッションを開始できません。',
+              directNotOnCloudComputer: 'クラウドや一時的なコンピューターでは利用できません。',
               directOwnComputerOnly: '自分のコンピューターでのみ利用できます。',
               persistedSubtitle: "新しいセッションを Happier に保存し、既定でデバイス間で同期します。",
               directSubtitle: 'メッセージはそのコンピューター上のエージェントに残ります。コンピューターの電源が入っている間だけ読めます。',

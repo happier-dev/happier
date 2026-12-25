@@ -15965,6 +15965,7 @@ settingsSession: {
               globalTitle: "Predefinito globale",
               noDirectAgents: '«Dirette» non è disponibile qui. I messaggi di questa sessione vengono salvati sul tuo Home.',
               directUnavailable: 'Questo agente non può avviare sessioni dirette.',
+              directNotOnCloudComputer: 'Non su un computer cloud o temporaneo.',
               directOwnComputerOnly: 'Solo sul tuo computer.',
               persistedSubtitle: "Salva le nuove sessioni in Happier e sincronizzale tra i dispositivi per impostazione predefinita.",
               directSubtitle: 'I messaggi restano con l’agente su quel computer. Puoi leggerli finché è acceso.',

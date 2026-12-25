@@ -71,6 +71,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, Metadata, ServerToClientEvents, Session, Update, UserMessage } from '../types'
 import { keepSessionStartLimits } from './keepSessionStartLimits';
+import type { OwnConversationAddress } from './readOutsideConversation';
 import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
@@ -659,6 +660,7 @@ export class ApiSessionClient extends EventEmitter {
     private projectKey: Session['projectKey'];
     /** Read once, at the start: no flow changes where a running Session's conversation is kept. */
     private readonly transcriptKeptOutsideHome: boolean;
+    private ownConversationAddress: OwnConversationAddress | null = null;
     private rolePromptOrganization: Pick<import('@happier-dev/protocol').V2SessionByIdResponse['session'], 'manager' | 'origin'>;
     private hostCurrentTurnFacts: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1 }> | null = null;
     /** Describes the current turn's own answer. Kept past the turn's end: its last answer row can follow. */
@@ -4643,6 +4645,15 @@ export class ApiSessionClient extends EventEmitter {
     observeOutsideConversationContent(listener: () => void): () => void {
         this.on(OUTSIDE_CONVERSATION_CONTENT_EVENT, listener);
         return () => { this.off(OUTSIDE_CONVERSATION_CONTENT_EVENT, listener); };
+    }
+
+    /** The running Agent names its own conversation; kept in memory only, for as long as this process runs. */
+    setOwnConversationAddress(address: OwnConversationAddress): void {
+        this.ownConversationAddress = address;
+    }
+
+    readOwnConversationAddress(): OwnConversationAddress | null {
+        return this.ownConversationAddress;
     }
 
     /** Accepted Home-local Project identity from this Session's server projection. */

@@ -7220,6 +7220,10 @@ const externalSessionOperationTranslations = { ru: {
     transcriptUnreachable: 'Happier не может подключиться отсюда. Проверьте соединение и повторите попытку.',
     transcriptLoadFailed: 'Happier не смог загрузить эту историю.',
     retainedSessionSourceNotRecorded: 'Happier не записал точное расположение этой истории. Повторно открыть сеанс из этого хранилища невозможно.',
+    conversationOnComputer: ({ machine }: { machine: string }) => `Этот разговор находится на ${machine}`,
+    conversationOnOtherComputer: 'Этот разговор находится на компьютере, которым вы не можете пользоваться',
+    sessionAsleep: 'Он виден, пока сеанс работает. Ваше следующее сообщение запустит его.',
+    sessionAsleepNoComputer: 'Он виден, пока сеанс работает, и запустить его вы не можете.',
     retainedSessionNativeTranscriptMissing: 'Исходная история не найдена на этой машине.',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `Исходная история не найдена на этой машине. Облачная копия удалена ${date}.`,

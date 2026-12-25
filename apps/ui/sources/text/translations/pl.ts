@@ -15570,6 +15570,7 @@ settingsSession: {
               globalTitle: 'Domyślne globalne',
               noDirectAgents: 'Opcja „Bezpośrednie” nie jest tu dostępna. Wiadomości tej sesji są zapisywane na Twoim Home.',
               directUnavailable: 'Ten agent nie może uruchamiać sesji bezpośrednich.',
+              directNotOnCloudComputer: 'Niedostępne na komputerze w chmurze lub tymczasowym.',
               directOwnComputerOnly: 'Tylko na Twoim własnym komputerze.',
               persistedSubtitle: 'Domyślnie zapisuj nowe sesje w Happier i synchronizuj je między urządzeniami.',
               directSubtitle: 'Wiadomości zostają u agenta na tym komputerze. Możesz je czytać, gdy jest włączony.',

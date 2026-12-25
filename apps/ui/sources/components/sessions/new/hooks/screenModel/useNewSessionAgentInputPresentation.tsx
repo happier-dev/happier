@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { Theme } from '@/theme';
+import type { DirectUnavailable } from '@/components/sessions/agentInput/definitions/createTranscriptStorageActionChip';
 import { View } from 'react-native';
 
 import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -89,7 +90,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     targetServerName: string;
     capabilitiesChip?: AgentInputExtraActionChip | null;
     externalSessionsFeatureEnabled: boolean;
-    directUnavailable: 'agent' | 'computer' | null;
+    directUnavailable: DirectUnavailable;
     transcriptStorage: NewSessionTranscriptStorage;
     hasUserSelectedTranscriptStorageRef: React.MutableRefObject<boolean>;
     setTranscriptStorage: React.Dispatch<React.SetStateAction<NewSessionTranscriptStorage>>;

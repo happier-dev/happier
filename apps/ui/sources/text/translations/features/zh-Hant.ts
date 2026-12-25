@@ -7105,6 +7105,10 @@ const externalSessionOperationTranslations = { zhHant: {
     transcriptUnreachable: 'Happier 無法從這裡連線。請檢查網路連線，然後重試。',
     transcriptLoadFailed: 'Happier 無法載入此工作階段記錄。',
     retainedSessionSourceNotRecorded: 'Happier 沒有記錄此工作階段記錄的確切位置。無法從此儲存位置重新開啟工作階段。',
+    conversationOnComputer: ({ machine }: { machine: string }) => `此對話位於 ${machine}`,
+    conversationOnOtherComputer: '此對話位於你無法使用的電腦上',
+    sessionAsleep: '工作階段執行時會顯示。你的下一則訊息會啟動它。',
+    sessionAsleepNoComputer: '工作階段執行時會顯示，但你無法自行啟動它。',
     retainedSessionNativeTranscriptMissing: '在這台機器上找不到原始工作階段記錄。',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `在這台機器上找不到原始工作階段記錄。雲端副本已於 ${date} 刪除。`,

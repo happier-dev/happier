@@ -71,6 +71,8 @@ export async function validateExternalMachineSource(params: Readonly<{
     machineId: string;
     remoteSessionId: string;
   }>;
+  /** The Session's own running Agent named this source, so no caller chose it. Never taken from a request. */
+  recordedByAgent?: Readonly<{ materialization?: ConnectedServiceMaterializationIdentityV1 }>;
 }>): Promise<ValidatedExternalMachineSourceResult> {
   const { agentId, source, env } = params;
   const retained = params.retainedNative ? await readRetainedNativeExternalSession({
@@ -79,11 +81,13 @@ export async function validateExternalMachineSource(params: Readonly<{
   }) : null;
   if (retained && !retained.ok) return retained;
   const retainedNativeSession = retained?.session;
+  const recorded = retainedNativeSession !== undefined || params.recordedByAgent !== undefined;
   const retainedNativeMaterialization = retainedNativeSession
-    && readConnectedServiceMaterializationIdentityV1FromMetadata(retainedNativeSession.inspected.metadata);
+    ? readConnectedServiceMaterializationIdentityV1FromMetadata(retainedNativeSession.inspected.metadata)
+    : params.recordedByAgent?.materialization;
   const resolved = await resolveExternalSessionSourceSurface(agentId, retainedNativeSession?.source ?? source, {
     activeServerDir: configuration.activeServerDir,
-    ...(retainedNativeSession ? { recordedNativeSource: true as const } : {}),
+    ...(recorded ? { recordedNativeSource: true as const } : {}),
     ...(retainedNativeMaterialization ? { retainedNativeMaterialization } : {}),
     ...(params.cloudRead ? { cloudRead: params.cloudRead } : {}),
   });
@@ -108,7 +112,7 @@ export async function validateExternalMachineSource(params: Readonly<{
   // already decides therefore runs first, so a source the materialization does
   // not govern at all is refused before anything dials it.
   const activeServerId = configuration.activeServerId;
-  const serverIdentityId = !retainedNativeSession && resolved.configuredAgentSettings
+  const serverIdentityId = !recorded && resolved.configuredAgentSettings
     && resolved.declaration.instances?.some((instance) => 'byServerIdSettingId' in instance && instance.byServerIdSettingId)
     ? await resolveServerProfileHomeIdentityId(activeServerId)
     : null;
@@ -119,13 +123,13 @@ export async function validateExternalMachineSource(params: Readonly<{
     activeServerId,
     serverIdentityId,
   };
-  if (!retainedNativeSession) {
+  if (!recorded) {
     const ungoverned = admitCallerChosenExternalSessionSourceFieldsOnRequestedValue(candidate);
     if (!ungoverned.ok) refuseCallerChosenSourceField(ungoverned.field);
   }
   const validated = await validateSource({ source: resolved.source, env });
   if (!validated.ok) return validated;
-  if (!retainedNativeSession) {
+  if (!recorded) {
     const admission = await admitCallerChosenExternalSessionSourceFields({
       ...candidate,
       canonicalSource: validated.source,

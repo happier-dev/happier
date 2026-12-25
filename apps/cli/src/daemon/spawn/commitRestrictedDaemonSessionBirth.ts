@@ -14,7 +14,8 @@ import { postSessionCreationRequest } from '@/session/transport/http/sessionCrea
 const restrictedBirthResponse = z.object({
   created: z.boolean(),
   organizationPlacement: z.optional(SessionOrganizationPlacementV1Schema),
-  session: z.object({ id: z.string().check(z.minLength(1)), encryptionMode: z.enum(['plain', 'e2ee']) }),
+  session: z.object({ id: z.string().check(z.minLength(1)), encryptionMode: z.enum(['plain', 'e2ee']),
+    currentStorageState: z.optional(z.string()) }),
 });
 
 export function readRestrictedSessionHttpAuthority(authorization: ExternalActionExecutionAuthorizationV1, token: string) {
@@ -40,6 +41,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>;
   token: string;
   metadata: SessionMetadata;
+  keptOutsideHome?: boolean;
   signal?: AbortSignal;
 }>) {
   const { authorization, authority, token, metadata, signal } = input;
@@ -70,7 +72,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   // Keep the original randomized ciphertext together with the opened key wrap.
   // Retrying this admitted frame must not manufacture a new opaque birth body.
   const workflowStep = readRestrictedSessionBirthCarrier(authorization)?.workflowStep;
-  const preparedBody = { ...fields, encryptionMode: mode, ...(workflowStep
+  const preparedBody = { ...fields, encryptionMode: mode, ...(input.keptOutsideHome ? { currentStorageState: 'machine_only' } : {}), ...(workflowStep
     ? { originKind: 'run_step', originRunId: workflowStep.runId, workDepth: workflowStep.workDepth,
       ownerRecipientContentPublicKeyFingerprint: workflowStep.recipientFingerprint }
     : { originKind: 'none', workDepth: 0 }) };
@@ -93,6 +95,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   await workflowStep?.publishKey(result.data.session.id);
   return {
     sessionId: result.data.session.id,
+    currentStorageState: result.data.session.currentStorageState,
     created: result.data.created,
     organizationPlacement: result.data.organizationPlacement ?? { folderId: null, tagIds: [] },
   };

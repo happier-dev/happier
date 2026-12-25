@@ -88,6 +88,16 @@ describe('presentTranscriptLoadIssue', () => {
     expect(retained.body).toBeDefined();
   });
 
+  it('says where a sleeping conversation is, and who can start it', () => {
+    const asleep = { kind: 'authority_unavailable', reason: 'session_asleep' } as const;
+    const reachable = presentTranscriptLoadIssue(asleep, context);
+    expect(reachable.title).toContain('NLDW6-3-11-20');
+    const outOfReach = presentTranscriptLoadIssue(asleep, { ...context, machineName: null });
+    expect(outOfReach.title).not.toBe(reachable.title);
+    expect(outOfReach.body).not.toBe(reachable.body);
+    expect([reachable.retryable, outOfReach.retryable]).toEqual([false, false]);
+  });
+
   it('falls back to the unnamed title when the place is not known yet', () => {
     const named = presentTranscriptLoadIssue(
       { kind: 'read_failed', errorCode: 'network_error' },

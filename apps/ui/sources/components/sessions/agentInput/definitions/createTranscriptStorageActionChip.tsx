@@ -14,7 +14,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE, AGENT_INPUT_MENU_ICON_SIZE_PX } from './agentInputChipIconMetrics';
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 
-type DirectUnavailable = 'agent' | 'computer' | null;
+/** Why Direct can't be chosen. `separateUser`: the shared computer runs this person's Agent as another user than the one that reads conversations. */
+export type DirectUnavailable = 'agent' | 'computer' | 'separateUser' | null;
 
 function buildTranscriptStorageOptions(directUnavailable: DirectUnavailable): ReadonlyArray<AgentInputChipPickerOption> {
     return [
@@ -28,7 +29,8 @@ function buildTranscriptStorageOptions(directUnavailable: DirectUnavailable): Re
             label: t('sessionsList.storageDirectTab'),
             subtitle: t(directUnavailable === null ? 'settingsSession.defaultStorage.directSubtitle'
                 : directUnavailable === 'agent' ? 'settingsSession.defaultStorage.directUnavailable'
-                    : 'settingsSession.defaultStorage.directOwnComputerOnly'),
+                    : directUnavailable === 'computer' ? 'settingsSession.defaultStorage.directNotOnCloudComputer'
+                        : 'settingsSession.defaultStorage.directOwnComputerOnly'),
             disabled: directUnavailable !== null,
         },
     ];

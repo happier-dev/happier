@@ -109,6 +109,10 @@ export const en = {
     transcriptUnreachable: 'Happier can’t reach it from here. Check your connection, then retry.',
     transcriptLoadFailed: 'Happier could not load this transcript.',
     retainedSessionSourceNotRecorded: 'Happier did not record the exact location of this transcript. Reopening from this store is unavailable.',
+    conversationOnComputer: ({ machine }: { machine: string }) => `This conversation is on ${machine}`,
+    conversationOnOtherComputer: 'This conversation is on a computer you can’t use',
+    sessionAsleep: 'It shows while the Session runs. Your next message starts it.',
+    sessionAsleepNoComputer: 'It shows while the Session runs, and you can’t start it yourself.',
     retainedSessionNativeTranscriptMissing: 'The original transcript could not be found on this machine.',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `The original transcript could not be found on this machine. The cloud copy was removed on ${date}.`,

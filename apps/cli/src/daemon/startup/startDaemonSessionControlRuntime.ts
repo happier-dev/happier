@@ -174,7 +174,7 @@ import { releaseUnretainedRequesterSessionRuntimeContext, resolveRequesterSessio
 import { retainRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionRuntimeContextLifetime';
 import type { TargetHookSessionRequester } from '@/plugins/runtime/lifecycle/contributions/targetHooks';
 import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
-import { createSessionAgentIsolationMemberPreparation, type SessionAgentIsolationAccountSource } from '../agentIsolation/sessionPreparation';
+import { createSessionAgentIsolationMemberPreparation, guestAgentRunsAsAnotherUser, type SessionAgentIsolationAccountSource } from '../agentIsolation/sessionPreparation';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { isOriginalOwnAccountActionCustody, prepareInstalledRequesterAccountActionContext } from "../sessionEncryption/requesterAccountActionProjection";
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
@@ -7869,6 +7869,7 @@ export async function startDaemonSessionControlRuntime(
               credentials: requester?.bootstrap.credentials ?? params.credentials,
               directory,
               agentId: request.agentId,
+              agentIsolation: params.agentIsolation, // Whether a guest's Direct Session could be read here.
               signal: birthSignal,
               initialTriggerDrafts: prepared.prepared.initialTriggerDrafts,
               accountSettings: (requester?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())?.settings,
@@ -14871,6 +14872,19 @@ export async function startDaemonSessionControlRuntime(
               message: 'Execution Run executable snapshot is unavailable' } };
           }
           const retainedAgent = runSnapshot?.projection.agent?.binding ?? context.retainedAgent;
+          if (request.operation.kind === 'own_conversation.page' || request.operation.kind === 'own_conversation.read_after') {
+            if (!trackedSession || !await context.isCurrent()) return { ok: false as const, error: {
+              code: 'own_conversation_unavailable', message: 'This Session no longer runs on this computer' } };
+            // Also for a Session from before the owner chose separate users.
+            const requester = trackedSession.requesterWorkAttributionV1 ?? trackedSession.spawnOptions?.requesterWorkAttributionV1
+              ?? trackedSession.scopedSessionRequester?.attribution;
+            const ownerAccountId = params.externalActionAccountId ?? readPreviewAccountIdFromToken(params.credentials.token);
+            if (await guestAgentRunsAsAnotherUser({ isOwnersSession: !requester || requester.accountId === ownerAccountId,
+              startedAsAnotherUser: request.operation.agentRunsAsAnotherUser === true, agentIsolation: params.agentIsolation, signal: context.signal })) return { ok: false as const, error: {
+              code: 'own_conversation_unavailable', message: 'This Session\u2019s Agent runs as a separate user on this computer' } };
+            const { readOwnConversation } = await import('../agentRuntime/readOwnConversation');
+            return await readOwnConversation(request.operation, context.signal);
+          }
           if (request.operation.kind === 'agent_start.policy.read') {
             const unavailable = { ok: false as const, error: { code: 'requester_agent_start_policy_unavailable',
               message: 'Requester Agent-start policy is unavailable' } };

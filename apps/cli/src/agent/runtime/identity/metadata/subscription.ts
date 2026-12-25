@@ -51,6 +51,9 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   /** The native id this Session was opened with, never one the Agent or a follow names. */
   readSavedProviderSessionId?: () => string | null;
   publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
+  /** The address the Agent gives for its own conversation, whoever may record it. */
+  observeOwnConversation?: (address: Readonly<{ providerSessionId: string;
+    source: NonNullable<ReturnType<NonNullable<RuntimeTurnOperations['describeExternalTranscriptSource']>>> }>) => void;
   capabilitySelection?: CapabilityApplyTimingInputV1['agent'];
   resolveCapabilitySelectionForDescriptor?: (descriptor: RuntimeDescriptorV1) => Promise<CapabilityApplyTimingInputV1['agent']>;
 }>): (() => void) & Readonly<{
@@ -118,6 +121,11 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   ): void => {
     const publication = params.readDaemonIdentityPublication?.();
     const announced = readNonBlankOpaqueIdentifier(rawProviderSessionId);
+    if (announced !== null && params.observeOwnConversation) {
+      const source = params.runtime.describeExternalTranscriptSource?.({ providerSessionId: announced,
+        nativeSessionLogPath: (typeof rawNativeSessionLogPath === 'string' && rawNativeSessionLogPath.trim()) || null });
+      if (source) params.observeOwnConversation({ providerSessionId: announced, source });
+    }
     // A resumed conversation that went on under a new id is the daemon's write too.
     if (params.daemonOpenIdentityPublication === 'create' || (publication && publication.providerSessionId === announced)) {
       // The daemon is the only writer. The wait consumes that write's outcome.

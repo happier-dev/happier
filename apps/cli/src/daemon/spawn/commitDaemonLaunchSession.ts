@@ -38,9 +38,11 @@ import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSes
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
 import { readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
+import type { HostAgentIsolationLaunchContext } from '../agentIsolation/agentIsolationLaunchPolicy';
+import { guestAgentRunsAsAnotherUser } from '../agentIsolation/sessionPreparation';
 import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
-import { isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
+import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
 import { readRestrictedDaemonSessionEnvironment, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
 import { openRestrictedDaemonSession, resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
@@ -88,6 +90,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   options: SpawnSessionOptions;
   /** The Agent this launch runs. Only a Direct start needs it. */
   agentId?: string | null;
+  /** How Agents run on this computer. Only a Direct start needs it. */
+  agentIsolation?: HostAgentIsolationLaunchContext;
   initialTriggerDrafts?: readonly SessionInitialTriggerV1[];
   directory: string;
   signal?: AbortSignal;
@@ -111,14 +115,16 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   | Readonly<{ ok: false; result: SpawnError }>
 > {
   const scoped = isScopedSessionLaunch({ token: input.credentials.token, options: input.options });
-  // Only the computer's own Account can read a conversation from it, and a cloud computer goes away with it.
-  const ownComputer = !scoped && input.startingMachineId !== null
-    && !input.options.managedCreation && !input.options.managedTargetPlacement;
-  const options: SpawnSessionOptions = input.options.transcriptStorage === undefined && ownComputer
-    && startsDirectBySavedChoiceV1(input.options.spawnActionContext?.admittedPresetSecretBindingsV1, input.agentId)
-    ? { ...input.options, transcriptStorage: 'direct' } : input.options;
-  const signal = input.signal ?? options.projectSetupOperation?.signal;
+  // A cloud computer goes away, and the conversation with it.
+  const computerStays = !input.options.managedCreation && !input.options.managedTargetPlacement;
+  const signal = input.signal ?? input.options.projectSetupOperation?.signal;
   signal?.throwIfAborted();
+  const savedDirect = input.options.transcriptStorage === undefined && computerStays
+    && startsDirectBySavedChoiceV1(input.options.spawnActionContext?.admittedPresetSecretBindingsV1, input.agentId);
+  const separateUser = (savedDirect || input.options.transcriptStorage === 'direct') && await guestAgentRunsAsAnotherUser({
+    isOwnersSession: allowsNativeAccountCredentials(input.options, { token: input.credentials.token }),
+    agentIsolation: input.agentIsolation, signal });
+  const options: SpawnSessionOptions = savedDirect && !separateUser ? { ...input.options, transcriptStorage: 'direct' } : input.options;
   const offerBirthReceipt = (sessionId: string) => {
     const acceptance = options.projectSetupOperation?.operationAcceptance;
     if (acceptance?.actionId === 'session.spawn_new') {
@@ -126,8 +132,12 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     }
   };
   const direct = options.transcriptStorage === 'direct';
-  if (direct && !ownComputer) return { ok: false, result: projectSpawnValidationFailure(
-    'direct_session_unavailable', 'A Direct Session needs your own computer. Start this one with its messages stored on your Home.') };
+  const keptByHome = () => projectSpawnValidationFailure(
+    'direct_session_unavailable', 'This Home can\u2019t keep this Session\u2019s messages on your computer. Start it with its messages stored on your Home.');
+  if (direct && !computerStays) return { ok: false, result: projectSpawnValidationFailure(
+    'direct_session_unavailable', 'A Direct Session needs a computer that stays. Start this one with its messages stored on your Home.') };
+  if (direct && separateUser) return { ok: false, result: projectSpawnValidationFailure(
+    'direct_session_unavailable', 'Your Agent runs as a separate user on this shared computer, so Happier can\u2019t read a Direct Session there. Start it with its messages stored on your Home.') };
   if (direct && !canStartDirectSessionV1(input.agentId)) return { ok: false, result: projectSpawnValidationFailure(
     'direct_session_unavailable', 'This Agent can\u2019t start a Direct Session. Start it with its messages stored on your Home, or choose another Agent.') };
   if (scoped) {
@@ -169,7 +179,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const birth = existingSessionId !== undefined
       ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
-      metadata: launchMetadata,
+      metadata: launchMetadata, keptOutsideHome: direct,
     }).catch(error => {
       const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
       if (errorDetail) return { errorDetail };
@@ -183,6 +193,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       const bindingWork = input.onCommitted?.({ sessionId: birth.sessionId, created: birth.created });
       offerBirthReceipt(birth.sessionId);
       await bindingWork;
+      if (direct && 'currentStorageState' in birth && birth.currentStorageState !== 'machine_only') return { ok: false, result: keptByHome() };
     }
     // The grants and the Session open with one key: the one the person's sealed start brought.
     const requester = readScopedSessionRequester({ token, options });
@@ -350,8 +361,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   if (!committedStarting || !input.onCommitted) starting?.releasePreparation();
   await input.onCommitted?.({ sessionId, created: createdHere, starting: committedStarting });
   if (creationOutcome?.disposition === 'rejoined') await prepared?.releaseUnusedCustody?.();
-  if (direct && created.currentStorageState !== 'machine_only') return { ok: false, result: projectSpawnValidationFailure(
-    'direct_session_unavailable', 'This Home can\u2019t keep this Session\u2019s messages on your computer. Start it with its messages stored on your Home.') };
+  if (direct && created.currentStorageState !== 'machine_only') return { ok: false, result: keptByHome() };
 
   const witness = createdHere ? created.launchWitness : undefined;
   const selectedTeamModel = options.modelSelection?.v === 2 && options.modelSelection.ref.source === 'team_resource'

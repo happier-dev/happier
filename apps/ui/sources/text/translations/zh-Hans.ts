@@ -15341,6 +15341,7 @@ settingsSession: {
               globalTitle: '全局默认',
               noDirectAgents: '“直连”在此处不可用。此会话的消息会存储在你的 Home 上。',
               directUnavailable: '此智能体无法启动直连会话。',
+              directNotOnCloudComputer: '不适用于云端或临时电脑。',
               directOwnComputerOnly: '仅限你自己的电脑。',
               persistedSubtitle: '默认将新会话存储在 Happier 中，并在设备之间同步。',
               directSubtitle: '消息保留在那台电脑上的智能体中。电脑开机时才能阅读。',

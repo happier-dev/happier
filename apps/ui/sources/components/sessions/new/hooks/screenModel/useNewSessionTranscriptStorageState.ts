@@ -1,6 +1,8 @@
 import * as React from 'react';
 
 import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
+import type { DirectUnavailable } from '@/components/sessions/agentInput/definitions/createTranscriptStorageActionChip';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { readAccountTranscriptStorageDefaults, resolveNewSessionDefaultTranscriptStorage } from '@/sync/domains/session/transcriptStorageDefaults';
 import {
@@ -8,6 +10,7 @@ import {
     type NewSessionTranscriptStorage,
 } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 import { useSettingsSelector } from '@/sync/store/hooks';
 import { getAgentUiSettingsKeys } from '@/agents/catalog/useAgentUiSettings';
 
@@ -39,8 +42,10 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
      * read from the machine that will actually run the Session.
      */
     selectedMachineId: string | null;
-    /** Somebody else's computer, or one Happier creates for this Session: its conversation could not be read here. */
-    onOwnComputer: boolean;
+    /** False for one Happier creates for this Session: it goes away, and the conversation with it. */
+    computerStays: boolean;
+    /** On somebody else's computer, how their setting runs Agents decides who can read the conversation. */
+    machine: Readonly<{ isShared?: boolean; metadata: Pick<NonNullable<Machine['metadata']>, 'platform' | 'agentIsolation'> | null }> | null | undefined;
     backendTarget: PersistedBackendTargetRefV2;
     externalSessionsFeatureEnabled: boolean;
 }>): Readonly<{
@@ -50,7 +55,7 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
     requestedTranscriptStorage: NewSessionTranscriptStorage;
     setTranscriptStorage: React.Dispatch<React.SetStateAction<NewSessionTranscriptStorage>>;
     /** Why Direct can't be chosen; null when it can. */
-    directUnavailable: 'agent' | 'computer' | null;
+    directUnavailable: DirectUnavailable;
     hasUserSelectedTranscriptStorageRef: React.MutableRefObject<boolean>;
 }> {
     const agentSupportsDirect = useSettingsSelector(React.useCallback((settings) => (
@@ -64,7 +69,11 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
         machineId: params.selectedMachineId,
         domain: 'transcriptStorage',
     }));
-    const directUnavailable = !agentSupportsDirect ? 'agent' : !params.onOwnComputer ? 'computer' : null;
+    const placement = params.machine?.isShared ? presentMachineAuthorityV1({
+        platform: params.machine.metadata?.platform, isolationPolicy: params.machine.metadata?.agentIsolation,
+    }).separateUsers.placement : null;
+    const directUnavailable = !agentSupportsDirect ? 'agent' : !params.computerStays ? 'computer'
+        : placement !== null && placement !== 'daemon' ? 'separateUser' : null;
     const [requestedTranscriptStorage, setTranscriptStorage] = React.useState<NewSessionTranscriptStorage>(() => {
         const tempTranscriptStorage = params.hydratedTempAuthoringDraft?.transcriptStorage;
         if (tempTranscriptStorage === 'direct' || tempTranscriptStorage === 'persisted') {

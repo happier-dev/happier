@@ -97,6 +97,26 @@ export async function mayRunSessionsDirectly(input: Readonly<{
   catch { return false; }
 }
 
+/**
+ * Whether an Agent somebody else than this computer's owner runs here works as another user than the daemon.
+ * Its conversation then lies in that user's folder. A policy that can't be read counts as separate.
+ */
+export async function guestAgentRunsAsAnotherUser(input: Readonly<{
+  isOwnersSession: boolean;
+  /** A running Session's Agent was started that way, whatever the setting says now. */
+  startedAsAnotherUser?: boolean;
+  agentIsolation: HostAgentIsolationLaunchContext | undefined;
+  signal?: AbortSignal;
+}>): Promise<boolean> {
+  if (input.isOwnersSession) return false;
+  if (input.startedAsAnotherUser) return true;
+  if (!input.agentIsolation) return false;
+  const { agentIsolation } = input;
+  const policy = await readSettledMachineIsolationPolicy({ read: () => agentIsolation.read(),
+    isUnread: isHostAgentIsolationPolicyUnread, awaitReadable: agentIsolation.awaitReadable, signal: input.signal });
+  return resolveMachineAgentExecutionPlacementV1({ policy: policy ?? { enabled: false }, platform: process.platform }) !== 'daemon';
+}
+
 /** Private admitted sources remain distinct: current Account custody never
  * replaces an unavailable historical Session requester. */
 export type SessionAgentIsolationAccountSource = Readonly<{

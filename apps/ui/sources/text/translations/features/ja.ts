@@ -7145,6 +7145,10 @@ const externalSessionOperationTranslations = { ja: {
     transcriptUnreachable: 'ここから接続できません。接続を確認してから再試行してください。',
     transcriptLoadFailed: 'Happier はこのトランスクリプトを読み込めませんでした。',
     retainedSessionSourceNotRecorded: 'Happier はこのトランスクリプトの正確な場所を記録していませんでした。この保存先からセッションを開き直すことはできません。',
+    conversationOnComputer: ({ machine }: { machine: string }) => `この会話は ${machine} にあります`,
+    conversationOnOtherComputer: 'この会話は、あなたが使用できないコンピューターにあります',
+    sessionAsleep: 'セッションの実行中に表示されます。次のメッセージを送ると開始します。',
+    sessionAsleepNoComputer: 'セッションの実行中に表示されますが、あなたが開始することはできません。',
     retainedSessionNativeTranscriptMissing: '元のトランスクリプトがこのマシンで見つかりませんでした。',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `元のトランスクリプトがこのマシンで見つかりませんでした。クラウド上のコピーは ${date} に削除されました。`,

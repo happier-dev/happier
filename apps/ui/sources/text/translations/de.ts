@@ -15705,6 +15705,7 @@ settingsSession: {
               globalTitle: 'Globaler Standard',
               noDirectAgents: '„Direkt“ ist hier nicht verfügbar. Die Nachrichten dieser Session werden auf deinem Home gespeichert.',
               directUnavailable: 'Dieser Agent kann keine direkten Sessions starten.',
+              directNotOnCloudComputer: 'Nicht auf einem Cloud- oder temporären Computer.',
               directOwnComputerOnly: 'Nur auf deinem eigenen Computer.',
               persistedSubtitle: 'Neue Sessions standardmäßig in Happier speichern und über deine Geräte synchronisieren.',
               directSubtitle: 'Die Nachrichten bleiben beim Agent auf diesem Computer. Du kannst sie lesen, solange er eingeschaltet ist.',

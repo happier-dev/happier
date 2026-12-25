@@ -17318,6 +17318,7 @@ const enSettingsSession = {
     globalTitle: 'Global default',
     noDirectAgents: 'Direct isn’t available here. This Session’s messages are stored on your Home.',
     directUnavailable: 'This Agent can’t start Direct Sessions.',
+    directNotOnCloudComputer: 'Not on a cloud or temporary computer.',
     directOwnComputerOnly: 'Only on your own computer.',
     persistedSubtitle:
       'Store new sessions in Happier and sync them across devices by default.',

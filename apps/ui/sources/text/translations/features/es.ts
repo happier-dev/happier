@@ -7083,6 +7083,10 @@ const externalSessionOperationTranslations = { es: {
     transcriptUnreachable: 'Happier no puede llegar desde aquí. Comprueba tu conexión y vuelve a intentarlo.',
     transcriptLoadFailed: 'Happier no pudo cargar esta transcripción.',
     retainedSessionSourceNotRecorded: 'Happier no registró la ubicación exacta de esta transcripción. No se puede volver a abrir la sesión desde este almacenamiento.',
+    conversationOnComputer: ({ machine }: { machine: string }) => `Esta conversación está en ${machine}`,
+    conversationOnOtherComputer: 'Esta conversación está en un ordenador que no puedes usar',
+    sessionAsleep: 'Se muestra mientras la sesión está en marcha. Tu próximo mensaje la inicia.',
+    sessionAsleepNoComputer: 'Se muestra mientras la sesión está en marcha y no puedes iniciarla tú.',
     retainedSessionNativeTranscriptMissing: 'No se encontró la transcripción original en esta máquina.',
     retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
         `No se encontró la transcripción original en esta máquina. La copia de la nube se eliminó el ${date}.`,

@@ -60,7 +60,8 @@ describe('createTranscriptStorageActionChip', () => {
 
     it.each([
         ['agent', 'settingsSession.defaultStorage.directUnavailable'],
-        ['computer', 'settingsSession.defaultStorage.directOwnComputerOnly'],
+        ['computer', 'settingsSession.defaultStorage.directNotOnCloudComputer'],
+        ['separateUser', 'settingsSession.defaultStorage.directOwnComputerOnly'],
     ] as const)('keeps Direct in the list, disabled and with the reason, when the %s cannot do it', async (directUnavailable, reason) => {
         const { createTranscriptStorageActionChip } = await import('./createTranscriptStorageActionChip');
 
