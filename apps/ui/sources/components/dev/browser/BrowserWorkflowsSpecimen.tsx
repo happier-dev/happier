@@ -102,8 +102,8 @@ const HISTORY_WINDOW: WorkflowRunWindow = {
     hasMore: false,
     loadingMore: false,
     loadMoreFailed: false,
-    retry: NOOP,
-    loadMore: NOOP,
+    retry: async () => undefined,
+    loadMore: async () => undefined,
 };
 
 const RUNNING_PROGRAMS: readonly SessionRunningProgramItem[] = [

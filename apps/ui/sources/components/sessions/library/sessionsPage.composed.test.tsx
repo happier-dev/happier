@@ -823,6 +823,11 @@ it('retains the first Run and exposes only Retry when its next page fails', asyn
             expect(reads().at(-1)?.body).toMatchObject({ operation: 'list', request: { cursor: nextCursor } });
             expect.soft(screen.findHostByTestId(continueId), 'the retained failed Run cursor has no Continue control').toBeNull();
             expect.soft(await getView()).toMatchObject({ ok: true, result: { operations: ['retry'] } });
+            await act(async () => {
+                // A Runs page that failed to load is not a success.
+                expect(await executor.execute('session.list.view.set', { view, operation: 'retry' }, context))
+                    .toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
+            });
             const beforeRejectedContinue = reads().length;
             await act(async () => {
                 expect.soft(await executor.execute('session.list.view.set', { view, operation: 'continue' }, context))

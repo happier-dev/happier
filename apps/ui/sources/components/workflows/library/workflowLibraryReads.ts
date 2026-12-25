@@ -15,6 +15,7 @@ import {
     type WorkflowProblemPresentation,
 } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { classifySessionListFailure, type SessionListFailure } from '@/sync/domains/session/listing/sessionListFailure';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/domains/state/storage';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
@@ -767,7 +768,7 @@ type RunWindowStatuses = Readonly<Partial<Record<WorkflowRunListWindowStoreId, R
 const EMPTY_RUN_STATUSES: RunWindowStatuses = Object.freeze({});
 const runWindowStatusCell = createCell<RunWindowStatuses>(EMPTY_RUN_STATUSES);
 type RunProjection = 'membership' | undefined;
-type RunWindowRead = { promise: Promise<void>; refreshRequested: boolean; change?: WorkflowRunListInvalidation; projection: RunProjection; controller: AbortController };
+type RunWindowRead = { promise: Promise<SessionListFailure | undefined>; refreshRequested: boolean; change?: WorkflowRunListInvalidation; projection: RunProjection; controller: AbortController };
 type RunWindowReader = { lifetime: ActiveServerAccountScopeLifetime; fullReaders: number; membershipReaders: number; completeReaders: number;
     read?: RunWindowRead; unsubscribe?: () => void;
     /** What the next open must read: nothing, the exact Runs/sources that changed while closed, or the window. */
@@ -808,7 +809,7 @@ function demandedRunProjection(windowId: WorkflowRunListWindowId, reader: RunWin
     return windowId === 'attention' && reader.fullReaders === 0 && reader.membershipReaders > 0 ? 'membership' : undefined;
 }
 
-function finishRunWindowRead(windowId: WorkflowRunListWindowId, lifetime: ServerAccountScopeLifetime, promise: Promise<void>, isCurrent: () => boolean): void {
+function finishRunWindowRead(windowId: WorkflowRunListWindowId, lifetime: ServerAccountScopeLifetime, promise: RunWindowRead['promise'], isCurrent: () => boolean): void {
     const storeId = workflowRunListWindowStoreKey(windowId, lifetime.scope);
     const reader = runWindowReaders.get(storeId);
     const read = reader?.read;
@@ -876,18 +877,18 @@ export async function readRunWindowPage(windowId: WorkflowRunListWindowId, curso
     return { ...page, automationRuns: [], nextCursor: page.nextCursor ?? null };
 }
 
-/** Restate a window through its loaded ordering frontier, retaining rows until the read succeeds. */
+/** Restate a window through its loaded ordering frontier, retaining rows until the read succeeds. Settles with its failure, if any. */
 export function refreshRunWindow(
     windowId: WorkflowRunListWindowId,
     invalidate = false,
     accountLifetime?: ServerAccountScopeLifetime | null,
     change?: WorkflowRunListInvalidation,
     options?: Readonly<{ preserveFailed?: boolean }>,
-): Promise<void> {
+): Promise<SessionListFailure | undefined> {
     // No selection means the producer requested a coarse reset (for example reconnect).
     if (!change?.runIds && !change?.sourceArtifactIds) change = undefined;
     const lifetime = accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime;
-    if (lifetime === null) return Promise.resolve();
+    if (lifetime === null) return Promise.resolve(undefined);
     const storeId = workflowRunListWindowStoreKey(windowId, lifetime.scope);
     const scopeKey = serverAccountScopeKeySuffix(lifetime.scope);
     const reader = runWindowReader(windowId, lifetime);
@@ -921,7 +922,7 @@ export function refreshRunWindow(
         ...previous, status: previous.status === 'failed' ? 'loading' : previous.status,
         failure: null, loadingMore: false, loadMoreFailed: false,
     });
-    const readRunWindow = async (): Promise<void> => {
+    const readRunWindow = async (): Promise<SessionListFailure | undefined> => {
         let continuing = false;
         try {
             if (windowId !== 'automationAttention' && windowId !== 'automationLatest' && previousWindow && !promoting && (change?.runIds || change?.sourceArtifactIds)) {
@@ -1000,6 +1001,7 @@ export function refreshRunWindow(
                 loadMoreFailed: continuing,
                 failure: resolveWorkflowProblemPresentation(error),
             });
+            return classifySessionListFailure(error);
         } finally {
             retirement.dispose();
             finishRunWindowRead(windowId, lifetime, promise, () => lifetime.isCurrent());
@@ -1010,7 +1012,7 @@ export function refreshRunWindow(
     return promise;
 }
 
-export async function loadMoreRunWindow(windowId: WorkflowRunListWindowId, accountLifetime?: ServerAccountScopeLifetime | null): Promise<void> {
+export async function loadMoreRunWindow(windowId: WorkflowRunListWindowId, accountLifetime?: ServerAccountScopeLifetime | null): Promise<SessionListFailure | undefined> {
     const lifetime = accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime;
     if (lifetime === null) return;
     const storeId = workflowRunListWindowStoreKey(windowId, lifetime.scope);
@@ -1021,12 +1023,12 @@ export async function loadMoreRunWindow(windowId: WorkflowRunListWindowId, accou
     const projection = demandedRunProjection(windowId, reader);
     const status = readRunWindowStatus(storeId);
     const window = getStorage().getState().workflowRunListWindows[storeId];
-    if (window?.projection !== projection) { await refreshRunWindow(windowId, false, lifetime); return; }
+    if (window?.projection !== projection) return await refreshRunWindow(windowId, false, lifetime);
     const cursor = window?.nextCursor ?? null;
     if (status.scopeKey !== scopeKey || status.status !== 'loaded' || cursor === null || status.loadingMore) return;
     const retirement = lifetime.onRetire(() => controller.abort());
     setRunWindowStatus(storeId, { ...status, loadingMore: true, loadMoreFailed: false });
-    const readMore = async (): Promise<void> => {
+    const readMore = async (): Promise<SessionListFailure | undefined> => {
         try {
             const page = await readRunWindowPage(windowId, cursor, projection, reader.completeReaders > 0 ? 'complete' : undefined, controller.signal, lifetime);
             if (!lifetime.isCurrent() || controller.signal.aborted) return;
@@ -1044,8 +1046,10 @@ export async function loadMoreRunWindow(windowId: WorkflowRunListWindowId, accou
                 mode: 'append',
             });
             setRunWindowStatus(storeId, { ...readRunWindowStatus(storeId), loadingMore: false });
-        } catch {
-            if (lifetime.isCurrent() && !controller.signal.aborted) setRunWindowStatus(storeId, { ...readRunWindowStatus(storeId), loadingMore: false, loadMoreFailed: true });
+        } catch (error) {
+            if (!lifetime.isCurrent() || controller.signal.aborted) return;
+            setRunWindowStatus(storeId, { ...readRunWindowStatus(storeId), loadingMore: false, loadMoreFailed: true });
+            return classifySessionListFailure(error);
         } finally {
             retirement.dispose();
             finishRunWindowRead(windowId, lifetime, promise, () => lifetime.isCurrent());
@@ -1053,7 +1057,7 @@ export async function loadMoreRunWindow(windowId: WorkflowRunListWindowId, accou
     };
     const promise = readMore();
     reader.read = { promise, refreshRequested: false, projection, controller };
-    await promise;
+    return await promise;
 }
 
 const EMPTY_RUN_IDS: readonly string[] = Object.freeze([]);
@@ -1076,8 +1080,9 @@ export type WorkflowRunWindow = Readonly<{
     hasMore: boolean;
     loadingMore: boolean;
     loadMoreFailed: boolean;
-    retry: () => void;
-    loadMore: () => void;
+    /** Each settles with this read's failure, or nothing. */
+    retry: () => Promise<SessionListFailure | undefined>;
+    loadMore: () => Promise<SessionListFailure | undefined>;
 }>;
 
 /**
@@ -1204,12 +1209,12 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
     }, [complete, current, demandSignal, demanded, lifetime, membershipOnly, storeId, windowId]);
 
     const retry = React.useCallback(() => {
-        if (!current || lifetime === null) return;
+        if (!current || lifetime === null) return Promise.resolve(undefined);
         runWindowReaders.get(storeId)?.read?.controller.abort();
-        void refreshRunWindow(windowId, false, lifetime);
+        return refreshRunWindow(windowId, false, lifetime);
     }, [current, lifetime, storeId, windowId]);
-    const loadMore = React.useCallback(() => {
-        if (current) void loadMoreRunWindow(windowId, lifetime);
+    const loadMore = React.useCallback(async () => {
+        return current ? await loadMoreRunWindow(windowId, lifetime) : undefined;
     }, [current, lifetime, windowId]);
     return React.useMemo(() => ({
         accountLifetime: lifetime,

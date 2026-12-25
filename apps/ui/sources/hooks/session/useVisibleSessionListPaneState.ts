@@ -79,19 +79,19 @@ export function useSessionListPaneCommands(
     const { query, workflowRunWindow: runs } = pane;
     const canContinueRuns = runs?.hasMore === true && !runs.loadingMore && !runs.loadMoreFailed;
     const loadNext = React.useCallback(async () => {
-        if (canContinueRuns) runs.loadMore();
-        if (!sessionsEnabled) return undefined;
-        if (query?.active) return await query.loadNext();
+        const runsRead = canContinueRuns ? runs.loadMore() : undefined;
+        if (!sessionsEnabled) return await runsRead;
+        if (query?.active) return await query.loadNext() ?? await runsRead;
         await sync.fetchMoreSessions();
-        return undefined;
+        return await runsRead;
     }, [canContinueRuns, query, runs, sessionsEnabled]);
     const refresh = React.useCallback(async (failedOnly: boolean) => {
-        if (runs?.loadMoreFailed) runs.loadMore();
-        else if (runs && (!sessionsEnabled || runs.status === 'failed')) runs.retry();
-        if (!sessionsEnabled) return undefined;
-        if (query?.active) return await (failedOnly ? query.retry() : query.refresh());
+        const runsRead = runs?.loadMoreFailed ? runs.loadMore()
+            : runs && (!sessionsEnabled || runs.status === 'failed') ? runs.retry() : undefined;
+        if (!sessionsEnabled) return await runsRead;
+        if (query?.active) return await (failedOnly ? query.retry() : query.refresh()) ?? await runsRead;
         await sync.refreshSessions();
-        return undefined;
+        return await runsRead;
     }, [query, runs, sessionsEnabled]);
     return { loadNext, refresh, canContinue: canContinueRuns || (sessionsEnabled && query?.hasContinuation === true) };
 }

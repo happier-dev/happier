@@ -867,7 +867,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         } });
         const hook = await renderHook(() => useWorkflowDefinitionLibrary());
         await waitForHomeGovernance(() => expect(signals).toHaveLength(1));
-        await act(async () => hook.getCurrent().retry());
+        await act(async () => { void hook.getCurrent().retry(); });
         await waitForHomeGovernance(() => expect(signals).toHaveLength(2));
         expect(signals[0]?.aborted).toBe(true);
         await hook.unmount();
@@ -880,7 +880,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         const first = await renderHook(() => useWorkflowRunWindow('all'));
         await waitLoaded(first);
         home.answer(serverId, route, { status: 503, body: { error: 'storage_unavailable' } });
-        await act(async () => first.getCurrent().retry());
+        await act(async () => { void first.getCurrent().retry(); });
         await waitForHomeGovernance(() => expect(first.getCurrent().status).toBe('failed'));
         const held = createDeferred<void>();
         home.answer(serverId, route, { body: await runPage([run('retained-run')]), respondAfter: held.promise });
@@ -906,7 +906,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         } });
         const hook = await renderHook(() => useWorkflowRunWindow('all'));
         await waitForHomeGovernance(() => expect(signals).toHaveLength(1));
-        await act(async () => hook.getCurrent().retry());
+        await act(async () => { void hook.getCurrent().retry(); });
         await waitLoaded(hook);
         expect(signals).toHaveLength(2);
         expect(signals[0]?.aborted).toBe(true);
@@ -1376,7 +1376,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         const beforeArtifacts = storage.getState().artifacts;
         const settledRenders = renders;
         for (let index = 0; index < 3; index++) {
-            await act(async () => first.getCurrent().retry());
+            await act(async () => { void first.getCurrent().retry(); });
             await waitForHomeGovernance(() => expect(first.getCurrent().loadingMore).toBe(false));
             expect(first.getCurrent().definitions).toBe(before);
             expect(second.getCurrent().definitions).toBe(before);
@@ -1508,7 +1508,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         await saved(definitionId, 'First', description); await saved(secondId, 'Second', description);
         const first = await renderHook(() => useWorkflowDefinitionLibrary()); await waitLoaded(first);
         expect(first.getCurrent().definitions).toHaveLength(1);
-        await act(async () => first.getCurrent().loadMore());
+        await act(async () => { void first.getCurrent().loadMore(); });
         await waitForHomeGovernance(() => { expect(first.getCurrent().definitions).toHaveLength(2); expect(first.getCurrent().loadingMore).toBe(false); });
         const before = first.getCurrent().definitions;
         const refresh = createDeferred<void>();
@@ -1537,14 +1537,14 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         const hook = await renderHook(() => useWorkflowDefinitionLibrary()); await waitLoaded(hook);
         const retired = createDeferred<void>();
         home.answer(serverId, 'GET /v1/artifacts', { body: await artifactHeaderPage([definitionId]), respondAfter: retired.promise });
-        await act(async () => hook.getCurrent().loadMore());
+        await act(async () => { void hook.getCurrent().loadMore(); });
         expect(hook.getCurrent().loadingMore).toBe(true);
         home.answer(serverId, 'GET /v1/artifacts', { status: 503, body: { error: 'storage_unavailable' } });
         await act(async () => retireActiveServerAccountScopeLifetime());
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('failed'));
         expect(hook.getCurrent().loadingMore).toBe(false);
         home.answer(serverId, 'GET /v1/artifacts', { body: await artifactHeaderPage([definitionId]) });
-        await act(async () => hook.getCurrent().retry()); await waitLoaded(hook);
+        await act(async () => { void hook.getCurrent().retry(); }); await waitLoaded(hook);
         await act(async () => retired.resolve());
         expect(hook.getCurrent().definitions.map(row => row.definitionId)).toEqual([definitionId]);
     });
@@ -1556,7 +1556,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         const before = hook.getCurrent().definitions;
         const retired = createDeferred<void>();
         home.answer(serverId, 'GET /v1/artifacts', { body: await artifactHeaderPage([definitionId]), respondAfter: retired.promise });
-        await act(async () => hook.getCurrent().loadMore());
+        await act(async () => { void hook.getCurrent().loadMore(); });
         await waitForHomeGovernance(() => expect(home.requests.filter(request => request.path.startsWith('/v1/artifacts?'))).toHaveLength(2));
         const fresh = createDeferred<void>();
         home.answer(serverId, 'GET /v1/artifacts', { body: await artifactHeaderPage(), respondAfter: fresh.promise });
@@ -1622,7 +1622,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         const hook = await renderHook(() => useWorkflowDefinitionLibrary());
         await waitForHomeGovernance(() => { expect(hook.getCurrent().pluginWorkflows).toHaveLength(1); expect(hook.getCurrent().loadingMore).toBe(false); });
         const savedRows = hook.getCurrent().definitions;
-        await act(async () => hook.getCurrent().loadMore());
+        await act(async () => { void hook.getCurrent().loadMore(); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().pluginWorkflows.map(row => row.workflow)).toEqual(['plugin:example.recipe/check', 'plugin:example.recipe/review']));
         expect(hook.getCurrent().definitions).toBe(savedRows); expect(hook.getCurrent().hasMore).toBe(false);
     });
@@ -2096,7 +2096,7 @@ describe('Workflow Run windows through real Account storage', () => {
         await waitLoaded(visible);
         const pending = createDeferred<void>();
         home.answer(serverId, route, { body: await runPage(summaries.slice(1, 2), 'shared-tail'), respondAfter: pending.promise });
-        await act(async () => visible.getCurrent().loadMore());
+        await act(async () => { void visible.getCurrent().loadMore(); });
         await waitForHomeGovernance(() => expect(home.requestsFor(route)).toHaveLength(2));
         const complete = await renderHook(() => useWorkflowRunWindow('all', { readMode: 'complete' }));
         expect(home.requestsFor(route)).toHaveLength(2);
@@ -2206,7 +2206,7 @@ describe('Workflow Run windows through real Account storage', () => {
         home.answer(serverId, route, { body: membershipPage(ordered.slice(1, 3), 'member-second') });
         const member = await renderHook(() => useWorkflowRunWindow('attention', { projection: 'membership' })); await waitLoaded(member);
         home.answer(serverId, route, { body: membershipPage(ordered.slice(3, 5), 'member-tail') });
-        await act(async () => member.getCurrent().loadMore());
+        await act(async () => { void member.getCurrent().loadMore(); });
         await waitForHomeGovernance(() => expect(member.getCurrent().runIds).toHaveLength(4));
         const pages = [membershipPage(ordered.slice(0, 2), 'fresh-second'), membershipPage(ordered.slice(2, 4), 'fresh-third'),
             membershipPage(ordered.slice(5))];
@@ -2346,7 +2346,7 @@ describe('Workflow Run windows through real Account storage', () => {
         // owner flight before changing the HTTP leaf to the continuation page.
         await act(async () => { await refreshRunWindow('automation:habit'); });
         home.answer(serverId, route, { body: await runPage([run('older')]) });
-        await act(async () => first.getCurrent().loadMore());
+        await act(async () => { void first.getCurrent().loadMore(); });
         await waitForHomeGovernance(() => expect(second.getCurrent().runIds).toEqual(['newest', 'older']));
         expect(home.requestsFor(route).at(-1)?.input).toMatchObject({ request: { automationId: 'habit', cursor: 'next' } });
     });
@@ -2476,7 +2476,7 @@ describe('Automation attention through real HTTP and the shared Run store', () =
         if (continuation) {
             await waitLoaded(hook);
             home.answer(serverId, '/v3/automations/runs', { body: { runs: [failed], nextCursor: null }, respondAfter: pending.promise });
-            await act(async () => hook.getCurrent().loadMore());
+            await act(async () => { void hook.getCurrent().loadMore(); });
         }
         await waitForHomeGovernance(() => expect(home.requests.filter(request => request.path.startsWith('/v3/automations/runs?'))).toHaveLength(continuation ? 2 : 1));
         home.answer(serverId, '/v3/automations/runs', { body: { runs: [], nextCursor: null } });
@@ -2491,11 +2491,11 @@ describe('Automation attention through real HTTP and the shared Run store', () =
         home.answer(serverId, '/v3/automations/runs', { body: { runs: [failed(40), failed(30)], nextCursor: 'next' } });
         const hook = await renderHook(() => useWorkflowRunWindow('automationAttention')); await waitLoaded(hook);
         home.answer(serverId, '/v3/automations/runs', { body: { runs: [failed(20), failed(10)], nextCursor: 'tail' } });
-        await act(async () => hook.getCurrent().loadMore());
+        await act(async () => { void hook.getCurrent().loadMore(); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().runIds).toEqual(['run-40', 'run-30', 'run-20', 'run-10']));
         const pages = [{ runs: [failed(60), failed(50)], nextCursor: 'current-2' }, { runs: [failed(40), failed(30)], nextCursor: 'current-3' }, { runs: [failed(10), failed(5)], nextCursor: 'current-4' }];
         home.answer(serverId, '/v3/automations/runs', { select: () => ({ body: pages.shift() }) });
-        await act(async () => hook.getCurrent().retry());
+        await act(async () => { void hook.getCurrent().retry(); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().runIds).toEqual(['run-60', 'run-50', 'run-40', 'run-30', 'run-10', 'run-5']));
         expect(storage.getState().workflowRunListWindows[runWindowKey('automationAttention')]?.nextCursor).toBe('current-4');
         expect(home.requests.filter(request => request.path.startsWith('/v3/automations/runs?')).map(request => request.path)).toEqual([
@@ -2518,10 +2518,10 @@ describe('Automation attention through real HTTP and the shared Run store', () =
         expect(first.getCurrent().rows[0]?.automation).toEqual(failed); expect(second.getCurrent().rows[0]).toBe(first.getCurrent().rows[0]);
         expect(second.getCurrent().runIds).toBe(first.getCurrent().runIds);
         home.answer(serverId, '/v3/automations/runs', { status: 503, body: { error: 'storage_unavailable' } });
-        await act(async () => first.getCurrent().retry());
+        await act(async () => { void first.getCurrent().retry(); });
         await waitForHomeGovernance(() => expect(first.getCurrent().status).toBe('failed')); expect(first.getCurrent().rows[0]?.automation).toEqual(failed);
         home.answer(serverId, '/v3/automations/runs', { body: { runs: [], nextCursor: null } });
-        await act(async () => second.getCurrent().retry()); await waitLoaded(first); expect(first.getCurrent().rows).toEqual([]);
+        await act(async () => { void second.getCurrent().retry(); }); await waitLoaded(first); expect(first.getCurrent().rows).toEqual([]);
     });
 
     it('discards an old Account\'s late attention page after a real credential switch', async () => {
