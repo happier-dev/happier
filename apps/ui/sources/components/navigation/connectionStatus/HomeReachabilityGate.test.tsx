@@ -33,9 +33,9 @@ await loadSyncSingletonForTests();
 const initialStorageState = storage.getState();
 let appliedHomeId = '';
 
-function setHealth(kind: 'connecting' | 'server_unreachable' | 'server_error') {
-    storage.setState({ endpointStatus: kind === 'server_unreachable' ? 'offline' : kind === 'connecting' ? 'connecting' : 'online',
-        socketStatus: kind === 'server_error' ? 'error' : 'disconnected', endpointReason: null, syncError: null });
+function setHealth(kind: 'connecting' | 'server_unreachable') {
+    storage.setState({ endpointStatus: kind === 'server_unreachable' ? 'offline' : 'connecting',
+        socketStatus: 'disconnected', endpointReason: null, syncError: null });
 }
 
 describe('HomeReachabilityGate', () => {
@@ -142,8 +142,24 @@ describe('HomeReachabilityGate', () => {
         unsubscribe();
     });
 
-    it.each(['server_unreachable', 'server_error'] as const)('says the Home cannot be reached, by name, with Retry (%s)', async (kind) => {
-        setHealth(kind);
+    it.each(['pane', 'line'] as const)('keeps the content of a Home that answers when only a read or the live connection failed (%s)', async (variant) => {
+        const { HomeReachabilityGate, useFailureExplainedByUnreachableHome } = await import('./HomeReachabilityGate');
+        const screen = await renderScreen(<HomeReachabilityGate variant={variant}>{React.createElement('Rows')}</HomeReachabilityGate>);
+        const explained = await renderHook(() => useFailureExplainedByUnreachableHome([appliedHomeId]));
+        for (const failed of [
+            { socketStatus: 'connected' as const, machineListStatusByServerId: { [appliedHomeId]: 'error' as const } },
+            { socketStatus: 'error' as const, machineListStatusByServerId: { [appliedHomeId]: 'idle' as const } },
+        ]) {
+            await act(async () => { storage.setState({ endpointStatus: 'online', ...failed }); });
+            expect(screen.findAllByType('Rows' as never)).toHaveLength(1);
+            expect(screen.findAllByTestId('home-unreachable')).toHaveLength(0);
+            // A failed read then names itself; no line above it does.
+            expect(explained.getCurrent()).toBe(false);
+        }
+    });
+
+    it('says the Home cannot be reached, by name, with Retry', async () => {
+        setHealth('server_unreachable');
         const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
         const screen = await renderScreen(
             <HomeReachabilityGate variant="pane">{React.createElement('QuietLoading')}</HomeReachabilityGate>,

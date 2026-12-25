@@ -35,9 +35,10 @@ import { describeUpdatesSettingsSubtitle } from '@/components/updates/describeUp
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { useSharedUpdatesSummary } from '@/updates/useUpdatesSummary';
 
+import { useActiveHomeUnavailable, useReportedHomeServerId } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { refreshOrdinarySessionList } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -194,13 +195,17 @@ function usePluginChangesAwaitingReview(): AttentionItem[] {
 
 /**
  * Selected Homes that are not answering, from the getting-started model (the same per-Home
- * reachability fact the Homes status reads). The home never waits on them; it says so here.
+ * reachability fact the Homes status reads). The home never waits on them; it says so here. For the Home
+ * in use its connection decides: a failed list of its computers doesn't make it unreachable.
  */
 function useHomesNotAnswering(): AttentionItem[] {
     const { theme } = useUnistyles();
     // A Home that is not answering is reported from what is already known: this row waits for no inventory.
     const { unavailableServerIds } = useSessionGettingStartedGuidanceBaseModel(false);
-    return React.useMemo(() => unavailableServerIds.map((serverId) => ({
+    const homeInUse = useReportedHomeServerId();
+    const homeInUseUnavailable = useActiveHomeUnavailable();
+    return React.useMemo(() => unavailableServerIds.filter((serverId) => homeInUseUnavailable
+        || !areServerProfileIdentifiersEquivalent(serverId, homeInUse)).map((serverId) => ({
         key: `home:${serverId}`,
         mark: <Icon name="cloud-slash" size={MARK_SIZE} color={theme.colors.text.secondary} />,
         title: t('sidebarFooter.homeUnreachableLine', {
@@ -208,7 +213,7 @@ function useHomesNotAnswering(): AttentionItem[] {
         }),
         actionLabel: t('common.retry'),
         onAction: () => fireAndForget(refreshOrdinarySessionList(serverId), { tag: 'HubAttentionSection.retryHome' }),
-    })), [theme.colors.text.secondary, unavailableServerIds]);
+    })), [homeInUse, homeInUseUnavailable, theme.colors.text.secondary, unavailableServerIds]);
 }
 
 /**

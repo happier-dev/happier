@@ -458,6 +458,20 @@ describe('HubAttentionSection', () => {
         await retry!.props.onPress();
         expect(refreshed).toHaveBeenCalledWith(studio.id);
     });
+
+    it('says the Home in use is not answering only when it does not, not when its list of computers failed', async () => {
+        state.loginState = 'logged_in';
+        state.profile = { connectedServicesV2: [], connectedAccountsV4: [] };
+        const { screen } = await renderSection();
+        const homeId = resolveServerProfileScopeIdForIdentifier(state.serverId);
+        const settle = (endpointStatus: 'online' | 'offline') => act(async () => storage.setState({ endpointStatus, endpointReason: null,
+            machines: {}, machineRecordsByServerId: {}, machineListByServerId: { [homeId]: null }, machineListStatusByServerId: { [homeId]: 'error' } }));
+        const saysHome = () => screen.findAll((node) => String(node.props?.testID).startsWith('settings-overview-attention.home:')).length > 0;
+        await settle('offline');
+        expect(saysHome()).toBe(true);
+        await settle('online');
+        expect(saysHome()).toBe(false);
+    });
 });
 
 // The drawn list alone: no Home, Account or Machine fixture.

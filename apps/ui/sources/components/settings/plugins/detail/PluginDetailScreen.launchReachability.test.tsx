@@ -46,7 +46,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 }));
 const { PluginDetailRoute } = await import('./PluginDetailRoute');
 
-it('shows the cold Plugin loading card while the retained Machine read is pending and Home reports a server error', async () => {
+it('shows the cold Plugin loading card while the retained Machine read is pending and the Home stops answering', async () => {
     const serverId = runtime.serverId;
     const authorityId = runtime.serverIdentityId;
     storage.getState().applyMachines([machine], true, { sourceServerId: authorityId });
@@ -90,6 +90,12 @@ it('shows the cold Plugin loading card while the retained Machine read is pendin
                 machineListStatusByServerId: Object.fromEntries(inventoryKeys.map(key => [key, 'error' as const])),
             });
         });
+        // A failed list of computers alone is no outage: the Home still answers.
+        expect(readHomeShownUnavailable(serverId)).toBe(false);
+        await launch.paint();
+        expect(curtain()).toBe('up');
+
+        await act(async () => { storage.setState({ endpointStatus: 'offline', socketStatus: 'disconnected' }); });
         expect(readHomeShownUnavailable(serverId)).toBe(true);
         expect(screen.findAllByType(PaneLoadingFallback)).toHaveLength(1);
         await launch.paint();

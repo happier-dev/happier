@@ -861,7 +861,7 @@ describe('HomeHub', () => {
         const screen = await renderHome();
         expect(screen.findByTestId('home-hub')).toBeTruthy();
         expect(screen.getTextContent()).not.toContain('guidance');
-        expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']);
+        await vi.waitFor(() => expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']));
         // Nothing can run a suggestion yet; Get set up says what that computer still needs.
         expect(widgets.composerSuggestions.at(-1)).toBe('none');
         expect(widgets.setupMachineStopped).toBe(true);
@@ -898,6 +898,9 @@ describe('HomeHub', () => {
         beginHomeArrival({ onButton: true });
         try {
             const screen = await renderHome();
+            // No glyph field: nothing has to be measured before Home can take the arrival.
+            await act(async () => storage.setState(state => ({ ...state,
+                settings: { ...state.settings, homeAtmosphere: { ...state.settings.homeAtmosphere, source: 'none' } } })));
             await vi.waitFor(() => expect(readHomeArrival().phase).toBe('moving'));
             expect(screen.findByTestId('home-hub')).toBeTruthy();
             expect(screen.findByTestId('home-hub.loading')).toBeNull();
@@ -961,7 +964,7 @@ describe('HomeHub', () => {
         const hero = leading.findByTestId('home-hero');
         expect(hero).toBeTruthy();
         // The composer leads Home by default, so it stands in the hero under the greeting, once.
-        expect(shownSections(leading.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']);
+        await vi.waitFor(() => expect(shownSections(leading.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']));
         expect(holdsText(hero!, 'section:start')).toBe(true);
     });
 
@@ -1004,7 +1007,7 @@ describe('HomeHub', () => {
 
     it('opens Customize over the live page: switches, keyboard moves and reset write the Account layout', async () => {
         const screen = await renderHome();
-        expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']);
+        await vi.waitFor(() => expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']));
 
         await openSections(screen);
         expect(screen.findByTestId('home-hub.customize.popover')).toBeTruthy();
@@ -1127,7 +1130,7 @@ describe('HomeHub', () => {
     it('keeps the Home section structure stable while usage arrives and goes away', async () => {
         settings.layout = { order: ['start', 'attention', 'setup', 'automations'], hidden: [] };
         const screen = await renderHome();
-        expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']);
+        await vi.waitFor(() => expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']));
 
         await setUsage([{ key: 'claude' }]);
         await setUsage([]);
@@ -1831,7 +1834,7 @@ describe('HomeHub plugin widgets', () => {
         installWidgets();
         const screen = await renderHome();
 
-        expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']);
+        await vi.waitFor(() => expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']));
         expect(screen.findByTestId(`home-hub.section.${LATEST}`)).toBeTruthy();
         expect(screen.findByTestId(`home-hub.section.${CHECKS}`)).toBeTruthy();
         expect(screen.findByTestId('home-hub.section.default:acme.ci/runs')).toBeNull();

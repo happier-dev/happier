@@ -61,9 +61,9 @@ export function useReportedHomeServerId(enabled = true): string | null {
     return appliedServerId || requestedServerId || null;
 }
 
-/** Whether the Home this device uses is unreachable: the canonical connection summary the footer shows. */
+/** Whether the Home this device uses doesn't answer. A read that failed at a Home that answers (its list of computers) is no such cause. */
 export function useActiveHomeUnavailable(): boolean {
-    return React.useSyncExternalStore(subscribeAppliedHomeSummary,
+    return React.useSyncExternalStore(subscribeAppliedHomeEndpoint,
         readAppliedHomeUnavailable, readAppliedHomeUnavailable);
 }
 
@@ -73,11 +73,25 @@ function readAppliedHomeEndpointReason(): string | null {
     return storage.getState().endpointReason;
 }
 
-function readAppliedHomeUnavailable(): boolean {
-    return readAppliedHomeSummaryKind() === 'unavailable';
+/** The applied transport's verdict, before the Home summary adds socket and inventory failures. */
+function readAppliedHomeEndpointStatus() {
+    if (!isAppliedActiveServerRuntimeAvailable()) return readUnappliedHomeEndpoint(getAppliedActiveServerSnapshot()).status;
+    const { endpointStatus, endpointReason } = storage.getState();
+    return endpointStatus === 'offline' && endpointReason === 'server_restarting' ? 'connecting' : endpointStatus;
 }
 
-/** Whether the page already says this Home can't be reached: the applied Home, read once from the same summary. */
+function subscribeAppliedHomeEndpoint(listener: () => void): () => void {
+    const unsubscribe = storage.subscribe(listener, { homeAdmission: true, endpointStatus: true, endpointReason: true });
+    const unsubscribeApplied = subscribeAppliedActiveServer(listener);
+    const unsubscribeAvailability = subscribeAppliedActiveServerRuntimeAvailability(listener);
+    return () => { unsubscribe(); unsubscribeApplied(); unsubscribeAvailability(); };
+}
+
+function readAppliedHomeUnavailable(): boolean {
+    return readAppliedHomeEndpointStatus() === 'offline';
+}
+
+/** Whether the page already says this Home can't be reached: the applied Home, read once from the same verdict. */
 export function readHomeShownUnavailable(serverId: string | null | undefined): boolean {
     if (!readAppliedHomeUnavailable()) return false;
     return !serverId || areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId);
@@ -112,22 +126,16 @@ function subscribeAppliedHomeSummary(listener: () => void): () => void {
     return () => { unsubscribe(); unsubscribeApplied(); unsubscribeAvailability(); };
 }
 
-/** The applied transport's verdict, before the Home summary adds socket and inventory failures. */
+/** This Home's transport verdict, while it is the one this device uses. */
 export function useScopedHomeEndpointStatus(serverId: string | null | undefined) {
     const read = React.useCallback(() => {
         if (!serverId || !areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId)) {
             return null;
         }
-        if (!isAppliedActiveServerRuntimeAvailable()) return readUnappliedHomeEndpoint(getAppliedActiveServerSnapshot()).status;
-        const { endpointStatus, endpointReason } = storage.getState();
-        return endpointStatus === 'offline' && endpointReason === 'server_restarting' ? 'connecting' : endpointStatus;
+        return readAppliedHomeEndpointStatus();
     }, [serverId]);
     const subscribe = React.useCallback((listener: () => void) => {
-        if (!serverId) return () => {};
-        const unsubscribe = storage.subscribe(listener, { homeAdmission: true, endpointStatus: true, endpointReason: true });
-        const unsubscribeApplied = subscribeAppliedActiveServer(listener);
-        const unsubscribeAvailability = subscribeAppliedActiveServerRuntimeAvailability(listener);
-        return () => { unsubscribe(); unsubscribeApplied(); unsubscribeAvailability(); };
+        return serverId ? subscribeAppliedHomeEndpoint(listener) : () => {};
     }, [serverId]);
     return React.useSyncExternalStore(subscribe, read, read);
 }
@@ -161,16 +169,16 @@ export function useActiveHomeSettling(homeServerId?: string): boolean {
 
 /**
  * Whether a failed read that needed only these Homes is explained by the Home this device uses being
- * unreachable: every one of them is that Home, and the canonical connection summary says it is
- * unavailable (the fact the page's "can't reach" banner and the footer show). Such a read defers to
+ * unreachable: every one of them is that Home, and its connection's verdict is that it doesn't
+ * answer (the fact the page's "can't reach" banner shows). Such a read defers to
  * that one banner instead of reporting the same cause again.
  */
 export function useFailureExplainedByUnreachableHome(homeServerIds: readonly string[]): boolean {
     // A closed or non-pending caller observes no health. Pending callers select only
     // the Home's unavailable bit, never its machine inventory or display details.
     const enabled = homeServerIds.length > 0;
-    const readUnavailable = React.useCallback(() => enabled && readAppliedHomeSummaryKind() === 'unavailable', [enabled]);
-    const subscribeUnavailable = React.useCallback((listener: () => void) => enabled ? subscribeAppliedHomeSummary(listener) : () => {}, [enabled]);
+    const readUnavailable = React.useCallback(() => enabled && readAppliedHomeUnavailable(), [enabled]);
+    const subscribeUnavailable = React.useCallback((listener: () => void) => enabled ? subscribeAppliedHomeEndpoint(listener) : () => {}, [enabled]);
     const unavailable = React.useSyncExternalStore(subscribeUnavailable, readUnavailable, readUnavailable);
     const reportedServerId = useReportedHomeServerId(enabled);
     return unavailable
@@ -179,10 +187,7 @@ export function useFailureExplainedByUnreachableHome(homeServerIds: readonly str
         && homeServerIds.every((id) => areServerProfileIdentifiersEquivalent(id, reportedServerId));
 }
 
-/**
- * Why an open Session's Home can't be used: no answer, a refused certificate or another Home at its address. A read
- * that failed at a Home that answers (its list of computers) is not such a cause: the Session keeps its own status.
- */
+/** Why an open Session's Home can't be used: no answer, a refused certificate or another Home at its address. */
 export function useSessionHomeUnusableNotice(serverId: string | null | undefined) {
     const unusable = useScopedHomeEndpointStatus(serverId) === 'offline';
     return useHomeNotice(useReportedHomeServerId(), unusable);
@@ -211,8 +216,8 @@ function useHomeNotice(serverId: string | null, shown: boolean) {
 
 /**
  * Wraps a surface's quiet loading state (the home pane, the session list's skeleton rows). While the
- * Home is still being reached it shows that loading state; once the canonical connection summary
- * says the Home is unavailable (the same fact the footer's status shows), it says so by name and
+ * Home is still being reached it shows that loading state; once its connection's verdict
+ * is that the Home doesn't answer, it says so by name and
  * offers Retry instead of loading forever. A list or page can also keep this gate mounted beside
  * retained rows or waiting widgets (with no children), so the same Home fact and Retry stay visible:
  * the app's one offline line, one quiet state line with its Retry beside the sentence (a column states its
