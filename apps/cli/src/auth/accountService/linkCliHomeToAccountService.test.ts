@@ -69,6 +69,8 @@ vi.mock('@/persistence', () => ({
   readAccountE2eeCustody: (credential: Readonly<{ encryption?: unknown; accountE2eeCustody?: 'historical' }>) =>
     !credential.encryption ? 'absent' : credential.accountE2eeCustody === 'historical' ? 'historical' : 'active',
   readAccountE2eeCustodyForToken: async () => 'absent',
+  // No Home is saved with a plain http address here.
+  readSettingsSync: () => ({ servers: {} }),
 }));
 vi.mock('@/server/serverProfiles', () => ({
   getActiveServerProfile: async () => ({
