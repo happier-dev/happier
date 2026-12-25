@@ -1761,6 +1761,12 @@ whose chosen Approval Profile can't be found, and one where the host finds a dan
 Session folder that has to be created. An API token, an
 automation or a Session caller on the CLI surface keeps the default.
 
+A command in an Agent's shell isn't typed by the person. `executeAgentShellAction` in
+`apps/cli/src/session/actions/agentShellAction.ts` decides that for every Action the CLI sends, a plugin's own command
+included: the call goes through the Agent's Session, with the limits of the turn that runs. The Agent's environment
+names that Session (`HAPPIER_SESSION_MCP_CONTEXT_FILE`). A daemon drops the variable when it starts, so the terminals
+and Sessions it opens belong to the person. An Agent that removes the variable on purpose isn't stopped by this.
+
 Connected-account authentication uses the shared direct present-user UI
 rule for starting, continuing, submitting and cancelling an attempt. The
 service's OAuth, device or credential step owns the connection flow. Explicit

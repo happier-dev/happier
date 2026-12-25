@@ -85,11 +85,14 @@ export async function cmdSessionReviewStart(
   }
   const { sessionId } = sessionTarget;
 
-  const started = await executor.execute('review.start', composed.input, {
+  // compose already validated this input with review.start's canonical schema.
+  const reviewed = composed.input as ReviewStartInput;
+  // The request itself names the Session: an Agent's shell sends only the input. A `target` already names its own place.
+  const input: ReviewStartInput = reviewed.target ? reviewed : { ...reviewed, sessionId };
+  const started = await executor.execute('review.start', input, {
     defaultSessionId: sessionId,
   });
-  // compose already validated this input with review.start's canonical schema.
-  const receipt = readReviewStartActionResultV1(started, composed.input as ReviewStartInput);
+  const receipt = readReviewStartActionResultV1(started, input);
   const normalized = normalizeSessionStartActionResults(
     receipt.kind === 'native' && receipt.startRefusal ? receipt.startRefusal : started,
   );

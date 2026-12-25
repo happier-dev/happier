@@ -18,6 +18,8 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { buildPluginContributionRegistry } from '@/plugins/projection/registry/normalize/package';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import type { PluginActionContributionV2 } from '@happier-dev/protocol';
+import { openSessionMcpBoundary } from './commands/sessionMcpBoundary.testkit';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 type CliPresentationFixture = Readonly<{
   provenance: 'external' | 'first_party';
@@ -540,6 +542,29 @@ describe('plugin command host registry synchronization', () => {
     } finally {
       output.mockRestore();
       process.exitCode = previousExitCode;
+    }
+  });
+
+  it("sends a command that an Agent runs in its shell through the Agent's Session, never to the daemon as the person", async () => {
+    daemonCommandMock.execute.mockReset();
+    daemonCommandMock.resolveRegistry.mockReset();
+    daemonCommandMock.resolveRegistry.mockResolvedValue(registry([command({ pluginId: 'happier.bundled.notes', id: 'add-local-command',
+      path: ['notes', 'add'], provenance: 'first_party' })]));
+    const boundary = await openSessionMcpBoundary();
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    try {
+      const args = ['notes', 'add', '--input', '{"value":"hello"}', '--json'];
+      await handlePluginCommandCliCommand('notes', { args, rawArgv: ['happier', ...args], terminalRuntime: null });
+      expect(daemonCommandMock.execute).not.toHaveBeenCalled();
+      expect(boundary.calls).toMatchObject([{ name: 'action_execute',
+        arguments: { actionId: 'happier.bundled.notes/add-local-command', input: { value: 'hello' } } }]);
+      expect(output.json()).toMatchObject({ ok: true, kind: 'plugin_command', data: { actionId: 'happier.bundled.notes/add-local-command' } });
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+      await boundary.close();
+      vi.unstubAllEnvs();
     }
   });
 

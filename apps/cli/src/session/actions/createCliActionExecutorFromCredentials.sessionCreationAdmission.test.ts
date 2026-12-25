@@ -614,7 +614,8 @@ describe('paired terminal Action admission', () => {
             const executor = createCliActionExecutorFromCredentials({ credentials,
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
                 ...(explicitMachine ? { machineId: 'own-machine' } : {}),
-                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+                    actions: { 'mcp.servers.signIn.start': { approvalRequiredSurfaces: ['cli'] } } }) } });
             expect(await executor.execute('mcp.servers.signIn.start', { serverId: 'fixture' }, { surface: 'cli' }))
                 .toEqual(daemonAccountId === 'owner' ? result : { ok: false, errorCode: 'daemon_unavailable', error: 'daemon_unavailable' });
             expect(requests).toEqual(daemonAccountId === 'owner'

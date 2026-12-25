@@ -212,6 +212,8 @@ import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/pe
 import { isRequesterAppWorkflowStartV1, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequestV2, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveCliApprovalDecisionPlacement } from './approvals/decisionPlacement';
 import { isCliTerminalAccountLifecycleActionId, isOriginalCliActionContext } from './cliActionDeps/terminalClientActions';
+import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
+import { executeAgentShellAction } from './agentShellAction';
 import { ExternalActionExecutionAuthorizationV1Schema, isExternalActionDeploymentWorkflowActionIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isApprovalDecisionReviewerBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
@@ -3193,6 +3195,15 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
       }
     };
     const execute: CliActionExecutor['execute'] = async (actionId, input, context) => {
+      if (isOriginalCliActionContext(context ?? {}) && context?.authority !== 'account_automation' && hasSessionMcpContext()) {
+        const { credentials } = await readCredentialSelection();
+        // Only an API token somebody named is a caller of its own; the computer's stored sign-in is the person's.
+        if (credentials?.credentialProvenance !== 'api_token') {
+          const asked = await executeAgentShellAction(actionId, input, { ...context, signal: combineInvocationSignals(invocationSignal, context?.signal) },
+            { ...(params.machineId ? { machineId: params.machineId } : {}), privateMaterial: params.providerPreparedSavedSecret !== undefined });
+          if (asked) return asked;
+        }
+      }
       if (!params.filesystemActionExecute && actionId === 'daemon.filesystem.copy') {
         const copy = await prepareConcreteCopy(input, context);
         if (copy?.failure) return copy.failure;

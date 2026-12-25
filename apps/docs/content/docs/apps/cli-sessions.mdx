@@ -705,8 +705,9 @@ Execute an action:
 happier session actions execute <session-id-or-prefix-or-tag> <action-id> --input-json '<json>' --json
 ```
 
-In 0.3 development builds, this command counts as the Agent's request when an Agent runs it in its shell:
-your Action settings for Agents decide whether it asks you first.
+In 0.3 development builds, a `happier` command that an Agent runs in its shell counts as the Agent's request, not yours:
+your Action settings for Agents decide whether it asks you first. An Agent can't follow a Session live (`--follow`)
+or enter a new API key this way.
 
 Current JSON envelopes:
 

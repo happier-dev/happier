@@ -1,5 +1,7 @@
 import { writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -56,7 +58,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import type { HappyMcpSessionClient } from './startHappyServer';
 import { createSessionDaemonAuthorityFixture } from './runtime/sessionDaemonAuthority.testkit';
 import { sessionMcpTestTransport } from './runtime/sessionMcpClient.testkit';
-import { SESSION_MCP_BEARER_ENV } from './runtime/sessionMcpLocalContext';
+import { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, supportsSessionMcpLocalTransport } from './runtime/sessionMcpLocalContext';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { configuration } from '@/configuration';
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY, readCurrentRunnerAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -528,6 +530,49 @@ describe('createHappierMcpServer real host admission', () => {
         }, 'session');
       } finally { unsubscribe(); lifetime.abort(); await native.resetOrDisposeRuntime(); }
     });
+  });
+
+  it.runIf(supportsSessionMcpLocalTransport()).each([{ asks: 'owner' }, { asks: 'guest' }] as const)(
+    "gives a command in the Agent's shell the rights of the $asks who asked", async ({ asks }) => {
+    const sessionId = 'c777777777777777777777781';
+    const { serverId, serverUrl } = getTestServerBinding();
+    const witness = { turnId: 'asked', inputId: 'asked-input', userMessageSeq: 1, userMessageSeqs: [1], callerPermissionMode: 'yolo' as const,
+      agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const },
+      actionRequestAttributionV1: { requestRef: 'asked-input', requester: { serverId, accountId: asks === 'owner' ? 'account-1' : 'account-2' },
+        persona: { serverId, sessionId }, origin: null } };
+    await withTitleHost(sessionId, () => accountSettingsParse({}), async ({ runtime, daemon }) => withTempDir('agent-shell-', async directory => {
+      const admitted = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority: daemon.authority, admitsTurn: true, createRequest: token => ({
+        v: 1, context: { token, sessionId }, operation: { kind: 'turn.admission.authorize', requestId: witness.inputId,
+          witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness) } }) });
+      expect(admitted.ok, JSON.stringify(admitted)).toBe(true);
+      await applyTrackedSessionTurnLifecycle({ trackedSessions: [daemon.trackedSession], sessionId, event: 'task_started',
+        turnId: witness.turnId, updateSessionMarkerActiveTurn: async () => true });
+      const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: () => 'agent-shell' });
+      await runtime.mcp.connect(transport);
+      const bearerToken = 's'.repeat(43);
+      const socketPath = join(directory, 'mcp.sock');
+      const server = createServer((request, response) => void transport.handleRequest(request, response));
+      await new Promise<void>(resolve => server.listen(socketPath, resolve));
+      const contextFile = join(directory, 'context.json');
+      await writeFile(contextFile, JSON.stringify({ v: 1, socketPath, bearerToken }), { mode: 0o600 });
+      process.env[SESSION_MCP_CONTEXT_FILE_ENV] = contextFile;
+      try {
+        // The computer's stored sign-in is the owner's, whoever asked.
+        const result = await createCliActionExecutorFromCredentials({ serverId, serverApiUrl: serverUrl, credentials: {
+          token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null } })
+          .execute('settings.set', { anchor: 'usage.coachPreferences', value: { v: 1, disabledChecks: [], modelSuggestion: 'off' } },
+            { surface: 'cli', actionCaller: { kind: 'host' } });
+        // The owner's Agent gets as far as the question, which this fixture's Home can't store. The guest's never does.
+        expect(JSON.stringify(result)).toContain(asks === 'owner' ? '"phase":"approval.artifact_create"' : 'Ask the Session owner to send this request');
+      } finally {
+        delete process.env[SESSION_MCP_CONTEXT_FILE_ENV];
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+      }
+    }), { getActiveTurnAdmissionWitness: () => witness,
+      getActiveTurnPermissionWitness: () => ({ turnId: witness.turnId, causalPermissionAuthority: witness.causalPermissionAuthority }),
+      getHostTurnWorkDepth: () => 0 }, 'session', undefined, { ownAccountId: 'account-1' });
   });
 
   it.each((['session', 'account'] as const).flatMap(authority => (['stream', 'terminal'] as const).flatMap(mode => ([

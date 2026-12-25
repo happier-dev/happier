@@ -138,6 +138,7 @@ describe('happier session plan start command', () => {
         'subagents.plan.start',
         // The Action's own schema composed this input, so its run-shape defaults are explicit.
         {
+          sessionId: 'sess-plan-1',
           backendTargetKeys: ['agent:claude'],
           instructions: 'Plan.',
           permissionMode: 'read_only',

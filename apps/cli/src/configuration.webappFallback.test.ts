@@ -16,6 +16,7 @@ describe('configuration env url fallback', () => {
     'HAPPIER_ACTIVE_SERVER_ID',
     'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID',
     'HAPPIER_STACK_PROCESS_KIND',
+    'HAPPIER_SESSION_MCP_CONTEXT_FILE',
     'HAPPIER_STACK_STACK',
     'HAPPIER_STACK_ENV_FILE',
     'HAPPIER_STACK_REPO_DIR',
@@ -428,6 +429,27 @@ describe('configuration env url fallback', () => {
       configMod.reloadConfiguration();
       expect(configMod.configuration.isDaemonProcess).toBe(true);
       expect(process.env.HAPPIER_STACK_PROCESS_KIND).toBe('daemon');
+    } finally {
+      process.argv = argv;
+    }
+  });
+
+  it.each([
+    { stack: 'repo-remote-dev-d72117acdb', args: ['daemon', 'start-sync'], kept: undefined },
+    { stack: '', args: ['daemon', 'start-sync'], kept: undefined },
+    { stack: '', args: ['providers', 'list'], kept: '/agent/session-mcp.json' },
+  ])("a daemon started in an Agent's shell doesn't act for that Agent, nor do the terminals it opens ($args, Stack: '$stack')", async ({ stack, args, kept }) => {
+    const homeDir = createTempDirSync('happier-cli-config-daemon-agent-shell-');
+    tempDirs.push(homeDir);
+    const argv = process.argv;
+    process.argv = ['node', 'happier', ...args];
+    process.env.HAPPIER_HOME_DIR = homeDir;
+    process.env.HAPPIER_STACK_STACK = stack;
+    process.env.HAPPIER_SESSION_MCP_CONTEXT_FILE = '/agent/session-mcp.json';
+    try {
+      const configMod = await import('./configuration');
+      configMod.reloadConfiguration();
+      expect(process.env.HAPPIER_SESSION_MCP_CONTEXT_FILE).toBe(kept);
     } finally {
       process.argv = argv;
     }

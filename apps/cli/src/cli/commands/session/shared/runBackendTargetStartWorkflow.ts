@@ -101,6 +101,8 @@ export async function runBackendTargetStartWorkflow(
   const { sessionId } = sessionTarget;
 
   const composed = args.compose({
+    // The request itself names the Session: an Agent's shell sends only the input.
+    sessionId,
     ...(roleId ? { roleId } : {}),
     ...(selectsBackends
       ? {

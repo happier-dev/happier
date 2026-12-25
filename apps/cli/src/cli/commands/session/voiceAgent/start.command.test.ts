@@ -86,7 +86,7 @@ describe('happier session voice-agent start command', () => {
       expect(requests.filter(({ actionId }) => actionId === 'voice_agent.start').map(({ envelope }) => envelope)).toEqual([{
         v: 1, requestId: expect.any(String), target: { kind: 'machine', machineId: 'machine-voice' },
         input: { sessionId, backendTargetKeys: ['agent:com.acme.agent/acme'], instructions: 'Voice.',
-          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'streaming' },
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' },
       }]);
     } finally {
       output.restore();

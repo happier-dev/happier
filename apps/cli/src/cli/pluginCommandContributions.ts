@@ -303,16 +303,21 @@ export async function handlePluginCommandCliCommand(
     await printPluginCommandFailure(context.args, invocation);
     return;
   }
-  const [{ ensureDaemonRunningForSessionCommand }, { requestDaemonPluginActionExecution }] = await Promise.all([
-    import('@/daemon/ensureDaemon'),
-    import('@/daemon/controlClient'),
-  ]);
-  await ensureDaemonRunningForSessionCommand();
-  const attempt = await requestDaemonPluginActionExecution({
-    actionId: invocation.qualifiedActionId,
-    input: invocation.input,
-    surface: 'cli',
-  });
+  const { executeAgentShellAction } = await import('@/session/actions/agentShellAction');
+  const asked = await executeAgentShellAction(invocation.qualifiedActionId, invocation.input);
+  const requestAsPerson = async () => {
+    const [{ ensureDaemonRunningForSessionCommand }, { requestDaemonPluginActionExecution }] = await Promise.all([
+      import('@/daemon/ensureDaemon'),
+      import('@/daemon/controlClient'),
+    ]);
+    await ensureDaemonRunningForSessionCommand();
+    return await requestDaemonPluginActionExecution({
+      actionId: invocation.qualifiedActionId,
+      input: invocation.input,
+      surface: 'cli',
+    });
+  };
+  const attempt = asked ? { matched: true as const, result: asked } : await requestAsPerson();
   const result: PluginCommandExecutionResult = !attempt.matched
     ? {
       ok: false,

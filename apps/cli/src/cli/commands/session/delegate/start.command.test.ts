@@ -159,6 +159,7 @@ describe('happier session delegate start command', () => {
           2,
           'subagents.delegate.start',
           {
+            sessionId: 'sess-delegate-1',
             backendTargetKeys: [expectedKey],
             instructions: 'Delegate.',
             retentionPolicy: 'ephemeral',
@@ -204,6 +205,7 @@ describe('happier session delegate start command', () => {
         2,
         'subagents.delegate.start',
         {
+          sessionId: 'sess-delegate-1',
           backendTargetKeys: ['agent:com.acme.agent/acme'],
           instructions: 'Delegate.',
           retentionPolicy: 'resumable',
@@ -292,6 +294,7 @@ describe('happier session delegate start command', () => {
         2,
         'subagents.delegate.start',
         {
+          sessionId: 'sess-delegate-1',
           backendTargetKeys: ['agent:com.acme.agent/acme'],
           instructions: 'Delegate.',
           retentionPolicy: 'ephemeral',

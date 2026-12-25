@@ -31,6 +31,7 @@ import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organiz
 import { loadCliOrganizationPolicy } from './configuration/organizationPolicy';
 import { SessionRuntimeConfiguration } from './configuration/sessionRuntimeConfiguration';
 import { readHostedSessionScope } from './agent/runtime/lifecycle/hostedSessionScope';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from './mcp/runtime/sessionMcpLocalContext';
 
 export { DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS, DEFAULT_EXECUTION_RUN_WAIT_MCP_TIMEOUT_GRACE_MS } from './configuration/sessionRuntimeConfiguration';
 export type { ShellBridgeContextEnvMode } from './configuration/sessionRuntimeConfiguration';
@@ -48,6 +49,9 @@ function normalizeDaemonProcessInheritedEnv(params: Readonly<{
   isDaemonProcess: boolean;
 }>): void {
   if (!params.isDaemonProcess) return;
+
+  // A daemon started in an Agent's shell belongs to the computer, and so do the terminals and Sessions it opens.
+  delete params.env[SESSION_MCP_CONTEXT_FILE_ENV];
 
   const hasStackContext =
     Boolean(String(params.env.HAPPIER_STACK_STACK ?? '').trim()) ||
