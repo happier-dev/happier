@@ -23,6 +23,8 @@ export const SESSION_MCP_ACTION_REQUEST_ID_META_KEY = 'happier/action-request-id
 export const SESSION_MCP_ADMITTED_TURN_META_KEY = 'happier/admitted-mcp-tool-turn';
 export const SESSION_MCP_APPROVAL_SETTINGS_META_KEY = 'happier/mcp-approval-settings';
 export const SESSION_MCP_CODE_MODE_CAPABILITY = 'happier/code-mode';
+/** Present while somebody other than the Session's own Account asked for the running turn. Read at connect, so it is current. */
+export const SESSION_MCP_GUEST_TURN_CAPABILITY = 'happier/guest-turn';
 
 export function readSessionMcpToolCallId(
   metadata: Readonly<Record<string, unknown>> | undefined,

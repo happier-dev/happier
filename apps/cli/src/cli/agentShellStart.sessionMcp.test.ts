@@ -1,0 +1,127 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { SESSION_MCP_CONTEXT_FILE_ENV, supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
+import { startHappyServer, type HappyMcpSessionClient } from '@/mcp/startHappyServer';
+import * as persistence from '@/persistence';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { startHappyHeadlessInTmux } from '@/integrations/tmux/startHeadlessSession';
+import { handleAttachCommand } from './commands/attach';
+import { runBackendSessionCliCommand } from './runBackendSessionCliCommand';
+
+// Daemon IPC is outside the Session process. The Session's own server, its socket and the commands are real.
+vi.mock('@/daemon/controlClient', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/controlClient')>(),
+  readDaemonPluginCatalog: async () => ({ kind: 'available', plugins: [], tools: [] }),
+  requestDaemonPluginActionExecution: async () => ({ matched: false }),
+}));
+
+// tmux is another program. A window it opens has left the Agent's process tree, so the question comes before it.
+vi.mock('@/integrations/tmux', async importOriginal => ({
+  ...await importOriginal<typeof import('@/integrations/tmux')>(),
+  isTmuxAvailable: async () => { throw new Error(REACHED_SIGN_IN); },
+}));
+
+const SESSION_ID = 'c777777777777777777777791';
+const OTHER_SESSION_ID = 'c777777777777777777777792';
+/** The command got as far as this computer's stored sign-in, the first thing it needs to start anything. */
+const REACHED_SIGN_IN = vi.hoisted(() => 'reached the stored sign-in');
+
+type Asker = 'owner' | 'guest' | 'nobody';
+let asker: Asker;
+let directory: string;
+let server: Awaited<ReturnType<typeof startHappyServer>>;
+let session: ReturnType<typeof createMutableApiSessionClientFixture>;
+
+function readWitness(): ReturnType<NonNullable<HappyMcpSessionClient['getActiveTurnAdmissionWitness']>> {
+  if (asker === 'nobody') return null;
+  return { turnId: `turn-${asker}`, inputId: `input-${asker}`, userMessageSeq: 1, userMessageSeqs: [1], callerPermissionMode: 'yolo',
+    agentStartCaller: { kind: 'session', sessionId: SESSION_ID, starterDepth: 0, turnDepth: 0 },
+    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+    actionRequestAttributionV1: { requestRef: `input-${asker}`, requester: { serverId: 'home', accountId: `account-${asker}` },
+      persona: { serverId: 'home', sessionId: SESSION_ID }, origin: null } };
+}
+
+async function start(...args: string[]): Promise<string> {
+  const printed = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await runAddedHostedSession({ environment: {}, workingDirectory: directory, end: () => {} }, () => runBackendSessionCliCommand({
+      context: { args: ['claude', ...args], rawArgv: [], terminalRuntime: null },
+      backendIdForSessionRuntime: 'claude', agentIdForAccountSettings: 'claude', resolveSessionRuntimePreferences: null,
+    }));
+    return printed.mock.calls.flat().join('\n');
+  } finally { printed.mockRestore(); }
+}
+
+const attach = () => handleAttachCommand([OTHER_SESSION_ID]).then(() => 'attached', (error: Error) => error.message);
+
+const COMMANDS = [
+  ['a new Agent', () => start('--yolo')],
+  ['an earlier conversation', () => start('--resume', 'native-conversation')],
+  ['a copy of a conversation', () => start('--resume', 'native-conversation', '--fork-session')],
+  ['an existing Session', () => start('--existing-session', OTHER_SESSION_ID)],
+  ['a start that calls itself the daemon\'s', () => start('--started-by', 'daemon')],
+  ['a new Agent in a tmux window', () => startHappyHeadlessInTmux(['claude'], { output: 'silent' }).then(() => 'started', (error: Error) => error.message)],
+  ['attach', attach],
+] as const;
+
+describe.skipIf(!supportsSessionMcpLocalTransport())("a command in the Agent's shell that opens an Agent", () => {
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'happier-agent-start-'));
+    session = createMutableApiSessionClientFixture({ sessionId: SESSION_ID, metadata: createTestMetadata() });
+    server = await startHappyServer(Object.assign(session, { ownAccountId: 'account-owner', getWorkDepth: () => 0, getActiveTurnAdmissionWitness: readWitness }),
+      { localTransport: { agentUid: process.getuid!() }, sessionCredentials: { token: 'session-fixture', encryption: null }, accountSettings: accountSettingsParse({}) });
+    // This process is outside the Agent's process tree, so it calls as the holder of the bearer.
+    const contextFile = join(directory, 'context.json');
+    await writeFile(contextFile, JSON.stringify(server.localContext), { mode: 0o600 });
+    vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextFile);
+    vi.spyOn(persistence, 'readStoredCredentials').mockRejectedValue(new Error(REACHED_SIGN_IN));
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    await server.stop();
+    await session.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it.each(COMMANDS)("refuses %s in a guest's turn before it reads the sign-in", async (_name, run) => {
+    asker = 'guest';
+    const answer = await run();
+    expect(answer).toContain('session.spawn_new');
+    expect(answer).not.toContain(REACHED_SIGN_IN);
+    expect(persistence.readStoredCredentials).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it.each(COMMANDS)("leaves %s alone in the owner's turn of the same Session", async (_name, run) => {
+    asker = 'owner';
+    expect(await run()).toContain(REACHED_SIGN_IN);
+  }, 60_000);
+
+  it('answers for the turn that runs now', async () => {
+    const answers: boolean[] = [];
+    for (const next of ['guest', 'owner', 'guest', 'nobody'] as const) {
+      asker = next;
+      answers.push((await start()).includes(REACHED_SIGN_IN));
+    }
+    expect(answers).toEqual([false, true, false, true]);
+  }, 60_000);
+
+  it("leaves the person's own terminal alone while a guest's turn runs", async () => {
+    asker = 'guest';
+    vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, '');
+    expect(await start('--yolo')).toContain(REACHED_SIGN_IN);
+    expect(await attach()).toContain(REACHED_SIGN_IN);
+  }, 60_000);
+
+  it('goes on as before when the Session no longer answers', async () => {
+    asker = 'guest';
+    await server.stop();
+    expect(await start()).toContain(REACHED_SIGN_IN);
+  }, 60_000);
+});

@@ -19,6 +19,7 @@ import { readDaemonState, type StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createMcpActionSettingsProvider } from '@/mcp/server/createMcpActionEnablementCore';
 import { assembleExternalMcpServer, createExternalPatMcpServer } from './createExternalPatMcpServer';
+import { isAgentShellGuestTurn } from '@/session/actions/agentShellAction';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals/hostOriginCurrentness';
 import { readControllerDeploymentDispatch } from '@/session/actions/controllerDeploymentDispatch';
@@ -273,6 +274,11 @@ export function createExternalMcpServer(params: Readonly<{
         return {
           execute: async (...args: Parameters<typeof baseExecutor.execute>) => {
             const [actionId, input, context] = args;
+            // An Agent can keep this server running across turns, so each call asks whose turn it is.
+            if (await isAgentShellGuestTurn()) {
+              return { ok: false as const, errorCode: 'access_denied',
+                error: "A guest asked for this turn, so this MCP server can't act with the owner's sign-in. Use this Session's own Happier tools." };
+            }
             if (actionId === 'machines.managed.acquire') {
               const invocation = readExternalActionRequesterInvocation({ ...context,
                 surface: 'mcp', authority: context?.authority ?? 'account_automation' });

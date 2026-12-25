@@ -270,6 +270,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       const resume = parsed.resume;
       const profileQuery = parsed.profileQuery ?? '';
       const startedBy = resolved.startedBy ?? 'terminal';
+      await (await import('@/session/actions/agentShellAction')).assertAgentShellMayOpenAgent();
       const commandExtraOptions = params.resolveExtraOptions ? params.resolveExtraOptions(params.context.args, parsed) : ({} as Extra);
       const bootstrapPath = startedBy === 'daemon'
         ? sessionEnvironment[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]?.trim()

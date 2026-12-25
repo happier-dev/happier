@@ -11,7 +11,7 @@ import { logger } from '@/ui/logger';
 import type { connectSessionMcpClient } from '@/mcp/runtime/sessionMcpLocalClient';
 import { sessionActionTransportUnavailable, SessionMcpUnavailableError, type SessionMcpAgentContext,
   SESSION_MCP_ACTION_REQUEST_ID_META_KEY, SESSION_MCP_TOOL_SOURCES_META_KEY,
-  SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_TOOL_SOURCE_META_KEY, SESSION_MCP_TOOL_WARNINGS_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
+  SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_GUEST_TURN_CAPABILITY, SESSION_MCP_TOOL_SOURCE_META_KEY, SESSION_MCP_TOOL_WARNINGS_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
 import type { ScriptToolOperation } from './toolsRun';
 
 const failureSchema = z.object({ ...ActionExecuteFailureSchema.shape,
@@ -154,6 +154,13 @@ export async function callSessionToolOperation(operation: ScriptToolOperation, a
   signal?: AbortSignal, toolCallId?: string): Promise<ToolResult> {
   const outcome = await callSessionMcpTool(await sessionToolOperationInput(operation, args, signal, toolCallId));
   return operation === 'call' ? unwrapSessionToolCall(outcome) : outcome;
+}
+
+/** Whether the Session says that somebody else asked for its running turn. A Session that can't be reached says nothing. */
+export async function readSessionGuestTurn(): Promise<boolean> {
+  const answer = await withSessionMcp(async ({ client }) => ({
+    ok: true as const, guest: Boolean(client.getServerCapabilities()?.experimental?.[SESSION_MCP_GUEST_TURN_CAPABILITY]) }));
+  return answer.ok && answer.guest;
 }
 
 export async function connectSessionToolScript(signal: AbortSignal) {

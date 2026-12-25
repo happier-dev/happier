@@ -707,7 +707,8 @@ happier session actions execute <session-id-or-prefix-or-tag> <action-id> --inpu
 
 In 0.3 development builds, a `happier` command that an Agent runs in its shell counts as the Agent's request, not yours:
 your Action settings for Agents decide whether it asks you first. An Agent can't follow a Session live (`--follow`)
-or enter a new API key this way.
+or enter a new API key this way. In a turn that a guest asked for, it can't open an
+Agent in its shell, for example with `happier claude`, `happier resume` or `happier attach`.
 
 Current JSON envelopes:
 

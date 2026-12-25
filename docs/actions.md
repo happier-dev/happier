@@ -1777,6 +1777,10 @@ A command in an Agent's shell isn't typed by the person. `executeAgentShellActio
 included: the call goes through the Agent's Session, with the limits of the turn that runs. The Agent's environment
 names that Session (`HAPPIER_SESSION_MCP_CONTEXT_FILE`). A daemon drops the variable when it starts, so the terminals
 and Sessions it opens belong to the person. An Agent that removes the variable on purpose isn't stopped by this.
+Commands that open an Agent or attach to one with the computer's stored sign-in aren't Actions. In a turn that somebody
+else asked for, `assertAgentShellMayOpenAgent` refuses them before they read the sign-in; the Session's host says at
+connect whose turn runs. The owner's own turns keep them, also in a shared Session. `happier mcp serve` can outlive a
+turn, so it asks for each call.
 
 Connected-account authentication uses the shared direct present-user UI
 rule for starting, continuing, submitting and cancelling an attempt. The

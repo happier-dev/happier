@@ -369,6 +369,8 @@ export async function handleAttachCommand(
     printAttachHelp();
     return;
   }
+  // A start that opens its own new Session here has asked already.
+  if (!deps.admittedForegroundMachineId) await (await import('@/session/actions/agentShellAction')).assertAgentShellMayOpenAgent();
 
   let sessionIdOrPrefix = argv[0]?.trim() ?? '';
   const readTerminalAttachmentInfoFn = deps.readTerminalAttachmentInfoFn ?? readTerminalAttachmentInfo;

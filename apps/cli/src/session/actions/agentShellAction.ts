@@ -31,3 +31,20 @@ export async function executeAgentShellAction(
   const { executeSessionMcpAction } = await import('@/cli/commands/toolsSessionMcp');
   return await executeSessionMcpAction(actionId, input, context);
 }
+
+/** Whether this process belongs to an Agent whose running turn a guest asked for. Asked each time: the next turn can be the owner's. */
+export async function isAgentShellGuestTurn(): Promise<boolean> {
+  if (!hasSessionMcpContext()) return false;
+  const { readSessionGuestTurn } = await import('@/cli/commands/toolsSessionMcp');
+  return await readSessionGuestTurn();
+}
+
+/**
+ * For the commands that open an Agent or its terminal with this computer's stored sign-in.
+ * That sign-in is the owner's, so an Agent working for a guest can't use it; the Actions carry the guest's own limits.
+ */
+export async function assertAgentShellMayOpenAgent(): Promise<void> {
+  if (!await isAgentShellGuestTurn()) return;
+  throw Object.assign(new Error("A guest asked for this turn, so this command can't open an Agent with the owner's sign-in. "
+    + 'Use the Action session.spawn_new to start a Session or session.message.send to write to one.'), { code: 'access_denied' });
+}
