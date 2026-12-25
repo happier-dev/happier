@@ -13850,13 +13850,6 @@ export type ActionDtoShape_37f7f7555b4fbbd3 = [
         appId: string;
     }
 ][0];
-export type ActionDtoShape_37f93a8c6e61be59 = [
-    {
-        owner: 'acp' | 'connectedAccountConfiguration' | 'connectedAccountCredential' | 'deploymentEnvironment' | 'mcp' | 'notificationChannel' | 'plugin' | 'profile' | 'provider' | 'registrySource' | 'remoteHost' | 'unknown' | 'voice';
-        path: string;
-        referrer?: ActionDtoShape_77ff3c16deb6eb95;
-    }
-][0];
 export type ActionDtoShape_37fe261069e7c973 = [
     {
         flow: ActionDtoShape_7c736339f86e9cd2;
@@ -22724,6 +22717,14 @@ export type ActionDtoShape_5eb4c71b759e190d = [
         reason: string;
     }
 ][0];
+export type ActionDtoShape_5ebb227efdb734e8 = [
+    {
+        owner: 'acp' | 'connectedAccountConfiguration' | 'connectedAccountCredential' | 'deploymentEnvironment' | 'machinePreset' | 'mcp' | 'notificationChannel' | 'plugin' | 'profile' | 'provider' | 'registrySource' | 'remoteHost' | 'unknown' | 'voice';
+        path: string;
+        referrer?: ActionDtoShape_b72b7d270828dcfc;
+        endsOnDeletion?: true | undefined;
+    }
+][0];
 export type ActionDtoShape_5ec58c50347d8bfa = [
     {
         grpcStatusCode: 1 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
@@ -22753,6 +22754,13 @@ export type ActionDtoShape_5eee61429e32218a = [
         iconResourceId?: string | undefined;
         shortName?: string | undefined;
         setup?: ActionDtoShape_fd919753bde5c740;
+    }
+][0];
+export type ActionDtoShape_5ef39c7d4aa38336 = [
+    {
+        kind: 'acp' | 'connectedAccountConfiguration' | 'connectedAccountCredential' | 'deploymentEnvironment' | 'machinePreset' | 'mcp' | 'notificationChannel' | 'plugin' | 'profile' | 'provider' | 'registrySource' | 'remoteHost' | 'unknown' | 'voice';
+        id: string;
+        displayName?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_5ef720c2dc43a3ff = [
@@ -26368,13 +26376,6 @@ export type ActionDtoShape_6e6d363ba1990afa = [
 export type ActionDtoShape_6e700028c0ded3a3 = [
     undefined | ActionDtoShape_c388f1e72876d0ec[]
 ][0];
-export type ActionDtoShape_6e87387fb342f2e6 = [
-    {
-        kind: 'acp' | 'connectedAccountConfiguration' | 'connectedAccountCredential' | 'deploymentEnvironment' | 'mcp' | 'notificationChannel' | 'plugin' | 'profile' | 'provider' | 'registrySource' | 'remoteHost' | 'unknown' | 'voice';
-        id: string;
-        displayName?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_6e8b03d716cbb05f = [
     {
         v: 1;
@@ -28716,9 +28717,6 @@ export type ActionDtoShape_77fe9f01ab350431 = [
         serverId?: string | undefined;
         targetExecutionRunId?: string | undefined;
     }
-][0];
-export type ActionDtoShape_77ff3c16deb6eb95 = [
-    undefined | ActionDtoShape_6e87387fb342f2e6
 ][0];
 export type ActionDtoShape_780164f16bc7c3a2 = [
     {
@@ -43830,6 +43828,9 @@ export type ActionDtoShape_b70f1a5cd280d27c = [
         kind: 'context';
         slot: string;
     }
+][0];
+export type ActionDtoShape_b72b7d270828dcfc = [
+    undefined | ActionDtoShape_5ef39c7d4aa38336
 ][0];
 export type ActionDtoShape_b72d4ec032684819 = [
     ActionDtoShape_c43e38b87c0001dd | ActionDtoShape_3c5ee2a62e9860a4 | ActionDtoShape_b5b87876125ff2e1

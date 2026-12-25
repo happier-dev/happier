@@ -1606,7 +1606,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingEditSave'
     | 'plugins.channels.surface.bindingEditSessionUnavailableDescription'
     | 'plugins.channels.surface.bindingEditSessionUnavailableTitle'
-    | 'plugins.channels.surface.bindingEditSummary'
     | 'plugins.channels.surface.bindingEditSummaryChangedDescription'
     | 'plugins.channels.surface.bindingEditSummaryChangedTitle'
     | 'plugins.channels.surface.bindingEditTarget'
@@ -1624,6 +1623,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingInputModeCapability'
     | 'plugins.channels.surface.bindingPolicySection'
     | 'plugins.channels.surface.bindingPolicySectionDescription'
+    | 'plugins.channels.surface.bindingReviewState'
+    | 'plugins.channels.surface.bindingReviewStateOff'
+    | 'plugins.channels.surface.bindingReviewStateOn'
     | 'plugins.channels.surface.bindingSaveUnknownDescription'
     | 'plugins.channels.surface.bindingSaveUnknownTitle'
     | 'plugins.channels.surface.bindingTargetAutomation'
@@ -13304,7 +13306,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingEditSave",
   "plugins.channels.surface.bindingEditSessionUnavailableDescription",
   "plugins.channels.surface.bindingEditSessionUnavailableTitle",
-  "plugins.channels.surface.bindingEditSummary",
   "plugins.channels.surface.bindingEditSummaryChangedDescription",
   "plugins.channels.surface.bindingEditSummaryChangedTitle",
   "plugins.channels.surface.bindingEditTarget",
@@ -13322,6 +13323,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingInputModeCapability",
   "plugins.channels.surface.bindingPolicySection",
   "plugins.channels.surface.bindingPolicySectionDescription",
+  "plugins.channels.surface.bindingReviewState",
+  "plugins.channels.surface.bindingReviewStateOff",
+  "plugins.channels.surface.bindingReviewStateOn",
   "plugins.channels.surface.bindingSaveUnknownDescription",
   "plugins.channels.surface.bindingSaveUnknownTitle",
   "plugins.channels.surface.bindingTargetAutomation",
