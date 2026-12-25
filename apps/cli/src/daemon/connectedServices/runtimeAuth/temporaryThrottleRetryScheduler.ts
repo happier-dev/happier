@@ -55,7 +55,7 @@ type ConnectedServiceTemporaryThrottleRetrySchedulerDeps = Readonly<{
   jitterMs?: () => number;
   onStateChange?: (sessionId: string, intent: ConnectedServiceTemporaryThrottleRetryIntent | null, previous: ConnectedServiceTemporaryThrottleRetryIntent | null) => Promise<void> | void;
   store?: DurableBackoffRecoveryStore<ConnectedServiceTemporaryThrottleRetryIntent> | null;
-  readUsageLimitReadiness?: (intent: ConnectedServiceTemporaryThrottleRetryIntent) => Promise<SessionUsageLimitRecoveryReadinessProbeResult>;
+  readUsageLimitReadiness?: (intent: ConnectedServiceTemporaryThrottleRetryIntent) => Promise<SessionUsageLimitRecoveryReadinessProbeResult | Readonly<{ status: 'superseded' }>>;
   resume: (
     intent: ConnectedServiceTemporaryThrottleRetryIntent,
     context: Readonly<{ sessionId: string }>,
@@ -305,6 +305,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
         if (intent.scope?.kind === 'run' && !runWaiter) return { status: 'superseded', reason: 'run_waiter_unavailable' };
         if (!runWaiter && intent.continuation?.recoveryKind === 'usage_limit' && deps.readUsageLimitReadiness) {
           const readiness = await deps.readUsageLimitReadiness(intent);
+          if (readiness.status === 'superseded') return { status: 'superseded', reason: 'session_not_here' };
           if (readiness.status !== 'ready') {
             return { status: 'wait',
               ...(readiness.status === 'waiting' && readiness.retryAfterMs !== undefined
@@ -488,6 +489,14 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     return this.#scheduler.hydrate(options);
   }
 
+  /** After a daemon restart a Session's wait for a limit's reset goes on; a retry after an overload is left to the person. */
+  resumeUsageLimitWaits(): void {
+    for (const intent of this.#scheduler.hydrate({ schedule: false })) {
+      // Reading a waiting record starts its timer.
+      if (intent.continuation?.recoveryKind === 'usage_limit' && !intent.scope) this.#scheduler.read(intent.sessionId);
+    }
+  }
+
   async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual' }>): Promise<Readonly<{ status: string }>> {
     let intent = this.read(input.sessionId);
     if (intent?.status === 'awaiting_outcome') return { status: 'awaiting_outcome' };
@@ -521,10 +530,11 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     terminalStatus?: 'completed' | 'failed';
   }>): Promise<void> {
     if (input.event !== 'assistant_message_end' || input.terminalStatus !== 'completed') return;
-    await this.#scheduler.transact({ sessionId: input.sessionId, transaction: (current) => ({
-      intent: current?.continuation?.recoveryKind === 'capacity' && input.observedAtMs >= current.armedAtMs ? null : current,
-      result: undefined,
-    }) });
+    await this.#scheduler.transact({ sessionId: input.sessionId, transaction: (current) => {
+      const recoveryKind = current?.continuation?.recoveryKind;
+      const ended = current && (recoveryKind === 'capacity' || recoveryKind === 'usage_limit') && input.observedAtMs >= current.armedAtMs;
+      return { intent: ended ? null : current, result: undefined };
+    } });
   }
 
   cancel(input: Readonly<{ sessionId: string; issueFingerprint?: string; armedAtMs?: number }>): Promise<ConnectedServiceTemporaryThrottleRetryIntent | null> {

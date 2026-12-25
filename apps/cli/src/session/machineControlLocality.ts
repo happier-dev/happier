@@ -51,6 +51,8 @@ export type MachineControlLocalityInput = Readonly<{
    * fail to compile.
    */
   credentials: Readonly<{ token: string }>;
+  /** Tells a caller that ends something on a refusal that the chain couldn't be read. */
+  onReplacementsUnreadable?: () => void;
 }>;
 
 function readString(value: unknown): string | null {
@@ -99,7 +101,10 @@ export async function resolveMachineControlLocalityProof(
 
   if (!sessionMachineId || !currentMachineId) return null;
   const machines = await fetchAccountMachineReplacements({ credentials: input.credentials });
-  if (!machines) return null;
+  if (!machines) {
+    input.onReplacementsUnreadable?.();
+    return null;
+  }
   const canonicalSessionMachineId = resolveCanonicalMachineId(sessionMachineId, machines)?.machineId
     ?? sessionMachineId;
   const canonicalCurrentMachineId = resolveCanonicalMachineId(currentMachineId, machines)?.machineId

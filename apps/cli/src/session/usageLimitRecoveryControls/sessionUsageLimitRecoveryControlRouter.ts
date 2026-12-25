@@ -1,7 +1,7 @@
 import { resolveAgentIdFromFlavor } from '@happier-dev/agents/resolveAgentIdFromFlavor';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { writeSessionStateFieldToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema, readSessionUsageLimitRecoveryForIssue } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema, readSessionUsageLimitRecoveryForIssue, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionUsageLimitRecoveryV1, SessionMetadata, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -270,6 +270,12 @@ function isRetryableTemporaryThrottleIssue(rawSession: RawSessionRecord): boolea
     && issueParsed.data.temporaryThrottle.recoverability === 'retry';
 }
 
+/** A limit that isn't the account's own waits in the daemon's retry, under an id that never names the issue. */
+function isDaemonRetryWaitForIssue(metadata: Record<string, unknown> | null | undefined, issue: SessionRuntimeIssueV1): boolean {
+  const wait = readSessionUsageLimitWaitFromMetadata(metadata);
+  return wait !== null && wait.issueFingerprint.startsWith('temporary-throttle:') && wait.armedAtMs >= issue.occurredAt;
+}
+
 async function buildEnabledRecoveryIntent(
   params: RouteSessionUsageLimitRecoveryWaitResumeEnableParams,
   metadata: Record<string, unknown>,
@@ -516,7 +522,8 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
     });
   }
 
-  if (isRetryableTemporaryThrottleIssue(params.rawSession) || parseRecoveryIntent(params.metadata ?? {}, currentIssue)?.issueFingerprint.startsWith('temporary-throttle:')) {
+  if (isRetryableTemporaryThrottleIssue(params.rawSession) || parseRecoveryIntent(params.metadata ?? {}, currentIssue)?.issueFingerprint.startsWith('temporary-throttle:')
+    || (operation === 'check_now' && currentIssue && isDaemonRetryWaitForIssue(params.metadata, currentIssue))) {
     const context = await ensureLocalInactiveControlContext(params);
     if (!context.ok) return context.result;
     if (operation !== 'check_now' || !params.retryTemporaryThrottleNow) {

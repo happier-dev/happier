@@ -75,7 +75,7 @@ type InactiveRuntimeAuthSession = Readonly<{
   vendorResumeId?: string | null;
   cwd?: string | null;
   candidatePersistedSessionFile?: string | null;
-  continuesHere?: boolean;
+  continuesHere?: boolean | null;
 }>;
 type RuntimeAuthFailureSourceBinding = Readonly<{
   serviceId: ConnectedAccountServiceKey;

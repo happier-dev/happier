@@ -98,8 +98,11 @@ export async function resolveInactiveConnectedServiceSessionContext(
   candidatePersistedSessionFile?: string;
   metadata?: Record<string, unknown> | null;
   failedFirstLaunch?: 'retry_original_transition';
-  /** False once the Session is archived or belongs to another computer: a wait recorded here has nothing left to continue. */
-  continuesHere: boolean;
+  /**
+   * False once the Session is archived or belongs to another computer: a wait recorded here has nothing left to continue.
+   * Null while the Home doesn't answer whether the computer named on it was replaced by this one.
+   */
+  continuesHere: boolean | null;
 }> | null> {
   const [rawSession, accountEncryptionCurrentness] = await Promise.all([
     fetchSessionByIdCompat({ reason: 'session-control',
@@ -134,9 +137,12 @@ export async function resolveInactiveConnectedServiceSessionContext(
     candidatePath: metadata.path,
   });
   const locality = rawSession.archivedAt == null ? readSessionOwnerLocality({ metadata, rawSession }) : null;
-  const continuesHere = locality !== null && await resolveMachineControlLocalityProof({ credentials: { token: input.token },
+  let replacementsUnreadable = false;
+  const isHere = locality !== null && await resolveMachineControlLocalityProof({ credentials: { token: input.token },
     sessionMachineId: locality.machineId, sessionHost: locality.host, sessionHomeDir: locality.homeDir, currentMachineId: input.currentMachineId,
-    currentMachineHost: readLocalHostIdentity().machineName, currentMachineHomeDir: homedir() }) !== null;
+    currentMachineHost: readLocalHostIdentity().machineName, currentMachineHomeDir: homedir(),
+    onReplacementsUnreadable: () => { replacementsUnreadable = true; } }) !== null;
+  const continuesHere = replacementsUnreadable ? null : isHere;
   return {
     agentId,
     continuesHere,

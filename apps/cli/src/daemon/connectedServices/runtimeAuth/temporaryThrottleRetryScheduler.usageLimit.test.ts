@@ -52,6 +52,28 @@ describe('temporary usage-limit continuation readiness', () => {
     } finally { finishProbe({ status: 'ready' }); scheduler.dispose(); }
   });
 
+  it('ends the wait once a later turn completed, not when one failed', async () => {
+    const rows = new Map<string, unknown>();
+    let nowMs = 1_000;
+    const resume = vi.fn(async () => ({ status: 'continued' as const }));
+    const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => nowMs, resume,
+      store: { read: key => rows.get(key) ?? null, write: (key, value) => { rows.set(key, value); }, remove: key => { rows.delete(key); } } });
+    try {
+      await scheduler.enable({ sessionId: 'session', serviceId: 'service', profileId: 'account', groupId: null, issueFingerprint: 'usage-limit',
+        resetAtMs: 60_000, continuation: { interruptedOriginId: 'failed-turn', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'usage_limit' } });
+      const endTurn = async (terminalStatus: 'completed' | 'failed', observedAtMs: number) => {
+        await scheduler.recordTurnLifecycle({ sessionId: 'session', event: 'assistant_message_end', terminalStatus, observedAtMs });
+      };
+      await endTurn('completed', 999);
+      await endTurn('failed', 2_000);
+      expect(scheduler.read('session')?.status).toBe('waiting');
+      await endTurn('completed', 3_000);
+      nowMs = 60_000;
+      await scheduler.wake({ sessionId: 'session', reason: 'timer' });
+      expect(resume).not.toHaveBeenCalled();
+    } finally { scheduler.dispose(); }
+  });
+
   it.each([true, false])('sends zero prompts for unchanged exhaustion, then one after readiness (reset known=%s)', async knownReset => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);

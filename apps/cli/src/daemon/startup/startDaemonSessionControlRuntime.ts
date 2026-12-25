@@ -5548,10 +5548,17 @@ export async function startDaemonSessionControlRuntime(
     new ConnectedServiceTemporaryThrottleRetryScheduler({
       nowMs: () => Date.now(),
       readUsageLimitReadiness: intent => withSessionAccountContext(intent.sessionId, accountContext =>
-        withSessionAccountHome(accountContext, () => readTemporaryThrottleUsageLimitReadiness({
-          sessionId: intent.sessionId, credentials: accountContext?.bootstrap.credentials ?? params.credentials,
-          currentMachineId: params.machineId,
-        }))),
+        withSessionAccountHome(accountContext, async () => {
+          const input = { sessionId: intent.sessionId, credentials: accountContext?.bootstrap.credentials ?? params.credentials,
+            currentMachineId: params.machineId };
+          // During the wait the Session may have been archived or moved to another computer, also while no daemon ran.
+          const ended = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), intent.sessionId)
+            ? null : await resolveInactiveConnectedServiceSessionContext({ ...input, token: input.credentials.token });
+          if (ended?.continuesHere === false) return { status: 'superseded' };
+          if (ended?.continuesHere === null) return { status: 'unavailable', errorCode: 'usage_limit_recovery_session_unavailable' };
+          const readiness = await readTemporaryThrottleUsageLimitReadiness(input);
+          return readiness.status === 'unavailable' && readiness.errorCode === 'session_not_found' ? { status: 'superseded' } : readiness;
+        })),
       onStateChange: async (sessionId, intent, previous) => {
         if (intent?.scope?.kind === 'run' || previous?.scope?.kind === 'run') return;
         try {
@@ -5662,6 +5669,15 @@ export async function startDaemonSessionControlRuntime(
                     resumePromptMode: intent.continuation.resumePromptMode,
                     customResumePrompt: intent.continuation.customResumePrompt,
                     recoveryKind: intent.continuation.recoveryKind,
+                    // The person may have gone on during a long wait, also while no daemon ran.
+                    ...(intent.continuation.recoveryKind === 'usage_limit' ? { runtimeAuthRecovery: {
+                      armedAtMs: intent.armedAtMs,
+                      isCurrent: () => {
+                        const current = temporaryThrottleScheduler.read(sessionId);
+                        return current?.status === 'checking' && current.issueFingerprint === intent.issueFingerprint && current.armedAtMs === intent.armedAtMs;
+                      },
+                      readActiveTurnId: () => findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId)?.activeTurnId ?? null,
+                    } } : {}),
                   },
                 );
               if (continuationResult.status === 'enqueued') {
@@ -5722,9 +5738,9 @@ export async function startDaemonSessionControlRuntime(
       input: Parameters<typeof temporaryThrottleScheduler.wake>[0],
     ) => await temporaryThrottleScheduler.wake(input),
   };
-  // Cold-start persistence is evidence for UI/diagnostics and a future explicit action; it is
-  // not execution authority. Load the intent so a fresh manual retry can use it, but do not arm
-  // timers that could recreate a runner or provider process after daemon/computer restart.
+  // Load the intents so a fresh manual retry can use them, but do not arm timers here: a retry
+  // after an overload must not recreate a runner or provider process after a daemon/computer
+  // restart. Waits for a limit's reset go on in activateRuntimeAuthRecoveryAfterStatePublication.
   temporaryThrottleScheduler.hydrate({ schedule: false });
   /** The Session goes on with another account; a wait for the old account's reset would make it go on a second time. */
   const endUsageLimitWaitOfReplacedAccount = async (sessionId: string, runtimeAuthRecoveryAttemptId?: string): Promise<void> => {
@@ -18245,6 +18261,7 @@ export async function startDaemonSessionControlRuntime(
     activateRuntimeAuthRecoveryAfterStatePublication: () => {
       if (isRuntimePublicationQuiescing()) return;
       runtimeAuthRecoveryScheduler.hydrate();
+      temporaryThrottleScheduler.resumeUsageLimitWaits();
     },
     // K2: FSM-routed proactive quota pre-turn switch coordinator (consumed by the quotas
     // coordinator via startDaemonRuntimeBootstrap — replaces the old raw-signal coordinator).

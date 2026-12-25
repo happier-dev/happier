@@ -7,6 +7,7 @@ import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol
 import { buildTestCodexRuntimeDescriptorV1 as buildCodexAgentRuntimeDescriptor } from '@/testkit/runtimeDescriptorFixtures';
 import { createBackoffSessionUsageLimitRecoveryControlAdapter } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
 import type { SessionUsageLimitRecoveryControlAdapterParams } from './sessionUsageLimitRecoveryControlTypes';
+import { projectTemporaryThrottleRecoveryMetadata } from '@/daemon/connectedServices/runtimeAuth/projection/temporaryThrottleRecoveryMetadata';
 
 const stageUsageLimitRecoveryMutation = vi.fn(async () => undefined);
 
@@ -392,6 +393,32 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
     expect(retryTemporaryThrottleNow).toHaveBeenCalledWith({ sessionId: 'sess_1' });
     expect(callLiveSessionRpc).not.toHaveBeenCalled();
     expect(resolveAdapter).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { wait: 'for this limit', armedAfterMs: 1, status: 'waiting' as const, retriesWait: true },
+    { wait: 'for an earlier limit', armedAfterMs: -1, status: 'waiting' as const, retriesWait: false },
+    { wait: 'that was cancelled', armedAfterMs: 1, status: 'cancelled' as const, retriesWait: false },
+  ])("Retry now tries the daemon's wait for a limit that isn't the account's own ($wait)", async ({ armedAfterMs, status, retriesWait }) => {
+    const issue = createUsageLimitIssue();
+    const armedAtMs = issue.occurredAt + armedAfterMs;
+    const metadata = projectTemporaryThrottleRecoveryMetadata(createMetadata(), {
+      issueFingerprint: 'temporary-retry:usage_limit:openai-codex', armedAtMs, status, serviceId: 'openai-codex', profileId: 'primary', groupId: null,
+      nextRetryAtMs: status === 'waiting' ? issue.usageLimit.resetAtMs : null, resetAtMs: issue.usageLimit.resetAtMs,
+      attemptCount: 0, maxAttempts: 0, lastError: null, continuation: { resumePromptMode: 'standard' },
+    }, null);
+    const callLiveSessionRpc = vi.fn(async () => ({ ok: true, status: 'waiting', sessionId: 'sess_1' }));
+    const retryTemporaryThrottleNow = vi.fn(async () => ({ status: 'resumed' }));
+
+    const result = await routeSessionUsageLimitRecoveryCheckNow({
+      token: 'token', credentials: createCredentials(), sessionId: 'sess_1',
+      rawSession: createRawSession({ active: true, latestTurnStatus: 'failed', lastRuntimeIssue: issue }),
+      metadata, currentMachineId: 'machine-local', ctx: null, mode: 'plain', stageUsageLimitRecoveryMutation,
+      request: { sessionId: 'sess_1', agentId: 'codex' }, callLiveSessionRpc, resolveAdapter: vi.fn(), retryTemporaryThrottleNow,
+    });
+
+    expect(retryTemporaryThrottleNow).toHaveBeenCalledTimes(retriesWait ? 1 : 0);
+    if (retriesWait) expect(result).toMatchObject({ ok: true, status: 'resumed' });
   });
 
   it.each(['current', 'stale', 'exhausted', 'cancelled'] as const)('uses only the exact current issue for inactive reset-credit consumption (%s)', async (match) => {
