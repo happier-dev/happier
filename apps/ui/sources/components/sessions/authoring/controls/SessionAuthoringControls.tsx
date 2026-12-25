@@ -24,6 +24,7 @@ import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dro
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Item } from '@/components/ui/lists/Item';
 import { useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
+import { useProviderConnectionModelName } from '@/providers/hooks/useProviderConnectionModelName';
 import { Typography } from '@/constants/Typography';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -709,13 +710,17 @@ export function useSessionAuthoringEngineSummary(params: Readonly<{
     const enginePicker = useSessionAuthoringEnginePicker({ values: params.values, facts, disabled: true });
     const modelControl = resolveSessionAuthoringFieldControl({ field: 'modelSelection', values: params.values,
         controls, facts, agentId });
+    const modelRef = params.values.modelSelection?.ref;
+    const providedModelName = useProviderConnectionModelName({
+        connectionId: modelRef && 'providerConnectionId' in modelRef ? modelRef.providerConnectionId : null, modelId: modelRef?.modelId,
+        machineId: facts.agentPickerContext?.machineId ?? null, serverId: facts.agentPickerContext?.serverId ?? null });
     // The CLI's own model is no choice to name: the summary is the Agent alone.
-    const modelLabel = params.values.modelSelection == null
+    const modelLabel = providedModelName ?? (params.values.modelSelection == null
         ? readAuthoredSessionModelRef(params.values)?.modelId
         : modelControl.kind === 'options'
             ? modelControl.selectedOptionId === 'default' ? undefined
                 : resolveSessionAuthoringOptionLabel(modelControl.options, modelControl.selectedOptionId, modelControl.unselectedLabel)
-            : params.values.modelSelection.ref.modelId;
+            : params.values.modelSelection.ref.modelId);
     return formatSessionAuthoringEngineLabel({ engine: params.engine, workflowRoles: params.workflowRoles, roleName,
         agentLabel: enginePicker.label, values: params.values, modelLabel, defaultAgentPending: facts.defaultAgentPending });
 }

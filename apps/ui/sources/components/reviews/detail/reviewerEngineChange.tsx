@@ -13,7 +13,7 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { applyExecutionRunChildSelection } from '@/components/sessions/runs/launcher/executionRunChildChoice';
 import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnsweringEngine';
-import { useProviderConnectionModels } from '@/providers/hooks/useProviderConnectionModels';
+import { useProviderConnectionModelName } from '@/providers/hooks/useProviderConnectionModelName';
 import { t } from '@/text';
 import type { ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
 
@@ -49,11 +49,10 @@ function ReviewerEngineChip(props: Readonly<{ reviewerId: string; reviewerLabel:
     const connectionId = engine?.providerConnectionId ?? null;
     const native = useRunAnsweringEngine({ backendTarget: engine?.agentTargetKey, modelId: connectionId ? null : engine?.modelId,
         serverId, machineId, cwd: directory }).engine;
-    const provided = useProviderConnectionModels({ enabled: connectionId !== null, machineId, serverId, connectionId: connectionId ?? '' })
-        .models.find(row => row.id === engine?.modelId);
+    const provided = useProviderConnectionModelName({ connectionId, modelId: engine?.modelId, machineId, serverId });
     const recorded = engine?.modelId ? describeRoleEngineChoice(null, engine) : null;
     // The row names the Agent; its chip says the model, or only offers another one when the round doesn't know it.
-    const label = recorded ? joinHappierFacts(...[native?.label ?? provided?.descriptor?.name ?? provided?.name ?? recorded.model, recorded.effort].filter((part): part is string => Boolean(part)))
+    const label = recorded ? joinHappierFacts(...[native?.label ?? provided ?? recorded.model, recorded.effort].filter((part): part is string => Boolean(part)))
         : t(props.changed ? 'settingsAgents.defaultModelTitle' : 'reviewWalkthrough.detail.chooseAnotherModel');
     return <RoleEngineField presentation="chip" testID={`review-new-round:reviewer:${props.reviewerId}:engine`}
         selection={props.selection} label={label} accessibleLabel={joinHappierFacts(props.reviewerLabel, label)}

@@ -455,6 +455,33 @@ describe('mounted Session server-start recipe composer', () => {
             .toMatchObject({ kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }));
     });
 
+    it("names the model of a Provider connection as the connection does", async () => {
+        const modelId = 'deepseek/deepseek-v4.1-flash';
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 2, agentsById: { opencode: { id: 'opencode',
+            identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, title: 'OpenCode',
+            capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } });
+        network.setRpcAckResponder(async request => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { ok: true, result: { protocolVersion: 1, projection } };
+            }
+            if (request.method === RPC_METHODS.DAEMON_PROVIDERS_MODELS) return { ok: true, result: {
+                status: 'success', connectionId: 'pc_vercel', connectionRevision: 1, manualModelPolicy: 'catalog-only', modelLoadAction: 'descriptor_absent',
+                models: [{ id: modelId, source: 'probe', stale: false, loadState: 'unknown', visibility: 'visible',
+                    descriptor: { id: modelId, name: 'DeepSeek V4.1 Flash' } }],
+            } };
+            return { ok: false, error: 'Not available in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+        });
+        const { screen } = await mount(SessionServerStartSpawnDraftV1Schema.parse({
+            executionTarget: { serverId, machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+            modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: 'pc_vercel', modelId } },
+        }));
+        try {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('DeepSeek V4.1 Flash'));
+            expect(screen.getTextContent()).not.toContain(modelId);
+        } finally { await screen.unmount(); }
+    });
+
     it('asks the Machine which Agents can run and starts a new recipe on one, without asking the person to choose', async () => {
         const { projection, capabilities } = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
         readAcpCatalog = async () => Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
