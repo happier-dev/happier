@@ -561,4 +561,61 @@ describe('sessionFileTransferRpcCaller', () => {
         });
     });
 
+    it('does not fall back from server-scoped machine RPC to session RPC for unpinned non-init bulk transfer methods', async () => {
+        readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
+        canUseSessionRpcMock.mockReturnValue(true);
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures());
+        const methodNotAvailable = Object.assign(new Error('Method not available'), {
+            rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        });
+        machineRPC.mockRejectedValueOnce(methodNotAvailable);
+        machineRpcWithServerScopeMock.mockRejectedValueOnce(methodNotAvailable);
+
+        const caller = createSessionFileTransferRpcCaller({ sessionId: 'session-1' });
+
+        await expect(
+            caller.call({
+                request: { uploadId: 'upload-daemon-1', index: 0, payloadBase64: 'Zm9v' },
+                machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+                sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+            }),
+        ).resolves.toEqual({
+            success: false,
+            error: 'Method not available',
+            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        });
+
+        expect(caller.isPinnedToSessionRpc?.()).toBe(false);
+        expect(machineRPC).toHaveBeenCalledTimes(1);
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('returns SESSION_MACHINE_TARGET_UNAVAILABLE for unpinned non-init bulk transfer methods when machine target is null', async () => {
+        readMachineTargetForSessionMock.mockReturnValue(null);
+        canUseSessionRpcMock.mockReturnValue(true);
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures());
+
+        const caller = createSessionFileTransferRpcCaller({ sessionId: 'session-1' });
+
+        await expect(
+            caller.call({
+                request: { downloadId: 'download-daemon-1' },
+                machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+                sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+            }),
+        ).resolves.toEqual({
+            success: false,
+            error: 'Machine target not available for session',
+            errorCode: 'SESSION_MACHINE_TARGET_UNAVAILABLE',
+        });
+
+        expect(caller.isPinnedToSessionRpc?.()).toBe(false);
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
 });

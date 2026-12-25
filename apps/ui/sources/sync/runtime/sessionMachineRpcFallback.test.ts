@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { FeaturesResponse } from '@happier-dev/protocol';
+import { log } from '@/log';
 
 const {
     machineRPC,
@@ -86,6 +87,7 @@ function createServerFeatures(partial?: Readonly<{
 }
 
 afterEach(() => {
+    vi.restoreAllMocks();
     machineRPC.mockReset();
     machineRpcWithServerScopeMock.mockReset();
     sessionRpcWithServerScopeMock.mockReset();
@@ -724,5 +726,136 @@ describe('sessionMachineRpcFallback', () => {
             preferScoped: true,
         });
         expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('does not fall back from server-scoped machine RPC to session RPC for unpinned non-init bulk transfer methods', async () => {
+        readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
+        canUseSessionRpcMock.mockReturnValue(true);
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures({
+            features: {
+                machines: {
+                    enabled: true,
+                    transfer: {
+                        enabled: false,
+                        serverRouted: {
+                            enabled: true,
+                        },
+                    },
+                },
+            },
+        }));
+        shouldFallbackToSessionRpcMock.mockReturnValue(true);
+        machineRpcWithServerScopeMock.mockRejectedValueOnce(
+            Object.assign(new Error('Method not available'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }),
+        );
+
+        const caller = createSessionMachineRpcFallbackCaller({
+            sessionId: 'session-1',
+            resolveFallbackRoute: async () => ({
+                kind: 'selected',
+                route: {
+                    kind: 'server_routed_stream',
+                    serverId: 'server-owned',
+                },
+            }),
+            reuseResolvedRoute: true,
+        });
+
+        await expect(caller.call({
+            request: { uploadId: 'upload-1', index: 0, payloadBase64: 'Zm9v' },
+            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+        })).resolves.toEqual({
+            success: false,
+            error: 'Method not available',
+            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        });
+
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('returns SESSION_MACHINE_TARGET_UNAVAILABLE for unpinned non-init bulk transfer methods when machine target is null', async () => {
+        readMachineTargetForSessionMock.mockReturnValue(null);
+        canUseSessionRpcMock.mockReturnValue(true);
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+
+        const caller = createSessionMachineRpcFallbackCaller({
+            sessionId: 'session-1',
+            resolveFallbackRoute: async () => ({
+                kind: 'selected',
+                route: {
+                    kind: 'server_routed_stream',
+                    serverId: 'server-owned',
+                },
+            }),
+            reuseResolvedRoute: false,
+        });
+
+        await expect(caller.call({
+            request: { downloadId: 'download-1' },
+            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+        })).resolves.toEqual({
+            success: false,
+            error: 'Machine target not available for session',
+            errorCode: 'SESSION_MACHINE_TARGET_UNAVAILABLE',
+        });
+
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('emits an always-on diagnostic log signal when DAEMON_BULK_TRANSFER_UPLOAD_INIT falls back from scoped machine RPC to session RPC', async () => {
+        const logSpy = vi.spyOn(log, 'log').mockImplementation(() => {});
+        readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
+        canUseSessionRpcMock.mockReturnValue(true);
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures({
+            features: {
+                machines: {
+                    enabled: true,
+                    transfer: {
+                        enabled: false,
+                        serverRouted: {
+                            enabled: true,
+                        },
+                    },
+                },
+            },
+        }));
+        shouldFallbackToSessionRpcMock.mockReturnValue(true);
+        machineRpcWithServerScopeMock.mockRejectedValueOnce(
+            Object.assign(new Error('Method not available'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }),
+        );
+        sessionRpcWithServerScopeMock.mockResolvedValueOnce({ success: true, uploadId: 'upload-logged' });
+
+        const caller = createSessionMachineRpcFallbackCaller({
+            sessionId: 'session-1',
+            resolveFallbackRoute: async () => ({
+                kind: 'selected',
+                route: {
+                    kind: 'server_routed_stream',
+                    serverId: 'server-owned',
+                },
+            }),
+            reuseResolvedRoute: true,
+        });
+
+        await expect(caller.call({
+            request: { t: 'session_file_upload_v1', path: 'secret-token-file.txt', sizeBytes: 3 },
+            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+        })).resolves.toEqual({ success: true, uploadId: 'upload-logged' });
+
+        expect(logSpy).toHaveBeenCalledTimes(1);
+        const loggedMessage = String(logSpy.mock.calls[0]?.[0] ?? '');
+        expect(loggedMessage).toContain(RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT);
+        expect(loggedMessage).toContain(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+        expect(loggedMessage).toContain('Method not available');
+        expect(loggedMessage).not.toContain('secret-token-file.txt');
     });
 });

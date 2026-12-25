@@ -1,26 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storage';
 import { SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE } from '@/sync/runtime/sessionMachineRpcErrorCodes';
 
 const {
     createSessionFileTransferRpcCallerMock,
-    canUseSessionRpcMock,
 } = vi.hoisted(() => ({
     createSessionFileTransferRpcCallerMock: vi.fn(),
-    canUseSessionRpcMock: vi.fn(),
 }));
 
 vi.mock('./sessionFileTransferRpcCaller', () => ({
     createSessionFileTransferRpcCaller: (params: unknown) => createSessionFileTransferRpcCallerMock(params),
-}));
-
-vi.mock('@/sync/ops/sessionMachineTarget', () => ({
-    canUseSessionRpc: (sessionId: string) => canUseSessionRpcMock(sessionId),
-    readMachineControlTargetForSession: vi.fn(),
-    resolveMachinePathFromSessionBase: ({ basePath, requestPath }: { basePath: string; requestPath?: string }) =>
-        requestPath ? `${basePath}/${requestPath}` : basePath,
-    shouldFallbackToSessionRpc: vi.fn(),
 }));
 
 import { downloadDaemonSessionFileToBase64, downloadDaemonSessionFileToDestination } from './daemonSessionFiles';
@@ -32,8 +24,16 @@ function base64(bytes: readonly number[]): string {
 describe('daemonSessionFiles download', () => {
     beforeEach(() => {
         createSessionFileTransferRpcCallerMock.mockReset();
-        canUseSessionRpcMock.mockReset();
-        canUseSessionRpcMock.mockReturnValue(true);
+        storage.setState(storage.getInitialState(), true);
+        storage.setState({
+            sessions: {
+                'session-1': createSessionFixture({ id: 'session-1', active: true }),
+            },
+        });
+    });
+
+    afterEach(() => {
+        storage.setState(storage.getInitialState(), true);
     });
 
     it('re-evaluates chunk-route policy using the init sizeBytes (zip/unknown size)', async () => {
@@ -367,7 +367,11 @@ describe('daemonSessionFiles download', () => {
     });
 
     it('fails immediately when STAT_FILE returns SESSION_MACHINE_TARGET_UNAVAILABLE and session RPC is inactive', async () => {
-        canUseSessionRpcMock.mockReturnValue(false);
+        storage.setState({
+            sessions: {
+                'session-1': createSessionFixture({ id: 'session-1', active: false }),
+            },
+        });
         const initCallerCall = vi.fn().mockResolvedValue({
             success: false,
             error: 'Machine target not available for session',

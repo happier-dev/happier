@@ -1,3 +1,4 @@
+import { log } from '@/log';
 import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { assertRpcResponseWithSuccess } from '@/sync/runtime/assertRpcResponseWithSuccess';
@@ -36,6 +37,11 @@ export type SessionMachineRpcFailure = Readonly<{
 const GUARDED_MACHINE_RPC_METHOD_PREFIXES = [
     'daemon.bulkTransfer.',
 ] as const;
+
+const BULK_TRANSFER_INIT_METHODS = new Set<string>([
+    'daemon.bulkTransfer.upload.init',
+    'daemon.bulkTransfer.download.init',
+]);
 
 const GUARDED_MACHINE_RPC_METHODS = new Set<string>([
     RPC_METHODS.CREATE_DIRECTORY,
@@ -99,6 +105,10 @@ type SessionMachineRpcCaller<TFailure extends SessionMachineRpcFailure> = Readon
 
 function isBulkTransferMethod(machineMethod: string): boolean {
     return GUARDED_MACHINE_RPC_METHOD_PREFIXES.some((prefix) => machineMethod.startsWith(prefix));
+}
+
+function isBulkTransferInitMethod(machineMethod: string): boolean {
+    return BULK_TRANSFER_INIT_METHODS.has(machineMethod);
 }
 
 function shouldGuardMachineRpcDirectWithTransferPolicy(machineMethod: string): boolean {
@@ -230,10 +240,21 @@ async function callDefaultSessionRoute<TResponse extends Readonly<{ success: boo
                     });
                     return assertRpcResponseWithSuccess<TResponse>(response);
                 } catch (error) {
-                    if (!shouldFallbackToSessionRpc(sessionId, error) || !canUseSessionRpc(sessionId)) {
+                    if (
+                        !isBulkTransferInitMethod(callParams.machineMethod)
+                        || !shouldFallbackToSessionRpc(sessionId, error)
+                        || !canUseSessionRpc(sessionId)
+                    ) {
                         throw error;
                     }
+                    const errorCode = readRpcErrorCode(error) ?? 'unknown';
+                    const errorMessage = readSessionMachineRpcErrorMessage(error);
+                    log.log(
+                        `[sessionMachineRpcFallback] Falling back to session RPC method=${callParams.machineMethod} errorCode=${errorCode} error=${errorMessage}`,
+                    );
                 }
+            } else if (!isBulkTransferInitMethod(callParams.machineMethod)) {
+                throw new RpcError(SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR, SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE);
             }
         }
 

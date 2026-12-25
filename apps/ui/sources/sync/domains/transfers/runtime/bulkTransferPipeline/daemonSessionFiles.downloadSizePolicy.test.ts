@@ -1,16 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storage';
 import { SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE } from '@/sync/runtime/sessionMachineRpcErrorCodes';
 
 const {
     createSessionFileTransferRpcCallerMock,
     downloadBulkPayloadToFileMock,
-    canUseSessionRpcMock,
 } = vi.hoisted(() => ({
     createSessionFileTransferRpcCallerMock: vi.fn(),
     downloadBulkPayloadToFileMock: vi.fn(),
-    canUseSessionRpcMock: vi.fn(),
 }));
 
 vi.mock('./sessionFileTransferRpcCaller', () => ({
@@ -21,22 +21,22 @@ vi.mock('./downloadBulkPayloadToFile', () => ({
     downloadBulkPayloadToFile: (...args: unknown[]) => downloadBulkPayloadToFileMock(...args),
 }));
 
-vi.mock('@/sync/ops/sessionMachineTarget', () => ({
-    canUseSessionRpc: (sessionId: string) => canUseSessionRpcMock(sessionId),
-    readMachineControlTargetForSession: vi.fn(),
-    resolveMachinePathFromSessionBase: ({ basePath, requestPath }: { basePath: string; requestPath?: string }) =>
-        requestPath ? `${basePath}/${requestPath}` : basePath,
-    shouldFallbackToSessionRpc: vi.fn(),
-}));
-
 const { downloadDaemonSessionFileToBase64, downloadDaemonSessionFileToDestination } = await import('./daemonSessionFiles');
 
 describe('daemonSessionFiles download size policy', () => {
     beforeEach(() => {
         createSessionFileTransferRpcCallerMock.mockReset();
         downloadBulkPayloadToFileMock.mockReset();
-        canUseSessionRpcMock.mockReset();
-        canUseSessionRpcMock.mockReturnValue(true);
+        storage.setState(storage.getInitialState(), true);
+        storage.setState({
+            sessions: {
+                s1: createSessionFixture({ id: 's1', active: true }),
+            },
+        });
+    });
+
+    afterEach(() => {
+        storage.setState(storage.getInitialState(), true);
     });
 
     it('re-resolves zip download routes using init-reported size (uses sized transfer caller for chunks)', async () => {
@@ -327,7 +327,7 @@ describe('daemonSessionFiles download size policy', () => {
                     success: true,
                     downloadId: 'd-b64',
                     chunkSizeBytes: 8,
-                    sizeBytes: 42,
+                    sizeBytes: 3,
                     name: 'a.txt',
                 };
             }
@@ -372,7 +372,7 @@ describe('daemonSessionFiles download size policy', () => {
         expect(result).toEqual({ ok: true, contentBase64: 'AQID' });
         expect(createSessionFileTransferRpcCallerMock).toHaveBeenCalledTimes(2);
         expect(createSessionFileTransferRpcCallerMock).toHaveBeenNthCalledWith(1, { sessionId: 's1' });
-        expect(createSessionFileTransferRpcCallerMock).toHaveBeenNthCalledWith(2, { sessionId: 's1', sessionRpcTransferSizeBytes: 42 });
+        expect(createSessionFileTransferRpcCallerMock).toHaveBeenNthCalledWith(2, { sessionId: 's1', sessionRpcTransferSizeBytes: 3 });
         expect(initCall).toHaveBeenCalledTimes(2);
         expect(bulkCall).toHaveBeenCalledTimes(2);
     });
