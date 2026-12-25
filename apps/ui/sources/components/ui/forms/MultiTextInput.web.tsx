@@ -4,6 +4,7 @@ import type { LayoutChangeEvent, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
+import { handleWebAttachmentPaste } from '@/utils/files/handleWebAttachmentPaste';
 import { extractWebAttachmentFilesFromDataTransfer } from '@/utils/files/webAttachmentDataTransfer';
 import { useWebFileDropZone } from '@/hooks/ui/useWebFileDropZone.web';
 import { normalizeKeyboardKeyPressEvent, type KeyPressEvent as KeyboardKeyPressEvent } from '@/keyboard/events';
@@ -334,10 +335,13 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             return false;
         },
         onPasteFiles: (event: ClipboardEvent) => {
-            if (!event.clipboardData || !currentProps.current.onFilesPasted) return false;
-            const files = extractWebAttachmentFilesFromDataTransfer(event.clipboardData);
-            if (files.length === 0) return false;
-            currentProps.current.onFilesPasted(files); event.preventDefault(); return true;
+            const { onFilesPasted } = currentProps.current;
+            if (!onFilesPasted) return false;
+            return handleWebAttachmentPaste(event, (files) => {
+                if (currentProps.current.onFilesPasted === onFilesPasted
+                    && currentProps.current.editable !== false
+                    && controllerRef.current?.editor.view.dom.isConnected) onFilesPasted(files);
+            });
         },
         onPasteText: (text: string, range: TextInputState['selection']) => currentProps.current.onPasteText?.(text, range) ?? false,
         renderChip: (host: HTMLElement, reference: ComposerEditorReference, selected: boolean, remove: () => void) => {

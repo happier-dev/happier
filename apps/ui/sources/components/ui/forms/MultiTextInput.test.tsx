@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installFormsCommonModuleMocks } from './formsTestHelpers';
 import type { TiptapEditorHTMLElement } from '@tiptap/core';
+import { Slice } from '@tiptap/pm/model';
 import type { MultiTextInputHandle, MultiTextInputProps } from './MultiTextInput.web';
 import { TEXT_INPUT_LARGE_TEXT_CHANGE_DEBOUNCE_MS, TEXT_INPUT_LARGE_TEXT_VALUE_LENGTH_LIMIT } from './largeTextInputPolicy';
 
@@ -446,5 +447,27 @@ describe('MultiTextInput web surface', () => {
         expect(event.defaultPrevented).toBe(true);
         expect(onFilesPasted).toHaveBeenCalledExactlyOnceWith([file]);
         expect(view.ref.current?.getText()).toBe('Inspect this image');
+    });
+
+    it.each(['still open', 'no longer editable'] as const)('takes the image a Linux desktop paste leaves out, while the composer is %s', async state => {
+        const png = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+        let answer!: (items: unknown) => void;
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15',
+            clipboard: { read: () => new Promise(resolve => { answer = resolve; }) } });
+        try {
+            const onFilesPasted = vi.fn();
+            const view = await render({ value: 'Inspect this image', onFilesPasted });
+            const editor = (view.input as TiptapEditorHTMLElement).editor!;
+            // A dispatched DOM event is never trusted, so the editor's own paste handler gets the person's paste.
+            const event = { isTrusted: true, preventDefault: vi.fn(),
+                clipboardData: { types: [], items: [], files: [], getData: () => '' } } as unknown as ClipboardEvent;
+            await act(async () => { editor.view.someProp('handlePaste', handle => handle(editor.view, event, Slice.empty)); });
+            if (state === 'no longer editable') await view.update({ editable: false });
+            await act(async () => { answer([{ types: ['image/png'], getType: async () => png }]); });
+            expect(onFilesPasted.mock.calls.flat(2).map((file: File) => [file.name, file.type, file.size]))
+                .toEqual(state === 'still open' ? [['image.png', 'image/png', 3]] : []);
+            expect(view.ref.current?.getText()).toBe('Inspect this image');
+        } finally { vi.unstubAllGlobals(); }
     });
 });
