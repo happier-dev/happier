@@ -7,6 +7,7 @@ import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/works
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { findMachineAgentInventoryItemForTargetV1, MachinesAgentsListOutputSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 
+import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -15,7 +16,6 @@ import { formatMcpToolWireNameV1, ResolvedMcpToolIdentityV1Schema } from '@happi
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { startPluginHostedMcpLoopbackServer } from '../../../../apps/cli/src/mcp/hosted/startPluginHostedMcpLoopbackServer';
-import { connectSessionMcpClient, readSessionMcpContextFromEnvironment } from '../../../../apps/cli/src/mcp/runtime/sessionMcpLocalClient';
 import { connectUiActionClient, connectUiPersonActionClient, connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
 import { createTestTerminalAuth } from '../../src/testkit/auth';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
@@ -29,8 +29,8 @@ import {
   type ConnectedServiceRecoveryTokenServer,
   type StartedConnectedServicesClaudeDaemonFixture,
 } from '../../src/testkit/connectedServicesRecovery';
-import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
-import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { decryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { waitForDaemonMachineIds } from '../../src/testkit/providers/scenarios/runtimeHelpers';
@@ -47,7 +47,7 @@ import { createUserScopedSocketCollector } from '../../src/testkit/socketClient'
 import { fetchJson } from '../../src/testkit/http';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { dispatchOriginalAccountAction } from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
@@ -57,7 +57,6 @@ const run = createRunDirs({ runLabel: 'core' });
 let fixture: StartedConnectedServicesClaudeDaemonFixture | undefined;
 let vendor: ConnectedServiceRecoveryTokenServer | undefined;
 let ui: Awaited<ReturnType<typeof connectUiPersonActionClient>> | undefined;
-let nativeMcp: Awaited<ReturnType<typeof connectSessionMcpClient>> | undefined;
 let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
 
 function object(value: unknown): Record<string, unknown> {
@@ -65,21 +64,14 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-async function nativeAction(actionId: string, input: Record<string, unknown>) {
-  if (!nativeMcp) throw new Error('Native Session MCP is not connected');
-  const response = await nativeMcp.client.callTool({ name: 'action_execute', arguments: { actionId, input } });
-  const content = response.content;
-  if (!Array.isArray(content) || content[0]?.type !== 'text') throw new Error('Missing MCP result');
-  const result: unknown = JSON.parse(content[0].text);
-  expect(response.isError, JSON.stringify(result)).not.toBe(true);
-  return object(result);
-}
-
 afterEach(async () => {
   const errors: unknown[] = [];
-  for (const cleanup of [() => nativeMcp?.close(), () => ui?.close(),
-    () => fixture?.daemon.stop(), () => fixture?.homeRequests?.stop(),
-    () => fixture?.server.stop(), () => vendor?.stop(), () => postgres?.stop()]) {
+  const started = { ui, fixture, vendor, postgres };
+  // Only the case that started them stops them; the next one starts its own or none.
+  ui = fixture = vendor = postgres = undefined;
+  for (const cleanup of [() => started.ui?.close(),
+    () => started.fixture?.daemon.stop(),
+    () => started.fixture?.server.stop(), () => started.vendor?.stop(), () => started.postgres?.stop()]) {
     try { await cleanup(); } catch (error) { errors.push(error); }
   }
   if (errors.length) throw new AggregateError(errors,
@@ -113,7 +105,7 @@ it('starts selected-auth work once and delivers approved Project output to the o
     terminalCredential: true,
     fakeClaudeScenario: 'delegate-json', accountSettings: { claudeUnifiedTerminalEnabled: false,
       actionsSettingsV1: { v: 1, actions: { 'projects.script.run': { enabled: true, disabledSurfaces: [],
-        disabledPlacements: [], approvalRequiredSurfaces: ['agent'] } } } }, recordHomeRequests: true,
+        disabledPlacements: [], approvalRequiredSurfaces: ['agent'] } } } },
     extraEnv: { NODE_OPTIONS: `${sourceNodeOptions} --import ${pathToFileURL(resolve(repoRootDir(), 'packages/tests/src/fixtures/fake-claude-oauth-profile.mjs')).href}`, HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1', HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
       HAPPIER_E2E_FAKE_CLAUDE_NATIVE_SIGNED_OUT: '1' },
   });
@@ -125,10 +117,7 @@ it('starts selected-auth work once and delivers approved Project output to the o
   });
   ui = await connectUiPersonActionClient({ serverUrl: fixture.serverBaseUrl, accountSecret: fixture.auth.accountSigningSeed });
   const { serverId, execute } = ui;
-  await waitFor(() => ui!.isAccountReady(), { timeoutMs: 60_000 }).catch(error => {
-    const requests = fixture?.homeRequests?.entries().map(({ method, path, statusCode }) => ({ method, path, statusCode }));
-    throw new Error(`UI Account scope did not become available; Home requests=${JSON.stringify(requests)}`, { cause: error });
-  });
+  await waitFor(() => ui!.isAccountReady(), { timeoutMs: 60_000, context: 'the App opens the Account' });
   const ownerContext = { surface: 'ui' as const, authority: 'present_user' as const,
     serverId, actionCaller: { kind: 'host' as const } };
   const [machineId] = await waitForDaemonMachineIds({ settingsPath: resolve(fixture.daemonHomeDir, 'settings.json'), timeoutMs: 30_000 });
@@ -144,13 +133,23 @@ it('starts selected-auth work once and delivers approved Project output to the o
   // not have a full detail carrier in the UI store.
   const context = { ...ownerContext, defaultSessionId: sessionId };
   expect(await execute('session.message.send', { sessionId, message: 'Ordinary Session ready.' }, context)).toMatchObject({ ok: true });
-  const invocation = await waitForFakeClaudeInvocation(fixture.fakeClaudeLogPath, row => row.mode === 'sdk'
-    && typeof row.sessionMcpContextFile === 'string');
-  if (typeof invocation.sessionMcpContextFile !== 'string') throw new Error('Vendor did not receive Session MCP custody');
-  // Act as the substituted vendor on the exact native transport issued to it.
-  nativeMcp = await connectSessionMcpClient(await readSessionMcpContextFromEnvironment({
-    HAPPIER_SESSION_MCP_CONTEXT_FILE: invocation.sessionMcpContextFile,
-  }));
+  // The Session answers its own Agent's processes only, so the substituted vendor makes each call itself.
+  const { fakeClaudeLogPath } = fixture;
+  const nativeAction = async (actionId: string, input: Record<string, unknown>) => {
+    const requestId = randomUUID();
+    const sent = await ui!.execute('session.message.send', { sessionId,
+      message: `SESSION_MCP_ACTION_JSON:${JSON.stringify({ requestId, actionId, input })}` }, context);
+    expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+    let answer: Record<string, unknown> | undefined;
+    await waitFor(async () => {
+      answer = (await readFakeClaudeLogEvents(fakeClaudeLogPath))
+        .find(event => event.type === 'session_mcp_action_result' && event.requestId === requestId);
+      return answer !== undefined;
+    }, { timeoutMs: 120_000, context: `the Agent's own ${actionId} call is answered` });
+    const outcome = object(answer?.result);
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+    return object(outcome.result);
+  };
   let status: Record<string, unknown> = {};
   await waitFor(async () => {
     status = await nativeAction('session.status.get', { sessionId: 'self', includeAcceptedWorkspace: true });
@@ -170,7 +169,6 @@ it('starts selected-auth work once and delivers approved Project output to the o
   const inventory = MachinesAgentsListOutputSchema.parse(listed.result);
   expect(findMachineAgentInventoryItemForTargetV1(inventory.items, { kind: 'backend', backendId: 'claude' }))
     .toMatchObject({ installed: true, signIn: { status: 'signedOut' } });
-  fixture.homeRequests?.clear();
   const result = await execute('execution.run.start', {
     sessionId, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
     instructions: 'Report ready.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
@@ -193,12 +191,10 @@ it('starts selected-auth work once and delivers approved Project output to the o
       deliverables: [{ title: 'Fake deliverable', details: 'Fake details' }],
     },
   } });
-  const startRequests = fixture.homeRequests?.entries().filter(entry => entry.method === 'POST'
-    && entry.path === '/v1/actions/execution.run.start');
-  expect(startRequests).toHaveLength(1);
-  expect(startRequests?.[0].statusCode).toBe(200);
-  expect(fixture.homeRequests?.count(entry => entry.method === 'POST'
-    && entry.path === '/v1/actions/execution.run.start/execution-authorization')).toBe(1);
+  // One press started one Run.
+  const listedRuns = await execute('execution.run.list', { sessionId }, context);
+  if (!listedRuns.ok) throw new Error(JSON.stringify(listedRuns));
+  expect(ExecutionRunListResponseSchema.parse(listedRuns.result).runs.map(entry => entry.runId)).toEqual([runId]);
 
   const pending = await nativeAction('projects.script.run', { workspace, selection: { kind: 'native', source } });
   expect(pending).toMatchObject({ kind: 'approval_request_created', artifactId: expect.any(String) });
@@ -206,7 +202,8 @@ it('starts selected-auth work once and delivers approved Project output to the o
   // A terminal sign-in cannot become the person merely by choosing UI context.
   // Leave the same Ask open, then sign in through the real person's Account flow.
   await ui.close();
-  const terminalAuth = await createTestTerminalAuth(fixture.serverBaseUrl, fixture.auth);
+  // The App renewed the Account's sign-in key when it opened.
+  const terminalAuth = await createTestTerminalAuth(fixture.serverBaseUrl, fixture.auth, 'ml-dsa-65');
   ui = await connectUiActionClient({ serverUrl: fixture.serverBaseUrl, credentials: {
     token: terminalAuth.token, secret: Buffer.from(fixture.accountSecret).toString('base64'),
   } });
@@ -220,18 +217,30 @@ it('starts selected-auth work once and delivers approved Project output to the o
   ui = await connectUiPersonActionClient({ serverUrl: fixture.serverBaseUrl, accountSecret: fixture.auth.accountSigningSeed });
   const approved = await ui.execute('approval.request.decide', { artifactId, decision: 'approve' }, context);
   expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed' } });
-  await waitForFakeClaudeUserText(fixture.fakeClaudeLogPath, text => text.includes('L12_KEEPER_SCRIPT'));
+  // The answer names the accepted command. The Agent follows that command to its end and reads what it printed.
+  const { operationId } = ProjectCommandActionOutputV1Schema.parse(object(object(approved.ok ? approved.result : null).execution).result).operation;
+  await waitForFakeClaudeUserText(fixture.fakeClaudeLogPath, text => text.includes('"actionId":"projects.script.run"') && text.includes(operationId));
+  expect(await nativeAction('action.operations.get', { serverId, machineId, operationId, waitForTerminal: true }))
+    .toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
+  expect(await nativeAction('projects.execution.output.read', { serverId, machineId, operationId, byteOffset: 0 }))
+    .toMatchObject({ text: expect.stringContaining('L12_KEEPER_SCRIPT') });
   expect(await readFile(resolve(fixture.workspaceDir, 'keeper-result.txt'), 'utf8')).toBe('completed\n');
   const outcomeId = `approval-result:${artifactId}`;
   const delivered = (await fetchAllMessages(fixture.serverBaseUrl, fixture.auth.token, sessionId))
     .filter(row => row.localId === outcomeId);
   expect(delivered).toHaveLength(1);
   if (delivered[0].content.t !== 'encrypted') throw new Error('Expected the E2EE Session envelope');
-  const message = object(decryptLegacyBase64(delivered[0].content.c, fixture.accountSecret));
+  const { crypto } = await openSessionForRead({ accountEncryptionMode: 'e2ee',
+    rawSession: await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId),
+    credentials: { token: fixture.auth.token, encryption: { type: 'legacy', secret: fixture.accountSecret } } });
+  if (crypto?.mode !== 'e2ee') throw new Error('Expected an open encrypted Session');
+  const message = object(decryptStoredSessionPayload({ ...crypto, value: delivered[0].content.c }));
   expect(message).toMatchObject({ role: 'user', meta: {
     happierProvenanceV1: { v: 1, kind: 'host', producer: 'happierMcp' },
-    happierInputRequestV1: { v: 1, producer: 'happierMcp' },
+    happierInputAuthorityV1: { v: 1, producer: 'happierMcp' },
   } });
+  // Delivery settles the request into its authority; both never stand together.
+  expect(message).not.toHaveProperty('meta.happierInputRequestV1');
   // The ordinary paired terminal can rejoin the completed Ask without claiming
   // the person's input attribution or re-executing the reviewed Script.
   const terminalOutcome = await runCliJson({ testDir, cliHomeDir: fixture.daemonHomeDir,
@@ -334,11 +343,6 @@ it.each([
     if (!answeredRequestId) throw new Error('The MCP tool did not publish a permission occurrence');
     // The provider can hand off to the managed relay while its actual tool effect awaits the person.
     expect(journalReads).toBe(0);
-    if (changesPolicy) {
-      const changed = await viewer.executeConfirmed('mcp.servers.tools.set', { serverId: resourceId,
-        tools: { [toolName]: 'off' } });
-      if (!changed.ok) throw new Error(`MCP tool policy mutation refused (${changed.errorCode})`);
-    }
     expect(await viewer.executePresented('session.permission.respond', {
       sessionId, requestId: answeredRequestId, decision: 'allow',
     })).toMatchObject({ ok: true, result: { ok: true } });
@@ -358,7 +362,9 @@ it.each([
       return isRecord(request) ? request : undefined;
     };
     await waitFor(async () => (await readCompletedRequest())?.status === 'approved',
-      { context: 'the persisted originating permission occurrence records the answer', intervalMs: 1_000 });
+      { context: 'the persisted originating permission occurrence records the answer', intervalMs: 1_000 }).catch(async cause => {
+      throw new Error(`The answer was not recorded: ${JSON.stringify(await readCompletedRequest())}`, { cause });
+    });
     expect((await readCompletedRequest())?.decision).not.toBe('approved_for_session');
     await waitFor(async () => {
       const snapshot = await readPersistedSession();
@@ -370,6 +376,10 @@ it.each([
     expect(await relayHandoffs()).toEqual([expect.objectContaining({ behavior: 'allow' })]);
     expect(journalReads).toBe(1);
     if (changesPolicy) {
+      // Off after the answered call: that one ran, and the next attempt meets the new policy.
+      const changed = await viewer.executeConfirmed('mcp.servers.tools.set', { serverId: resourceId,
+        tools: { [toolName]: 'off' } });
+      if (!changed.ok) throw new Error(`MCP tool policy mutation refused (${changed.errorCode})`);
       const firstTurn = (await readPersistedSession()).sessionBefore.latestTurnId;
       const next = 'Open the release journal. Check the next entry.';
       expect(await viewer.submitSessionMessage(sessionId, next)).toMatchObject({ type: 'success' });

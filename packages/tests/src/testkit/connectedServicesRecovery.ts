@@ -53,11 +53,8 @@ import { seedCliAuthForTestAccount } from './cliAuth';
 import { daemonControlPostJson } from './daemon/controlServerClient';
 import { fetchJson } from './http';
 import { writeTestManifestForServer } from './manifestForServer';
-import { ensureCliSharedDepsBuilt, ensureCliSourceDevSharedDepsCurrent } from './process/cliDist';
-import { shouldUseCliSourceEntrypoint } from './process/cliLaunchSpec';
 import { startServerLight, type StartedServer } from './process/serverLight';
 import { startTestDaemon, type StartedDaemon } from './daemon/daemon';
-import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy } from './httpRequestRecordingProxy';
 import { reserveAvailablePort } from './network/reserveAvailablePort';
 import type { StartedConnectedServicesCodexDaemonFixture } from './connectedServicesCodexDaemon';
 
@@ -755,7 +752,6 @@ export type StartedConnectedServicesClaudeDaemonFixture = Readonly<{
   controlToken: string | undefined;
   fakeClaudeLogPath: string;
   fakeClaudeScenario: string | null;
-  homeRequests?: HttpRequestRecordingProxy;
 }>;
 
 export async function startConnectedServicesClaudeDaemon(params: Readonly<{
@@ -768,8 +764,6 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
   accountSettings?: Record<string, unknown>;
   serverExtraEnv?: Record<string, string>;
   extraEnv?: Record<string, string>;
-  /** Observe actual Home admission without substituting its responses. */
-  recordHomeRequests?: true;
   /** Exercise the current terminal sign-in boundary for daemon disk credentials. */
   terminalCredential?: true;
   dbProvider?: Parameters<typeof startServerLight>[0]['dbProvider'];
@@ -787,14 +781,10 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
       ...(params.serverExtraEnv ?? {}),
     },
   });
-  let homeRequests: HttpRequestRecordingProxy | undefined;
   let daemon: StartedDaemon | undefined;
   // Until the fixture is returned, setup owns every acquired resource.
   try {
-    homeRequests = params.recordHomeRequests
-      ? await startHttpRequestRecordingProxy({ targetBaseUrl: server.baseUrl, captureRequestBody: true })
-      : undefined;
-    const serverBaseUrl = homeRequests?.baseUrl ?? server.baseUrl;
+    const serverBaseUrl = server.baseUrl;
     const auth = await createTestAuth(serverBaseUrl);
     const daemonHomeDir = resolve(join(params.testDir, 'daemon-home'));
     const workspaceDir = resolve(join(params.testDir, 'workspace'));
@@ -859,12 +849,6 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
       ...(params.extraEnv ?? {}),
     };
 
-    if (shouldUseCliSourceEntrypoint(daemonEnv)) {
-      // Prepare before daemon startup and the bounded spawn request, including
-      // when build-skip flags assume the shared publisher already ran.
-      await ensureCliSourceDevSharedDepsCurrent({ testDir: params.testDir, env: daemonEnv }, { prepare: true });
-    }
-    await ensureCliSharedDepsBuilt({ testDir: params.testDir, env: daemonEnv });
     daemon = await startTestDaemon({
       testDir: params.testDir,
       happyHomeDir: daemonHomeDir,
@@ -889,11 +873,10 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
       controlToken: daemon.state.controlToken,
       fakeClaudeLogPath: params.fakeClaudeLogPath,
       fakeClaudeScenario: params.fakeClaudeScenario ?? null,
-      ...(homeRequests ? { homeRequests } : {}),
     };
   } catch (error) {
     const errors: unknown[] = [error];
-    for (const cleanup of [() => daemon?.stop(), () => homeRequests?.stop(), () => server.stop()]) {
+    for (const cleanup of [() => daemon?.stop(), () => server.stop()]) {
       try { await cleanup(); } catch (cleanupError) { errors.push(cleanupError); }
     }
     if (errors.length > 1) throw new AggregateError(errors, 'Connected-services Claude setup and cleanup failed');
