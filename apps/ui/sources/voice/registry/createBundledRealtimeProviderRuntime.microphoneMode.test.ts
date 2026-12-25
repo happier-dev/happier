@@ -25,6 +25,7 @@ import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../packa
 import { ELEVENLABS_AGENT_CLIENT_EVENTS } from '../../../../../packages/plugins/elevenlabs/src/ui/voice/operations';
 import { getSharedVoiceAudioSessionCoordinator } from '@happier-dev/audio-stream-native';
 import type { RealtimeVoiceProviderRuntime } from '@happier-dev/plugin-sdk/voice/client';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { createBundledConversationRuntimeHostLease, getCurrentBundledConversationRuntimeHost } from './bundledConversationRuntimeHost';
 import { createExternalVoiceProviderActivationScope } from './externalVoiceProviderActivation.testkit';
@@ -55,7 +56,7 @@ await loadSyncSingletonForTests();
 
 type MicrophoneMode = 'host_webrtc' | 'host_pcm' | 'provider_managed';
 
-const voiceServerFeatures = { features: { voice: { enabled: true } }, capabilities: {} };
+const voiceServerFeatures = FeaturesResponseSchema.parse({ features: { voice: { enabled: true } }, capabilities: {} });
 
 /** Authored external provider: only its SDK mute/connection boundary is controlled. */
 async function createRuntimeForMode(

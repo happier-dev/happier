@@ -4,7 +4,7 @@ import { presentVoiceAgentFailure } from './presentVoiceAgentFailure.testSupport
 import { getAgentModelConfig } from '@happier-dev/agents';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureResponseSchema, type ExecutionRunEnsureOrStartRequest} from '@happier-dev/protocol/execution/runs/index';
-import type { ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
+import { ExternalActionRequesterInvocationBaseV1Schema, type ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunVoiceAgentIntentInputV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -341,7 +341,7 @@ describe('initializeVoiceAgentHandle', () => {
                         if (refusedStartCode) { const code = refusedStartCode; refusedStartCode = null; return { refusedStartCode: code }; }
                         const response = await start(ExecutionRunEnsureOrStartRequestSchema.parse({ start: runInput }));
                         const { caller, surface, authority } = context.invocation;
-                        const actionInvocation = { caller, surface, authority };
+                        const actionInvocation = ExternalActionRequesterInvocationBaseV1Schema.parse({ caller, surface, authority });
                         admittedRunInvocations.set(response.runId, actionInvocation);
                         return { runId: response.runId, callId: 'voice-call-1', sidechainId: 'voice-sidechain-1', actionInvocation,
                             ...(readyStartReceipt ? { voiceReady: readyStartReceipt } : {}) };
@@ -938,7 +938,7 @@ describe('initializeVoiceAgentHandle', () => {
             ownerAccountId: 'account-a',
             access: 'owner',
             isDecrypted: true,
-            header: { v: 1, kind: 'prompt_doc.v2', title: 'Welcome' } as any,
+            title: 'Welcome',
             rawHeader: { v: 1, kind: 'prompt_doc.v2', title: 'Welcome' },
             body: JSON.stringify({ v: 1, markdown: welcomeText, createdAtMs: 1, updatedAtMs: 1 }),
             headerVersion: 1,

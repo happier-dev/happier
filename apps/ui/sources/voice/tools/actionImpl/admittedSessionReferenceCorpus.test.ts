@@ -71,7 +71,7 @@ function retainUnfinishedPane(serverId: string, sessionIds: readonly string[]) {
         paneState: {
             summary: { sessionsReady: true, sessionCount: sessionIds.length }, visibleSessionListIndex: [],
             hasHiddenInactiveSessions: false, folderFeatureEnabledServerIds: [], showLoading: false, showEmptyState: false,
-            query: { active: true, byServerId: {}, source: null, coverageComplete: false,
+            query: { active: true, byServerId: {}, source: null, coverageComplete: false, hasContinuation: true,
                 statesByServerId: { [serverId]: {
                     requestedQueryKey: 'q', appliedQueryKey: 'q', addresses: sessionIds.map(sessionId => ({ serverId, sessionId })),
                     nextCursor: '1', hasNext: true, attentionNextCursor: null, attentionHasNext: false, phase: 'ready', freshnessAt: 1,
