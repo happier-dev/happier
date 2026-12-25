@@ -1,3 +1,4 @@
+import * as machineTransport from '@/session/transport/rpc/machineRpc';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeWorkspaceSyncPolicyDigest, createActionExecutor } from '@happier-dev/protocol';
@@ -143,8 +144,7 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
         // Set up from a Source: a Project the person added, so the Home's list includes it (owner 11-08).
         const portableRef = { ...ref, serverId: homeId, source: { sourceId: 'portable-source', revision: 1 } };
         const boundary = accountRows([refRow(portableRef), refRow({ ...refB, serverId: homeId }), graphRow()]);
-        const invoke = vi.fn().mockImplementation(async (method, request) => method.startsWith('usage.sources.') ? { sources: [] }
-          : method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
+        const invoke = vi.fn().mockImplementation(async (method, request) => method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
             ? request.operationId === 'portable-replace' && request.replaceRelationshipId !== 'rel-ab'
               ? { error: 'Handoff target root overlaps an active operation', errorCode: 'workspace_root_in_use' }
               : { type: 'not_required' }
@@ -191,9 +191,13 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
         const syncRead = await actions.workspaceSyncConflictsList!({ input: { controllerMachineId: ref.machineId, relationshipId: 'rel-ab', limit: 50 } })
           .catch(error => ({ errorCode: error.code }));
         expect.soft(syncRead).toMatchObject({ status: 'page', relationshipId: 'rel-ab' });
+        // Usage Sources go through the Home even on this computer; only that network hop is replaced.
+        const usageHop = vi.spyOn(machineTransport, 'callExactMachineRpc').mockResolvedValue({ sources: [] });
         const usage = await actions.usageSourceAction!({ actionId: 'usage.sources.discover', input: { serverId: homeId, machineId: 'machine-a' } }, context)
           .catch(error => ({ errorCode: error.code }));
         expect.soft(usage).toEqual({ sources: [] });
+        expect(usageHop).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-a', method: 'usage.sources.discover' }));
+        usageHop.mockRestore();
         const listed = await executor.execute('projects.list', { serverId: homeId }, context);
         expect(listed, JSON.stringify(listed))
           .toMatchObject({ ok: true, result: { items: [
