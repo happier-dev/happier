@@ -16,8 +16,7 @@ export { fxExternalSessionsContribution } from '../externalSessions/contribution
 
 const options = {
   transport: { kind: 'stdio', executable: { kind: 'systemTool', id: FX_ACP_COMMAND.toolId }, args: [...FX_ACP_COMMAND.args] },
-  definition: { modelConfigOptionId: 'model', allowExplicitUnlistedModels: true, permissionModeMapping: FX_PERMISSION_MODE_MAPPING,
-    sessionUpdates: FX_SESSION_UPDATES, usage: FX_PROMPT_USAGE,
+  definition: { modelConfigOptionId: 'model', allowExplicitUnlistedModels: true, sessionUpdates: FX_SESSION_UPDATES, usage: FX_PROMPT_USAGE,
     history: { forkCommand: {
       kind: 'jsonOutput',
         childSessionMethod: 'resume',
@@ -31,12 +30,15 @@ const options = {
   prepareExternalTranscriptSource: ({ environment }) => prepareOpenedFxTranscriptSource(environment),
 } satisfies AgentAcpRuntimeOptions;
 
-function createFxAcpOptions(request: Pick<AgentSessionOpenRequest, 'providerBinding' | 'launchEnvironment'>): AgentAcpRuntimeOptions {
-  if (!request.providerBinding && !hasFxConnectedAccount(request.launchEnvironment)) return options;
+function createFxAcpOptions(request: Pick<AgentSessionOpenRequest, 'providerBinding' | 'launchEnvironment' | 'configuration'>): AgentAcpRuntimeOptions {
+  // The start argument holds for this process only; an ACP mode call would replace the person's own FX default.
+  const permissionMode = FX_PERMISSION_MODE_MAPPING[request.configuration?.permissionIntent.value ?? 'default'];
+  const launched = { ...options, transport: { ...options.transport, args: [...options.transport.args, '--permission-mode', permissionMode] } };
+  if (!request.providerBinding && !hasFxConnectedAccount(request.launchEnvironment)) return launched;
   const selectedKey = FX_NATIVE_KEY_PURPOSES.find(row => Object.hasOwn(request.launchEnvironment?.values ?? {}, row.environmentKey));
   const connectedServiceId = selectedKey && buildQualifiedPluginContributionKey(selectedKey.service);
   // Native choices carry no independent observation of membership in the selected source.
-  return { ...options, definition: { ...options.definition, sessionUpdates: { ...FX_SESSION_UPDATES,
+  return { ...launched, definition: { ...options.definition, sessionUpdates: { ...FX_SESSION_UPDATES,
     projectOutputDiagnostic: (text, turn) => projectFxOutputDiagnostic(text, turn, connectedServiceId) }, models: {
     catalogConfidence: 'account_unverified',
     projectModel: (_raw, model) => model,
@@ -92,8 +94,18 @@ async function verifyProviderBinding(
   if (facts.model !== binding.model.id) throw refuse('model_mismatch');
 }
 
+// A list holds only while FX asks: `auto` edits files itself, and pages are fetched without asking in every mode.
+// The host refuses a list under YOLO. An empty one stays open, because Happier's own text tasks arrive that way.
+function refuseUnenforceableToolList(configuration: AgentSessionOpenRequest['configuration']): void {
+  if (configuration?.unlistedTools !== 'deny' || !configuration.allowedTools?.length
+    || (configuration.allowedTools.includes('WebFetch') && configuration.permissionIntent.value !== 'safe-yolo')) return;
+  throw new PluginError({ code: 'agent_tool_list_unsupported', retryable: false,
+    message: 'FX cannot keep to this tool list. Use Ask with WebFetch in the list, or choose another Agent.' });
+}
+
 export const createFxAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({ surfaces: { terminal: FX_TERMINAL_CONTRIBUTION }, sessions: {
   open: createAcpConversationOpener(async (request, context) => {
+    refuseUnenforceableToolList(request.configuration);
     await verifyProviderBinding(request, context);
     const { configuration } = request;
     const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, configuration?.model.value);

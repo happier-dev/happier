@@ -39,8 +39,8 @@ const AGENTS = {
   // The mode ids of Droid 1.40.0.
   droid: { modes: ['normal', 'spec', 'auto-low', 'auto-medium', 'auto-high'], mapping: createDroidAcpDefinition().permissionModeMapping,
     lockedOption: undefined },
-  // The mode ids of FX 0.0.14.
-  fx: { modes: ['auto', 'ask', 'full-access'], mapping: FX_PERMISSION_MODE_MAPPING,
+  // The mode ids of FX 0.0.21, which takes the first one as a start argument.
+  fx: { modes: ['auto', 'ask', 'full-access'], mapping: FX_PERMISSION_MODE_MAPPING, flag: '--permission-mode',
     lockedOption: readLockedOption(FX_MANIFEST.contributes.agents) },
 } as const;
 
@@ -51,7 +51,8 @@ async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string
     import { writeFileSync } from 'node:fs';
     import { createInterface } from 'node:readline';
     const modes = ${JSON.stringify(agent.modes)};
-    let mode = modes[0];
+    const flag = process.argv.indexOf('--permission-mode');
+    let mode = flag < 0 ? modes[0] : process.argv[flag + 1];
     const save = () => writeFileSync(${JSON.stringify(modePath)}, mode);
     const options = () => [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode,
       options: modes.map(value => ({ value, name: value })) }];
@@ -76,7 +77,8 @@ async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string
     permissionIntent: { value: permission, updatedAtMs: time }, options: {} };
   const session = await createPublicAcpSession({ kind: 'create', cwd: dir, sessionId: `host-${agentId}`, configuration }, {
     transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'peer' } },
-    definition: { mcp: { policy: 'drop' }, permissionModeMapping: agent.mapping },
+    definition: { mcp: { policy: 'drop' }, ...('flag' in agent
+      ? { permissionModeArgv: { flag: agent.flag, map: agent.mapping } } : { permissionModeMapping: agent.mapping }) },
   }, {
     pluginId: `happier.agent.${agentId}`, agentId, signal, isCurrent: () => true,
     readOnlyPermissionModeConfigOptionId: agent.lockedOption,
@@ -125,7 +127,6 @@ describe('native approval levels sent as a Mode', () => {
     ['qwen', 'auto', 'safe-yolo', 'plan'],
     ['devin', 'bypass', 'yolo', 'ask'],
     ['droid', 'auto-medium', 'yolo', 'normal'],
-    ['fx', 'full-access', 'yolo', 'ask'],
   ] as const)('runs %s in %s only while the permission mode allows it', async (agentId, level, permission, readOnlyMode) => {
     await withTempDir('approval-levels-', async dir => {
       const agent = await openAgent(dir, agentId, level, permission);
@@ -136,6 +137,18 @@ describe('native approval levels sent as a Mode', () => {
         await agent.choose({ permission });
         expect(agent.nativeMode()).toBe(level);
       } finally { await agent.session.dispose(); }
+    });
+  });
+
+  it('leaves FX for a restart when the permission changes, and opens it in full access only under YOLO', async () => {
+    await withTempDir('approval-levels-', async dir => {
+      const agent = await openAgent(dir, 'fx', 'full-access', 'yolo');
+      try {
+        expect(agent.nativeMode()).toBe('full-access');
+        await expect(agent.choose({ permission: 'read-only' })).resolves.toMatchObject({ status: 'unsupported' });
+      } finally { await agent.session.dispose(); }
+      const reopened = await openAgent(dir, 'fx', 'full-access', 'read-only');
+      try { expect(reopened.nativeMode()).toBe('ask'); } finally { await reopened.session.dispose(); }
     });
   });
 
@@ -203,7 +216,7 @@ describe('the Mode and options a message carries', () => {
     });
   }
 
-  it.each([['qwen', 'default', 'yolo'], ['fx', 'auto', 'full-access']] as const)(
+  it.each([['qwen', 'default', 'yolo'], ['fx', 'ask', 'full-access']] as const)(
     'keeps %s within the permission limit of the computer', async (agentId, allowed, level) => {
       Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
         schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: 'default' } })) });

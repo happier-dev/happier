@@ -348,7 +348,13 @@ function writePublicComposerAgent(dir: string): string {
       const modeState = () => ({ currentModeId: 'default', availableModes: [
         { id: 'default', name: 'Default' }, { id: 'auto_edit', name: 'Auto edit' }, { id: 'yolo', name: 'YOLO' },
       ] });
+      // Droid always offers its modes; Happier doesn't start it without its asking one.
+      const offersAskingMode = ['bundled-retained-droid', 'retained-native-fork', 'sidechain-droid-task-result'].includes(scenario);
+      let answering;
       const ok = (id, result) => {
+        if (offersAskingMode && ['session/new', 'session/load', 'session/resume', 'session/fork'].includes(answering)) {
+          result = { ...result, modes: { currentModeId: 'auto', availableModes: ['auto', 'normal'].map(id => ({ id, name: id })) } };
+        }
         // A successful config setter returns the complete current catalog.
         // An empty catalog would withdraw reviewDepth before the next update.
         if (scenario === 'configuration-update' && result.configOptions) {
@@ -439,6 +445,7 @@ function writePublicComposerAgent(dir: string): string {
         for (const line of lines) {
           if (!line.trim()) continue;
           const request = JSON.parse(line);
+          answering = request.method;
           if (scenario === 'sidechain-permission') {
             if (request.method === undefined && request.id === 'replay-permission-1') {
               writeFileSync(join(process.env.REPLAY_PERMISSION_EVIDENCE, 'permission-reply.json'), JSON.stringify(request.result));

@@ -23,7 +23,7 @@ export const AGENT_DEFINITION = Object.freeze({
     tools: { delivery: 'native_mcp', support: 'supported' },
   },
   sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode',
-    // Not what YOLO selects: FX keeps a selected mode as its default, so later Default Sessions would never ask.
+    // Not what YOLO selects: Full access skips FX's safety review.
     agentModeIds: ['full-access'], modePermissionModes: { 'full-access': 'yolo' },
   } as const,
   sessionModesKind: 'acpAgentModes',

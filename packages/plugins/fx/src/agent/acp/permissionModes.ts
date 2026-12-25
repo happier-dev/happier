@@ -1,9 +1,11 @@
 import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 
-// FX 0.0.14 renamed v0.0.13's `code` policy to `auto`. Both identities retain
-// automatic safety review; `full-access` bypasses it and is never a candidate.
+// FX opens in the mode it used last, so every permission names one. It has no
+// mode of its own for Plan. `full-access` skips FX's safety review and is never one.
 export const FX_PERMISSION_MODE_MAPPING = {
-  default: null,
-  'read-only': ['ask'],
-  'safe-yolo': ['auto', 'code'],
+  default: 'ask',
+  'read-only': 'ask',
+  plan: 'ask',
+  'safe-yolo': 'auto',
+  yolo: 'auto',
 } satisfies AgentAcpRuntimeDefinition['permissionModeMapping'];

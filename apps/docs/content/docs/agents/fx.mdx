@@ -9,6 +9,9 @@ the version installed on your Agent machine.
 
 ## Requirements
 
+Happier needs FX 0.0.17 or newer; `fx upgrade` updates an older one, which
+otherwise stops at the start with an error about `--permission-mode`.
+
 Install FX with its vendor installer, ensure `fx` is on `PATH`, then sign in:
 
 ```bash
@@ -33,19 +36,25 @@ configuration options advertised by FX's ACP server instead of keeping a
 separate model list. New sessions, resume, cancellation, follow-up prompts, and
 execution runs use the shared ACP lifecycle.
 
-In 0.3 development, Safe-YOLO selects FX's advertised `auto` mode, or `code`
-on older versions that advertise that name. No permission mode selects
-`full-access`. You can choose it as **Mode** while the permission mode is YOLO;
+In 0.3 development, the permission you choose sets FX's mode at every start and
+resume. **Ask**, **Read only** and **Plan** select
+FX's `ask` mode; FX has no planning mode of its own. **Auto** and **YOLO** select
+its `auto` mode. When you change the permission in a running session, Happier
+restarts FX with your next message and continues the same conversation. No
+permission mode selects `full-access`. You can choose it as **Mode** while the
+permission mode is YOLO;
 under a stricter one it isn't offered, and an earlier choice stops counting.
-Read-only selects FX's `ask` policy. These are native permission policies;
+In `ask`, FX asks before it changes files or runs commands, but it fetches web
+pages without a question in every mode, also under **Read only**. A run with a
+tool list therefore starts only when the list includes `WebFetch`, and never
+under **Auto** or **YOLO**. These are native permission policies;
 they do not sandbox FX's process or prevent it from accessing the filesystem.
-If FX advertises no matching mode, Happier refuses to apply the preset.
 
-In FX 0.0.14, choosing a mode in Happier also saves FX's default for future
-sessions, including terminal sessions using the same user profile.
+The permission holds only for the session you started in Happier; FX's own
+default stays as it was. Choosing `full-access` as **Mode** is different: FX
+saves it as its default, also for the terminal sessions of the same user profile.
 
-FX 0.0.14 does not surface subagent approval requests over ACP. Approvals needed
-by supervised child tasks cannot be shown or answered in Happier.
+FX 0.0.21 also asks in Happier when one of its subagents needs an approval.
 
 In-flight text steering is also supported in 0.3 development when FX advertises
 its steering extension. FX accepts text up to 64 KiB in UTF-8, including separators
