@@ -322,7 +322,7 @@ test('a program keeps one line of its own in the note others share, for as long 
   tell('no disk');
   assert.equal(existsSync(join(home, 'NOW.md')), false, 'it does not start the note');
   writeFileSync(join(home, 'NOW.md'), '# Now\n- one\n- two\n');
-  tell('only 7 GB\nfree');
+  tell('only 7 GB\r\nfree\r'); // as ssh writes it
   assert.match(shared(), /^# Now\n- \d\d:\d\dZ LOOP \(writes this line itself\): only 7 GB \| free\n- one\n- two\n$/u);
   writeFileSync(join(home, 'NOW.md'), shared().replace('# Now\n', '# Now\n- newer\n'));
   tell('only 6 GB');
