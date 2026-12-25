@@ -435,7 +435,7 @@ export async function runSessionMessagesPagePipeline(params: {
     shouldStartPage?: (isCurrent: () => boolean) => boolean;
     /** Sparse repair admits named rows and already-materialized neighbors, never unseen spill rows. */
     messageIds?: ReadonlySet<string>;
-    isMessageMaterialized?: (messageId: string) => boolean;
+    isMessageMaterialized?: (messageId: string, localId: string | null) => boolean;
     /** Exact server rows whose hidden message-updated event authorized replacement. */
     authoritativeUpdateMessageIds?: ReadonlySet<string>;
     request: (path: string) => Promise<Response>;
@@ -494,7 +494,7 @@ export async function runSessionMessagesPagePipeline(params: {
             params.messageIds
             && !params.messageIds.has(msg.id)
             && !existingMessages?.has(msg.id)
-            && params.isMessageMaterialized?.(msg.id) !== true
+            && params.isMessageMaterialized?.(msg.id, msg.localId ?? null) !== true
         ) {
             continue;
         }
@@ -614,7 +614,7 @@ export async function runSessionMessagesPagePipeline(params: {
                 // A row that came live as a new message is held without a recorded revision.
                 const isNewerRevision = currentUpdatedAt !== undefined
                     ? inputUpdatedAt > currentUpdatedAt
-                    : params.isMessageMaterialized?.(decrypted.id) === true;
+                    : params.isMessageMaterialized?.(decrypted.id, decrypted.localId ?? null) === true;
                 if (isAuthoritativeUpdate || isNewerRevision || params.authoritativeUpdateMessageIds?.has(normalized.id)) {
                     normalized.isAuthoritativeUpdate = true;
                 }

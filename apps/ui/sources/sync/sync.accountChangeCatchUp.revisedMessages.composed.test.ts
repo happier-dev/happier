@@ -5,16 +5,21 @@ import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture 
 
 describe('sync AccountChange catch-up projection · messages changed while the Home was away', () => {
     const id = 'revised-while-away';
-    type Row = Readonly<{ seq: number; text: string; updatedAt: number; fromAgent?: true }>;
+    type Row = Readonly<{ seq: number; text: string; updatedAt: number; fromAgent?: true;
+        /** The Agent's own id for this text while it streams; the Home gives the stored row another one. */
+        segment?: Readonly<{ localId: string; state: 'streaming' | 'complete' }> }>;
     const wireRow = (row: Row) => ({
-        id: `m${row.seq}`, seq: row.seq, localId: null, sidechainId: null, createdAt: row.seq, updatedAt: row.updatedAt,
+        id: `m${row.seq}`, seq: row.seq, localId: row.segment?.localId ?? null, sidechainId: null, createdAt: row.seq, updatedAt: row.updatedAt,
         content: { t: 'plain' as const, v: row.fromAgent
-            ? { role: 'agent', content: { type: 'acp', agentId: 'test-agent', data: { type: 'message', message: row.text } } }
+            ? { role: 'agent', content: { type: 'acp', agentId: 'test-agent', data: { type: 'message', message: row.text } },
+                ...(row.segment ? { meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: row.segment.localId,
+                    segmentState: row.segment.state, updatedAtMs: row.updatedAt } } } : {}) }
             : { role: 'user', content: { type: 'text', text: row.text } } },
     });
     type Runtime = SyncAccountChangeCatchUpHarness & Readonly<{
         refreshSessionMessages(sessionId: string): Promise<void>;
         onSessionVisible(sessionId: string): void;
+        consumeSessionRealtimeEphemeralForHome(input: unknown): Promise<void>;
     }> & { lastSocketOfflineDurationMs: number | null; liveRevisionsMissedSinceMs: number | null; socketOfflineCatchUpConsumedSessionIds: Set<string> };
 
     /** An open or retained Session whose first page came from a transcript the test then changes. */
@@ -61,7 +66,9 @@ describe('sync AccountChange catch-up projection · messages changed while the H
             hide: () => markSessionSurfaceHidden(id, serverId),
             show: () => { markSessionSurfaceVisible(id, serverId); runtime.onSessionVisible(id); },
             failReads: (fail: boolean) => { failReads = fail; },
-            revise: (seq: number, text: string, updatedAt: number) => { rows.set(seq, { ...rows.get(seq), seq, text, updatedAt }); },
+            revise: (seq: number, text: string, updatedAt: number, segment?: Row['segment']) => {
+                rows.set(seq, { ...rows.get(seq), seq, text, updatedAt, ...(segment ? { segment } : {}) });
+            },
             /** The Agent's row reaches the open page over its socket; no read ever brought it. */
             arriveLive: async (seq: number, text: string) => {
                 const row: Row = { seq, text, updatedAt: seq, fromAgent: true };
@@ -70,6 +77,21 @@ describe('sync AccountChange catch-up projection · messages changed while the H
                     body: { t: 'new-message', sid: id, delivery: 'full', message: wireRow(row) } });
                 await expect.poll(() => texts().at(-1)).toBe(text);
                 reads.length = 0;
+            },
+            /** The Agent's text streams into the open page under its own id, before any stored row. */
+            streamLive: async (seq: number, text: string) => {
+                const row: Row = { seq, text, updatedAt: seq, fromAgent: true,
+                    segment: { localId: 'agent:conversation:message', state: 'streaming' } };
+                rows.set(seq, row);
+                await runtime.consumeSessionRealtimeEphemeralForHome({ serverId, encryption: null, isCurrent: () => true, update: {
+                    type: 'transcript-stream-segment', sessionId: id, message: { localId: row.segment!.localId,
+                        content: wireRow(row).content, createdAt: seq, updatedAt: seq } } });
+                await expect.poll(() => texts().at(-1)).toBe(text);
+                reads.length = 0;
+            },
+            storeLive: async (seq: number) => {
+                await runtime.handleUpdate({ id: `live-${seq}`, seq, createdAt: seq,
+                    body: { t: 'new-message', sid: id, delivery: 'full', message: wireRow(rows.get(seq)!) } });
             },
             /** The socket closed and came back: the same facts its status owner records. */
             reconnectAfterOutage: (offlineMs = 73_000) => {
@@ -128,6 +150,22 @@ describe('sync AccountChange catch-up projection · messages changed while the H
             await session.runtime.refreshSessionMessages(id);
             if (pruned) await session.catchUpPruned(900);
             else await session.catchUp(9, { transcriptSeq: 4, transcriptRevisedAtCursor: 8 });
+            await expect.poll(session.texts).toEqual(['row 1', 'row 2', 'row 3', 'Local turn active. The whole answer.']);
+        } finally { session.hide(); }
+    });
+
+    it.each([
+        ['before the Home stored it', false],
+        ['and as a stored row', true],
+    ])('shows the finished answer whose first half streamed in under the Agent\'s own id %s', async (_when, stored) => {
+        const session = await openSession();
+        try {
+            await session.streamLive(4, 'Local turn active.');
+            if (stored) await session.storeLive(4);
+            session.reconnectAfterOutage();
+            session.revise(4, 'Local turn active. The whole answer.', 40, { localId: 'agent:conversation:message', state: 'complete' });
+            await session.runtime.refreshSessionMessages(id);
+            await session.catchUp(9, { transcriptSeq: 4, transcriptRevisedAtCursor: 8 });
             await expect.poll(session.texts).toEqual(['row 1', 'row 2', 'row 3', 'Local turn active. The whole answer.']);
         } finally { session.hide(); }
     });

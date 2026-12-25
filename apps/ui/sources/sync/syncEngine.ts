@@ -15047,11 +15047,14 @@ class Sync {
                       targets,
                       shouldStartPage,
                       pageSize: SESSION_MESSAGES_PAGE_SIZE,
-                      // The transcript index knows every held row by its Home id; `messageIds` leaves out an Agent's text.
-                      isMessageMaterialized: (id) => {
+                      // The transcript index knows every held row; `messageIds` leaves out an Agent's text. Text that
+                      // streamed in keeps the Agent's id, so only the local id connects it to the Home's row.
+                      isMessageMaterialized: (id, localId) => {
                           const reducerState = storage.getState().sessionMessages[sessionId]?.reducerState;
-                          return reducerState !== undefined
-                              && (reducerState.messageIds.has(id) || readTranscriptIndex(reducerState).byId.has(id));
+                          if (reducerState === undefined) return false;
+                          const index = readTranscriptIndex(reducerState);
+                          return reducerState.messageIds.has(id) || index.byId.has(id)
+                              || (localId !== null && index.byLocalId.has(localId));
                       },
                       getSessionEncryption: (id) => read.encryption?.getSessionEncryption(id) ?? null,
                       isSessionKnown: read.isSessionKnown,

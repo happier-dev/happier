@@ -393,7 +393,8 @@ reads this fact (`readSessionRetainedTranscriptRevisionV1`) and re-reads the hel
 end of an open transcript, one page, through the stale-transcript repair; a
 transcript nobody views is read when it is opened. That repair updates every row
 the transcript holds, also one that only ever came live and so has no recorded
-revision. The changes cursor passes the
+revision, and one that streamed in and so is held under the Agent's id: the
+row's `localId` connects those two. The changes cursor passes the
 row only after that read, so a failed one is repeated by the next catch-up. In a
 transcript held further back than one page, an older revised row that the feed no
 longer names stays as it was until the transcript is loaded again.
