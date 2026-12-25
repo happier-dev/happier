@@ -268,10 +268,14 @@ export async function resolveClaudeInstalledEffortSupport(input: Parameters<Clau
   return (await readClaudeInstalledLaunchSupport(input)).supportsEffort;
 }
 
+function projectReason<T extends Readonly<{ providerErrorMessage?: string }>>(cause: T): T {
+  return cause.providerErrorMessage
+    ? { ...cause, providerErrorMessage: projectPluginFailureText(new Error(cause.providerErrorMessage)) } : cause;
+}
+
 function diagnostic(code: string, message: string, error?: unknown): PluginDiagnosticData {
   const failureCause = projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn');
-  const { providerErrorMessage: _privateMessage, ...safeCause } = failureCause ?? {};
-  return { code, severity: 'error', message, ...(failureCause ? { details: { failureCause: safeCause } } : {}) };
+  return { code, severity: 'error', message, ...(failureCause ? { details: { failureCause: projectReason(failureCause) } } : {}) };
 }
 
 function jsonValue(value: unknown) {
@@ -352,9 +356,6 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         target: { agentId: 'claude' }, error: event.issue, normalizedDetails: event.issue,
         ...(issuedIdentity ? {selection: issuedIdentity} : runtimeAuthServiceId ? { selection: { serviceId: runtimeAuthServiceId } } : {}),
       });
-      const { providerErrorMessage, ...failureFacts } = event.issue.failureCause ?? {};
-      const startupReason = event.issue.failureCause?.phase === 'client_start' && providerErrorMessage
-        ? projectPluginFailureText(new Error(providerErrorMessage)) : undefined;
       return {
         kind: event.kind,
         turnId: event.turnId,
@@ -364,9 +365,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
           details: {
             v: 1,
             source: event.issue.source,
-            ...(event.issue.failureCause ? { failureCause: jsonValue({ ...failureFacts,
-              ...(startupReason ? { providerErrorMessage: startupReason } : {}),
-            }) } : {}),
+            ...(event.issue.failureCause ? { failureCause: jsonValue(projectReason(event.issue.failureCause)) } : {}),
             ...(runtimeAuthClassification ? { runtimeAuthClassification: jsonValue(runtimeAuthClassification) } : {}),
             ...(event.issue.usageLimit ? { usageLimit: jsonValue(event.issue.usageLimit) } : {}),
             ...(event.issue.temporaryThrottle ? { temporaryThrottle: jsonValue(event.issue.temporaryThrottle) } : {}),
