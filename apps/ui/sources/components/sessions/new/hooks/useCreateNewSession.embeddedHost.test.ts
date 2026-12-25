@@ -18,6 +18,7 @@ import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happi
 import { sealEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -895,6 +896,44 @@ describe('useCreateNewSession (embedded new chat)', () => {
     await hook.unmount();
     runtime.dispose();
     resetRuntimeFetch();
+  });
+
+  const ownerReason = 'Acme Models on studio-mac could not open /srv/private for owner@example.test';
+  it.each([
+    { label: 'the stopped computer', retryable: true, refusal: { ok: true, result: { type: 'error', code: 'machine_offline', retryable: true } } },
+    { label: 'the signed-out Agent', retryable: false, refusal: { ok: true, result: { type: 'error', code: 'agent_signed_out', agentId: 'codex', retryable: false } } },
+    { label: 'the Provider', retryable: false, refusal: { ok: true, result: { type: 'error', code: 'spawn_failed', retryable: false,
+      providerError: createProviderErrorV1('provider_endpoint_unavailable') } } },
+    { label: 'the start\'s own words', retryable: true, refusal: { ok: false, errorCode: 'spawn_failed', error: ownerReason, details: {
+      type: 'error', code: 'spawn_failed', retryable: true, launchError: { kind: 'launch_error', code: 'spawn_failed', message: ownerReason } } } },
+    { label: 'a model the Embed does not allow', retryable: true, says: 'session.pendingMessages.admissionRejected.modelNotGranted', refusal: { ok: true, result: {
+      type: 'error', code: 'spawn_failed', retryable: false, providerError: createProviderErrorV1('model_not_granted') } } },
+    { label: 'a refused Action', retryable: true, refusal: { ok: false, errorCode: 'target_unavailable', error: ownerReason } },
+  ] as const)('tells an Embed\'s visitor nothing of the owner\'s when a new chat is refused for $label', async ({ refusal, retryable, ...own }) => {
+    const { useCreateNewSession, storageState, modalAlertSpy } = await setupHarness();
+    const { EmbedSessionCreationFailure } = await import('@/embed/runtime/creationFailure');
+    const params = createRetryParams(storageState.settings, {
+      directoryKind: 'managed', promptStore: createNewSessionPromptStore('Keep me'),
+      selectedMachine: createMachineFixture({ id: 'm1', metadata: { displayName: 'studio-mac', host: 'studio-mac' } }),
+    });
+    const host = await embeddedHost({ onCreate: async () => { throw new EmbedSessionCreationFailure(refusal); }, onHandedOff: vi.fn() });
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const hook = await renderHook(() => useCreateNewSession(params), {
+      wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
+    });
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      const line = hook.getCurrent().startFailureLine;
+      expect(line?.text).toBe('says' in own ? own.says : 'common.requestFailed');
+      expect(line?.action?.label).toBe(retryable ? 'common.retry' : 'approvals.technicalDetails');
+      expect(modalAlertSpy).not.toHaveBeenCalled();
+      expect(params.router.push).not.toHaveBeenCalled();
+      expect(params.promptStore.getPrompt()).toBe('Keep me');
+      const details = retryable ? line?.secondaryAction : line?.action;
+      details?.onPress();
+      expect(modalAlertSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(modalAlertSpy.mock.calls)).not.toMatch(/Acme|studio-mac|private|owner@/);
+    } finally { await hook.unmount(); }
   });
 
   it.each([

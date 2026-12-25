@@ -115,7 +115,7 @@ describe('frame credential authority', () => {
             type: 'error', code: 'incompatible_target', retryable: false,
             incompatibleTarget: { reason: 'checkout_unavailable' },
         }) } },
-    ])('preserves $name through the HTTP runtime and embedded creator to the existing presenter', async ({ name, execution }) => {
+    ])('keeps $name through the HTTP runtime and gives the visitor\'s new chat none of its facts', async ({ name, execution }) => {
         let spawns = 0;
         let operationReads = 0;
         setRuntimeFetch(async url => {
@@ -135,14 +135,18 @@ describe('frame credential authority', () => {
             await runtime.initialize({ parentOrigin: 'https://allowed.example', credential: {
                 token: 'child', expiresAt: new Date(Date.now() + 900_000).toISOString(),
             } });
-            const executor = createEmbeddedNewChatSpawnExecutor({ readOnCreate: () => runtime.createSession, onSpawned });
+            let refused: unknown;
+            const executor = createEmbeddedNewChatSpawnExecutor({ readOnCreate: () => (draft, attempt) => runtime.createSession(draft, attempt)
+                .catch((error: unknown) => { refused = error; throw error; }), onSpawned });
             const result = await executor({ creationKey: SessionCreationKeyV1Schema.parse(`refused-${name.replaceAll(' ', '-')}`),
                 executionTarget: { serverId: endpointUrl, machineId: 'bound-machine' }, directory: { kind: 'managed' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             }, { surface: 'ui', actionRequestId: 'refused-creation' });
-            expect(result).toEqual(execution);
-            if (name === 'native refusal' && result.ok && result.result.type === 'error') {
-                expect(resolveSessionSpawnNewResultFailureMessage(result.result))
+            expect(refused).toMatchObject({ actionResult: execution });
+            expect(result).toEqual(execution.ok ? { ok: true, result: { type: 'error', code: 'spawn_failed', retryable: false } }
+                : { ok: false, errorCode: execution.errorCode, error: execution.errorCode });
+            if (name === 'native refusal' && execution.ok && execution.result.type === 'error') {
+                expect(resolveSessionSpawnNewResultFailureMessage(execution.result))
                     .toContain('native_agent_privileged_effect_authority_unavailable');
             }
             expect({ spawns, operationReads }).toEqual({ spawns: 1, operationReads: 0 });

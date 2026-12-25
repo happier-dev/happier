@@ -41,6 +41,8 @@ function presentSendNowFailure(
     serverId: string | undefined,
     failure: Extract<Awaited<ReturnType<ReturnType<typeof createDefaultActionExecutor>['execute']>>, { ok: false }>,
 ): void {
+    // Home still holds the message; why the owner's side refused it isn't the visitor's to read.
+    if (isEmbedWindowContext()) return Modal.alert(t('session.embedded.nobodyCanAnswer'));
     const presentation = resolveResumeFailurePresentation({ errorCode: failure.errorCode, errorMessage: failure.error,
         details: failure.details, failureCause: failure.failureCause }, t('session.pendingMessages.errors.sendFailed'), null, session);
     if (presentation.kind !== 'agent_setup') {
@@ -57,8 +59,8 @@ function presentSendNowFailure(
         agentId,
         agentTitle: resolveSessionActionDefaultBackendTitle({ session, fallbackTitle: agentId ? formatAgentLikeIdForDisplay(agentId) : null }),
         machineName: getMachineSentenceName(machine),
-        // A Machine this person cannot open, or an embedded frame, has nowhere to lead.
-        setupTarget: machine && machineServerId && !isEmbedWindowContext() ? { machineId: machine.id, serverId: machineServerId } : null,
+        // A Machine this person cannot open has nowhere to lead.
+        setupTarget: machine && machineServerId ? { machineId: machine.id, serverId: machineServerId } : null,
         openSetup: (href) => router.push(admitInternalRouteHref(href)),
     });
 }

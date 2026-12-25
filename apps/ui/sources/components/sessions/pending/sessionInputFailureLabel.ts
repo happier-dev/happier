@@ -1,0 +1,67 @@
+import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import type { TranslationKeyNoParams } from '@/text';
+
+/** Run-launch failures and unconfirmed submission outcomes surfaced by the draft or Start Action. */
+export type ExecutionRunLaunchFailureCode =
+    | 'execution_run_target_changed'
+    | 'execution_run_secret_reference_overlay_update_required'
+    | 'model_structured_output_unsupported'
+    | 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING'
+    | typeof RPC_ERROR_CODES.OUTCOME_UNKNOWN;
+
+export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode
+    | 'session_attachment_upload_checkpoint_stale' | typeof SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1;
+
+/**
+ * The single code → copy owner for target-admission and Run-launch failures. Producers throw errors
+ * carrying `code` (`sync/engine/pending/pendingQueueV2.ts`, the Run draft) and the presentation
+ * boundary resolves copy here; a raw snake_case code is never user-facing text.
+ */
+const sessionInputFailureLabelKeys = {
+    session_input_muted: 'settingsCoordination.inputMuted',
+    session_input_invalid: 'session.pendingMessages.admissionRejected.invalid',
+    model_not_granted: 'session.pendingMessages.admissionRejected.modelNotGranted',
+    permission_mode_not_granted: 'session.pendingMessages.admissionRejected.permissionModeNotGranted',
+    session_model_transition_apply_failed: 'session.modelTransitionFailure.title',
+    team_credential_binding_not_current: 'session.startFailure.cause.team_credential_binding_not_current',
+    session_team_credential_binding_rejected: 'session.startFailure.cause.teamCredential',
+    // Only a machine's automatic follow-up carries this; a later turn already took its place.
+    session_input_recovery_stale: 'session.pendingMessages.discarded.label',
+    attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
+    session_attachment_upload_checkpoint_stale: 'attachments.alerts.uploadGoneBody',
+    session_input_archived: 'session.pendingMessages.admissionRejected.archived',
+    [SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1]: 'runPage.machineNotShared',
+    session_input_unauthorized: 'session.pendingMessages.admissionRejected.unauthorized',
+    session_access_forbidden: 'session.pendingMessages.admissionRejected.steerAccessRequired',
+    session_input_target_unavailable: 'session.pendingMessages.admissionRejected.targetUnavailable',
+    session_input_machine_binding_unavailable: 'session.pendingMessages.admissionRejected.targetUnavailable',
+    session_input_storage_unavailable: 'session.pendingMessages.admissionRejected.storageUnavailable',
+    session_input_target_update_required: 'session.pendingMessages.admissionRejected.targetUpdateRequired',
+    session_input_cancelled: 'session.pendingMessages.admissionRejected.cancelled',
+    session_input_untrusted_assertion: 'session.pendingMessages.admissionRejected.untrustedAssertion',
+    session_input_idempotency_conflict: 'session.pendingMessages.admissionRejected.idempotencyConflict',
+    session_input_source_authority_mismatch: 'session.pendingMessages.admissionRejected.sourceAuthorityMismatch',
+    session_input_permission_ceiling_rejected: 'session.pendingMessages.admissionRejected.permissionCeilingRejected',
+    session_input_encryption_mode_mismatch: 'session.pendingMessages.admissionRejected.encryptionModeMismatch',
+    execution_run_target_changed: 'sessionDrafts.executionRunStart.targetChanged',
+    execution_run_secret_reference_overlay_update_required: 'sessionDrafts.executionRunStart.secretReferenceOverlayUpdateRequired',
+    model_structured_output_unsupported: 'walkthrough.generationFailure.modelUnavailable',
+    RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING: 'session.staleRunner.banner.body',
+    [RPC_ERROR_CODES.OUTCOME_UNKNOWN]: 'sessionDrafts.executionRunStart.submittedUnknown',
+} satisfies Record<SessionInputFailureCode, TranslationKeyNoParams>;
+
+function isSessionInputFailureCode(value: unknown): value is SessionInputFailureCode {
+    return typeof value === 'string' && Object.prototype.hasOwnProperty.call(sessionInputFailureLabelKeys, value);
+}
+
+export function createSessionInputFailureError(code: SessionInputFailureCode): Error & { code: SessionInputFailureCode } {
+    return Object.assign(new Error(code), { code });
+}
+
+/** The copy key for a coded failure, or `null` when the error carries no known code. */
+export function getSessionInputFailureLabelKey(error: unknown): TranslationKeyNoParams | null {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+    return isSessionInputFailureCode(code) ? sessionInputFailureLabelKeys[code] : null;
+}

@@ -4239,7 +4239,8 @@ export function useSessionComposerController({
     ]);
 
     const homeCloudAccount = React.useMemo(() => {
-        if (!ownsSession || !cloudSession || session.runtimePlacement?.kind !== 'home' || !agentId) return null;
+        // A provider's consent is the owner's to give, never offered to an Embed's visitor.
+        if (isEmbedWindowContext() || !ownsSession || !cloudSession || session.runtimePlacement?.kind !== 'home' || !agentId) return null;
         const purpose = readCloudCredential(resolveAgentUiBehavior(agentId).cloud)?.purpose.purpose;
         const service = currentSessionAgentCatalogEntry?.connectedAccounts?.find(account => account.purpose === purpose)?.service;
         const binding = service && boundConnectedServices?.bindingsByServiceId[buildQualifiedPluginContributionKey(service)];
@@ -4944,8 +4945,9 @@ export function useSessionComposerController({
     }>) => {
         if (showCloudConsent(result.errorCode, result.errorMessage)) return;
         const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
-        if (isEmbedWindowContext() && resumeFailureNeedsOwner(presentation)) {
-            Modal.alert(t('session.embedded.nobodyCanAnswer'));
+        if (isEmbedWindowContext()) {
+            // Home holds the message whatever the reason was.
+            if (resumeFailureNeedsOwner(presentation) || result.stopHoldResumeFailed) Modal.alert(t('session.embedded.nobodyCanAnswer'));
             return;
         }
         if (presentResumeFailureRecovery(presentation) || !result.stopHoldResumeFailed
@@ -5050,7 +5052,7 @@ export function useSessionComposerController({
 
             if (!result.ok) {
                 if (isEmbedWindowContext() && result.errorCode === 'held_by_person') {
-                    maybeAlert(t('session.embedded.stoppedByPerson'));
+                    if (!silent) Modal.alert(t('session.embedded.stoppedByPerson'));
                     return false;
                 }
                 const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error, details: result.details,
@@ -9102,7 +9104,7 @@ export function useSessionComposerController({
                                         // An unavailable ACK does not revoke custody already
                                         // published by canonical Pending or the transcript.
                                         if (acceptCanonicalOutboundHandoff(submittedLocalId, clearAttachmentsAfterProjectionHandoff)) {
-                                            if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode)) alertComposerActionResultFailure(result);
+                                            if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode) && !isEmbedWindowContext()) alertComposerActionResultFailure(result);
                                             return { status: 'accepted' };
                                         }
                                         if (result.persistence === 'none') {
@@ -9376,7 +9378,7 @@ export function useSessionComposerController({
                                     if (acceptCanonicalOutboundHandoff(submittedLocalId, () => admissionHandoff.accept())) {
                                         if (directSendAttempt) clearSessionMessagingDraftMutationAttempt({ scope: outboundAccountLifetime.scope,
                                             sessionId, localId: directSendAttempt.localId });
-                                        if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode)) alertComposerActionResultFailure(result);
+                                        if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode) && !isEmbedWindowContext()) alertComposerActionResultFailure(result);
                                         return { status: 'accepted' };
                                     }
                                     if (result.persistence === 'none') {

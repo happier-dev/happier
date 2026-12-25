@@ -3,6 +3,10 @@ import { readSafeFailureDetails, type ActionFailureContext } from './actionFailu
 import { t, type TranslationKeyNoParams } from '@/text';
 import { type ActionFailureCauseV1, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
+import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
+import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 
 export { readRejectedInputFields, readSafeFailureDetails, type ActionFailureContext } from './actionFailureDetails';
@@ -67,6 +71,28 @@ type ActionFailureAlert = Readonly<{
     recovery?: Readonly<{ label: string; onPress: () => void }>;
 }>;
 
+/** The refusals about a visitor's own message, choice or access. Their words are the app's own and name nobody. */
+const VISITOR_INPUT_REFUSALS = ['session_input_invalid', 'model_not_granted', 'permission_mode_not_granted', 'attachment_unavailable',
+    'session_input_archived', 'session_input_unauthorized', 'session_access_forbidden'] as const satisfies readonly SessionInputAdmissionRejectionCodeV1[];
+
+/** What an Embed's visitor may read about a refusal that is theirs, by its closed code alone; null for the owner's. */
+export function describeVisitorRefusal(code: unknown): string | null {
+    if (code === 'attachment_too_large') return describeUploadFailure('tooLarge', '');
+    if (code === 'credential_scope_denied' || code === 'permission_denied') return t('errors.permissionDenied');
+    const key = VISITOR_INPUT_REFUSALS.some(own => own === code) ? getSessionInputFailureLabelKey({ code }) : null;
+    return key && t(key);
+}
+
+/**
+ * What failed, as its reader may see it. An Embed's visitor gets the words for a refusal of their own, else one
+ * neutral sentence, and the codes: a reason, its title and its repair can name the owner's computer, provider, folder or account.
+ */
+export function readableActionFailure(failure: ActionFailureAlert): ActionFailureAlert {
+    if (!isEmbedWindowContext()) return failure;
+    return { reason: describeVisitorRefusal(failure.code) ?? t('common.requestFailed'), code: failure.code, requestId: failure.requestId,
+        context: failure.context, failureCause: failure.failureCause };
+}
+
 /** One Action over several rows: one message names the rows it could not change, under the reason they share. */
 export function alertActionFailures(failures: readonly (ActionFailureAlert & Readonly<{ title: string; code: string }>)[]): void {
     const [first, ...others] = failures;
@@ -91,7 +117,8 @@ export function alertActionFailures(failures: readonly (ActionFailureAlert & Rea
 }
 
 /** Deliberate disclosure of a typed Action failure, never its private transport details. */
-export function alertActionFailure(failure: ActionFailureAlert, alert = Modal.alert.bind(Modal)): void {
+export function alertActionFailure(input: ActionFailureAlert, alert = Modal.alert.bind(Modal)): void {
+    const failure = readableActionFailure(input);
     const code = failure.code;
     if (!code) {
         alert(failure.title ?? t('common.error'), failure.reason ?? undefined);

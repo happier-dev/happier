@@ -96,7 +96,7 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { bindPluginUiNewSessionPostCreateActionV1 } from '@happier-dev/protocol/plugins/ui';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { alertActionFailure, formatActionFailureDetails, readSafeFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { alertActionFailure, formatActionFailureDetails, readableActionFailure, readSafeFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import type { AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { randomUUID } from '@/platform/randomUUID';
@@ -1692,7 +1692,7 @@ export function useCreateNewSession(params: Readonly<{
                 alertActionFailure(failure, launchDialogs.alert);
                 return;
             }
-            setLaunchFailure({ kind: 'start', failure, retryable, scopeKey });
+            setLaunchFailure({ kind: 'start', failure: readableActionFailure(failure), retryable, scopeKey });
         };
         const launchRouter = {
             replace: (path: unknown, options?: Record<string, unknown>) => {

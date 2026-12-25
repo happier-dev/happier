@@ -4,15 +4,14 @@ import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { t, type TranslationKeyNoParams } from '@/text';
+import { getSessionInputFailureLabelKey } from './sessionInputFailureLabel';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { followInputNeedsYou, isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, isNextTurnReturnedAnswer, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -27,6 +26,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+
+export { createSessionInputFailureError, getSessionInputFailureLabelKey } from './sessionInputFailureLabel';
 
 export type PendingMessageVisualStateKind =
     /** A new Session's launch owns this first message and has not confirmed it. */
@@ -310,69 +311,6 @@ const blockedReasonLabelKeys = {
     unknown: 'session.pendingMessages.deliveryBlockedReasons.unknown',
 } satisfies Record<NonNullable<PendingMessage['pendingDeliveryBlockedReason']>, TranslationKeyNoParams>;
 
-/** Run-launch failures and unconfirmed submission outcomes surfaced by the draft or Start Action. */
-export type ExecutionRunLaunchFailureCode =
-    | 'execution_run_target_changed'
-    | 'execution_run_secret_reference_overlay_update_required'
-    | 'model_structured_output_unsupported'
-    | 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING'
-    | typeof RPC_ERROR_CODES.OUTCOME_UNKNOWN;
-
-export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode
-    | 'session_attachment_upload_checkpoint_stale' | typeof SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1;
-
-/**
- * The single code → copy owner for target-admission and Run-launch failures. Producers throw errors
- * carrying `code` (`sync/engine/pending/pendingQueueV2.ts`, the Run draft) and the presentation
- * boundary resolves copy here; a raw snake_case code is never user-facing text.
- */
-const sessionInputFailureLabelKeys = {
-    session_input_muted: 'settingsCoordination.inputMuted',
-    session_input_invalid: 'session.pendingMessages.admissionRejected.invalid',
-    model_not_granted: 'session.pendingMessages.admissionRejected.modelNotGranted',
-    permission_mode_not_granted: 'session.pendingMessages.admissionRejected.permissionModeNotGranted',
-    session_model_transition_apply_failed: 'session.modelTransitionFailure.title',
-    team_credential_binding_not_current: 'session.startFailure.cause.team_credential_binding_not_current',
-    session_team_credential_binding_rejected: 'session.startFailure.cause.teamCredential',
-    // Only a machine's automatic follow-up carries this; a later turn already took its place.
-    session_input_recovery_stale: 'session.pendingMessages.discarded.label',
-    attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
-    session_attachment_upload_checkpoint_stale: 'attachments.alerts.uploadGoneBody',
-    session_input_archived: 'session.pendingMessages.admissionRejected.archived',
-    [SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1]: 'runPage.machineNotShared',
-    session_input_unauthorized: 'session.pendingMessages.admissionRejected.unauthorized',
-    session_access_forbidden: 'session.pendingMessages.admissionRejected.steerAccessRequired',
-    session_input_target_unavailable: 'session.pendingMessages.admissionRejected.targetUnavailable',
-    session_input_machine_binding_unavailable: 'session.pendingMessages.admissionRejected.targetUnavailable',
-    session_input_storage_unavailable: 'session.pendingMessages.admissionRejected.storageUnavailable',
-    session_input_target_update_required: 'session.pendingMessages.admissionRejected.targetUpdateRequired',
-    session_input_cancelled: 'session.pendingMessages.admissionRejected.cancelled',
-    session_input_untrusted_assertion: 'session.pendingMessages.admissionRejected.untrustedAssertion',
-    session_input_idempotency_conflict: 'session.pendingMessages.admissionRejected.idempotencyConflict',
-    session_input_source_authority_mismatch: 'session.pendingMessages.admissionRejected.sourceAuthorityMismatch',
-    session_input_permission_ceiling_rejected: 'session.pendingMessages.admissionRejected.permissionCeilingRejected',
-    session_input_encryption_mode_mismatch: 'session.pendingMessages.admissionRejected.encryptionModeMismatch',
-    execution_run_target_changed: 'sessionDrafts.executionRunStart.targetChanged',
-    execution_run_secret_reference_overlay_update_required: 'sessionDrafts.executionRunStart.secretReferenceOverlayUpdateRequired',
-    model_structured_output_unsupported: 'walkthrough.generationFailure.modelUnavailable',
-    RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING: 'session.staleRunner.banner.body',
-    [RPC_ERROR_CODES.OUTCOME_UNKNOWN]: 'sessionDrafts.executionRunStart.submittedUnknown',
-} satisfies Record<SessionInputFailureCode, TranslationKeyNoParams>;
-
-function isSessionInputFailureCode(value: unknown): value is SessionInputFailureCode {
-    return typeof value === 'string' && Object.prototype.hasOwnProperty.call(sessionInputFailureLabelKeys, value);
-}
-
-export function createSessionInputFailureError(code: SessionInputFailureCode): Error & { code: SessionInputFailureCode } {
-    return Object.assign(new Error(code), { code });
-}
-
-/** The copy key for a coded failure, or `null` when the error carries no known code. */
-export function getSessionInputFailureLabelKey(error: unknown): TranslationKeyNoParams | null {
-    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
-    return isSessionInputFailureCode(code) ? sessionInputFailureLabelKeys[code] : null;
-}
-
 /** The label of a message its sender took back before any Agent took it, with the reason it had waited. */
 export function presentNotDeliveredMessage(message: Pick<UserTextMessage, 'id' | 'localId' | 'notDelivered'>): string | null {
     const facts = message.notDelivered;
@@ -442,13 +380,16 @@ export function getPendingDeliveryBlockedReasonPresentation(
             : reason === 'session_input_target_unavailable' && session?.active === true && !message.recipient
                 ? 'session.pendingMessages.discarded.failedTitle'
                 : blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
-        ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
-        ...(providerMessage ? { message: providerMessage } : {}),
-        ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
-        ...(endedRun ? { message: [endedRun.summary, endedRun.reset].filter(Boolean).join(' · ') } : {}),
-        ...(startNotPossible ? { message: startNotPossible.message } : {}),
-        ...(continuation || startNotPossible ? { recovery: 'new_session' as const }
-            : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
+        // An Embed's visitor reads the kind of refusal only: its cause can name the owner's Provider or account, and its repair is theirs.
+        ...(isEmbedWindowContext() ? {} : {
+            ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
+            ...(providerMessage ? { message: providerMessage } : {}),
+            ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
+            ...(endedRun ? { message: [endedRun.summary, endedRun.reset].filter(Boolean).join(' · ') } : {}),
+            ...(startNotPossible ? { message: startNotPossible.message } : {}),
+            ...(continuation || startNotPossible ? { recovery: 'new_session' as const }
+                : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
+        }),
         isUnknown:
             reason === 'unknown'
             || typeof message.pendingDeliveryBlockedReasonRaw === 'string'

@@ -12,6 +12,8 @@ import {
     type NewSessionHostParams,
 } from '@/components/sessions/new/navigation/newSessionHost';
 import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { describeVisitorRefusal } from '@/utils/errors/alertActionFailure';
 import { EmbedSessionCreationFailure } from '@/embed/runtime/creationFailure';
 
 import { EmbeddedNewChatWelcome } from './EmbeddedNewChatWelcome';
@@ -21,6 +23,20 @@ import type { EmbeddedNewSessionCreated, EmbeddedSessionNewChatTarget } from './
 const MANAGED_DIRECTORY: SessionDirectoryIntentV1 = Object.freeze({ kind: 'managed' });
 const noop = () => undefined;
 const NEW_CHAT_WELCOME = <EmbeddedNewChatWelcome />;
+
+/**
+ * Home's refusal as a visitor's new chat may know it: its code when it is about their own choice or access, else
+ * only whether trying again can help. The computer, Agent, Provider
+ * and account it names, and the repairs they open, are the owner's. The text stays in the composer.
+ */
+function withoutOwnerFacts(refused: EmbedSessionCreationFailure['actionResult']): Awaited<ReturnType<SessionSpawnNewActionExecutor>> {
+    const refusal = refused.ok ? refused.result : readSessionSpawnNewFailure(refused);
+    const own = [refusal && 'providerError' in refusal ? refusal.providerError?.code : null, refusal && 'launchError' in refusal ? refusal.launchError?.code : null,
+        refusal?.code].find(code => describeVisitorRefusal(code) !== null);
+    if (own) return { ok: false, errorCode: own, error: own };
+    if (!refused.ok && !refusal) return { ok: false, errorCode: refused.errorCode, error: refused.errorCode, requestId: refused.requestId };
+    return { ok: true, result: { type: 'error', code: refusal?.code === 'cancelled' ? 'cancelled' : 'spawn_failed', retryable: refusal?.retryable === true } };
+}
 
 /**
  * The presentation host's `onCreate` as the New Session flow's one spawn step. The flow keeps its
@@ -36,7 +52,7 @@ export function createEmbeddedNewChatSpawnExecutor(input: Readonly<{
         try {
             created = await input.readOnCreate()(spawnInput, { attemptId: context.actionRequestId ?? '' });
         } catch (error) {
-            if (error instanceof EmbedSessionCreationFailure) return error.actionResult;
+            if (error instanceof EmbedSessionCreationFailure) return withoutOwnerFacts(error.actionResult);
             // The host could not say whether its spawn landed. A retryable failure keeps this launch
             // attempt, so Retry asks again with the same identity and never creates a second Session.
             // Retryability is typed: the host's own `retryable`, else the protocol's for its code

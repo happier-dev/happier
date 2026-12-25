@@ -90,6 +90,10 @@ let directoryMissing = false;
 let signedOut = false;
 let runtimeReloadRequired = false;
 let revoked = false;
+/** A refusal whose words name the owner's provider, computer, folder and account. */
+const OWNER_REASON = 'Acme Models on studio-mac could not open /srv/private for owner@example.test';
+let namedRefusalAt: 'open' | 'send' | null = null;
+let namedRefusalCode = 'spawn_failed';
 /** What Home answers a visitor whose message may not start the owner's stopped computer, and the queue it then keeps. */
 let waitsForPerson: 'open' | 'send' | null = null;
 const queue: Array<Record<string, unknown>> = [];
@@ -145,6 +149,9 @@ const request: Parameters<typeof setRuntimeFetch>[0] = async (input, init) => {
                 failureCause: { phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
                     nativeErrorReason: 'waits_for_person' } } });
         }
+        if (actionId === (namedRefusalAt === 'open' ? 'session.open' : namedRefusalAt === 'send' ? 'session.message.send' : null)) {
+            return Response.json({ v: 1, actionId, execution: { ok: false, errorCode: namedRefusalCode, error: OWNER_REASON } });
+        }
         if (actionId === 'session.open') return Response.json({ v: 1, actionId, execution: runtimeReloadRequired
             ? { ok: false, errorCode: 'SPAWN_VALIDATION_FAILED', error: 'Private validation detail', details: {
                 errorDetail: { kind: 'launch_error', code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', message: 'Private validation detail' },
@@ -195,6 +202,7 @@ describe('inactive Session in the admitted frame realm', () => {
         signedOut = false;
         runtimeReloadRequired = false;
         revoked = false;
+        namedRefusalAt = null;
         waitsForPerson = null;
         queue.length = 0;
         encryptedDetail = null;
@@ -202,12 +210,12 @@ describe('inactive Session in the admitted frame realm', () => {
         storage.setState({ machines: {}, machineListByServerId: {} });
     });
     afterEach(() => { resetRuntimeFetch(); storage.setState(previous, true); });
-    it.each(['allowed', 'refused', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'view-only', 'resume-only', 'other-session', 'revoked'] as const)(
+    it.each(['allowed', 'refused', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'view-only', 'resume-only', 'other-session', 'revoked', 'named-open', 'named-send', 'own-choice'] as const)(
         'shows the inactive composer under Send and retains the draft on typed refusal (%s)', async controls => {
         expect(isEmbedWindowContext()).toBe(true);
         const encryption = await createEmbedEncryption();
         const credentials = { token: `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}` };
-        const canSubmit = ['allowed', 'refused', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'revoked'].includes(controls);
+        const canSubmit = ['allowed', 'refused', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'revoked', 'named-open', 'named-send', 'own-choice'].includes(controls);
         const parentGrant = buildEmbedParentGrantV1({ send: controls !== 'view-only', approve: false,
             changeModel: false, models: null, permissionModes: null, sites: [], create: null }, {
             v: 1, ui: { attachments: false }, newChat: null,
@@ -226,7 +234,9 @@ describe('inactive Session in the admitted frame realm', () => {
         directoryMissing = controls === 'folder-missing';
         signedOut = controls === 'signed-out';
         runtimeReloadRequired = controls === 'runtime-reload';
-        const refusalCode = controls === 'send-only' ? 'credential_scope_denied'
+        namedRefusalAt = controls === 'named-open' ? 'open' : controls === 'named-send' || controls === 'own-choice' ? 'send' : null;
+        namedRefusalCode = controls === 'own-choice' ? 'permission_mode_not_granted' : 'spawn_failed';
+        const refusalCode = namedRefusalAt ? namedRefusalCode : controls === 'send-only' ? 'credential_scope_denied'
             : runtimeReloadRequired ? 'SOURCE_RUNTIME_RELOAD_REQUIRED'
             : controls === 'revoked' ? 'invalid_token' : reconnectRequired || poolUnavailable ? 'SPAWN_VALIDATION_FAILED'
             : directoryMissing ? 'SESSION_DIRECTORY_MISSING' : signedOut ? 'agent_signed_out'
@@ -269,7 +279,7 @@ describe('inactive Session in the admitted frame realm', () => {
             // Revocation can happen after the last admitted capability projection.
             revoked = controls === 'revoked';
             await act(async () => { inputs()[0]!.props.onSend(); });
-            await vi.waitFor(() => expect(resumeAndSendActions().map(action => action.path)).toEqual(refusalCode
+            await vi.waitFor(() => expect(resumeAndSendActions().map(action => action.path)).toEqual(refusalCode && namedRefusalAt !== 'send'
                 ? ['/v1/actions/session.open'] : ['/v1/actions/session.open', '/v1/actions/session.message.send']));
             await vi.waitFor(() => expect(inputs()[0]!.props.isSending).toBe(false));
             expect(resumeAndSendActions()[0]?.body).toMatchObject({ target: { kind: 'session', sessionId: 's1' }, input: { sessionId: 's1', intent: 'resume' } });
@@ -289,13 +299,20 @@ describe('inactive Session in the admitted frame realm', () => {
             }
             expect(readComposerText(inputs()[0]!)).toBe(refusalCode ? 'Continue this conversation' : '');
             if (refusalCode) {
-                const buttons = modalState.current?.spies.alert.mock.calls.at(-1)?.[2];
+                // Home didn't take the message: it stays in the field, and one sentence names nothing of the owner's.
+                // What the visitor chose or may not do is theirs to know, in the app's own words.
+                const [title, message, buttons] = modalState.current?.spies.alert.mock.calls.at(-1) ?? [];
+                expect([title, message]).toEqual(['common.error', controls === 'own-choice' ? 'session.pendingMessages.admissionRejected.permissionModeNotGranted'
+                    : controls === 'send-only' ? 'errors.permissionDenied' : 'common.requestFailed']);
+                expect(buttons?.map(button => button.text)).toEqual(['approvals.technicalDetails', 'common.ok']);
                 const technical = buttons?.find(button => button.text === 'approvals.technicalDetails');
                 expect(technical?.onPress).toBeTypeOf('function');
                 await act(async () => { technical?.onPress?.(); });
                 const details = modalState.current?.spies.alert.mock.calls.at(-1)?.[1];
-                expect(readActionFailureDetails((details))).toMatchObject({ code: refusalCode, phase: 'session.open' });
-                expect(resumeAndSendActions()).toHaveLength(1);
+                expect(readActionFailureDetails((details))).toMatchObject({ code: refusalCode, ...(namedRefusalAt === 'send' ? {} : { phase: 'session.open' }) });
+                expect(JSON.stringify(modalState.current?.spies.alert.mock.calls)).not.toMatch(/Acme|studio-mac|private|owner@/);
+                expect(queue).toHaveLength(0);
+                expect(resumeAndSendActions()).toHaveLength(namedRefusalAt === 'send' ? 2 : 1);
             } else expect(modalState.current?.spies.alert).not.toHaveBeenCalled();
             expect(readSessionOwnerMetadataView(storage.getState().sessions.s1)).toBeNull();
         } finally {
@@ -303,6 +320,25 @@ describe('inactive Session in the admitted frame realm', () => {
             sync.disposeEmbedSession();
             encryption.dispose();
         }
+    });
+
+    it('says only that nobody can answer when sending a queued message now is refused', async () => {
+        const { sendPendingMessageWithIntent } = await import('@/components/sessions/pending/pendingMessageSendActions');
+        await sendPendingMessageWithIntent({ sessionId: 's1', expectedAccountId: 'account-a', session: sourceSession, deliveryIntent: 'deliver_and_resume',
+            message: { id: 'p1', localId: 'p1', createdAt: 1, updatedAt: 1, text: 'Hello', rawRecord: {} },
+            executor: { execute: async () => ({ ok: false, errorCode: 'agent_signed_out', error: OWNER_REASON }) } });
+        expect(modalState.current?.spies.alert.mock.calls).toEqual([['session.embedded.nobodyCanAnswer']]);
+    });
+
+    it('gives a refused message in the queue no reason and no repair of the owner\'s', async () => {
+        const { getPendingDeliveryBlockedReasonPresentation, resolveSessionDeliveryFailure } = await import('@/components/sessions/pending/pendingMessageVisualState');
+        const message = { id: 'p1', localId: 'p1', createdAt: 1, updatedAt: 1, text: 'Hello', rawRecord: {}, pendingDeliveryStatus: 'blocked' as const };
+        const runtimeIssueV1 = { v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const, source: 'agent_session_error' as const,
+            occurredAt: 1, code: 'provider_error', sanitizedPreview: OWNER_REASON };
+        const rejected = { ...message, pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance' as const, pendingDeliveryRuntimeIssue: runtimeIssueV1 };
+        expect(getPendingDeliveryBlockedReasonPresentation(rejected).message).toBeUndefined();
+        const needsAccount = { ...message, pendingDeliveryBlockedReason: 'runtime_config_blocked' as const, pendingDeliveryRuntimeIssue: runtimeIssueV1 };
+        expect(resolveSessionDeliveryFailure([needsAccount], sourceSession, false)).toBeNull();
     });
 
     it.each(['open', 'send', 'encrypted'] as const)('leaves a message with Home when nobody can answer, and says only that (%s)', async refusedAt => {
