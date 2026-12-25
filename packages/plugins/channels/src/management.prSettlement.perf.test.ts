@@ -5,6 +5,9 @@ import { withChannelStateSessionIdentity } from './collectionMigrations.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 import { MemoryCollection } from './testkit/memoryCollection.js';
 import { sessionPullRequestBindingFixture, settledSessionAttentionFixture } from './testkit/sessionPullRequestBindingFixture.js';
+import { CHANNELS_PROVIDER_POINT_REF } from './manifest.js';
+import { channelsProviderDescriptorFixture } from './testkit/operationOnlyTargetedContributionsFixture.js';
+import { GITHUB_PLUGIN } from '../../scm-github/src/manifest.js';
 import { GITHUB_CHANNEL_PULL_REQUESTS } from '../../scm-github/src/githubChannelContribution.js';
 import { refreshSessionPullRequestBindingsForInvocation } from './management.js';
 
@@ -21,11 +24,16 @@ function createDeferred<T>() {
 describe('refreshSessionPullRequestBindingsForInvocation concurrency', () => {
   it('parallelizes PR settlement actions and post-merge archives across sessions while keeping shared connectionRow CAS mutations sequential', async () => {
     const state = new MemoryCollection<Record<string, JsonValue>>();
+    const providerObservation = channelsProviderDescriptorFixture(GITHUB_PLUGIN.manifest)
+      .observeForSelf(CHANNELS_PROVIDER_POINT_REF, { onInvalidated() {} });
+    const { contributions: [provider] } = await providerObservation.readCurrent();
+    providerObservation.dispose();
+    if (provider === undefined) throw new Error('Expected the channel provider contribution.');
     const connection = createCurrentConversationConnectionFixture({
       connectionId: 'conn-1',
       authority: {
-        providerPluginId: GITHUB_CHANNEL_PULL_REQUESTS.pluginId,
-        providerContributionSelection: { contributionId: GITHUB_CHANNEL_PULL_REQUESTS.contributionId },
+        providerPluginId: provider.contributor.pluginId,
+        providerContributionSelection: { contributionId: provider.contributor.contributionId },
         providerSetupInput: {},
         credentialRef: null,
         transportOrigin: { serverIdentityId: 'srv_test', machineId: 'machine-1' },

@@ -109,8 +109,8 @@ describe('W72 channels management concurrency cost contracts', () => {
             services: {
                 storage: {
                     account: {
-                        collection: (name: string) => {
-                            if (name !== CHANNEL_STATE_COLLECTION) throw new Error(`unexpected ${name}`);
+                        collection: (definition: { id: string }) => {
+                            if (definition.id !== CHANNEL_STATE_COLLECTION.id) throw new Error(`unexpected ${definition.id}`);
                             return state;
                         },
                     },

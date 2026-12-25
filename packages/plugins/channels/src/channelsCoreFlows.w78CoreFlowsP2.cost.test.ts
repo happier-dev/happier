@@ -99,12 +99,12 @@ describe('Channels core flows W78 cost contracts', () => {
     let inFlight = 0;
     let maxInFlight = 0;
     const delayedCollection = {
-      get: async (rowId: string, opts?: { signal?: AbortSignal }) => {
+      get: async (rowId: string) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
         await new Promise((resolve) => setTimeout(resolve, 25));
         try {
-          return await state.get(rowId, opts);
+          return await state.get(rowId);
         } finally {
           inFlight -= 1;
         }
@@ -224,7 +224,7 @@ describe('Channels core flows W78 cost contracts', () => {
       },
     };
     const wrappedCollection = {
-      get: (rowId: string, opts?: { signal?: AbortSignal }) => track(() => state.get(rowId, opts)),
+      get: (rowId: string) => track(() => state.get(rowId)),
       query: state.query.bind(state),
     };
     const context = {

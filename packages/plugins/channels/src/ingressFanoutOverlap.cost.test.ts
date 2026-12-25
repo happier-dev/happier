@@ -70,7 +70,7 @@ async function expectedObligationIndexByRowId(
   occurrenceId: string,
 ): Promise<ReadonlyMap<string, number>> {
   const rawKey = tryDecodeBase64Url(ROUTING_IDENTITY_KEY);
-  if (rawKey === undefined) throw new Error('Invalid test routingIdentityKey');
+  if (rawKey === null) throw new Error('Invalid test routingIdentityKey');
   const key = await importHmacSha256Key(globalThis.crypto.subtle, rawKey);
   const indexByRowId = new Map<string, number>();
   for (let index = 0; index < bindingIds.length; index += 1) {

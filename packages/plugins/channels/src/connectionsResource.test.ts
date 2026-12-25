@@ -430,7 +430,7 @@ describe('Channels connections Resource invalidation', () => {
         code, retryable: false, message: 'private transport detail',
       }));
       const unavailableHost = () => { throw new Error('This Resource reads Account storage only.'); };
-      await expect(CONNECTIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      const content = await CONNECTIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
         context: { kind: 'global' }, signal: new AbortController().signal,
         resources: {
           describe: unavailableHost, read: unavailableHost, watch: unavailableHost,
@@ -439,7 +439,8 @@ describe('Channels connections Resource invalidation', () => {
         readAction: unavailableHost, observeAction: unavailableHost,
         // The in-memory Collection is the persistent-storage boundary.
         accountStorage: { collection: (definition: { id: string }) => definition.id === 'channel-state' ? state : deliveries } as unknown as PluginAccountStorageScope,
-      })).then(text => JSON.parse(resourceText(text)))).resolves.toEqual({ status: {
+      }));
+      expect(JSON.parse(resourceText(content))).toEqual({ status: {
         kind: 'updateRequired', code, collectionId, retryable: false, ...recovery,
       } });
     },

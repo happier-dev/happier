@@ -58,7 +58,7 @@ describe('W57-B Channels reconciliation binding demand index cost contract', () 
         revision: 1,
         value: createCurrentConversationConnectionFixture({
           connectionId,
-          authority: { ...authority, connectionId, providerConnectionKey: `discord:${connectionId}` },
+          authority: { ...authority, providerConnectionKey: `discord:${connectionId}` },
           transport: { kind: 'socket' },
         }),
       });
@@ -100,8 +100,8 @@ describe('W57-B Channels reconciliation binding demand index cost contract', () 
       services: {
         storage: {
           account: {
-            collection: (name: string) => {
-              if (name !== CHANNEL_STATE_COLLECTION) throw new Error(`unexpected collection ${name}`);
+            collection: (definition: { id: string }) => {
+              if (definition.id !== CHANNEL_STATE_COLLECTION.id) throw new Error(`unexpected collection ${definition.id}`);
               return {
                 async query(request: Parameters<MemoryCollection['query']>[0]) {
                   const page = await collection.query(request);

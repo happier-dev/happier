@@ -6,7 +6,7 @@ import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/tes
 import { arePluginMachineExecutionOriginsEqual, definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1, type PluginMachineExecutionRoutingV1 } from '@happier-dev/plugin-sdk/actions';
 import type { SessionSendRequest, SessionSpawnNewInputV2, SessionSummary, SessionWatchEvent } from '@happier-dev/plugin-sdk/sessions';
-import { getActionSpec, parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
+import { getActionSpec, parsePluginHostActionInvocation, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { AutomationConversationAdmitInputV1Schema } from '@happier-dev/plugin-sdk/automations';
 import { createScmCapabilities } from '@happier-dev/plugin-sdk/scm';
 import { GITHUB_CHANNEL_PULL_REQUESTS } from '../../scm-github/src/githubChannelContribution.js';
@@ -9033,16 +9033,16 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     }
   });
 
-  it.each([
-    { spawned: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' },
+  it.each<{ spawned: JsonValue; cause: Readonly<Record<string, JsonValue>> }>([
+    { spawned: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } satisfies PluginActionResultById['session.spawn_new'],
       cause: { code: 'channels_thread_spawn_unsettled', retryable: true } },
     { spawned: { type: 'error', code: 'spawn_failed', retryable: true,
-      launchError: { kind: 'launch_error', code: 'SPAWN_VALIDATION_FAILED', message: 'private-message secret-token' } },
+      launchError: { kind: 'launch_error', code: 'SPAWN_VALIDATION_FAILED', message: 'private-message secret-token' } } satisfies PluginActionResultById['session.spawn_new'],
     cause: { code: 'channels_thread_spawn_failed', retryable: true,
       sessionSpawnCode: 'spawn_failed', sessionSpawnReason: 'SPAWN_VALIDATION_FAILED' } },
   ])('logs the Session owner\'s typed cause when a /new rotation stays unsettled ($cause.code)', async ({ spawned, cause }) => {
     const harness = createIngressHarness({
-      execute: async (actionId) => {
+      execute: async (actionId): Promise<JsonValue> => {
         if (actionId !== 'session.spawn_new') throw new Error(`Unexpected Action ${actionId}.`);
         return spawned;
       },
@@ -11609,10 +11609,10 @@ describe('Conversation checkpointed-poll ingress', () => {
     let fail = true;
     const harness = createIngressHarness({ pollResult: { kind: 'checkpointOnly', checkpointAfterBatch: { cursor: 'pr-state' },
       pullRequestEndpoints: [{ ...endpoint, pullRequestState: { state: 'merged', observedAt: 20 } }] },
-      execute: async (id) => {
+      execute: async (id): Promise<JsonValue> => {
         if (id === 'session.attention.set') {
           if (fail && failure === 'transport') throw new Error('Account attention transport unavailable');
-          if (fail) return { results: [{ sessionId: 'session-1', ok: false, error: 'session-not-found' }] };
+          if (fail) return { results: [{ sessionId: 'session-1', ok: false, error: 'session-not-found' }] } satisfies PluginActionResultById['session.attention.set'];
           return settledSessionAttentionFixture('session-1');
         }
         return { updated: true };

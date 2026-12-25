@@ -28,7 +28,7 @@ describe('disableSessionPullRequestTriggerBindings batch commit cost contract (W
         },
         providerConnectionKey: 'github:acct-1',
         providerConfig: {},
-        integrationPrincipal: { id: 'gh-bot', label: 'gh-bot', kind: 'bot' },
+        integrationPrincipal: { id: 'gh-bot', label: 'gh-bot' },
         routingIdentityKey: 'a'.repeat(43),
         authorityEpoch: 1,
       },

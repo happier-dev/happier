@@ -23,6 +23,12 @@ import { startConversationDeliveryAttempt } from './deliveryCustody.js';
 import { manageSessionPullRequestBindingForInvocation } from './management.js';
 import { channelsOperationOnlyTargetedContributionsFixture } from './testkit/operationOnlyTargetedContributionsFixture.js';
 
+function createDeferredSignal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(complete => { resolve = complete; });
+  return { promise, resolve };
+}
+
 function expectLinkedPullRequests(result: unknown, numbers: number[]): void {
   const links = SessionPullRequestBindingResultV1Schema.parse(result);
   if (links.kind !== 'links') throw new Error('Expected retained Session PR links');
@@ -239,8 +245,8 @@ describe('registered Session PR URL attach', () => {
       expect(await read()).toMatchObject({ kind: 'relations', links: [{ linkedAtMs }] });
       const retained = await state.get(result.bindingId);
       if (!retained) throw new Error('Missing attached binding');
-      const setupStarted = Promise.withResolvers<void>();
-      const resumeSetup = Promise.withResolvers<void>();
+      const setupStarted = createDeferredSignal();
+      const resumeSetup = createDeferredSignal();
       waitForRepositoryRead = async () => {
         setupStarted.resolve();
         await resumeSetup.promise;

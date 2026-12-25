@@ -893,7 +893,7 @@ describe('Channels Session conversations Resource', () => {
       custody: {
         state: 'notDelivered',
         attemptCount: 1,
-        reason: 'providerRejected',
+        reason: 'providerRefused',
         providerMessageIds: [],
       },
     });

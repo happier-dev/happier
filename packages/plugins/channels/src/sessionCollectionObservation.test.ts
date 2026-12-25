@@ -15,9 +15,9 @@ import { observeConversationSessionCollections } from './sessionCollectionObserv
 import { sessionPullRequestBindingFixture } from './testkit/sessionPullRequestBindingFixture.js';
 const stateSchema = compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema);
 
-function bindingValue(id: string, sessionId: string) {
+function bindingValue(id: string, sessionId: string, connection = 'connection-1') {
   const { connectionId, createdAt, updatedAt, v, ...payloadWithId } = ConversationBindingV1Schema.parse({
-    v: 1, id, connectionId: 'connection-1', createdAt: 1, updatedAt: 1,
+    v: 1, id, connectionId: connection, createdAt: 1, updatedAt: 1,
     endpoint: { kind: 'direct', audience: 'direct', id: 'chat-1' },
     target: { kind: 'session', sessionId, policy: { deliveryMode: 'repliesOnly', permissionCeiling: 'read-only',
       approvals: { kind: 'off' }, newSession: { kind: 'off' } } },
@@ -188,9 +188,7 @@ describe('selected Session Collection observation', () => {
         overlapSafety: 'safe',
         replayContinuity: 'checkpointed',
       }), { expectedRevision: 'absent' });
-      const binding = bindingValue(`binding-${index}`, 'session-multi-watch');
-      binding['connection-id'] = connectionId;
-      await state.put(binding, { expectedRevision: 'absent' });
+      await state.put(bindingValue(`binding-${index}`, 'session-multi-watch', connectionId), { expectedRevision: 'absent' });
     }
     const storage = {
       collection: (definition: { id: string }) => definition.id === CHANNEL_STATE_COLLECTION.id ? state : deliveries,

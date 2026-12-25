@@ -200,8 +200,8 @@ describe('Channels bindings Resource', () => {
     { code: 'plugin_collection_contract_conflict', recovery: {} },
   ] as const)('projects the typed $code refusal instead of failing the section', async ({ code, recovery }) => {
     const refused = { async query() { throw new PluginError({ code, retryable: false, message: 'private transport detail' }); } };
-    await expect(BINDINGS_RESOURCE_RUNTIME.read(resourceReadOptions(accountStorageFor(refused)))
-      .then(text => JSON.parse(resourceText(text)))).resolves.toEqual({ status: { kind: 'updateRequired', code, collectionId: 'channel-state', retryable: false, ...recovery } });
+    const content = await BINDINGS_RESOURCE_RUNTIME.read(resourceReadOptions(accountStorageFor(refused)));
+    expect(JSON.parse(resourceText(content))).toEqual({ status: { kind: 'updateRequired', code, collectionId: 'channel-state', retryable: false, ...recovery } });
   });
 
   it('fails closed when a by-kind result is not a canonical binding row', async () => {

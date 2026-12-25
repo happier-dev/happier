@@ -12,7 +12,7 @@ import type {
 import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type { SessionEvent } from '@happier-dev/plugin-sdk/sessions';
-import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import type { HostEventEnvelope, HostEvents } from '@happier-dev/plugin-sdk/events';
 import { getPluginMachineExecutionRouting, type PluginMachineExecutionRoutingV1 } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -1810,7 +1810,10 @@ describe('Channels outward-delivery supervisor', () => {
       ...bindingRow(), id: 'binding-2', 'binding-id': 'binding-2', 'connection-id': 'connection-2',
     }, { expectedRevision: 'absent' });
     const reads = vi.spyOn(state, 'get');
-    const execute = vi.fn(async () => emptyPendingPermissionPage());
+    const execute = vi.fn(async (
+      _action: string,
+      _input: PluginActionInputById['session.permission.remote.pending.list'],
+    ) => emptyPendingPermissionPage());
     const supervisor = createConversationOutwardDeliverySupervisor();
     const context = { ...backgroundContext({ state, deliveries, execute,
       executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() }), signal: generation.signal };
@@ -1818,7 +1821,7 @@ describe('Channels outward-delivery supervisor', () => {
     const bindingReads = () => new Set(reads.mock.calls.map(([id]) => id).filter(id => id.startsWith('binding-')));
     const mediatedBindings = () => new Set(
       execute.mock.calls
-        .map(([, input]) => (input as { sourceRef?: string } | undefined)?.sourceRef)
+        .map(([, input]) => input.sourceRef)
         .filter((ref): ref is string => typeof ref === 'string' && ref.startsWith('channels:binding:'))
         .map(ref => ref.slice('channels:binding:'.length)),
     );
@@ -4100,9 +4103,9 @@ describe('Channels outward-delivery supervisor', () => {
 
     const queries: Array<{ index?: string; prefix?: unknown; prefixes?: unknown }> = [];
     const origQuery = state.query.bind(state);
-    vi.spyOn(state, 'query').mockImplementation(async (params, options) => {
+    vi.spyOn(state, 'query').mockImplementation(async (params) => {
       queries.push({ index: params.index, prefix: params.prefix, prefixes: params.prefixes });
-      return await origQuery(params, options);
+      return await origQuery(params);
     });
 
     const context = backgroundContext({
@@ -6424,11 +6427,11 @@ describe('Channels outward-delivery supervisor', () => {
     let inDeliveryBatch = false;
     let connectionGetsInDeliveryBatch = 0;
     const originalGet = state.get.bind(state);
-    vi.spyOn(state, 'get').mockImplementation(async (id, options) => {
+    vi.spyOn(state, 'get').mockImplementation(async (id) => {
       if (inDeliveryBatch && id === 'connection-1') {
         connectionGetsInDeliveryBatch += 1;
       }
-      return originalGet(id, options);
+      return originalGet(id);
     });
     const execute = vi.fn(async (action: string, input: { afterSeq?: number; messageId?: string }) => {
       if (action !== 'discussion.read') throw new Error(`Unexpected Action ${action}`);
@@ -6507,26 +6510,22 @@ describe('Channels outward-delivery supervisor', () => {
 
     const stateGet = vi.spyOn(state, 'get');
     const execute = vi.fn(async (action: string) => {
-      if (action === 'session.permissions.pending.list') return { requests: [], truncated: false };
-      if (action === 'session.transcript.page') {
-        return {
-          items: [],
-          nextCursor: null,
-          hasMore: false,
-          lastSeq: 0,
-        };
-      }
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
       throw new Error(`Unexpected Action ${action}`);
     });
-    const context = backgroundContext({ state, deliveries, execute });
+    const observedSessions = new Set<string>();
+    const context = backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() });
 
     await runConversationOutwardDeliveryCycle({
       context,
       runDeleteFinalization: false,
       runDeliveryScan: false,
       now: () => 100,
+      observeSession: async (sessionId) => { observedSessions.add(sessionId); },
     });
 
+    expect(observedSessions).toEqual(new Set(['session-1', 'session-2', 'session-3']));
     const bindingAndConnectionGets = stateGet.mock.calls.filter(([id]) =>
       id === 'connection-1' || bindingIds.includes(id),
     );

@@ -150,7 +150,7 @@ describe('Channels chunked connection query concurrency cost contract (W88-P6 W1
       },
     };
 
-    const res = await selectSessionPullRequestRelations({ kind: 'readRelations' }, context as never);
+    const res = await selectSessionPullRequestRelations({ kind: 'readRelations', credentialRef: null }, context as never);
     expect(res.result.kind).toBe('relations');
     expect(connQueryChunks).toBe(3);
     expect(maxInFlightConnQuery).toBeGreaterThanOrEqual(3);

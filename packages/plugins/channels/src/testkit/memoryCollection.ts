@@ -1,6 +1,6 @@
 import { CHANNEL_STATE_COLLECTION, CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_INDEX_ID, CHANNEL_DELIVERIES_INDEX_ID, CHANNEL_STATE_RECORD_KIND } from '../collections.js';
 import { assertChannelsTestCollectionQueryLimit } from './collectionQueryBound.js';
-import type { PluginCollectionQuery } from '@happier-dev/plugin-sdk/collections';
+import type { PluginCollectionInvalidation, PluginCollectionQuery } from '@happier-dev/plugin-sdk/collections';
 import { matchesTestCollectionNumericRange, parseTestCollectionQueryLimit } from '@happier-dev/plugin-sdk/testing';
 
 export type StoredRow<TValue extends Record<string, unknown> = Record<string, unknown>> = Readonly<{
@@ -75,9 +75,9 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
   private conflictNextBatch: boolean;
   private forgetCount = 0;
   private changeCursor = 0;
-  private readonly listeners = new Set<Readonly<{ query: WatchQuery; next: (event: { kind: 'changed' | 'reset'; changeCursor: number }) => void }>>();
+  private readonly listeners = new Set<Readonly<{ query: WatchQuery; next: (event: PluginCollectionInvalidation) => void }>>();
 
-  watch(query: WatchQuery, next: (event: { kind: 'changed' | 'reset'; changeCursor: number }) => void) {
+  watch(query: WatchQuery, next: (event: PluginCollectionInvalidation) => void) {
     const listener = { query, next };
     this.listeners.add(listener);
     return { dispose: () => { this.listeners.delete(listener); } };

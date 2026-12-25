@@ -6,7 +6,7 @@ import {
   type TargetedContributionsService,
 } from '@happier-dev/plugin-sdk';
 import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
-import type { ActionsService, PluginMachineExecutionOriginV1 } from '@happier-dev/plugin-sdk/actions';
+import type { ActionExecutionOptions, ActionsService, PluginActionInputById, PluginActionResultById, PluginInvocableActionId, PluginMachineExecutionOriginV1 } from '@happier-dev/plugin-sdk/actions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type { PluginCollectionInvalidation } from '@happier-dev/plugin-sdk/collections';
 import type { PluginTargetedContributionSelectionV1 } from '@happier-dev/plugin-sdk/contributions';
@@ -170,6 +170,7 @@ function targetedContributionsFixture(input: TargetedProviderFixtureSnapshot & R
 
 function invocationContext(input: Readonly<{
   actions: ActionsService;
+  machineRoles?: PluginActionResultById['machines.roles.get'];
   targetedContributions: TargetedContributionsService;
   stateCollection?: unknown;
   signal?: AbortSignal;
@@ -181,9 +182,21 @@ function invocationContext(input: Readonly<{
     signal: input.signal ?? new AbortController().signal,
     services: {
       // The machine of these connections takes in messages; the role cases bring their own answer.
-      actions: { ...input.actions, execute: (async (...call: Parameters<ActionsService['execute']>) => call[0] === 'machines.roles.get'
-        ? { status: 'ready', policy: { active: ['sessions', 'intake'] }, source: 'stored', metadataVersion: 1 }
-        : await input.actions.execute(...call)) as ActionsService['execute'] },
+      actions: {
+        ...input.actions,
+        execute: async <K extends PluginInvocableActionId>(
+          id: K,
+          actionInput: PluginActionInputById[K],
+          options?: ActionExecutionOptions,
+        ): Promise<unknown> => {
+          if (id === 'machines.roles.get') {
+            return input.machineRoles ?? ({
+              status: 'ready', policy: { active: ['sessions', 'intake'] }, source: 'stored', metadataVersion: 1,
+            } satisfies PluginActionResultById['machines.roles.get']);
+          }
+          return input.actions.execute(id, actionInput, options);
+        },
+      },
       targetedContributions: input.targetedContributions,
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
       ...(input.stateCollection === undefined ? {} : {
@@ -576,8 +589,15 @@ describe('native SCM session PR binding owner', () => {
     const credentialRef = { service: { pluginId: contributor.pluginId, localId: 'github' }, accountId: 'native-account' };
     const origin = { serverIdentityId: 'srv_example', materializationRef: { pluginId: contributor.pluginId, machineId: 'machine-example', materializationId: 'materialization-example' } };
     const setup = { v: 1, credentialRef, providerConnectionKey: 'github:repository:77', providerConfigVersion: 1, providerConfig: { repository: 'acme/widgets' }, integrationPrincipal: { id: '99', label: 'native-user' }, supportedTransports: ['checkpointedPull'], recommendedTransport: 'checkpointedPull', overlapSafety: 'safe', replayContinuity: 'checkpointed', outboundTextLimit: { maximum: 65_536, unit: 'unicodeCodePoints' }, sharedEndpointInputModes: ['allAllowedMessages'] };
+    const roleChanges: string[] = [];
     const actions = {
-      execute: async (actionId: string, input: JsonValue) => {
+      execute: async (...[actionId, input]:
+        | ['machines.roles.set', PluginActionInputById['machines.roles.set']]
+        | ['automation.conversation.target.verify' | 'session.transcript.get' | 'session.status.get', JsonValue]) => {
+        if (actionId === 'machines.roles.set') {
+          roleChanges.push(input.machineId);
+          return { status: 'applied', policy: input.policy, metadataVersion: 2 } satisfies PluginActionResultById['machines.roles.set'];
+        }
         if (actionId === 'automation.conversation.target.verify') return { kind: 'verified' };
         if (actionId === 'session.transcript.get') return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1', items: [], scannedThroughSeq: 0, hasMore: false };
         if (actionId === 'session.status.get') return { session: { id: 'session-1' }, acceptedWorkspace: {
@@ -600,19 +620,12 @@ describe('native SCM session PR binding owner', () => {
     const providerReads: string[] = [];
     const targeted = targetedContributionsFixture({ contributorPluginId: contributor.pluginId, contributorId: contributor.contributionId, contributorImmutableGenerationId: 'provider-generation-a', operations });
     const context = invocationContext({ stateCollection: collection, actions: actions as unknown as ActionsService,
+      machineRoles: { status: 'ready', policy: { active: ['sessions'] }, source: 'stored', metadataVersion: 1 },
       targetedContributions: { ...targeted, observeForSelf(point, options) {
         providerReads.push(point.id);
         return targeted.observeForSelf(point, options);
       } },
     });
-    const roleChanges: string[] = [];
-    const { execute } = context.services.actions;
-    Object.assign(context.services.actions, { execute: async (...call: Parameters<ActionsService['execute']>) => {
-      if (call[0] === 'machines.roles.get') return { status: 'ready', policy: { active: ['sessions'] }, source: 'stored', metadataVersion: 1 };
-      if (call[0] !== 'machines.roles.set') return await execute(...call);
-      roleChanges.push((call[1] as { machineId: string }).machineId);
-      return { status: 'applied', policy: (call[1] as { policy: unknown }).policy, metadataVersion: 2 };
-    } });
     const link = { kind: 'attach', sessionId: 'session-1', pullRequest: { repository: 'acme/widgets', number: 12 } };
     actions.executeAdmittedTargetedOperationWithExecutionOrigin.mockImplementationOnce(async () => ({
       result: { ...setup, credentialRef: { ...credentialRef, accountId: 'another-account' } }, executionOrigin: origin,
@@ -2385,11 +2398,18 @@ describe('transferConversationConnectionForInvocation targeted provider selectio
       stateCollection: collection,
     });
     const intakeTurnedOnAt: unknown[] = [];
-    Object.assign(context.services.actions, { execute: async (...[id, actionInput]: Parameters<ActionsService['execute']>) => {
-      if (id === 'machines.roles.get') return { status: 'ready', policy: { active: ['sessions'] }, source: 'stored', metadataVersion: 1 };
-      intakeTurnedOnAt.push([id, (actionInput as { machineId: string }).machineId]);
-      return { status: 'applied' };
-    } });
+    Object.assign(context.services.actions, {
+      execute: async (...[id, actionInput]:
+        | ['machines.roles.get', PluginActionInputById['machines.roles.get']]
+        | ['machines.roles.set', PluginActionInputById['machines.roles.set']]) => {
+        if (id === 'machines.roles.get') {
+          return { status: 'ready', policy: { active: ['sessions'] }, source: 'stored', metadataVersion: 1 } satisfies PluginActionResultById['machines.roles.get'];
+        }
+        if (id !== 'machines.roles.set') throw new Error(`Unexpected Action ${id}.`);
+        intakeTurnedOnAt.push([id, actionInput.machineId]);
+        return { status: 'applied', policy: actionInput.policy, metadataVersion: 2 } satisfies PluginActionResultById['machines.roles.set'];
+      },
+    });
 
     await expect(transferConversationConnectionForInvocation({
       connectionId,
