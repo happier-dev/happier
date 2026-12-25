@@ -347,6 +347,22 @@ jobs:
       run_e2e_mysql: false
       run_db_contract_postgres: false
       run_db_contract_mysql: true
+      upgrade_databases: '[]'
+
+  upgrade:
+    name: Released 0.2 data
+    needs: [source_plan, ci]
+    if: ${{ always() && inputs.dry_run != true && needs.source_plan.result == 'success' && (needs.ci.result == 'success' || inputs.waive_ci == true) }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/extended-db-tests.yml
+    with:
+      checkout_sha: ${{ needs.source_plan.outputs.source_sha }}
+      run_e2e_postgres: false
+      run_e2e_mysql: false
+      run_db_contract_postgres: false
+      run_db_contract_mysql: false
+      upgrade_databases: '["sqlite"]'
 
   platform:
     name: Platform service validation
@@ -421,7 +437,7 @@ jobs:
   results:
     name: Project exact source-validation evidence
     if: ${{ always() }}
-    needs: [source_plan, ci, source_contracts, mysql, platform, trust_roots]
+    needs: [source_plan, ci, source_contracts, mysql, upgrade, platform, trust_roots]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -453,6 +469,7 @@ jobs:
           SOURCE_PLAN_RESULT: ${{ needs.source_plan.result }}
           SOURCE_SHA: ${{ needs.source_plan.outputs.source_sha }}
           SOURCE_CONTRACTS_RESULT: ${{ needs.source_contracts.result }}
+          UPGRADE_RESULT: ${{ needs.upgrade.result }}
           CI_RESULT: ${{ needs.ci.result }}
           RUN_MYSQL: ${{ needs.source_plan.outputs.run_mysql }}
           MYSQL_RESULT: ${{ needs.source_plan.outputs.source_mysql_complete == 'true' && 'success' || needs.mysql.result }}
@@ -463,6 +480,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$SOURCE_PLAN_RESULT" = success
+          # No profile or CI waiver releases a version that cannot open released data.
+          if [ "$DRY_RUN" != true ]; then test "$UPGRADE_RESULT" = success; fi
           if [ "${SOURCE_PROFILE:-}" = hotfix ]; then
             if [ "$DRY_RUN" = true ]; then
               echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"

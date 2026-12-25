@@ -35,7 +35,7 @@ test('hotfix result projection consumes admitted exact-CI seam results without r
   t.after(() => rm(root, { recursive: true, force: true }));
   const env = { ...process.env, SOURCE_PROFILE: 'hotfix', DRY_RUN: 'false', WAIVE_CI: 'false',
     SOURCE_PLAN_RESULT: 'success', SOURCE_SHA: 'a'.repeat(40), CI_RESULT: 'success',
-    SOURCE_CONTRACTS_RESULT: 'skipped', MYSQL_RESULT: 'skipped', PLATFORM_RESULT: 'skipped', TRUST_ROOTS_RESULT: 'skipped',
+    SOURCE_CONTRACTS_RESULT: 'skipped', UPGRADE_RESULT: 'success', MYSQL_RESULT: 'skipped', PLATFORM_RESULT: 'skipped', TRUST_ROOTS_RESULT: 'skipped',
     RUN_MYSQL: 'false', RUN_PLATFORM: 'true', RUN_TRUST_ROOTS: 'false',
     CI_MYSQL_RESULT: '', CI_PLATFORM_RESULT: 'success', CI_TRUST_ROOTS_RESULT: '',
     GITHUB_OUTPUT: join(root, 'output') };

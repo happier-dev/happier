@@ -2,6 +2,28 @@ name: CI — Extended DB Matrix
 
 on:
   workflow_dispatch:
+    inputs:
+      run_e2e_postgres:
+        required: false
+        default: true
+        type: boolean
+      run_e2e_mysql:
+        required: false
+        default: true
+        type: boolean
+      run_db_contract_postgres:
+        required: false
+        default: true
+        type: boolean
+      run_db_contract_mysql:
+        required: false
+        default: true
+        type: boolean
+      upgrade_databases:
+        description: Databases for the 0.2 upgrade check, as a JSON list
+        required: false
+        default: '["sqlite", "postgres", "mysql"]'
+        type: string
   workflow_call:
     inputs:
       checkout_sha:
@@ -25,6 +47,11 @@ on:
         required: false
         default: true
         type: boolean
+      upgrade_databases:
+        description: Databases for the 0.2 upgrade check, as a JSON list
+        required: false
+        default: '["sqlite", "postgres", "mysql"]'
+        type: string
   schedule:
     # Nightly (UTC)
     - cron: "0 4 * * *"
@@ -33,13 +60,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # One release calls this workflow twice, for different jobs.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.upgrade_databases }}
   # Keep the active failure collector intact; a newer scheduled/manual request may wait.
   cancel-in-progress: false
 
+# A called workflow sees its caller's event. Only an explicit false skips a job; the schedule has no inputs.
 jobs:
   e2e-postgres:
-    if: ${{ github.event_name != 'workflow_call' || inputs.run_e2e_postgres }}
+    if: ${{ toJSON(inputs.run_e2e_postgres) != 'false' }}
     name: Core E2E (Postgres)
     runs-on: ubuntu-22.04
     timeout-minutes: 120
@@ -123,7 +152,7 @@ jobs:
             .project/logs/e2e/**/*.txt
 
   e2e-mysql:
-    if: ${{ github.event_name != 'workflow_call' || inputs.run_e2e_mysql }}
+    if: ${{ toJSON(inputs.run_e2e_mysql) != 'false' }}
     name: Core E2E (MySQL)
     runs-on: ubuntu-22.04
     timeout-minutes: 120
@@ -206,7 +235,7 @@ jobs:
             .project/logs/e2e/**/*.txt
 
   db-contract-postgres:
-    if: ${{ github.event_name != 'workflow_call' || inputs.run_db_contract_postgres }}
+    if: ${{ toJSON(inputs.run_db_contract_postgres) != 'false' }}
     name: DB Contract (Postgres)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -267,7 +296,7 @@ jobs:
           pnpm --dir apps/server run test:db-contract
 
   db-contract-mysql:
-    if: ${{ github.event_name != 'workflow_call' || inputs.run_db_contract_mysql }}
+    if: ${{ toJSON(inputs.run_db_contract_mysql) != 'false' }}
     name: DB Contract (MySQL)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -332,3 +361,67 @@ jobs:
         run: |
           export HAPPIER_DB_CONTRACT_TEMPLATE_URL="$DATABASE_URL"
           pnpm --dir apps/server run test:db-contract
+
+  upgrade-from-02:
+    name: Upgrade released 0.2 Homes (${{ matrix.db }})
+    if: ${{ inputs.upgrade_databases != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        db: ${{ fromJSON(inputs.upgrade_databases || '["sqlite", "postgres", "mysql"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TEST_FILE: suites/core-e2e/dataContinuity.02to03.slow.e2e.test.ts
+      HAPPIER_E2E_CONTINUITY_RELEASES_DIR: ${{ github.workspace }}/.project/tmp/continuity-releases
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.checkout_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: apps/stack/scripts/provision/.bun-version
+
+      - name: Install dependencies
+        env:
+          npm_config_production: "false"
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+
+      - name: Install Chromium
+        uses: ./.github/actions/install-ci-chromium
+
+      - name: Open the released Homes with this source
+        env:
+          DB: ${{ matrix.db }}
+        run: |
+          if [ "$DB" = sqlite ]; then
+            cd packages/tests
+            HAPPIER_E2E_DB_PROVIDER=sqlite pnpm exec node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts "$TEST_FILE"
+          else
+            node packages/tests/scripts/run-extended-db-docker.mjs --db "$DB" --mode e2e --e2e-file "$TEST_FILE"
+          fi
+
+      - name: Upload diagnostics (on failure)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: upgrade-from-02-${{ matrix.db }}-diagnostics
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            .project/logs/e2e/**/*.log
+            .project/logs/e2e/**/*.json
+            .project/logs/e2e/**/*.txt
+            .project/logs/e2e/**/*.png

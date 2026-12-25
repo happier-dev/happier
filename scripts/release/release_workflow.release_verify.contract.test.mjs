@@ -229,6 +229,7 @@ test('database-affecting server releases invoke the shared MySQL 8 source contra
       run_e2e_mysql: false,
       run_db_contract_postgres: false,
       run_db_contract_mysql: true,
+      upgrade_databases: '[]',
     },
     'the release invocation should run the material MySQL contract rather than the unrelated extended matrix',
   );

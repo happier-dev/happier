@@ -106,3 +106,15 @@ test('the primary PostgreSQL DB-contract job also uses the canonical migration o
   assert.equal(postgresMigration.run, 'pnpm --dir apps/server run migrate:full:deploy');
   assert.doesNotMatch(postgresMigration.run, /prisma\s+migrate\s+deploy/iu);
 });
+
+test('release gates run only the database job they name, while the schedule runs all of them', () => {
+  const extended = loadWorkflow();
+  const release = loadWorkflow('release-source-validation.yml');
+  // A called workflow sees the event of its caller, so the event cannot tell the two apart.
+  const selected = (inputs) => Object.entries(extended.jobs).filter(([, job]) =>
+    Function('github', 'inputs', 'toJSON', `return (${job.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(
+      { event_name: 'workflow_dispatch' }, inputs, (value) => JSON.stringify(value ?? null))).map(([name]) => name);
+  assert.deepEqual(selected(release.jobs.mysql.with), ['db-contract-mysql']);
+  assert.deepEqual(selected(release.jobs.upgrade.with), ['upgrade-from-02']);
+  assert.deepEqual(selected({}), Object.keys(extended.jobs));
+});

@@ -44,7 +44,7 @@ test('source gates bind all execution to one payload SHA and use trusted classif
   assert.match(classify.run, /test "\$checkout_sha" = "\$SOURCE_SHA"/u);
   assert.match(classify.run, /node \.\.\/scripts\/pipeline\/release\/compute-changed-components\.mjs/u);
   assert.match(classify.run, /--bases "\$joined_base_shas"/u);
-  for (const name of ['mysql', 'platform']) {
+  for (const name of ['mysql', 'upgrade', 'platform']) {
     assert.equal(source.jobs[name].with.checkout_sha, '${{ needs.source_plan.outputs.source_sha }}');
   }
   const trustCheckout = source.jobs.trust_roots.steps.find((step) => step.name === 'Checkout exact authorized release source');
@@ -80,7 +80,7 @@ test('source result projection preserves required source-contract and trust-root
     DRY_RUN: 'false', WAIVE_CI: 'false',
     SOURCE_PLAN_RESULT: 'success', SOURCE_SHA: 'a'.repeat(40),
     RUN_MYSQL: 'true', RUN_PLATFORM: 'true', RUN_TRUST_ROOTS: 'true',
-    SOURCE_CONTRACTS_RESULT: 'success', CI_RESULT: 'success', MYSQL_RESULT: 'success',
+    SOURCE_CONTRACTS_RESULT: 'success', UPGRADE_RESULT: 'success', CI_RESULT: 'success', MYSQL_RESULT: 'success',
     PLATFORM_RESULT: 'success', TRUST_ROOTS_RESULT: 'success',
   };
   function runProjection(name, overrides) {
@@ -90,7 +90,7 @@ test('source result projection preserves required source-contract and trust-root
   }
   const skippedCi = { CI_RESULT: 'skipped', MYSQL_RESULT: 'skipped', PLATFORM_RESULT: 'skipped' };
   for (const [name, overrides] of [
-    ['dry-run', { ...skippedCi, DRY_RUN: 'true', SOURCE_CONTRACTS_RESULT: 'skipped' }],
+    ['dry-run', { ...skippedCi, DRY_RUN: 'true', SOURCE_CONTRACTS_RESULT: 'skipped', UPGRADE_RESULT: 'skipped' }],
     ['ci-waiver', { ...skippedCi, WAIVE_CI: 'true' }],
   ]) {
     const result = runProjection(name, overrides);
@@ -105,6 +105,14 @@ test('source result projection preserves required source-contract and trust-root
     ...skippedCi, WAIVE_CI: 'true', SOURCE_CONTRACTS_RESULT: 'skipped',
   });
   assert.equal(skippedContracts.status, 1, 'a CI waiver cannot bypass source contracts');
+  for (const [name, overrides] of [
+    ['integrated', {}], ['hotfix', { SOURCE_PROFILE: 'hotfix' }], ['waived', { ...skippedCi, WAIVE_CI: 'true' }],
+  ]) {
+    for (const result of ['failure', 'skipped']) {
+      const upgrade = runProjection(`${name}-upgrade-${result}`, { ...overrides, UPGRADE_RESULT: result });
+      assert.equal(upgrade.status, 1, `${name}: a release needs a passed upgrade of released data`);
+    }
+  }
   const failedMysql = runProjection('failed-mysql', { MYSQL_RESULT: 'failure' });
   assert.equal(failedMysql.status, 1, 'unwaived source validation must reject a failed selected gate');
 });
@@ -120,7 +128,7 @@ test('extended database gates honor the payload SHA for every provider checkout'
 
 test('shared source gates forward only supported reusable inputs and select only platform service lanes', async () => {
   const source = await workflow();
-  for (const name of ['mysql', 'platform']) {
+  for (const name of ['mysql', 'upgrade', 'platform']) {
     const job = source.jobs[name];
     const called = await workflow(job.uses.split('/').at(-1));
     for (const key of Object.keys(job.with)) {
