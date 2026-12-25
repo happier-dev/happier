@@ -16630,6 +16630,8 @@ const runPageTranslations = { es: {
             implementFixes: ({ count }) => (count === 1 ? 'Aplicar 1 corrección' : count > 1 ? `Aplicar ${count} correcciones` : 'Aplicar correcciones'),
             implementFixesRequest: ({ count }) => `Corrige ${count === 1 ? 'el hallazgo de la revisión adjunto' : `los ${count} hallazgos de la revisión adjuntos`}. Compruébalo primero y descarta lo que sea incorrecto. Prueba el cambio, marca como resuelto lo que corrijas y dime qué corregiste y qué descartaste.`,
             couldNotSaveChoice: 'No se pudo guardar tu elección.',
+            questionNotKept: 'La pregunta se envió, pero no se pudo guardar con el hallazgo.',
+            answerMissing: 'La ejecución del revisor terminó, pero aquí no llegó ninguna respuesta.',
             reviewers: 'Revisores',
             findingTotal: ({ count }) => (count === 1 ? '1 hallazgo' : `${count} hallazgos`),
             moreFindings: ({ count }) => (count === 1 ? '1 hallazgo más' : `${count} hallazgos más`),

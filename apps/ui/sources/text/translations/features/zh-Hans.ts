@@ -16620,6 +16620,8 @@ const runPageTranslations = { 'zh-Hans': {
             implementFixes: ({ count }) => (count > 0 ? `实施 ${count} 个修复` : '实施修复'),
             implementFixesRequest: ({ count }) => `请修复所附的${count === 1 ? '审查发现' : ` ${count} 个审查发现`}。先核实，不成立的请驳回。测试更改，将已修复的标记为已解决，然后告诉我修复了哪些、驳回了哪些。`,
             couldNotSaveChoice: '无法保存你的选择。',
+            questionNotKept: '问题已发送，但未能保存在这条发现中。',
+            answerMissing: '审查者的运行已结束，但这里没有收到回答。',
             reviewers: '审查者',
             findingTotal: ({ count }) => (count === 1 ? '1 条发现' : `${count}条发现`),
             moreFindings: ({ count }) => (count === 1 ? '还有 1 条发现' : `${count}条更多发现`),

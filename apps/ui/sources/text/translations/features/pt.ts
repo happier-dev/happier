@@ -16725,6 +16725,8 @@ const runPageTranslations = { pt: {
             implementFixes: ({ count }) => (count === 1 ? 'Aplicar 1 correção' : count > 1 ? `Aplicar ${count} correções` : 'Aplicar correções'),
             implementFixesRequest: ({ count }) => `Corrija ${count === 1 ? 'o problema da revisão anexado' : `os ${count} problemas da revisão anexados`}. Verifique primeiro e descarte o que estiver errado. Teste a alteração, marque como resolvido o que corrigir e diga o que você corrigiu e o que descartou.`,
             couldNotSaveChoice: 'Não foi possível salvar sua escolha.',
+            questionNotKept: 'A pergunta foi enviada, mas não foi possível salvá-la com o achado.',
+            answerMissing: 'A execução do revisor terminou, mas nenhuma resposta chegou aqui.',
             reviewers: 'Revisores',
             findingTotal: ({ count }) => (count === 1 ? '1 apontamento' : `${count} apontamentos`),
             moreFindings: ({ count }) => (count === 1 ? 'mais 1 apontamento' : `${count} apontamentos a mais`),

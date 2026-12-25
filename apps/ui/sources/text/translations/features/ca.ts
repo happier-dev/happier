@@ -16731,6 +16731,8 @@ const runPageTranslations = { ca: {
             implementFixes: ({ count }) => (count === 1 ? 'Implementa 1 correcció' : count > 1 ? `Implementa ${count} correccions` : 'Implementa correccions'),
             implementFixesRequest: ({ count }) => `Corregeix ${count === 1 ? 'la troballa de la revisió adjunta' : `les ${count} troballes de la revisió adjuntes`}. Comprova-ho primer i descarta el que sigui incorrecte. Prova el canvi, marca com a resolt el que hagis corregit i digues-me què has corregit i què has descartat.`,
             couldNotSaveChoice: 'No s’ha pogut desar la teva tria.',
+            questionNotKept: 'La pregunta s’ha enviat, però no s’ha pogut desar amb la troballa.',
+            answerMissing: 'L’execució del revisor ha acabat, però aquí no ha arribat cap resposta.',
             reviewers: 'Revisors',
             findingTotal: ({ count }) => (count === 1 ? '1 troballa' : `${count} troballes`),
             moreFindings: ({ count }) => (count === 1 ? '1 troballa més' : `${count} troballes més`),

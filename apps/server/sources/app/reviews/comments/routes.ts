@@ -132,8 +132,11 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     machineId: string;
     workflowOriginSessionId?: string | null;
 }>> {
+    const requested = params.canonicalRequest?.mutation;
+    // A Run without a Session speaks for its reviewer in two cases: it saves its findings, or answers about one in its Review.
+    const answersInReview = requested?.actionId === "reviews.comments.reply" && Boolean(requested.input.reviewId);
     if (params.headerPrincipal.actor.kind === "user"
-        || (params.headerPrincipal.actor.kind === "executionRun"
+        || (params.headerPrincipal.actor.kind === "executionRun" && !answersInReview
             && params.headerPrincipal.currentIntent?.kind !== "review_findings_materialization")) {
         throw new ReviewCommentOperationError(
             "review_comment_permission_denied",
@@ -195,7 +198,9 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
         && workflow?.state === "running" && workflow.workflowCustodyState === "pending"
         && workflow.claimedByMachineId === proof.machineId
         && assignedInstallationId === proof.installationId;
-    let machine = await params.reads.machine(params.accountId, proof.machineId, usesAssignedInstallation);
+    // A reviewer's answer comes from the computer its finding names, which can belong to another Account.
+    const answersAsReviewer = answersInReview && actor.kind === "executionRun";
+    let machine = await params.reads.machine(params.accountId, proof.machineId, usesAssignedInstallation || answersAsReviewer);
     if (!machine && actor.kind === "agent" && currentIntent?.kind === "review_findings_materialization") {
         // An attached Run uses the Session owner's bearer and its admitted
         // Machine installation to sign findings. Both must match placement.
@@ -365,6 +370,7 @@ async function resolveDefaultPrincipal(
         accountId: request.userId,
         actor,
         ...(reviewAccess ? { reviewAccess } : {}),
+        ...(verifiedHeaderPrincipal ? { signedMachineId: verifiedHeaderPrincipal.machineId } : {}),
         ...(actor.kind === "workflow" && scopeSessionId ? { workflowOriginSessionId: scopeSessionId } : {}),
         ...(actor.kind === "workflow" && workflowScope ? { workflowScope } : {}),
         ...(ledSubtreeSessionIds ? { ledSubtreeSessionIds } : {}),

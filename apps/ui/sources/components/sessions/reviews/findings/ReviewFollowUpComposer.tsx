@@ -33,6 +33,7 @@ export type ReviewFollowUpRecipient = Readonly<{
 // A follow-up points at code: files can be referenced. Its wire is the question's markdown, so
 // nothing that needs a structured part (skills, plugin references, uploads) is offered.
 const REVIEW_FOLLOW_UP_SUGGESTION_KINDS: readonly ComposerSuggestionKindId[] = ['file'];
+const NO_SUGGESTION_KINDS: readonly ComposerSuggestionKindId[] = [];
 const RECIPIENT_CHIP_KEY = 'review-follow-up-recipient';
 
 function createRecipientChip(recipient: ReviewFollowUpRecipient, testID: string, renderMark: (backendId: string) => React.ReactNode): AgentInputExtraActionChip {
@@ -65,13 +66,14 @@ function createRecipientChip(recipient: ReviewFollowUpRecipient, testID: string,
  * naming who answers, and sending the question as `review.follow_up` through `onSend` — and offers
  * nothing an agent conversation carries: no engine, chips or prompt history.
  *
- * `draftRunId` keeps the question in the synchronized draft repository under that review run.
+ * `draftRunId` keeps the question in the synchronized draft repository under that review run of the Session.
  * The result mounts one question composer at a time, either the dock or the finding's thread.
  * `onSend` resolves `true` once the question was accepted; only then is the sent text cleared.
  */
 export function ReviewFollowUpComposer(props: Readonly<{
     testID: string;
-    sessionId: string;
+    /** The reviewer's Session, whose files can be referenced; a background reviewer has none. */
+    sessionId: string | null;
     serverId?: string | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
     draftRunId: string | null;
@@ -81,15 +83,16 @@ export function ReviewFollowUpComposer(props: Readonly<{
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const { sessionId } = props;
-    const serverId = usePreferredServerIdForSession({ serverId: props.serverId ?? null, sessionId });
+    const sessionServerId = usePreferredServerIdForSession({ serverId: props.serverId ?? null, sessionId: sessionId ?? '' }, sessionId !== null);
+    const serverId = sessionServerId ?? props.serverId ?? null;
     const serverIds = React.useMemo(() => [serverId], [serverId]);
     const bindings = useServerCredentialAccountScopeBindings(serverIds);
     const binding = React.useMemo(() => [...bindings.values()][0] ?? null, [bindings]);
     const accountLifetime = props.accountLifetime ?? binding;
     const [instanceId] = React.useState(randomUUID);
-    const ref = React.useMemo(() => ({ kind: 'participantMessage' as const, sessionId, instanceId }), [instanceId, sessionId]);
+    const ref = React.useMemo(() => ({ kind: 'participantMessage' as const, sessionId: sessionId ?? '', instanceId }), [instanceId, sessionId]);
     const address = React.useMemo(
-        () => (props.draftRunId ? { kind: 'run' as const, sessionId, runId: props.draftRunId } : null),
+        () => (sessionId && props.draftRunId ? { kind: 'run' as const, sessionId, runId: props.draftRunId } : null),
         [props.draftRunId, sessionId],
     );
     const owner = useRepositoryComposerDocumentOwner({
@@ -134,7 +137,7 @@ export function ReviewFollowUpComposer(props: Readonly<{
         }), { tag: 'ReviewFollowUpComposer.send' });
     }, [onSendProp, owner]);
 
-    const suggestFiles = React.useCallback((query: string, signal: AbortSignal) => resolveSessionComposerSuggestions(sessionId, query, {
+    const suggestFiles = React.useCallback(async (query: string, signal: AbortSignal) => sessionId === null ? [] : resolveSessionComposerSuggestions(sessionId, query, {
         kinds: REVIEW_FOLLOW_UP_SUGGESTION_KINDS,
         signal,
     }), [sessionId]);
@@ -159,7 +162,7 @@ export function ReviewFollowUpComposer(props: Readonly<{
                 onStructuredInputMentionsChange={onMentionsChange}
                 onSend={send}
                 isSending={sending}
-                autocompleteKinds={REVIEW_FOLLOW_UP_SUGGESTION_KINDS}
+                autocompleteKinds={sessionId === null ? NO_SUGGESTION_KINDS : REVIEW_FOLLOW_UP_SUGGESTION_KINDS}
                 autocompleteSuggestions={suggestFiles}
                 extraActionChips={recipientChips}
                 engineControls="none"

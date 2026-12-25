@@ -14,6 +14,7 @@ import {
     loadReviewRunComments,
     markReviewRunCommentsFailed,
     readReviewRunComments,
+    replyToReviewComment,
     subscribeReviewRunComments,
     type ReviewRunCommentsSnapshot,
     type ReviewRunCommentsTarget,
@@ -28,6 +29,7 @@ export type ReviewCommentsModel = ReviewRunCommentsSnapshot & Readonly<{
     loadMore: () => Promise<void>;
     decide: (commentId: string, decision: ReviewTriageStatus) => Promise<boolean>;
     decideMany: (commentIds: readonly string[], decision: ReviewTriageStatus) => Promise<ReviewFindingBulkDecisionResult>;
+    reply: (commentId: string, body: string) => Promise<void>;
 }>;
 
 const EMPTY_REVIEW_COMMENTS_MODEL: ReviewCommentsModel = Object.freeze({
@@ -36,6 +38,7 @@ const EMPTY_REVIEW_COMMENTS_MODEL: ReviewCommentsModel = Object.freeze({
     loadMore: () => Promise.resolve(),
     decide: () => Promise.resolve(false),
     decideMany: (commentIds: readonly string[]) => Promise.resolve({ updated: [], failed: commentIds }),
+    reply: () => Promise.reject(new Error('review_comment_reference_unavailable')),
 });
 
 /** Each reviewer run's comment window and actions, in the order of `runIds`. */
@@ -54,6 +57,7 @@ function useReviewCommentTargets(params: Readonly<{
         loadMore: () => loadMoreReviewRunComments({ ...target, execute }),
         decide: (commentId: string, decision: ReviewTriageStatus) => decideReviewRunFinding({ ...target, execute, commentId, decision }),
         decideMany: (commentIds: readonly string[], decision: ReviewTriageStatus) => decideReviewRunFindings({ ...target, execute, commentIds, decision }),
+        reply: (commentId: string, body: string) => replyToReviewComment({ ...target, execute, commentId, body }),
     })), [execute, targets]);
     const cacheRef = React.useRef<Readonly<{
         sources: readonly ReviewRunCommentsSnapshot[];

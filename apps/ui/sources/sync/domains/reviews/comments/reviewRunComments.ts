@@ -1,5 +1,5 @@
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
-import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, type ReviewCommentListResponseV1, type ReviewCommentGetResponseV1, type ReviewCommentTransitionResponseV1, type ReviewCommentBulkTransitionResponseV1 } from '@happier-dev/protocol/reviews/comments/actions';
+import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, type ReviewCommentListResponseV1, type ReviewCommentGetResponseV1, type ReviewCommentReplyResponseV1, type ReviewCommentTransitionResponseV1, type ReviewCommentBulkTransitionResponseV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { ReviewCommentScopeV1, ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { matchesReviewCommentListFilters } from '@happier-dev/protocol/reviews/comments/queries';
 import { readReviewFindingDecisionV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
@@ -412,6 +412,27 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
     // Failed writes settle this caller, while later decisions still enter the same queue.
     chain.write = write.catch(() => undefined);
     return write.then(() => true);
+}
+
+/** Saves the person's own reply to a comment they have open, after the decisions already on their way to it. */
+export async function replyToReviewComment(params: ReviewRunCommentsTarget & Readonly<{
+    commentId: string;
+    body: string;
+    execute?: ReviewCommentUiActionExecutor;
+}>): Promise<void> {
+    await writeChains.get(commentWriteKey(params.scope, params.commentId))?.write;
+    const comment = readReviewRunComments(params).comments.find(item => item.id === params.commentId);
+    if (!comment) throw new Error('review_comment_reference_unavailable');
+    const response = await resolveReviewCommentExecutor(params.scope, params.execute)('reviews.comments.reply', {
+        parentCommentId: comment.id,
+        ...(comment.reviewId ? { reviewId: comment.reviewId } : {}),
+        ...(comment.projectId ? { projectId: comment.projectId } : {}),
+        ...(comment.workspace ? { workspace: comment.workspace } : {}),
+        expectedParentServerRevision: comment.serverRevision,
+        body: params.body,
+        clientMutationId: `review-reply:${randomUUID()}`,
+    }) as ReviewCommentReplyResponseV1;
+    recordReviewCommentWrites([response.parent, response.comment], params.scope);
 }
 
 export type ReviewFindingBulkDecisionResult = Readonly<{ updated: readonly string[]; failed: readonly string[]; failure?: ActionExecuteFailure }>;

@@ -230,9 +230,12 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
         if (!source.runId) return Promise.resolve(false);
         return commentSnapshots[memberRunIds.indexOf(source.runId)]?.decide(source.comment.id, decision) ?? Promise.resolve(false);
     }, [commentSnapshots, memberRunIds]);
+    const onReplyComment = React.useCallback(async (source: ReviewFindingDecisionTarget, body: string) => {
+        if (source.runId) await commentSnapshots[memberRunIds.indexOf(source.runId)]?.reply(source.comment.id, body);
+    }, [commentSnapshots, memberRunIds]);
     const model = useReviewFindingsModel({
         members, reviewerCount, scope, accountLifetime, serverId, sessionId, draftRunId: runId,
-        canAct, pending: allPending, onDecideComment,
+        canAct, pending: allPending, onDecideComment, onReplyComment,
     });
     const { rows, followUp, implement, dockMembers, dockRecipient, error, failure, approval } = model;
     const failurePresentation = failure ? presentActionExecutionFailure(failure) : null;

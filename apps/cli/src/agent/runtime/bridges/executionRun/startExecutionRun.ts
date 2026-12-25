@@ -479,7 +479,7 @@ async function startAdmittedExecutionRun(
     if (requesterReviewPorts) {
       args = { ...args, params: { ...args.params, requesterReviewPorts } };
     } else if (args.params.installedReviewCustody === 'refused') {
-      // A Follow up returns an answer on the retained Review without settling a round or publishing findings.
+      // A Follow up settles no round and publishes no findings. Its Run keeps the answer that can't be saved with the finding.
       const followUp = args.params.intent === 'review'
         && readRecord(args.params.intentInput)?.reviewRoundSettlement !== 'execution'
         && ReviewFollowUpIntentInputSchema.safeParse(args.params.intentInput).success;

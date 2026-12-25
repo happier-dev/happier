@@ -16739,6 +16739,8 @@ const runPageTranslations = { it: {
             implementFixes: ({ count }) => (count === 1 ? 'Applica 1 correzione' : count > 1 ? `Applica ${count} correzioni` : 'Applica correzioni'),
             implementFixesRequest: ({ count }) => `Correggi ${count === 1 ? 'il problema della revisione allegato' : `i ${count} problemi della revisione allegati`}. Verifica prima e scarta ciò che è errato. Prova la modifica, segna come risolto ciò che hai corretto e dimmi cosa hai corretto e cosa hai scartato.`,
             couldNotSaveChoice: 'Impossibile salvare la tua scelta.',
+            questionNotKept: 'La domanda è stata inviata, ma non è stato possibile salvarla con il rilievo.',
+            answerMissing: 'L’esecuzione del revisore è terminata, ma qui non è arrivata nessuna risposta.',
             reviewers: 'Revisori',
             findingTotal: ({ count }) => (count === 1 ? '1 rilievo' : `${count} rilievi`),
             moreFindings: ({ count }) => (count === 1 ? '1 altro rilievo' : `${count} altri rilievi`),

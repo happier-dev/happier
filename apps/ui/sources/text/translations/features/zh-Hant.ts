@@ -16640,6 +16640,8 @@ const runPageTranslations = { 'zh-Hant': {
             implementFixes: ({ count }) => (count > 0 ? `實作 ${count} 個修正` : '實作修正'),
             implementFixesRequest: ({ count }) => `請修正所附的${count === 1 ? '審查發現' : ` ${count} 個審查發現`}。先核實，不成立的請駁回。測試變更，將已修正的標記為已解決，然後告訴我修正了哪些、駁回了哪些。`,
             couldNotSaveChoice: '無法儲存你的選擇。',
+            questionNotKept: '問題已送出，但未能儲存在這項發現中。',
+            answerMissing: '審查者的執行已結束，但這裡沒有收到回答。',
             reviewers: '審查者',
             findingTotal: ({ count }) => (count === 1 ? '1 條發現' : `${count}條發現`),
             moreFindings: ({ count }) => (count === 1 ? '還有 1 條發現' : `${count}條更多發現`),

@@ -13,8 +13,8 @@ export type ReviewFollowUpAvailability =
  * only provide the retention policy. The runtime admits each follow-up.
  */
 export function resolveReviewFollowUpAvailability(runRef: ExecutionRunStructuredRunRef,
-    context?: Readonly<{ sessionId: string | null; lifecycle?: ExecutionRunLifecycleV1 }>): ReviewFollowUpAvailability {
-    if (context && (!context.sessionId || context.lifecycle?.state === 'unavailable')) {
+    context?: Readonly<{ machineId: string | null; lifecycle?: ExecutionRunLifecycleV1 }>): ReviewFollowUpAvailability {
+    if (context && (!context.machineId || context.lifecycle?.state === 'unavailable')) {
         return { available: false, reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') };
     }
     if (runRef.retentionPolicy === 'resumable') return { available: true };

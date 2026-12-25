@@ -16762,6 +16762,8 @@ const runPageTranslations = { pl: {
             implementFixes: ({ count }) => (count === 1 ? 'Wdróż 1 poprawkę' : count > 1 ? `Wdróż poprawki (${count})` : 'Wdróż poprawki'),
             implementFixesRequest: ({ count }) => `Napraw ${count === 1 ? 'załączoną uwagę z przeglądu' : `załączone uwagi z przeglądu (${count})`}. Najpierw sprawdź i odrzuć to, co jest błędne. Przetestuj zmianę, oznacz naprawione jako rozwiązane i napisz mi, co udało się naprawić, a co odrzucono.`,
             couldNotSaveChoice: 'Nie udało się zapisać wyboru.',
+            questionNotKept: 'Pytanie wysłano, ale nie udało się zapisać go przy uwadze.',
+            answerMissing: 'Uruchomienie recenzenta zakończyło się, ale nie dotarła tu żadna odpowiedź.',
             reviewers: 'Recenzenci',
             findingTotal: ({ count }) => (count === 1 ? '1 uwaga' : `${count} uwag`),
             moreFindings: ({ count }) => (count === 1 ? '1 uwaga więcej' : `${count} uwag więcej`),

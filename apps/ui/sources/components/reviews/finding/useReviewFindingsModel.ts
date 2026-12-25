@@ -4,7 +4,9 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
+import { readReviewRunActionPayload } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { ReviewFollowUpFailureCodeSchema } from '@happier-dev/protocol/execution/runs/index';
+import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestion';
 import { isReviewFindingFixedV1, readReviewFindingFixCommitV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
@@ -35,6 +37,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { buildReviewFindingTaskDraft, projectReviewFindingRoots } from './reviewFindingRoots';
+import { useReviewQuestionRuns } from '../detail/useReviewQuestionRuns';
 import { reviewRosterOf, reviewRoundReviewerName } from '../reviewRoundReviewers';
 export { projectReviewFindingRoots } from './reviewFindingRoots';
 import type { ReviewFindingBulkDecisionResult } from '@/sync/domains/reviews/comments/reviewRunComments';
@@ -42,6 +45,8 @@ import type { ReviewFindingBulkDecisionResult } from '@/sync/domains/reviews/com
 export type ReviewFindingsMember = ReviewMember & Readonly<{
     /** The producing Session, when admitted for reviewer follow-up. */
     sessionId: string | null;
+    /** Where the reviewer ran: a reviewer without a Session is reached there. */
+    machineId?: string | null;
     followUp: ReviewFollowUpAvailability;
     threadRefsByFindingId: Readonly<Record<string, readonly string[]>>;
     questions: readonly ReviewQuestion[];
@@ -90,7 +95,15 @@ function findingAttribution(roundReviewerCount: number, reviewers: readonly Read
         backendIds: reviewers.map(reviewer => reviewer.backendId).filter(Boolean) } : null;
 }
 
+type AnsweringRun = NonNullable<ReviewFindingAskContext['endedRun']>;
+const NO_ENDED_RUNS: ReadonlyMap<string, AnsweringRun> = new Map();
+
 const FOLLOW_UP_AVAILABLE: ReviewFollowUpAvailability = Object.freeze({ available: true });
+
+/** A person's own words in a finding's conversation; everything else there answers them. */
+function isPersonsReply(entry: ReviewFindingThreadEntryView): boolean {
+    return entry.kind === 'comment' && entry.comment.author.kind === 'user';
+}
 
 /** Where the reviewed code is, when this person can start a Session there; otherwise the draft keeps its usual place. */
 function reviewedPlacementSeed(scope: ServerAccountScope, workspace: ReviewCommentV1['workspace'],
@@ -133,6 +146,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         /** The Review's roster (`reviewRosterOf`), so a finding names its reviewer as every round does. */
         roster?: ReturnType<typeof reviewRosterOf>;
         comments: readonly ReviewCommentV1[] }>;
+    /** The opened finding's reviewers, which a finished round doesn't read by itself. */
+    openedReviewers?: Readonly<{ members: readonly Member[]; settledFindingId: string | null }>;
     reviewerCount: number;
     scope: ServerAccountScope | null;
     accountLifetime: ServerAccountScopeLifetime | null;
@@ -145,9 +160,13 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     pending: Readonly<Record<string, ReviewTriageStatus>>;
     selectedRowIds?: readonly string[];
     onDecideComment: (target: ReviewFindingDecisionTarget, decision: ReviewFindingDecision) => Promise<boolean>;
+    /** Keeps a question with its finding, as the person's own reply. */
+    onReplyComment?: (target: ReviewFindingDecisionTarget, body: string) => Promise<void>;
+    /** Reads the finding's replies again, so an answer that was saved shows before its Run counts as ended without one. */
+    onRefreshComments?: () => Promise<void>;
     onBulkDecideComments?: (commentIds: readonly string[], decision: ReviewTriageStatus) => Promise<ReviewFindingBulkDecisionResult>;
 }>) {
-    const { members, record, reviewerCount, scope, accountLifetime, serverId, sessionId, draftRunId, canAct, pending, onDecideComment } = params;
+    const { members, record, openedReviewers, reviewerCount, scope, accountLifetime, serverId, sessionId, draftRunId, canAct, pending, onDecideComment, onReplyComment } = params;
     const reviewId = params.reviewId ?? record?.round.reviewId;
     const recordReviewId = record?.round.reviewId;
     const roundCapture = record?.round.comparisonCapture;
@@ -166,9 +185,9 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const { rows: sealedRows, unavailableFindings } = native;
     const rootById = React.useMemo(() => new Map(sealedRows.map(row => [row.rowId, row.comment] as const)), [sealedRows]);
     // Retained payloads keep the current reviewer's local finding id; durable roots may originate in an older round.
-    const nativeSourcesByRowId = React.useMemo(() => {
+    const readNativeSources = React.useCallback((reviewers: readonly Member[]) => {
         const sources = new Map<string, { member: Member; finding: Member['findings'][number] }[]>();
-        if (!record) return sources;
+        if (!record || reviewers.length === 0) return sources;
         const nativeRootById = new Map<string, ReviewCommentV1>();
         const rootByRunAndFindingKey = new Map<string, ReviewCommentV1>();
         for (const root of native.roots) {
@@ -177,7 +196,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             const key = `${root.runId}\0${root.findingId}`;
             if (!rootByRunAndFindingKey.has(key)) rootByRunAndFindingKey.set(key, root);
         }
-        for (const member of members) {
+        for (const member of reviewers) {
             for (const finding of member.findings) {
                 const referenced = finding.comment ? (rootById.get(finding.comment.id) ?? nativeRootById.get(finding.comment.id)) : undefined;
                 const root = referenced ?? rootByRunAndFindingKey.get(`${member.runId}\0${finding.id}`) ?? null;
@@ -188,7 +207,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             }
         }
         return sources;
-    }, [members, native.roots, record, rootById]);
+    }, [native.roots, record, rootById]);
+    const nativeSourcesByRowId = React.useMemo(() => readNativeSources(members), [members, readNativeSources]);
+    // Opening a finding reads its reviewers. They reach that row alone, so the list and its other rows stay as they are.
+    const openedSourcesByRowId = React.useMemo(() => readNativeSources(openedReviewers?.members ?? []), [openedReviewers?.members, readNativeSources]);
+    const openedSourcesRef = React.useRef(openedSourcesByRowId);
+    React.useLayoutEffect(() => { openedSourcesRef.current = openedSourcesByRowId; }, [openedSourcesByRowId]);
     const selectedRows = React.useMemo(() => params.selectedRowIds === undefined ? null : new Set(params.selectedRowIds), [params.selectedRowIds]);
     const selectedCommentIds = React.useMemo(() => selectedRows === null ? undefined : [...new Set([...selectedRows].flatMap(id => {
         const root = rootById.get(id);
@@ -206,6 +230,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const hasPendingDecisions = Object.keys(pending).length > 0;
 
     const [pendingQuestionByRowId, setPendingQuestionByRowId] = React.useState<Readonly<Record<string, string>>>({});
+    /** The Runs answering each finding's last question; `ended` once all of them are over and nothing arrived. */
+    const [answeringByRowId, setAnsweringByRowId] = React.useState<Readonly<Record<string, Readonly<{ runs: readonly AnsweringRun[]; ended: boolean }>>>>({});
     const [replyToQuestion, setReplyToQuestion] = React.useState<Readonly<{ member: Member; question: ReviewQuestion }> | null>(null);
     const [errorState, setError] = React.useState<string | ActionExecuteFailure | null>(null);
     const failure = typeof errorState === 'object' ? errorState : null;
@@ -226,7 +252,11 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 const row = rowByThreadId.get(comment.threadId);
                 if (!row) continue;
                 const entries = entriesByRowId.get(row.rowId) ?? [];
-                entries.push({ kind: 'comment', threadId: comment.threadId, generatedAtMs: comment.createdAt, comment });
+                const { author } = comment;
+                const reviewerId = author.kind === 'executionRun'
+                    ? row.comment.appearances?.find(appearance => appearance.runId === author.runId)?.reviewerId : undefined;
+                entries.push({ kind: 'comment', threadId: comment.threadId, generatedAtMs: comment.createdAt, comment,
+                    ...(reviewerId ? { reviewerLabel: reviewRoundReviewerName(record.round, reviewerId, record.roster) } : {}) });
                 entriesByRowId.set(row.rowId, entries);
             }
             for (const entries of entriesByRowId.values()) entries.sort((left, right) => left.generatedAtMs - right.generatedAtMs);
@@ -241,15 +271,13 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     }, [record, rows, sealedRows]);
 
     // A question's pending echo gives way once its answer has arrived in the thread.
-    const threadCountByRowIdRef = React.useRef<Readonly<Record<string, number>>>({});
+    const answerCountByRowIdRef = React.useRef<Readonly<Record<string, number>>>({});
     React.useEffect(() => {
-        const previous = threadCountByRowIdRef.current;
-        const answered = Object.keys(pendingQuestionByRowId).filter(
-            (rowId) => (threadEntriesByRowId.get(rowId)?.length ?? 0) > (previous[rowId] ?? 0),
-        );
-        threadCountByRowIdRef.current = Object.fromEntries(
-            Array.from(threadEntriesByRowId.entries()).map(([rowId, entries]) => [rowId, entries.length]),
-        );
+        const previous = answerCountByRowIdRef.current;
+        const answers = Object.fromEntries(Array.from(threadEntriesByRowId.entries())
+            .map(([rowId, entries]) => [rowId, entries.filter(entry => !isPersonsReply(entry)).length]));
+        const answered = Object.keys(pendingQuestionByRowId).filter(rowId => (answers[rowId] ?? 0) > (previous[rowId] ?? 0));
+        answerCountByRowIdRef.current = answers;
         if (answered.length === 0) return;
         setPendingQuestionByRowId((current) => {
             const next = { ...current };
@@ -257,6 +285,27 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             return next;
         });
     }, [pendingQuestionByRowId, threadEntriesByRowId]);
+
+    // Waiting ends with the Run that was asked: it can fail, or answer without being able to save it here.
+    const answeringRuns = React.useMemo(() => Object.entries(answeringByRowId)
+        .flatMap(([rowId, { runs, ended }]) => rowId in pendingQuestionByRowId && !ended ? runs : []), [answeringByRowId, pendingQuestionByRowId]);
+    const { runs: answeringReads } = useReviewQuestionRuns({ runs: answeringRuns, accountLifetime, enabled: answeringRuns.length > 0, includeStructured: false });
+    const { onRefreshComments } = params;
+    React.useEffect(() => {
+        for (const [rowId, answering] of Object.entries(answeringByRowId)) {
+            if (answering.ended || !(rowId in pendingQuestionByRowId) || !answering.runs.every(({ runId }) => {
+                const read = answeringReads.get(runId);
+                return read?.run ? !isExecutionRunActive(read.run) : read?.unavailableReason === 'run_missing';
+            })) continue;
+            fireAndForget(Promise.resolve(onRefreshComments?.()).catch(() => undefined).then(() => setAnsweringByRowId(current =>
+                current[rowId] === answering ? { ...current, [rowId]: { ...answering, ended: true } } : current)),
+            { tag: 'useReviewFindingsModel.answerEnded' });
+        }
+    }, [answeringByRowId, answeringReads, onRefreshComments, pendingQuestionByRowId]);
+    const endedRunByRowId = React.useMemo(() => {
+        const ended = Object.entries(answeringByRowId).filter(([, answering]) => answering.ended);
+        return ended.length > 0 ? new Map(ended.map(([rowId, { runs }]) => [rowId, runs[0]!])) : NO_ENDED_RUNS;
+    }, [answeringByRowId]);
 
     const decide = React.useCallback((rowId: string, decision: ReviewFindingDecision) => {
         if (!canActRef.current) return;
@@ -307,13 +356,14 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
 
     const sendFollowUp = React.useCallback(async (params: Readonly<{
         sessionId: string | null;
+        machineId?: string | null;
         runId: string;
         findingIds: readonly string[];
         messageMarkdown: string;
         threadId?: string;
         replyToQuestionId?: string;
-    }>): Promise<boolean> => {
-        if (!params.sessionId || !scope || !accountLifetime?.isCurrent()) return false;
+    }>): Promise<Readonly<{ run: AnsweringRun | null }> | null> => {
+        if (!(params.sessionId || params.machineId) || !scope || !accountLifetime?.isCurrent()) return null;
         try {
             // The question goes to the review run that reported the finding.
             const result = await followUpExecution.execute('execution.run.action', {
@@ -326,57 +376,76 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                     ...(params.replyToQuestionId ? { replyToQuestionId: params.replyToQuestionId } : {}),
                     messageMarkdown: params.messageMarkdown,
                 },
-            }, { retainEffectResult: true });
+            }, { retainEffectResult: true,
+                ...(!params.sessionId && params.machineId ? { executionRunTargetMachineId: params.machineId } : {}) });
             // Preserve the admission receipt; the draft owner settles its captured
             // fields against the Account lifetime even after this view closes.
-            if (result.ok) return true;
-            if (!accountLifetime.isCurrent() || !followUpExecution.isCurrent()) return false;
+            if (result.ok) {
+                const started = readReviewRunActionPayload(result.result);
+                const runId = started && typeof started === 'object' && 'runId' in started && typeof started.runId === 'string' ? started.runId : null;
+                return { run: runId && params.machineId ? { kind: 'execution', runId, machineId: params.machineId,
+                    ...(params.sessionId ? { sessionId: params.sessionId } : {}) } : null };
+            }
+            if (!accountLifetime.isCurrent() || !followUpExecution.isCurrent()) return null;
             const code = ReviewFollowUpFailureCodeSchema.safeParse('errorCode' in result ? result.errorCode : undefined);
             // The runtime words its refusal in English; a known one is told in the person's language.
             recordFailure(code.success ? { ...result, error: describeReviewFollowUpFailure(code.data) } : result,
                 describeReviewFollowUpFailure(undefined));
-            return false;
+            return null;
         } catch (error) {
-            if (!accountLifetime.isCurrent() || !followUpExecution.isCurrent()) return false;
+            if (!accountLifetime.isCurrent() || !followUpExecution.isCurrent()) return null;
             recordFailure(error, describeReviewFollowUpFailure(undefined));
-            return false;
+            return null;
         }
     }, [accountLifetime, followUpExecution.execute, followUpExecution.isCurrent, recordFailure, scope]);
 
-    /** Sends to each target; accepted when at least one reviewer took it (the others say why not). */
+    /** Sends to each target; accepted when at least one reviewer took it (the others say why not), with the Runs that answer. */
     const sendToEach = React.useCallback(async (targets: readonly Parameters<typeof sendFollowUp>[0][]) => {
-        if (!canActRef.current || targets.length === 0) return false;
+        if (!canActRef.current || targets.length === 0) return null;
         setError(null);
         const sent = await Promise.all(targets.map((target) => sendFollowUp(target)));
-        return sent.some(Boolean);
+        const taken = sent.flatMap(answer => answer ? [answer] : []);
+        return taken.length > 0 ? taken.flatMap(({ run }) => run ? [run] : []) : null;
     }, [sendFollowUp]);
 
     const askAboutRow = React.useCallback(async (rowId: string, messageMarkdown: string) => {
         const row = rowById.get(rowId);
-        const sources = record ? nativeSourcesByRowId.get(rowId) : row?.sources;
+        const sources = record ? nativeSourcesByRowId.get(rowId) ?? openedSourcesRef.current.get(rowId) : row?.sources;
         if (!sources) return false;
         // One thread per finding and reviewer: a merged row asks each reviewer in its own thread.
         const sent = await sendToEach(sources.map((source) => {
             const threadId = source.member.threadsByFindingId[source.finding.id]?.at(-1)?.threadId;
-            return { sessionId: memberByRunId.get(source.member.runId)?.sessionId ?? null, runId: source.member.runId, findingIds: [source.finding.id], messageMarkdown, ...(threadId ? { threadId } : {}) };
+            return { sessionId: source.member.sessionId, machineId: source.member.machineId, runId: source.member.runId, findingIds: [source.finding.id], messageMarkdown, ...(threadId ? { threadId } : {}) };
         }));
-        if (sent) setPendingQuestionByRowId((current) => ({ ...current, [rowId]: messageMarkdown }));
-        return sent;
-    }, [memberByRunId, nativeSourcesByRowId, record, rowById, sendToEach]);
+        if (!sent) return false;
+        setPendingQuestionByRowId((current) => ({ ...current, [rowId]: messageMarkdown }));
+        setAnsweringByRowId(({ [rowId]: _previous, ...current }) => sent.length > 0 ? { ...current, [rowId]: { runs: sent, ended: false } } : current);
+        const root = rootById.get(rowId);
+        const targets = root ? [{ comment: root }]
+            : [...new Map(row?.sources.flatMap(source => source.comment?.reviewId
+                ? [[source.comment.id, { comment: source.comment, runId: source.member.runId }] as const] : [])).values()];
+        if (onReplyComment) fireAndForget(Promise.all(targets.map(target => onReplyComment(target, messageMarkdown)))
+            .catch(error => {
+                const message = t('runPage.review.questionNotKept');
+                const failure = recordFailure(error, message);
+                if (failure) setError({ ...failure, error: message });
+            }), { tag: 'useReviewFindingsModel.keepQuestion' });
+        return true;
+    }, [nativeSourcesByRowId, onReplyComment, record, recordFailure, rootById, rowById, sendToEach]);
 
     const askReviewers = React.useCallback(async (messageMarkdown: string) => {
         const targets = replyToQuestion
             ? [{
-                sessionId: replyToQuestion.member.sessionId,
+                sessionId: replyToQuestion.member.sessionId, machineId: replyToQuestion.member.machineId,
                 runId: replyToQuestion.member.runId,
                 findingIds: replyToQuestion.question.findingIds ?? [],
                 messageMarkdown,
                 replyToQuestionId: replyToQuestion.question.id,
             }]
-            : members.map((member) => ({ sessionId: member.sessionId, runId: member.runId, findingIds: [], messageMarkdown }));
+            : members.map((member) => ({ sessionId: member.sessionId, machineId: member.machineId, runId: member.runId, findingIds: [], messageMarkdown }));
         const sent = await sendToEach(targets);
         if (sent) setReplyToQuestion(null);
-        return sent;
+        return sent !== null;
     }, [members, replyToQuestion, sendToEach]);
 
     const commentIdsForRows = React.useCallback((rowIds: readonly string[] | undefined) => rowIds === undefined ? selectedCommentIds
@@ -479,6 +548,18 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const dockMembers = React.useMemo(() => replyToQuestion ? [replyToQuestion.member] : members, [members, replyToQuestion]);
     const followUp = React.useMemo(() => followUpOf(dockMembers), [dockMembers]);
     const dockRecipient = React.useMemo(() => recipientOf(dockMembers), [dockMembers]);
+    const askContextOf = React.useCallback((asked: readonly Member[], rowId: string): ReviewFindingAskContext | null => canAct && asked.length > 0 ? {
+        sessionId: asked[0]!.sessionId, serverId, accountLifetime, draftRunId: asked[0]!.runId,
+        recipient: recipientOf(asked), waitingLabel: waitingLabelOf(asked), endedRun: endedRunByRowId.get(rowId),
+    } : null, [accountLifetime, canAct, endedRunByRowId, serverId]);
+    const settledFindingId = openedReviewers?.settledFindingId ?? null;
+    /** What the opened finding's own row adds: its reviewer's field, or why it can't be asked. */
+    const openedConversation = React.useMemo(() => {
+        if (settledFindingId === null) return null;
+        const asked = openedSourcesByRowId.get(settledFindingId)?.map(source => source.member) ?? [];
+        return { rowId: settledFindingId, askContext: askContextOf(asked, settledFindingId), followUp: asked.length > 0 ? followUpOf(asked)
+            : { available: false as const, reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') } };
+    }, [askContextOf, openedSourcesByRowId, settledFindingId]);
     const baseRowViews = React.useMemo(() => {
         const noOriginal: (typeof rows)[number]['sources'][number]['member']['originalByFindingId'][string] | null = null;
         const noFixCommit: ReturnType<typeof readReviewFindingFixCommitV1> = null;
@@ -486,7 +567,6 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         const noCurrentBodyMarkdown: ReturnType<typeof readReviewFindingRevisedBodyV1> = undefined;
         return record ? sealedRows.map(row => {
         const rowMembers = nativeSourcesByRowId.get(row.rowId)?.map(source => source.member) ?? [];
-        const rowSessionId = rowMembers[0]?.sessionId ?? null;
         const appearances = row.comment.appearances?.filter(appearance => appearance.roundOrdinal === record.round.roundOrdinal) ?? [];
         const reviewers = appearances.map(appearance => {
             const member = memberByRunId.get(appearance.runId);
@@ -506,10 +586,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             attribution: findingAttribution(reviewerCount, reviewers),
             original: noOriginal, followUp: rowMembers.length > 0 ? followUpOf(rowMembers) : null,
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
-            askContext: canAct && rowSessionId ? {
-                sessionId: rowSessionId, serverId, accountLifetime, draftRunId: rowMembers[0]!.runId,
-                recipient: recipientOf(rowMembers), waitingLabel: waitingLabelOf(rowMembers),
-            } satisfies ReviewFindingAskContext : null,
+            askContext: askContextOf(rowMembers, row.rowId),
             appearance: projectReviewFindingRoundStatusV1(row.comment, record.round),
         };
     }) : rows.map(row => {
@@ -541,7 +618,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             appearance: noAppearance,
         };
     });
-    }, [accountLifetime, canAct, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, sealedRows, serverId, threadEntriesByRowId]);
+    }, [accountLifetime, askContextOf, canAct, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, sealedRows, serverId, threadEntriesByRowId]);
 
     const previousRows = React.useRef<readonly (typeof baseRowViews)[number][]>([]);
     const rowViews = React.useMemo(() => {
@@ -585,6 +662,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
 
     return {
         rows: rowViews,
+        openedConversation,
         unavailableFindings,
         questions,
         assumptions,

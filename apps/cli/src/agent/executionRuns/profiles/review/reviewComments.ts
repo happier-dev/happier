@@ -12,6 +12,7 @@ import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/revi
 import { createReviewFindingIdentityV1, createReviewFindingMessageHashV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewTriageOverlaySchema } from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
+import { parseReviewFollowUpV1 } from '@happier-dev/protocol/messages/structured/reviewFollowUpV1';
 import { ReviewFindingContentSchema, ReviewFindingSeveritySchema, reviewFindingFallsBelowThreshold } from '@happier-dev/protocol/reviews/ReviewFinding';
 import { ReviewCommentActionOutputSchemasV1, ReviewCommentBulkTransitionResponseV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { ActionExecuteFailure, ReviewCommentAnchorV1, ReviewCommentCreateRequestV1, ReviewCommentFingerprintV1, ReviewCommentScopeV1, ReviewCommentV1, ReviewCommentPrincipalHeaderV1, ReviewFinding, ReviewTriageOverlay, ReviewTriageStatus } from '@happier-dev/protocol';
@@ -34,6 +35,7 @@ import { projectCapturedComparison } from '@/scm/comparisons/projectCapturedComp
 import { readPullRequestComparisonHead, type ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { runWithScmExecutionRunAccountScope } from '@/agent/runtime/bridges/executionRun/profileStart';
+import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
 import { readSavedReviewDocument } from './savedReviewDocument';
 
 export type ReviewRunMaterialization = Readonly<{
@@ -158,6 +160,29 @@ export function createReviewRunCommentService(deps: Readonly<{
       : await readSessionPage?.(request);
     return page?.success ? page.comparison.pullRequest?.url : undefined;
   };
+  /** A reviewer's answer about a finding stays with that finding, under the Run that reported it. */
+  const saveFollowUpAnswer = async (run: ExecutionRunState): Promise<void> => {
+    const answer = parseReviewFollowUpV1(run.structuredMeta?.payload);
+    // An answer to the reviewer's own question belongs to that question, not to a finding.
+    if (!answer?.findingIds?.length || answer.replyToQuestionId) return;
+    const { execute } = readPorts(run);
+    const asked = ReviewFollowUpIntentInputSchema.parse(run.intentInput).findings
+      .flatMap(finding => finding.comment?.reviewId && answer.findingIds?.includes(finding.id)
+        ? [{ reviewId: finding.comment.reviewId, commentId: finding.comment.id }] : []);
+    const actor = { kind: 'executionRun' as const, agentId: run.backendId, runId: answer.parentRunRef.runId };
+    await Promise.all(asked.map(async reference => {
+      const parent = resultComment(await execute('reviews.comments.get', reference));
+      // The App keeps a person's question with the finding; any other question stands above its answer.
+      const question = answer.requestMarkdown;
+      const replies = await execute('reviews.comments.list', { reviewId: reference.reviewId, authorKind: 'user', includeHistory: true, allPages: true })
+        .then(value => ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(value).items, () => []);
+      const kept = replies.some(({ parentCommentId, body }) => parentCommentId === parent.id && body === question);
+      await execute('reviews.comments.reply', { reviewId: reference.reviewId, parentCommentId: parent.id,
+        ...(parent.projectId ? { projectId: parent.projectId } : {}), ...(parent.workspace ? { workspace: parent.workspace } : {}),
+        expectedParentServerRevision: parent.serverRevision, body: kept ? answer.answerMarkdown : `${question.replace(/^/gm, '> ')}\n\n${answer.answerMarkdown}`,
+        clientMutationId: `review-answer:${run.runId}:${parent.id}` }, { principal: { actor } });
+    }));
+  };
   return {
     async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
       readPullRequestComparisonPage: ReadPullRequestComparisonPage;
@@ -218,6 +243,7 @@ export function createReviewRunCommentService(deps: Readonly<{
         ...(typeof reviewerId === 'string' ? { reviewerOutcomes: [{ key: reviewerId, outcome: 'launch_failed', ...reason }] } : {}) });
     },
     async settleRound(run: ExecutionRunState): Promise<void> {
+      if (run.structuredMeta?.kind === 'review_follow_up.v1') return saveFollowUpAnswer(run);
       const input = record(run.intentInput);
       if (run.intent !== 'review' || input?.reviewRoundSettlement !== 'execution') return;
       const { reviewRecords } = readPorts(run);

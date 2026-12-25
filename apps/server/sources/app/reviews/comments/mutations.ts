@@ -15,7 +15,7 @@ import { ReviewCommentOperationError } from "./errors";
 import { assertReviewCommentCurrentIntent } from "./operations";
 import { assertReviewCommentSessionScope, assertReviewCommentEditAccess,
     assertReviewCommentRedactionActorAllowed, assertReviewCommentTransitionActorAllowed,
-    assertReviewCommentUserOrOriginalAuthor,
+    assertReviewCommentUserOrOriginalAuthor, assertReviewCommentReplyActorAllowed,
     assertReviewCommentOrdinarySourceAdmission,
     type ReviewCommentPrincipal } from "./permissions";
 import type { ReviewCommentOperationRuntime } from "./operations";
@@ -83,6 +83,9 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
                 case "reviews.comments.transition": case "reviews.comments.bulkTransition":
                     assertReviewCommentTransitionActorAllowed({ ...principal, comment: current, fromState: current.state, toState: mutation.input.toState });
                     if (principal.actor.kind !== "user" && current.state === "delegated" && (mutation.input.toState === "resolved" || mutation.input.toState === "pending_review") && !mutation.input.evidenceCount) throw new ReviewCommentOperationError("review_comment_invalid_transition", "Delegated completion requires typed evidence");
+                    break;
+                case "reviews.comments.reply":
+                    assertReviewCommentReplyActorAllowed({ ...principal, comment: current });
                     break;
                 case REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1:
                     assertReviewCommentEditAccess(principal.reviewAccess);

@@ -14,6 +14,8 @@ export type ReviewCommentPrincipal = Readonly<{
     accountId: string;
     reviewAccess?: ReviewAccessCapability;
     actor: ReviewCommentActorRefV1;
+    /** The Machine that signed for a non-person actor. */
+    signedMachineId?: string;
     currentIntent?: ReviewCommentCurrentIntentV1;
     storageMode?: "plain" | "e2ee";
     accountVersion?: number;
@@ -59,6 +61,16 @@ export function assertReviewCommentSessionScope(principal: Pick<ReviewCommentPri
         && !(principal.actor.kind === "agent" && sessionId && principal.ledSubtreeSessionIds?.includes(sessionId))) {
         throw new ReviewCommentOperationError("review_comment_permission_denied", "Review comment is outside the principal Session scope");
     }
+}
+
+/** A reviewer's Run answers only about a finding it reported, from the Machine it ran on. */
+export function assertReviewCommentReplyActorAllowed(params: Pick<ReviewCommentPrincipal, "actor" | "signedMachineId"> & Readonly<{
+    comment: Pick<ReviewCommentV1, "appearances">;
+}>): void {
+    const { actor, signedMachineId } = params;
+    if (actor.kind !== "executionRun" || (signedMachineId && params.comment.appearances?.some(appearance =>
+        appearance.runId === actor.runId && appearance.machineId === signedMachineId))) return;
+    throw new ReviewCommentOperationError("review_comment_permission_denied", "Only the reviewer that reported this finding may answer as itself");
 }
 
 export function isSameReviewCommentActor(left: ReviewCommentActorRefV1, right: ReviewCommentActorRefV1): boolean {

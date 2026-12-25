@@ -51,6 +51,7 @@ import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/component
 import { useReviewFindingsModel, type ReviewFindingDecisionTarget } from '../finding/useReviewFindingsModel';
 import { ReviewQuestions, ReviewFollowUpDock } from '../finding/ReviewQuestions';
 import { projectDirectReviewRoundEnd, readRunningDirectReviewRun } from './projectDirectReviewRoundEnd';
+import { useFindingReviewers } from './useFindingReviewers';
 import { useReviewQuestionRuns, type ReviewRoundRunRead } from './useReviewQuestionRuns';
 import { ReviewRunQuestionOffers } from './ReviewRunQuestionOffers';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -245,9 +246,11 @@ function reviewFindingFixedWords(fixCommit: string | null): string {
 type DetailFindingRow = ReturnType<typeof useReviewFindingsModel>['rows'][number];
 type FindingRowProps = React.ComponentProps<typeof ReviewFindingRow>;
 type FindingHistory = NonNullable<FindingRowProps['seenBefore']>;
+type FindingConversation = ReturnType<typeof useReviewFindingsModel>['openedConversation'];
 
 function createFindingExpansion(openRowId: string | null, history: FindingHistory) {
   const listeners = new Map<string, Set<() => void>>();
+  let conversation: FindingConversation = null;
   return {
     subscribe(rowId: string, listener: () => void) {
       const rowListeners = listeners.get(rowId) ?? new Set<() => void>();
@@ -261,11 +264,15 @@ function createFindingExpansion(openRowId: string | null, history: FindingHistor
     get(rowId: string) {
       return openRowId === rowId ? history : undefined;
     },
-    update(rowId: string | null, nextHistory: FindingHistory) {
-      if (rowId === openRowId && nextHistory === history) return;
+    getConversation(rowId: string) {
+      return openRowId === rowId && conversation?.rowId === rowId ? conversation : null;
+    },
+    update(rowId: string | null, nextHistory: FindingHistory, nextConversation: FindingConversation) {
+      if (rowId === openRowId && nextHistory === history && nextConversation === conversation) return;
       const previous = openRowId;
       openRowId = rowId;
       history = nextHistory;
+      conversation = nextConversation;
       if (previous !== null && previous !== rowId) {
         for (const listener of listeners.get(previous) ?? []) listener();
       }
@@ -329,6 +336,8 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   const subscribe = React.useCallback((listener: () => void) => expansion.subscribe(row.rowId, listener), [expansion, row.rowId]);
   const getSnapshot = React.useCallback(() => expansion.get(row.rowId), [expansion, row.rowId]);
   const seenBefore = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const getConversation = React.useCallback(() => expansion.getConversation(row.rowId), [expansion, row.rowId]);
+  const conversation = React.useSyncExternalStore(subscribe, getConversation, getConversation);
   const expanded = seenBefore !== undefined;
   const context = React.useMemo(() => props.serverId
     ? { reviewId: props.reviewId, commentId: row.rowId, serverId: props.serverId } : undefined,
@@ -346,8 +355,8 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
       dispositions: props.dispositions, dispositionNotes: props.dispositionNotes,
     }, props.suggestionReviewers) : undefined}
     resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit) : null} onDecide={props.onDecide}
-    followUp={row.followUp} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
-    expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext}
+    followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
+    expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext ?? conversation?.askContext ?? null}
     onAsk={props.onAsk} onCreateTask={props.onCreateTask} facts={facts} selection={props.selection} />;
 });
 
@@ -648,6 +657,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const newRound = useReviewNewRound({ scope, record: presentedRecord, canEdit, people: newRoundPeople });
   const decide = React.useCallback((target: ReviewFindingDecisionTarget, decision: 'accept' | 'reject' | 'defer') =>
     comments.decide(target.comment.id, decision), [comments.decide]);
+  const keepQuestion = React.useCallback((target: ReviewFindingDecisionTarget, body: string) =>
+    comments.reply(target.comment.id, body), [comments.reply]);
+  const openedFinding = React.useMemo(() => openFinding === null ? undefined
+    : comments.comments.find(comment => comment.id === openFinding), [comments.comments, openFinding]);
+  const openedReviewers = useFindingReviewers({ finding: openedFinding, round: storedRound, roster, accountLifetime: binding,
+    enabled: presented && canEdit && activeTab === 'findings' });
   // The settled round already credits each engine reviewer to its Run. Index that roster once, without
   // loading Runs on open or repeating a round lookup for each finding.
   const suggestionReviewers = React.useMemo(() => {
@@ -731,10 +746,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A reviewer its usage limit, sign-in or model stopped goes on with another Agent or model, in the latest round only.
   const stoppedEngines = round?.ordinal === lastOrdinal ? selectedRoundProjection?.reviewers.filter(reviewer => reviewer.engineStopped) ?? [] : [];
   const changeStoppedEngine = newRound.changeEngine && stoppedEngines.length > 0 ? () => { void newRound.changeEngine?.(stoppedEngines); } : null;
-  const findings = useReviewFindingsModel({ members: questionRuns.members, record: findingRound,
+  const findings = useReviewFindingsModel({ members: questionRuns.members, record: findingRound, openedReviewers,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
     serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
-    onDecideComment: decide, onBulkDecideComments: comments.decideMany });
+    onDecideComment: decide, onReplyComment: keepQuestion, onRefreshComments: comments.refresh, onBulkDecideComments: comments.decideMany });
   const findingsFailurePresentation = findings.failure ? presentActionExecutionFailure(findings.failure) : null;
   const findingsErrorNotice = findings.error ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
     reason={findings.error} diagnosticCode={findings.failure?.errorCode}
@@ -761,9 +776,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     onRetry: () => void refreshSeenBefore(),
     href: match => reviewViewRoute(match.reviewId, { thread: match.commentId, serverId: scope?.serverId }),
   }), [scope?.serverId, refreshSeenBefore, seenBeforeData, seenBeforeError, seenBeforeStatus]);
-  // The host still owns which finding is open. Only that row observes inline history.
+  // The host still owns which finding is open. Only that row observes inline history and its reviewer's field.
   const [expansion] = React.useState(() => createFindingExpansion(openFinding, findingHistory));
-  React.useLayoutEffect(() => expansion.update(openFinding, findingHistory), [expansion, findingHistory, openFinding]);
+  React.useLayoutEffect(() => expansion.update(openFinding, findingHistory, findings.openedConversation),
+    [expansion, findingHistory, findings.openedConversation, openFinding]);
   // A Hunt finding's standing across runs ("also in 4 earlier runs") is a fact on its row, read with the Findings.
   const history = useReviewHistory({ reviewId: record?.reviewId ?? artifact.id, workflowId: review?.workflowId },
     { scope, enabled: presented && activeTab === 'findings' && Boolean(review?.workflowId) });
@@ -981,6 +997,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   if (pushedFindingId) {
     const index = findings.rows.findIndex(row => row.rowId === pushedFindingId);
     const row = findings.rows[index]!;
+    const conversation = findings.openedConversation?.rowId === row.rowId ? findings.openedConversation : null;
     const location = formatReviewFindingLocation(row.finding);
     const facts = findingFacts(row);
     const comment = commentById.get(row.rowId);
@@ -1013,9 +1030,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               decisionHistory={comment ? <ReviewFindingDecisionHistory key={comment.id} comment={comment}
                 viewerAccountId={viewerAccountId} serverId={serverIdForRow} names={names} /> : null}
               suggestions={reviewFindingSuggestions(commentById.get(row.rowId), suggestionReviewers)}
-              onDecide={findings.onDecide} followUp={row.followUp} threadEntries={row.threadEntries}
+              onDecide={findings.onDecide} followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries}
               pendingQuestion={findings.pendingQuestionByRowId[row.rowId] ?? null} expanded onToggleExpanded={toggleFinding}
-              askContext={row.askContext} onAsk={findings.onAsk} ask={message => findings.onAsk(row.rowId, message)} />
+              askContext={row.askContext ?? conversation?.askContext ?? null} onAsk={findings.onAsk} ask={message => findings.onAsk(row.rowId, message)} />
           </ItemGroup>
           {findingsErrorNotice}
           {decisionBar ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}

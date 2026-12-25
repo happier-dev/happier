@@ -4,9 +4,12 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import type { ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -30,36 +33,46 @@ export type ReviewFindingCommentThreadEntryView = Readonly<{
     threadId: string;
     generatedAtMs: number;
     comment: ReviewCommentV1;
+    /** The reviewer that wrote it. */
+    reviewerLabel?: string;
 }>;
 export type ReviewFindingThreadEntryView =
     | (ReviewFindingThreadEntry & Readonly<{ kind?: 'follow_up'; reviewerLabel: string }>)
     | ReviewFindingCommentThreadEntryView;
 
-/** A persisted comment is one reply, without inventing a reviewer question/answer pair. */
+/** One saved reply: a person's words stand as their question does, a reviewer's under its name. */
 export function ReviewFindingCommentReply(props: Readonly<{ entry: ReviewFindingCommentThreadEntryView; findBlockPrefix?: string }>) {
     const { comment } = props.entry;
     const redacted = comment.flags.redacted || Boolean(comment.tombstone);
     const body = redacted ? undefined : resolveReviewCommentBodyPromptDefault(comment.body);
     const find = useStructuredFindState();
+    const asked = comment.author.kind === 'user';
+    const textStyle = asked ? styles.questionText : styles.answerText;
     return (
         <View testID={`review-finding-comment:${comment.id}`} style={styles.entry}>
-            {body !== undefined ? <MarkdownView markdown={body} textStyle={styles.answerText}
-                findSourceRanges={find.ranges(`${props.findBlockPrefix}:comment:${comment.id}`)} findActive={find.findActive} />
-                : <Text style={styles.answerText}>{t(redacted
-                    ? 'files.reviewComments.durable.redacted' : 'files.reviewComments.durable.contentUnavailable')}</Text>}
+            <View style={asked ? styles.question : styles.answer}>
+                {props.entry.reviewerLabel ? <Text style={styles.answerAuthor}>{props.entry.reviewerLabel}</Text> : null}
+                {body !== undefined ? <MarkdownView markdown={body} textStyle={textStyle}
+                    findSourceRanges={find.ranges(`${props.findBlockPrefix}:comment:${comment.id}`)} findActive={find.findActive} />
+                    : <Text style={textStyle}>{t(redacted
+                        ? 'files.reviewComments.durable.redacted' : 'files.reviewComments.durable.contentUnavailable')}</Text>}
+            </View>
         </View>
     );
 }
 
 /** Where a finding's questions are composed and who they go to. */
 export type ReviewFindingAskContext = Readonly<{
-    sessionId: string;
+    /** The reviewer's Session; none for a background reviewer. */
+    sessionId: string | null;
     serverId: string | null;
     accountLifetime: ServerAccountScopeLifetime | null;
     draftRunId: string;
     recipient: ReviewFollowUpRecipient;
     /** "Waiting for Sonnet 5…" while a sent question has no answer yet. */
     waitingLabel: string;
+    /** The Run that was asked, once it ended without an answer arriving here. */
+    endedRun?: Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
 }>;
 
 /**
@@ -100,6 +113,19 @@ export function ReviewFindingThread(props: Readonly<{
     );
 }
 
+/** Nothing arrived from the Run that was asked: what it did, and an answer it couldn't save, are on its own page. */
+function MissingAnswer(props: Readonly<{ rowId: string; run: NonNullable<ReviewFindingAskContext['endedRun']>; serverId: string }>) {
+    const { run, serverId } = props;
+    const openRun = useOpenExecutionRunDetails();
+    return (
+        <View style={styles.missing}>
+            <Text style={styles.waiting}>{t('runPage.review.answerMissing')}</Text>
+            <TextLinkButton size="meta" testID={`review-finding-open-answer-run:${props.rowId}`} label={t('runs.openRun')}
+                onPress={() => { void openRun({ sessionId: run.sessionId ?? null, serverId, machineId: run.machineId, runId: run.runId }); }} />
+        </View>
+    );
+}
+
 /**
  * The questions asked about a finding with the answers of the reviewers they went to, then the one
  * field for the next question: the conversation both the thread above and the opened finding show.
@@ -114,6 +140,9 @@ export function ReviewFindingThreadEntries(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const find = useStructuredFindState();
+    // The saved question takes the place of its echo while its answer is on the way.
+    const last = props.entries.at(-1);
+    const questionShown = last?.kind === 'comment' && last.comment.author.kind === 'user';
     return (
         <>
             {props.entries.map((entry, index) => entry.kind === 'comment' ? (
@@ -137,10 +166,12 @@ export function ReviewFindingThreadEntries(props: Readonly<{
             ))}
             {props.pendingQuestion ? (
                 <View style={styles.entry}>
-                    <View style={styles.question}>
+                    {questionShown ? null : <View style={styles.question}>
                         <Text style={styles.questionText}>{props.pendingQuestion}</Text>
-                    </View>
-                    <Text style={styles.waiting}>{props.askContext.waitingLabel}</Text>
+                    </View>}
+                    {props.askContext.endedRun && props.askContext.serverId
+                        ? <MissingAnswer rowId={props.rowId} run={props.askContext.endedRun} serverId={props.askContext.serverId} />
+                        : <Text style={styles.waiting}>{props.askContext.waitingLabel}</Text>}
                 </View>
             ) : null}
             <React.Suspense fallback={null}>
@@ -223,6 +254,12 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         color: theme.colors.text.secondary,
         ...Typography.variant('body'),
+    },
+    missing: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: theme.space.s8,
     },
     waiting: {
         color: theme.colors.text.secondary,

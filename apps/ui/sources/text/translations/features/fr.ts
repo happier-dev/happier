@@ -16767,6 +16767,8 @@ const runPageTranslations = { fr: {
             implementFixes: ({ count }) => (count === 1 ? 'Appliquer 1 correctif' : count > 1 ? `Appliquer ${count} correctifs` : 'Appliquer les correctifs'),
             implementFixesRequest: ({ count }) => `Corrige ${count === 1 ? 'le problème de la revue ci-joint' : `les ${count} problèmes de la revue ci-joints`}. Vérifie d’abord et rejette ce qui est erroné. Teste la modification, marque comme résolu ce que tu as corrigé, puis dis-moi ce que tu as corrigé et ce que tu as rejeté.`,
             couldNotSaveChoice: 'Impossible d’enregistrer ton choix.',
+            questionNotKept: 'Ta question est partie, mais elle n’a pas pu être enregistrée avec le constat.',
+            answerMissing: 'L’exécution du relecteur est terminée, mais aucune réponse n’est arrivée ici.',
             reviewers: 'Relecteurs',
             findingTotal: ({ count }) => (count === 1 ? '1 constat' : `${count} constats`),
             moreFindings: ({ count }) => (count === 1 ? '1 constat de plus' : `${count} constats de plus`),

@@ -85,9 +85,10 @@ export function useReviewQuestionRuns(params: Readonly<{
         return summaries.map(summary => {
             const reference = round?.runs.find(run => run.kind === 'execution' && run.runId === summary.runRef.runId);
             const sessionId = reference?.kind === 'execution' ? reference.sessionId ?? null : null;
+            const machineId = reference?.kind === 'execution' ? reference.machineId : null;
             return { runId: summary.runRef.runId, backendId: summary.runRef.backendId,
                 reviewerLabel: round ? reviewRoundReviewerName(round, summary.reviewerId, roster) : summary.runRef.backendId,
-                sessionId, followUp: resolveReviewFollowUpAvailability(summary.runRef, { sessionId }),
+                sessionId, machineId, followUp: resolveReviewFollowUpAvailability(summary.runRef, { machineId }),
                 overviewMarkdown: summary.overviewMarkdown ?? '', questions: summary.questions, assumptions: summary.assumptions,
                 findings: [], commentByFindingId: EMPTY_COMMENTS, originalByFindingId: {}, threadsByFindingId: {}, threadRefsByFindingId: {} };
         });
@@ -147,9 +148,9 @@ export function useReviewQuestionRuns(params: Readonly<{
                         const member: ReviewRunMember | null = normalized ? {
                             runId: reference.runId, backendId: normalized.runRef.backendId,
                             reviewerLabel: resolveExecutionRunBackendLabel(response.run.backendTarget) ?? normalized.runRef.backendId,
-                            sessionId: reference.sessionId ?? null,
+                            sessionId: reference.sessionId ?? null, machineId: reference.machineId,
                             followUp: resolveReviewFollowUpAvailability(normalized.runRef, {
-                                sessionId: reference.sessionId ?? null, lifecycle: response.run.lifecycle,
+                                machineId: reference.machineId, lifecycle: response.run.lifecycle,
                             }),
                             overviewMarkdown: normalized.overviewMarkdown,
                             questions: normalized.questions, assumptions: normalized.assumptions,

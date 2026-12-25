@@ -72,6 +72,8 @@ export type RunPageTranslations = Readonly<{
         /** What the Agent of a new Session is asked; the findings are attached as cards. */
         implementFixesRequest: (params: Readonly<{ count: number }>) => string;
         couldNotSaveChoice: string;
+        questionNotKept: string;
+        answerMissing: string;
         reviewers: string;
         findingTotal: (params: Count) => string;
         moreFindings: (params: Count) => string;
@@ -201,6 +203,8 @@ export const runPageTranslationsEnglish = { en: {
             implementFixes: ({ count }) => (count === 1 ? 'Implement 1 fix' : count > 1 ? `Implement ${count} fixes` : 'Implement fixes'),
             implementFixesRequest: ({ count }) => `Fix the ${count === 1 ? 'review finding' : `${count} review findings`} attached here. Check first and dismiss anything that is wrong. Test the change, mark what you fixed as resolved, then tell me what you fixed and what you dismissed.`,
             couldNotSaveChoice: 'Couldn’t save your choice.',
+            questionNotKept: 'Your question was sent, but couldn’t be saved with the finding.',
+            answerMissing: 'The reviewer’s run ended, but no answer arrived here.',
             reviewers: 'Reviewers',
             findingTotal: ({ count }) => (count === 1 ? '1 finding' : `${count} findings`),
             moreFindings: ({ count }) => (count === 1 ? '1 more finding' : `${count} more findings`),

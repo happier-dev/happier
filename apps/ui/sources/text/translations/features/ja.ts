@@ -16680,6 +16680,8 @@ const runPageTranslations = { ja: {
             implementFixes: ({ count }) => (count > 0 ? `${count} 件の修正を実装` : '修正を実装'),
             implementFixesRequest: ({ count }) => `添付したレビューの指摘${count === 1 ? '' : ` ${count} 件`}を修正してください。まず内容を確認し、誤っているものは却下してください。変更をテストし、修正したものを解決済みにしてから、修正したものと却下したものを教えてください。`,
             couldNotSaveChoice: '選択を保存できませんでした。',
+            questionNotKept: '質問は送信されましたが、この指摘には保存できませんでした。',
+            answerMissing: 'レビュアーの実行は終了しましたが、ここに回答は届いていません。',
             reviewers: 'レビュアー',
             findingTotal: ({ count }) => (count === 1 ? '1件の指摘' : `${count}件の指摘`),
             moreFindings: ({ count }) => (count === 1 ? 'ほか1件の指摘' : `${count}件のその他の指摘`),

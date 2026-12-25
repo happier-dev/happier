@@ -16732,6 +16732,8 @@ const runPageTranslations = { de: {
             implementFixes: ({ count }) => (count === 1 ? '1 Korrektur umsetzen' : count > 1 ? `${count} Korrekturen umsetzen` : 'Korrekturen umsetzen'),
             implementFixesRequest: ({ count }) => `Behebe ${count === 1 ? 'den angehängten Review-Befund' : `die ${count} angehängten Review-Befunde`}. Prüfe zuerst und verwirf, was nicht stimmt. Teste die Änderung, markiere Behobenes als gelöst und sag mir, was du behoben und was du verworfen hast.`,
             couldNotSaveChoice: 'Deine Auswahl konnte nicht gespeichert werden.',
+            questionNotKept: 'Deine Frage wurde gesendet, konnte aber nicht beim Befund gespeichert werden.',
+            answerMissing: 'Der Lauf des Reviewers ist zu Ende, aber hier ist keine Antwort angekommen.',
             reviewers: 'Prüfer',
             findingTotal: ({ count }) => (count === 1 ? '1 Befund' : `${count} Befunde`),
             moreFindings: ({ count }) => (count === 1 ? '1 weiterer Befund' : `${count} weitere Befunde`),
