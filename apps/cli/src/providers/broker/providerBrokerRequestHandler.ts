@@ -21,6 +21,7 @@ import type {
     TeamCredentialSourceMemberV1,
     TeamCredentialUsageLimitDenialV1,
 } from '@happier-dev/protocol/teams';
+import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { createExternalProviderTerminalTokenReader } from './externalProviderTerminalTokens';
 import { isSameTeamCredentialBrokerApplication, type TeamCredentialRequestModelCatalog } from './teamCredentialModelCatalog';
 import { readProviderBrokerTransportFailure } from './providerBrokerTransportFailure';
@@ -68,6 +69,7 @@ async function keepRefusalBody(result: Extract<ProviderBrokerRequestHandlerResul
 export type ProviderBrokerRequestAdmission = Readonly<{
     authority: SignedProviderBrokerModelRouteGrantV1;
     streamLifetime?: ProviderBrokerApplicationStreamLifetime;
+    admittedSource?: Readonly<{ sourceMember: TeamCredentialSourceMemberV1; sourceMemberKey: string }>;
     expectedResourceRevision: number;
     expectedSourceRevision: string;
     sourceCatalog?: ProviderSourceModelCatalog;
@@ -317,7 +319,10 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
         authority: ProviderBrokerModelRouteGrantPayloadV1;
         request: ManagedServiceRequest;
         authorizedResource?: ProviderBrokerRequestPolicyProjectionV1;
-    }>) => Promise<ProviderBrokerRequestPolicySnapshot | null>;
+    }>) => Promise<(ProviderBrokerRequestPolicySnapshot & Readonly<{
+        share?: AdmittedTeamCredentialSource;
+        sourceMember?: ProviderSourceModelCatalog['sourceMember'];
+    }>) | null>;
     /**
      * Checks Home job activity for private metadata-only catalog reads. This is
      * deliberately separate from effect admission so listing models cannot
@@ -629,15 +634,18 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             if (!admittedPolicy && !authorizedResource) return teamPrivateEndpointUnavailable('provider_catalog_unavailable');
             request.signal?.throwIfAborted();
         }
-        const freshPolicy = admittedPolicy ? null : await runProviderBrokerApplicationPhase('request_policy', requestId, () =>
+        const fresh = admittedPolicy ? null : await runProviderBrokerApplicationPhase('request_policy', requestId, () =>
             input.resolveRequestPolicy({
                 authority: authority.payload,
                 request,
                 ...(authorizedResource ? { authorizedResource } : {}),
             }), phaseDiagnostic);
-        const policySnapshot = admittedPolicy ?? freshPolicy;
-        if (!policySnapshot) return resolvingEndpoint ? teamPrivateEndpointUnavailable('provider_catalog_unavailable')
+        const currentPolicy = admittedPolicy ?? fresh;
+        if (!currentPolicy) return resolvingEndpoint ? teamPrivateEndpointUnavailable('provider_catalog_unavailable')
             : { ok: false, reasonCode: 'resource_unavailable' };
+        const { share: freshShare, sourceMember, ...policySnapshot } = { ...currentPolicy,
+            share: fresh?.share, sourceMember: fresh?.sourceMember };
+        const admittedSource = sourceMember ? { sourceMember, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember) } : undefined;
         // The admitted policy is retained across streams of the same signed
         // job. Home alone decides its activity against the resource revision;
         // a later catalog publication cannot replace this source snapshot.
@@ -648,7 +656,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 authority.payload.application,
             )
         )) return { ok: false, reasonCode: 'resource_changed' };
-        const share = await input.shareAdmission.admit({ teamId: authority.payload.teamId,
+        const share = freshShare ?? await input.shareAdmission.admit({ teamId: authority.payload.teamId,
             resourceId: authority.payload.resourceId, source: policySnapshot.source, route: 'brokered' });
         if (resolvingEndpoint && streamLifetime) {
             const requestedModel = readProviderBrokerModelIdHeader(request.headers);
@@ -676,7 +684,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 }
             }
             input.retainAdmittedRequestPolicy?.(authority.payload, policySnapshot);
-            if (authority.payload.connectedPool && policySnapshot.borrowedEndpointUrl) {
+            if (!share.poolShareResourceId && authority.payload.connectedPool && policySnapshot.borrowedEndpointUrl) {
                 const response = projectProviderBrokerEndpointMetadata(policySnapshot.borrowedEndpointUrl);
                 return response ? { ok: true, response } : teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
             }
@@ -690,7 +698,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                     operation: authority.payload.consumer,
                     expectedResourceRevision: policySnapshot.resourceRevision,
                     application: authority.payload.application,
-                    modelId, sourceRevision: policySnapshot.sourceRevision,
+                    modelId, sourceRevision: policySnapshot.sourceRevision, admittedSource,
                     ...(policySnapshot.sourceCatalog ? { sourceCatalog: policySnapshot.sourceCatalog } : {}),
                 }), phaseDiagnostic);
             if (!selected) return teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
@@ -734,6 +742,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             ...(streamLifetime ? { streamLifetime } : {}),
             expectedResourceRevision: policySnapshot.resourceRevision,
             expectedSourceRevision: policySnapshot.sourceRevision,
+            admittedSource,
             ...(policySnapshot.sourceCatalog ? { sourceCatalog: policySnapshot.sourceCatalog } : {}),
             selectedSource: policySnapshot.source,
             share,
@@ -767,7 +776,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             refusedSourceMemberKeys.add(sourceMemberKey);
             const nextRequestId = input.createRequestId();
             const next = await runProviderBrokerApplicationPhase('home_admission', nextRequestId, () =>
-                input.admit({ ...admission, requestId: nextRequestId, refusedSourceMemberKeys })).catch(() => null);
+                input.admit({ ...admission, admittedSource: undefined, requestId: nextRequestId, refusedSourceMemberKeys })).catch(() => null);
             if (!next?.ok || 'poolUsageEventId' in next) return refusal;
             admitted = next;
         }

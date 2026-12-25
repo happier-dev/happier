@@ -12,6 +12,8 @@ import type { ConnectedAccountRequestAuthService } from '@/daemon/connectedServi
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import type { TeamCredentialBrokerSourceOpenInput, TeamCredentialBrokerOpenedSource, TeamCredentialBrokerSourceOpenFailureReason } from './teamCredentialBrokerSourceOwner';
+import { pickSharedPoolAccount } from './teamCredentialShareAdmission';
+import type { PickPoolAccount } from '@happier-dev/cli-common/connectedAccounts';
 import { acquireBrokerSourceOperation } from './brokerSourceOperationAcquisition';
 import { readConnectedAccountBrokerModelCatalog, type ReadConnectedAccountBrokerModelProjection } from './connectedAccountModelCatalog';
 import { observeCurrentConnectedServiceMaterializationPhase as observeMaterializationPhase } from '@/daemon/connectedServices/materialize/materializationPhase';
@@ -30,7 +32,8 @@ type ConnectedOpenInput = TeamCredentialBrokerSourceOpenInput & Readonly<{
   source: ConnectedSource;
 }>;
 
-type ConnectedSelectionInput = Pick<ConnectedOpenInput, 'source' | 'application' | 'signal' | 'admittedSourceMember'>;
+type ConnectedSelectionInput = Pick<ConnectedOpenInput, 'source' | 'application' | 'signal' | 'admittedSourceMember'>
+  & Readonly<{ pickPoolAccount?: PickPoolAccount }>;
 
 /**
  * The one current Connected Account/Pool choice for a broker source: the
@@ -80,11 +83,12 @@ async function resolveConnectedServicesBrokerSelection(
     const endpointProjection = { family, purpose, quotaTelemetry: provider?.definition.quotaTelemetry,
       endpoint: null, direct: null };
     if (target.kind === 'group' && readBrokerSelection) {
-      const resolved = await readBrokerSelection(target, request.signal);
+      const resolved = await readBrokerSelection(target, request.signal, undefined, request.pickPoolAccount);
       if (!resolved || 'borrowedMemberKey' in resolved) return resolved;
       return { ...endpointProjection, selection: { resolved } };
     }
-    const selection = await resolveBindingIntentSelection({ purpose, target, serviceRefs: [family.service], signal: request.signal });
+    const selection = await resolveBindingIntentSelection({ purpose, target, serviceRefs: [family.service], signal: request.signal,
+      pickPoolAccount: request.pickPoolAccount });
     return selection ? { ...endpointProjection, selection } : null;
   }).catch(preserveBrokerSourceHealthFailure);
   if (!chosen || 'borrowedMemberKey' in chosen) return chosen;
@@ -140,7 +144,7 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
     const chosen = await observeMaterializationPhase('group_selection', () => resolveConnectedServicesBrokerSelection(
       input.withRegistry,
       input.resolveBindingIntentSelection,
-      request,
+      { ...request, pickPoolAccount: pickSharedPoolAccount(request.share) },
       input.readBrokerSelection,
     ));
     if (!chosen || 'borrowedMemberKey' in chosen) return { unavailable: 'source_selection_unavailable' };

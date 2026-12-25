@@ -3,7 +3,7 @@ import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/
 import { TeamCredentialResourceTestApplicationRequestV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialResourceTestApplicationRequestV1, TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams';
 import type { DaemonProviderTeamCredentialBrokerEligibilityResponseV1, TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
-import { TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1 } from '@happier-dev/protocol/rpc/teamCredentialSourceModels';
+import { isTeamCredentialShareProjectionRefusalV1, TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1 } from '@happier-dev/protocol/rpc/teamCredentialSourceModels';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderSourceModelCatalog, ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from '@/providers/modelManagement/sourceCatalog';
@@ -62,10 +62,12 @@ export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
   application: ProviderBrokerSourceApplicationBindingV1;
   modelId: string;
   sourceRevision?: string;
+  pickPoolAccount?: ProviderSourceModelCatalogRequest['pickPoolAccount'];
 }>): Promise<Readonly<DaemonProviderTeamCredentialBrokerEligibilityResponseV1>> {
   input.signal?.throwIfAborted();
   const source = await input.readSourceModelCatalogs({
     machineId: input.machineId, source: input.source, application: input.application, refreshPolicy: 'current_only',
+    pickPoolAccount: input.pickPoolAccount,
   }, input.signal).catch(caught => withActionFailureCauseDiagnostic({
     status: 'unavailable' as const,
     reason: isTeamCredentialSourceModelProjectionFailureV1(caught)
@@ -75,7 +77,7 @@ export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
   }, caught, 'provider.broker_eligibility'));
   if (source.status === 'unavailable') return source;
   if (source.status === 'error') return withActionFailureCauseDiagnostic({ status: 'unavailable' as const, reason: source.error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-    || isSharedConnectionRefusalCodeV1(source.error.code)
+    || isSharedConnectionRefusalCodeV1(source.error.code) || isTeamCredentialShareProjectionRefusalV1(source.error.code)
     ? source.error.code : 'source_unavailable' as const }, source.error, 'provider.broker_eligibility');
   const sameApplication = source.catalogs.filter(catalog => pluginJsonValuesEqual(catalog.application, input.application));
   if (sameApplication.length === 0) return { status: 'unavailable', reason: 'application_unavailable' };
@@ -96,6 +98,7 @@ export async function resolveTeamCredentialResourceSourceCatalogs(input: Readonl
   source: TeamCredentialSourceBindingV1;
   application?: ProviderBrokerSourceApplicationBindingV1;
   refreshPolicy?: 'current_only';
+  pickPoolAccount?: ProviderSourceModelCatalogRequest['pickPoolAccount'];
   readSourceModelCatalogs(request: ProviderSourceModelCatalogRequest, signal?: AbortSignal): Promise<ProviderSourceModelCatalogResult>;
   signal?: AbortSignal;
 }>): Promise<readonly TeamCredentialModelCatalogResolver[]> {
@@ -107,9 +110,10 @@ async function readTeamCredentialResourceSourceCatalogs(
 ): Promise<readonly Readonly<{ resolver: TeamCredentialModelCatalogResolver; sourceCatalog: ProviderSourceModelCatalog }>[]> {
   input.signal?.throwIfAborted();
   const source = await input.readSourceModelCatalogs({ machineId: input.machineId, source: input.source,
-    application: input.application, refreshPolicy: input.refreshPolicy }, input.signal);
+    application: input.application, refreshPolicy: input.refreshPolicy, pickPoolAccount: input.pickPoolAccount }, input.signal);
   if (source.status !== 'success') throw { status: 'unavailable', reason: source.error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-    || isSharedConnectionRefusalCodeV1(source.error.code) ? source.error.code : 'projection_unavailable', error: source.error };
+    || isSharedConnectionRefusalCodeV1(source.error.code) || isTeamCredentialShareProjectionRefusalV1(source.error.code)
+    ? source.error.code : 'projection_unavailable', error: source.error };
   return source.catalogs.flatMap(catalog => {
     if (!SUPPORTED_RESOURCE_TEST_PROTOCOLS.has(catalog.application.protocol)) return [];
     const resolver = createTeamCredentialModelCatalogResolver({ resourceId: input.resourceId,
@@ -197,6 +201,7 @@ export async function resolveTeamCredentialResourceTestCandidate(input: Readonly
   expectedResourceRevision: number;
   source: TeamCredentialSourceBindingV1;
   refreshPolicy?: 'current_only';
+  pickPoolAccount?: ProviderSourceModelCatalogRequest['pickPoolAccount'];
   readSourceModelCatalogs(request: ProviderSourceModelCatalogRequest, signal?: AbortSignal): Promise<ProviderSourceModelCatalogResult>;
   createRequestId(): string;
   signal?: AbortSignal;

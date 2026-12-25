@@ -1,28 +1,34 @@
 import { admitTeamCredentialShareV1, teamCredentialShareNamesAccountV1, type TeamCredentialShareRefusalV1,
   type TeamCredentialSharesV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { PickPoolAccount } from '@happier-dev/cli-common/connectedAccounts';
+import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/deliveryV1';
 import type { TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
-import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ApiMachineClient } from '@/api/apiMachine';
+import { selectConnectedServiceAuthGroupCandidate } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { buildQualifiedConnectedAccountAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
 import { providerBrokerRetainedCurrentnessAffected } from './brokerRetainedCurrentnessInvalidation';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 
 declare const admittedSource: unique symbol;
 
 /** A Home-named source this Account's owner shared. Only the admission below creates one, and source openers accept nothing else. */
-export type AdmittedTeamCredentialSource<T extends TeamCredentialSourceBindingV1 = TeamCredentialSourceBindingV1> = Readonly<{
-  binding: T;
+export interface AdmittedTeamCredentialSource<T extends TeamCredentialSourceBindingV1 = TeamCredentialSourceBindingV1> {
+  readonly binding: T;
   /** Checks the account chosen for this use: a pool can gain accounts after it was shared. */
   requireAccount(account: QualifiedConnectedAccountRef): void;
   /** The same check for a chosen source member; refuses a member of another kind than the shared source. */
   requireMember(member: TeamCredentialSourceMemberV1): void;
   /** The same decision for a reader that leaves unshared pool accounts out. */
   names(account: QualifiedConnectedAccountRef): boolean;
+  /** Present when this pool use must be selected within an encrypted share. */
+  readonly poolShareResourceId?: string;
   /** Whether the owner allowed a readable copy for recipients whose Account is Plain. */
-  unencryptedRecipients: boolean;
-  [admittedSource]: true;
-}>;
+  readonly unencryptedRecipients: boolean;
+  readonly [admittedSource]: true;
+}
 
 export type TeamCredentialShareRequest<T extends TeamCredentialSourceBindingV1 = TeamCredentialSourceBindingV1> = Readonly<{
   teamId: string;
@@ -31,6 +37,35 @@ export type TeamCredentialShareRequest<T extends TeamCredentialSourceBindingV1 =
   /** Null for a question about the share itself; every opener names its route. */
   route: TeamCredentialRouteV1 | null;
 }>;
+
+/**
+ * While the pool uses an account the share doesn't name, one Team use gets the shared account the pool's own rules put
+ * first, without moving the pool. The accounts that already refused this request are left out.
+ */
+export function pickSharedPoolAccount(share: AdmittedTeamCredentialSource, use: Readonly<{
+  modelId?: string; refusedMemberKeys?: ReadonlySet<string> }> = {}): PickPoolAccount | undefined {
+  const resourceId = share.poolShareResourceId;
+  if (!resourceId) return undefined;
+  return ({ group, accounts }) => {
+    const { service } = group.ref;
+    const state = buildQualifiedConnectedAccountAuthGroupSwitchState({ group, profiles: accounts });
+    const usable = new Set(accounts.map(account => account.ref.accountId));
+    const members = state.members.filter(({ profileId, enabled }) => enabled && usable.has(profileId)
+      && share.names({ service, accountId: profileId })
+      && !use.refusedMemberKeys?.has(computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: profileId })));
+    const active = group.activeConnectedAccountId;
+    if (active && members.some(member => member.profileId === active)) return { service, accountId: active };
+    const { selected } = selectConnectedServiceAuthGroupCandidate({
+      modelId: use.modelId, nowMs: Date.now(), activeProfileId: null,
+      // A pool set by hand has no rule for who comes next, so its own order decides.
+      policy: state.policy.strategy === 'manual' ? { ...state.policy, strategy: 'priority' } : state.policy,
+      members,
+      memberStatesByProfileId: state.memberStatesByProfileId,
+    });
+    if (!selected) throw new TeamCredentialShareRefusedError(resourceId, 'source_not_shared');
+    return { service, accountId: selected.profileId };
+  };
+}
 
 /** The sharer has to share again; `resourceId` is the existing share to update. */
 export class TeamCredentialShareRefusedError extends ProviderBrokerApplicationFailureError {
@@ -54,9 +89,9 @@ export class TeamCredentialShareRecordUnavailableError extends ProviderBrokerApp
 }
 
 /** The same refusal for owners that answer with a Provider error; anything else is not a share decision. */
-export function readTeamCredentialShareProviderError(error: unknown): ProviderErrorV1 | null {
+export function readTeamCredentialShareProviderError(error: unknown) {
   return error instanceof TeamCredentialShareRefusedError || error instanceof TeamCredentialShareRecordUnavailableError
-    ? createProviderErrorV1(error.code) : null;
+    ? { ...createProviderErrorV1(error.code), code: error.code } as const : null;
 }
 
 export type TeamCredentialShareAdmission = Readonly<{
@@ -103,6 +138,7 @@ export function createTeamCredentialShareAdmission(input: Readonly<{
       };
       return Object.freeze({
         binding: request.source,
+        ...(admitted && request.source.kind === 'connected_pool' ? { poolShareResourceId: request.resourceId } : {}),
         unencryptedRecipients: !admitted || admitted.share.unencryptedRecipients,
         names,
         requireAccount,

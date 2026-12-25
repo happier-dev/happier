@@ -8,8 +8,9 @@ import {
 } from "@happier-dev/protocol/machines/pools";
 
 /** Project the already resolved Home source into the custodian's catalog request. */
-export function projectTeamCredentialSourceCatalogQuery(source: TeamCredentialSourceBindingV1): Pick<
-    DaemonProviderModelProjectionRequestV1, 'providerConnection' | 'connectedAccountTarget' | 'connectedAccountSourcePurpose'
+export function projectTeamCredentialSourceCatalogQuery(source: TeamCredentialSourceBindingV1,
+    share?: Readonly<{ teamId: string; resourceId: string }>): Pick<
+    DaemonProviderModelProjectionRequestV1, 'providerConnection' | 'connectedAccountTarget' | 'connectedAccountSourcePurpose' | 'connectedPoolShare'
 > {
     if (source.kind === 'provider_connection') return { providerConnection: {
         connectionId: source.connectionId,
@@ -17,6 +18,9 @@ export function projectTeamCredentialSourceCatalogQuery(source: TeamCredentialSo
     } };
     return {
         connectedAccountTarget: source.target,
+        ...(source.kind === 'connected_pool' && share ? {
+            connectedPoolShare: { teamId: share.teamId, resourceId: share.resourceId, poolIncarnation: source.poolIncarnation },
+        } : {}),
         ...(source.kind === 'connected_account' && source.providerPurpose
             ? { connectedAccountSourcePurpose: source.providerPurpose } : {}),
     };

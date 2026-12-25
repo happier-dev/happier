@@ -18,6 +18,7 @@ import { logger } from '@/ui/logger';
 import { isConnectedAccountSourceReconnectRequiredError } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import type { AdmittedTeamCredentialSource } from './teamCredentialShareAdmission';
+import type { PickPoolAccount } from '@happier-dev/cli-common/connectedAccounts';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 type ConnectedServicesSource = Extract<
@@ -175,6 +176,7 @@ export type TeamCredentialBrokerSourceOwner = Readonly<{
   selectSourceMember(input: Readonly<{
     source: TeamCredentialSourceBindingV1;
     application: ProviderBrokerSourceApplicationBindingV1;
+    pickPoolAccount?: PickPoolAccount;
     signal: AbortSignal;
   }>): Promise<Readonly<{ sourceMemberKey: string }> & (
     Readonly<{ sourceMember: TeamCredentialSourceMemberV1 }> | BorrowedBrokerSourceMember
@@ -274,6 +276,7 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
   selectConnectedServicesSourceMember(input: Readonly<{
     source: ConnectedServicesSource;
     application: ProviderBrokerSourceApplicationBindingV1;
+    pickPoolAccount?: PickPoolAccount;
     signal: AbortSignal;
   }>): Promise<TeamCredentialSourceMemberV1 | BorrowedBrokerSourceMember | null>;
   openConnectedServicesSource(
@@ -310,7 +313,7 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
       retainAdmission(operationKey(authority.consumer, authority.application), admittedRequestPolicyKey(authority),
         { kind: 'policy', snapshot });
     },
-    async selectSourceMember({ source: rawSource, application, signal }) {
+    async selectSourceMember({ source: rawSource, application, pickPoolAccount, signal }) {
       const source = TeamCredentialSourceBindingV1Schema.safeParse(rawSource);
       if (!source.success || signal.aborted) return null;
       const member = source.data.kind === 'provider_connection'
@@ -318,6 +321,7 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
         : await input.selectConnectedServicesSourceMember({
             source: source.data,
             application,
+            pickPoolAccount,
             signal,
           }).catch(preserveBrokerSourceHealthFailure);
       if (!member) return null;

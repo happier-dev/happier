@@ -7,7 +7,7 @@ import type { ProviderBrokerExternalRequestPolicySnapshot } from './providerBrok
 import { teamCredentialBrokerResourceAcceptsMachine } from './teamCredentialBrokerSourceOwner';
 import { resolveTeamCredentialBrokerSourceCatalog, resolveTeamCredentialResourceSourceCatalogs } from './resourceTestCandidate';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
-import type { TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
+import { pickSharedPoolAccount, type TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 import { createTeamCredentialExternalModelCatalog, type TeamCredentialModelCatalogResolver } from './teamCredentialModelCatalog';
 import { classifyTeamCredentialRequestRouteV1, evaluateTeamCredentialRequestPolicyV1 } from './requestPolicyV1';
 
@@ -30,8 +30,8 @@ async function readAdmittedResource(
   const resource = await input.readResource(input.binding.resourceId, signal);
   if (!teamCredentialBrokerResourceAcceptsMachine(resource, input.machineId)
     || resource.teamId !== input.binding.teamId) return null;
-  await input.shareAdmission.admit({ teamId: resource.teamId, resourceId: resource.id, source: resource.source, route: 'brokered' });
-  return resource;
+  const share = await input.shareAdmission.admit({ teamId: resource.teamId, resourceId: resource.id, source: resource.source, route: 'brokered' });
+  return { resource, pickPoolAccount: pickSharedPoolAccount(share) };
 }
 
 /** The request policy of a resource Test: one named application of the source the Test was started for. */
@@ -40,15 +40,17 @@ export async function resolveTeamCredentialResourceTestRequestPolicy(input: Sour
     'teamId' | 'resourceId' | 'expectedResourceRevision' | 'source' | 'application'>;
 }>) {
   const signal = input.request.signal ?? new AbortController().signal;
-  const resource = await readAdmittedResource(input, signal);
-  if (!resource || resource.revision !== input.binding.expectedResourceRevision
+  const admitted = await readAdmittedResource(input, signal);
+  if (!admitted) return null;
+  const { resource, pickPoolAccount } = admitted;
+  if (resource.revision !== input.binding.expectedResourceRevision
     || !pluginJsonValuesEqual(resource.source, input.binding.source)) return null;
   // The broker serves its own source, so its catalog is that source's current projection, not the recipient
   // catalog: the custodian need not be an audience member of the resource it offers to others.
   const catalog = await resolveTeamCredentialBrokerSourceCatalog({
     machineId: input.machineId, teamId: resource.teamId, resourceId: resource.id,
     expectedResourceRevision: resource.revision, source: resource.source, application: input.binding.application,
-    readSourceModelCatalogs: input.readSourceModelCatalogs, signal,
+    readSourceModelCatalogs: input.readSourceModelCatalogs, signal, pickPoolAccount,
   }).catch(preserveBrokerSourceHealthFailure);
   return catalog ? { resourceRevision: resource.revision, policy: resource.requestPolicy, application: input.binding.application,
     modelCatalog: projectRequestModelCatalog(catalog) } : null;
@@ -66,12 +68,13 @@ export async function resolveTeamCredentialExternalRequestPolicy(input: SourcePo
   binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
 }>): Promise<ProviderBrokerExternalRequestPolicySnapshot | null> {
   const signal = input.request.signal ?? new AbortController().signal;
-  const resource = await readAdmittedResource(input, signal);
-  if (!resource) return null;
+  const admitted = await readAdmittedResource(input, signal);
+  if (!admitted) return null;
+  const { resource, pickPoolAccount } = admitted;
   const catalogs = await resolveTeamCredentialResourceSourceCatalogs({
     machineId: input.machineId, teamId: resource.teamId, resourceId: resource.id,
     expectedResourceRevision: resource.revision, source: resource.source,
-    readSourceModelCatalogs: input.readSourceModelCatalogs, signal,
+    readSourceModelCatalogs: input.readSourceModelCatalogs, signal, pickPoolAccount,
   }).catch(preserveBrokerSourceHealthFailure) ?? [];
   if (input.request.method === 'GET' && input.request.pathAndQuery === '/v1/models') {
     const catalog = createTeamCredentialExternalModelCatalog(catalogs);

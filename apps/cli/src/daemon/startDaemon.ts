@@ -4659,6 +4659,7 @@ export async function startDaemon(
                   },
                   resolveRequestPolicy: async ({ authority, request, authorizedResource }) => await resolveTeamCredentialBrokerRequestPolicy({
                     machineId: registeredMachineId, authority, readResource,
+                    shareAdmission: teamCredentialShareAdmission,
                     ...(authorizedResource ? { authorizedResource } : {}),
                     signal: request.signal ?? new AbortController().signal,
                     readSourceModelCatalogs: async (input, signal) => {

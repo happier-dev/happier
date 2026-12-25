@@ -2,7 +2,8 @@ import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/prot
 import type { DaemonProviderModelProjectionRowV1 } from '@happier-dev/protocol/rpc/providers';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@happier-dev/protocol/rpc/providers';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
+import type { PickPoolAccount } from '@happier-dev/cli-common/connectedAccounts';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { ProviderModelDescriptorV1, ProviderWireProtocol } from '@happier-dev/protocol';
 
@@ -33,6 +34,7 @@ export type ProviderSourceModelCatalog = Readonly<{
   application: ProviderBrokerSourceApplicationBindingV1;
   sourceRevision: string;
   borrowedEndpointUrl?: string;
+  sourceMember?: Extract<TeamCredentialSourceMemberV1, { kind: 'connected_account' }>;
   rows: readonly (Omit<DaemonProviderModelProjectionRowV1, 'ref' | 'application' | 'nativeSource' | 'descriptor'> & Readonly<{
     descriptor: ProviderModelDescriptorV1;
     application: ProviderBrokerSourceApplicationBindingV1;
@@ -45,6 +47,7 @@ export type ProviderSourceModelCatalogRequest = Readonly<{
   application?: ProviderBrokerSourceApplicationBindingV1;
   refreshPolicy?: 'current_only';
   forceRefresh?: true;
+  pickPoolAccount?: PickPoolAccount;
 }>;
 
 export type ProviderSourceModelCatalogResult = Readonly<

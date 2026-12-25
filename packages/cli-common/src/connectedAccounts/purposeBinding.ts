@@ -259,25 +259,31 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
   });
 }
 
+/** Selects a usable account for one read-only pool use. Null means no account was selected. */
+export type PickPoolAccount = (pool: Readonly<{ group: QualifiedConnectedAccountGroupV4; accounts: readonly QualifiedConnectedAccountProfileV4[] }>) =>
+  QualifiedConnectedAccountRef | null;
+
 /** Read committed Pool membership; confirmed health rotation belongs to the switch coordinator. */
 export function createPurposeTargetResolver(input: ConnectedAccountPurposeTargetSource) {
   type Target = QualifiedConnectedAccountPurposeBindingTargetV1;
   type ResolvedAccount = ConnectedAccountPurposeResolvedTarget & Readonly<{ observation: ConnectedAccountPurposeTargetObservation }>;
   type Selection = ResolvedAccount | Readonly<{ borrowedMemberKey: string }> | null;
-  const readSelection = async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef): Promise<Selection> => {
+  const readSelection = async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef,
+    pickPoolAccount?: PickPoolAccount): Promise<Selection> => {
     try {
-      return await readCommittedSelection(target, signal, observationOnly, accountInUse);
+      return await readCommittedSelection(target, signal, observationOnly, accountInUse, pickPoolAccount);
     } catch (error) {
       // The pool moves when an account is found signed out. Without a healthy member then, or with
       // that account picked by hand since, the next one who needs the pool asks for the move once.
-      if (observationOnly || target.kind !== 'group' || !input.leaveSignedOutAccount
+      if (observationOnly || pickPoolAccount || target.kind !== 'group' || !input.leaveSignedOutAccount
         || !(error instanceof ConnectedAccountSourceReconnectRequiredError) || !error.account || !error.credentialRevision) throw error;
       await input.leaveSignedOutAccount({ account: error.account, credentialRevision: error.credentialRevision });
       signal.throwIfAborted();
-      return await readCommittedSelection(target, signal, observationOnly, accountInUse);
+      return await readCommittedSelection(target, signal, observationOnly, accountInUse, pickPoolAccount);
     }
   };
-  const readCommittedSelection = async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef): Promise<Selection> => {
+  const readCommittedSelection = async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef,
+    pickPoolAccount?: PickPoolAccount): Promise<Selection> => {
     const service = await input.resolveService(target.kind === 'account' ? target.account.service : target.service, signal);
     if (!service || !input.available) return null;
     const group = target.kind === 'group' && input.readGroup
@@ -286,15 +292,18 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
     if (target.kind === 'group' && !group) return null;
     // A borrowed member runs only through its Team's broker, which a consumer enters when it starts.
     // One already running keeps its own Account while that is still an enabled member.
-    const keptAccount = group?.activeTeamCredentialMemberKey && accountInUse && group.members.some(member =>
+    const runningAccount = group?.activeTeamCredentialMemberKey && accountInUse && group.members.some(member =>
       isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.enabled !== false
         && sameQualifiedConnectedAccountRef({ service: group.ref.service, accountId: member.connectedAccountId }, accountInUse))
       ? accountInUse : null;
-    if (group?.activeTeamCredentialMemberKey && !keptAccount) {
+    if (group?.activeTeamCredentialMemberKey && !pickPoolAccount && !runningAccount) {
       return { borrowedMemberKey: group.activeTeamCredentialMemberKey };
     }
     const accounts = await input.listAccounts(service.service, signal, observationOnly);
     signal.throwIfAborted();
+    const keptAccount = group && pickPoolAccount ? pickPoolAccount({ group, accounts: accounts.filter(profile =>
+      isQualifiedConnectedAccountProfileUsableV4({ profile, authentication: service.authentication, now: Date.now() })) }) : runningAccount;
+    if (group && pickPoolAccount && !keptAccount) return null;
     const selectedRef = target.kind === 'account' ? target.account : keptAccount ? keptAccount
       : group?.activeConnectedAccountId && group.members.some(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)
           && member.enabled !== false && member.connectedAccountId === group.activeConnectedAccountId)
@@ -322,10 +331,12 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
     });
   };
   return Object.assign(
-    async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef): Promise<ResolvedAccount | null> => {
-      const selection = await readSelection(target, signal, observationOnly, accountInUse);
+    async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef,
+      pickPoolAccount?: PickPoolAccount): Promise<ResolvedAccount | null> => {
+      const selection = await readSelection(target, signal, observationOnly, accountInUse, pickPoolAccount);
       return selection && 'borrowedMemberKey' in selection ? null : selection;
     },
-    { readBrokerSelection: (target: Target, signal: AbortSignal, observationOnly?: true) => readSelection(target, signal, observationOnly) },
+    { readBrokerSelection: (target: Target, signal: AbortSignal, observationOnly?: true, pickPoolAccount?: PickPoolAccount) =>
+      readSelection(target, signal, observationOnly, undefined, pickPoolAccount) },
   );
 }

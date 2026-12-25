@@ -1,4 +1,4 @@
-import { projectTeamResourceSelectionToSessionPurposeBinding, type SessionTeamDirectMaterialOrigin } from '@happier-dev/cli-common/connectedAccounts';
+import { projectTeamResourceSelectionToSessionPurposeBinding, type PickPoolAccount, type SessionTeamDirectMaterialOrigin } from '@happier-dev/cli-common/connectedAccounts';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
 import type { TeamCredentialDirectMaterialConsumerV1 } from '@happier-dev/protocol/teams';
@@ -133,6 +133,7 @@ export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
     observationOnly?: true,
     /** The Account a running consumer of this pool last used. */
     accountInUse?: QualifiedConnectedAccountRef,
+    pickPoolAccount?: PickPoolAccount,
   ): Promise<ConnectedAccountPurposeResolvedTarget | null>;
   /** Producer-owned materializer boundary for the exact resolved current account. */
   materializeAccount(input: Readonly<{
@@ -559,6 +560,7 @@ export type ConnectedAccountPurposeBindingOwner =
       target: QualifiedConnectedAccountPurposeBindingTargetV1;
       serviceRefs: readonly PluginContributionRef[];
       requesterAccountId?: string;
+      pickPoolAccount?: PickPoolAccount;
       signal: AbortSignal;
     }>): Promise<ConnectedAccountPurposeBindingIntentSelection>;
     /**
@@ -1917,7 +1919,7 @@ export function createConnectedAccountPurposeBindingOwner(
     assertRequesterOwnsCredentials(input.requesterAccountId, purpose);
     const target = QualifiedConnectedAccountPurposeBindingTargetV1Schema.parse(input.target);
     assertTargetAuthorized(target, input.serviceRefs);
-    const resolved = await dependencies.resolveTarget(target, input.signal);
+    const resolved = await dependencies.resolveTarget(target, input.signal, undefined, undefined, input.pickPoolAccount);
     input.signal.throwIfAborted();
     if (!resolved) throw resourceNotSelected(purpose);
     assertResolvedTargetMatchesIntent(target, resolved);
@@ -1927,7 +1929,7 @@ export function createConnectedAccountPurposeBindingOwner(
       resolved,
       async isCurrent(signal: AbortSignal = input.signal) {
         if (signal.aborted) return false;
-        const current = await dependencies.resolveTarget(target, signal);
+        const current = await dependencies.resolveTarget(target, signal, undefined, undefined, input.pickPoolAccount);
         return !signal.aborted && current !== null
           && sameQualifiedConnectedAccountRef(current.account, resolved.account)
           && current.group?.groupId === resolved.group?.groupId

@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import { TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { admitTeamCredentialSourceModelRowsV1, type TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
 import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
+import { isTeamCredentialShareProjectionRefusalV1 } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { Fastify } from '@/app/api/types';
 import { readTeamCredentialBrokerPoolCandidateMachineIds } from './brokerPlacementResolver';
@@ -116,10 +117,12 @@ export async function projectTeamCredentialCatalogModels(
         const askOnceForAgent = projectionRequest.source.kind === 'provider_connection'
             && projectionRequest.deliveryMode !== 'vendor-native'
             && reads.multiApplicationAgents.has(application.agentTargetKey);
+        const sourceQuery = projectTeamCredentialSourceCatalogQuery(projectionRequest.source,
+            projectionRequest.deliveryMode === 'brokered' ? projectionRequest : undefined);
         const readProjection = async (machineId: string) => {
             const rpcKey = JSON.stringify([projectionRequest.custodianAccountId, machineId,
                 projectionRequest.source, askOnceForAgent ? application.agentTargetKey : application,
-                projectionRequest.deliveryMode,
+                projectionRequest.deliveryMode, sourceQuery.connectedPoolShare,
                 projectionRequest.deliveryMode === 'vendor-native' ? [projectionRequest.resourceId, projectionRequest.resourceRevision] : null]);
             let rpc = reads.projectionByKey.get(rpcKey);
             if (!rpc) {
@@ -136,7 +139,7 @@ export async function projectTeamCredentialCatalogModels(
                                 expectedResourceRevision: projectionRequest.resourceRevision }, refreshPolicy: 'current_only' as const } : {}),
                         ...(poolSnapshot?.ok ? { refreshPolicy: 'current_only' as const } : {}),
                         ...(projectionRequest.deliveryMode === 'direct' ? { includeDirectMaterialization: true as const } : {}),
-                        ...projectTeamCredentialSourceCatalogQuery(projectionRequest.source),
+                        ...sourceQuery,
                     },
                 }).then(outcome => outcome.ok ? admitTeamCredentialSourceModelRowsV1(outcome.result) : null, () => null);
                 reads.projectionByKey.set(rpcKey, rpc);
@@ -223,13 +226,20 @@ export async function projectTeamCredentialCatalogModels(
             delete resource.deliveryUnavailableReason;
         } else if (resource.providerModels.length === 0) {
             if (!reasons?.length) continue;
+            const shareRefusal = reasons.find(isTeamCredentialShareProjectionRefusalV1);
+            if (shareRefusal) {
+                resource.readiness = { kind: 'source_unavailable', reason: shareRefusal };
+                resource.recoveryAction = shareRefusal === 'share_again_required' ? 'source_owner_action' : 'retry';
+                continue;
+            }
             const connectionRefusal = reasons.find(isSharedConnectionRefusalCodeV1);
             if (connectionRefusal) {
                 resource.readiness = { kind: 'source_unavailable', reason: connectionRefusal };
                 resource.recoveryAction = 'source_owner_action';
                 continue;
             }
-            const brokerReasons = reasons.filter(reason => reason !== 'connected_service_credential_reconnect_required' && !isSharedConnectionRefusalCodeV1(reason));
+            const brokerReasons = reasons.filter(reason => reason !== 'connected_service_credential_reconnect_required' && !isSharedConnectionRefusalCodeV1(reason)
+                && !isTeamCredentialShareProjectionRefusalV1(reason));
             const reason = brokerReasons.every(candidate => candidate === brokerReasons[0]) ? brokerReasons[0]! : 'projection_unavailable';
             // The computer answered; what it could not open is the connection's key, and that is the cause to name.
             if (reason === 'provider_secret_unavailable' || reason === 'provider_secret_missing') {

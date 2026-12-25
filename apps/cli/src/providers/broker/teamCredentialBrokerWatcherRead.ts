@@ -4,6 +4,7 @@ import type { DaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/conne
 import { createGlobalFetchRuntime } from '@/plugins/runtime/fetch/globalFetchRuntime';
 import { createPluginHttpService, type PluginHttpRuntimeAdapter } from '@/plugins/runtime/fetch/service';
 import { z } from 'zod/mini';
+import { pickSharedPoolAccount } from './teamCredentialShareAdmission';
 import type { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
 import { isProviderBrokerApplicationControlHeader } from './providerBrokerApplicationFailure';
 
@@ -57,8 +58,9 @@ export function createTeamCredentialBrokerWatcherRead(input: Readonly<{
     // source incarnation at activation. Existing Connected Account selection
     // and materialization own secret acquisition (and any needed refresh).
     const serviceRefs = [service];
+    const pickPoolAccount = pickSharedPoolAccount(admitted);
     const selection = await input.purposeBindings.resolveBindingIntentSelection({
-      purpose, target: source.target, serviceRefs, signal,
+      purpose, target: source.target, serviceRefs, signal, pickPoolAccount,
     });
     admitted.requireAccount(selection.resolved.account);
     if (source.kind === 'connected_pool' && selection.resolved.observation?.group?.incarnation !== source.poolIncarnation) {
@@ -67,7 +69,9 @@ export function createTeamCredentialBrokerWatcherRead(input: Readonly<{
     signal.throwIfAborted();
     const binding = input.purposeBindings.activatePurposeBindings({
       subject: { kind: 'operation', operationId: requestId, consumer: purpose.consumer, isCurrent: () => !signal.aborted },
-      purposes: [purpose], bindings: [selection.binding], bindingSelections: [selection],
+      purposes: [purpose],
+      bindings: pickPoolAccount ? [{ purpose, target: { kind: 'account', account: selection.resolved.account } }] : [selection.binding],
+      ...(pickPoolAccount ? {} : { bindingSelections: [selection] }),
     });
     try {
       const material = await input.purposeBindings.owner.materialize({

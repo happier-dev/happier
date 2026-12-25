@@ -15,7 +15,8 @@ import type { ProviderContributionRegistryView } from '@/providers/registry';
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import { isCpxBrokerApplication } from '@/providers/broker/teamCredentialBrokerSourceOwner';
 import { resolveProviderConnectionBrokerDownstreamUrl } from '@/providers/broker/providerConnectionBrokerApplication';
-import type { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
+import type { createPurposeTargetResolver, PickPoolAccount } from '@happier-dev/cli-common/connectedAccounts';
+import { readTeamCredentialShareProviderError } from '@/providers/broker/teamCredentialShareAdmission';
 import { resolveProviderBrokerLocalCredential } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/firstPartyConnectedAccountRequestAuthAdapter';
@@ -23,7 +24,7 @@ import { projectProviderModelSourceStateV1, type ProviderModelBindingSourceV1 } 
 import { projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { observedConnectedAccountDescriptors, type ObserveConnectedAccountModels } from './connectedAccountModelObservation';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import type { ProviderSourceModelCatalog } from './sourceCatalog';
+import { projectCurrentProviderSourceModelCatalogs, type ProviderSourceModelCatalog } from './sourceCatalog';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import { createProviderErrorV1, providerErrorFromRpcFailure, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderOperationAbandonedError } from '@/providers/operationLifetime';
@@ -88,13 +89,17 @@ function readConnectedAccountCatalogDeclarations(input: ConnectedAccountCatalogD
 
 export async function readConnectedAccountCatalogSources(input: ConnectedAccountCatalogDeclarationQuery & Readonly<{
   resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
+  pickPoolAccount?: PickPoolAccount;
   signal?: AbortSignal;
 }>) {
   const signal = input.signal ?? new AbortController().signal;
   const candidates = readConnectedAccountCatalogDeclarations(input);
   const resolved = await Promise.allSettled(candidates.map(async ({ provider, family, endpoints, requestAuthUses }) => {
     const selection = await input.resolveSelection({ purpose: { consumer: provider.identity, purpose: family.purpose },
-      target: input.target, serviceRefs: [family.service], signal }).catch(preserveConnectedAccountSourceHealthFailure);
+      target: input.target, serviceRefs: [family.service], signal, pickPoolAccount: input.pickPoolAccount }).catch(error => {
+      if (readTeamCredentialShareProviderError(error)) throw error;
+      return preserveConnectedAccountSourceHealthFailure(error);
+    });
     if (!selection || signal.aborted) return null;
     const profile = selection.resolved.observation?.profiles.find(profile =>
       profile.ref.accountId === selection.resolved.account.accountId);
@@ -137,6 +142,7 @@ type ConnectedAccountCatalogInput = Readonly<{
   support?: AgentProviderRequirementsV1;
   adapterVersion?: number;
   resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
+  pickPoolAccount?: PickPoolAccount;
   observeModels?: ObserveConnectedAccountModels;
   readBrokerSelection?: ReadConnectedPoolBrokerSelection;
   readPoolTeamModels?: (target: Parameters<ReadPoolTeamModels>[0]['target'], signal: AbortSignal) => ReturnType<ReadPoolTeamModels>;
@@ -192,16 +198,17 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     provider: input.provider, purpose: input.purpose,
   };
   const readBrokerSelection = input.readBrokerSelection;
-  const readPool = target.kind === 'group' && input.request.application && readBrokerSelection
+  const readPool = !input.pickPoolAccount && target.kind === 'group' && input.request.application && readBrokerSelection
     ? () => readBrokerSelection(target, signal) : undefined;
   const active = await readPool?.();
   // A borrowed slot can advertise only the pool's declared application. The
   // worker's later R1 open decides its entitlement and actual model support.
   const borrowed = active && 'borrowedMemberKey' in active ? active : null;
   const ownSources = borrowed ? []
-    : await readConnectedAccountCatalogSources({ ...declarations, resolveSelection: input.resolveSelection, signal });
+    : await readConnectedAccountCatalogSources({ ...declarations, resolveSelection: input.resolveSelection,
+      pickPoolAccount: input.pickPoolAccount, signal });
   // The person's own list: with a shared account active, the pool offers what that share offers.
-  const poolTeamModels = !borrowed && !ownSources.length && target.kind === 'group'
+  const poolTeamModels = !input.pickPoolAccount && !borrowed && !ownSources.length && target.kind === 'group'
     ? await input.readPoolTeamModels?.(target, signal) : null;
   const sources = borrowed || poolTeamModels
     ? readConnectedAccountCatalogDeclarations(declarations).flatMap(({ endpoints, ...source }) =>
@@ -234,7 +241,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
         } else if (family.catalogObservation && input.readModelProjection && input.request.agentTargetKey) {
           // Launch and guest discovery both use the admitted source-only port.
           // On the controller, observe the member already resolved on the guest.
-          const observationTarget = input.catalogCustodianMachineId
+          const observationTarget = input.catalogCustodianMachineId || input.pickPoolAccount
             ? { kind: 'account' as const, account: selection.resolved.account } : target;
           const projection = await input.readModelProjection({ machineId: input.catalogCustodianMachineId ?? input.request.machineId,
             agentTargetKey: input.request.agentTargetKey, connectedAccountTarget: observationTarget,
@@ -319,6 +326,17 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
   } };
 }
 
+export function projectCurrentConnectedAccountSourceCatalogs(groups: readonly ConnectedAccountSourceGroup[], shareScoped: boolean) {
+  return projectCurrentProviderSourceModelCatalogs(groups.flatMap(group => {
+    if (!group.sourceRevision) return [];
+    const account = shareScoped ? group.source.selection?.resolved.account : undefined;
+    return [{ application: group.application, sourceRevision: group.sourceRevision, rows: group.rows,
+      ...(account ? { sourceMember: { kind: 'connected_account' as const, service: account.service,
+        connectedAccountId: account.accountId } } : {}),
+      ...(group.borrowedEndpointUrl ? { borrowedEndpointUrl: group.borrowedEndpointUrl } : {}) }];
+  }));
+}
+
 /** Catalog failures retain the actual Account or Pool, never a synthetic model-group id. */
 export async function readConnectedAccountModelCatalog(
   input: Parameters<typeof readConnectedAccountModelCatalogFromSource>[0],
@@ -329,8 +347,9 @@ export async function readConnectedAccountModelCatalog(
     return result.error ? { ...result, error: providerErrorFromRpcFailure(result.error, context) } : result;
   } catch (error) {
     if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
-    const failure = providerErrorFromRpcFailure(error, context);
-    if (failure.credentialKindRecovery) return { groups: [], error: failure, isCurrent: async () => false };
+    const shareRefusal = readTeamCredentialShareProviderError(error);
+    const failure = providerErrorFromRpcFailure(shareRefusal ?? error, context);
+    if (shareRefusal || failure.credentialKindRecovery) return { groups: [], error: failure, isCurrent: async () => false };
     throw failure;
   }
 }

@@ -12,7 +12,7 @@ import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServ
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
-import type { AdmittedTeamCredentialSource } from './teamCredentialShareAdmission';
+import { pickSharedPoolAccount, type AdmittedTeamCredentialSource } from './teamCredentialShareAdmission';
 
 export type TeamCredentialBrokerActionRuntime = Pick<ResolvedExecutablePluginRuntimeRegistry,
   'contributes' | 'targetActionInvocations'
@@ -61,6 +61,7 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
       const service = source.target.kind === 'account' ? source.target.account.service : source.target.service;
       const chosen = await dependencies.purposeBindings.resolveBindingIntentSelection({
         purpose: grant.consumer.purpose, target: source.target, serviceRefs: [service], signal: request.signal,
+        pickPoolAccount: pickSharedPoolAccount(request.source),
       });
       request.source.requireAccount(chosen.resolved.account);
       // The Action gets the one account chosen for this call, not the rest of its pool.

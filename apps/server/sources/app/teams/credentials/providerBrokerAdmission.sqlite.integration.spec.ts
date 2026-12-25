@@ -2289,8 +2289,9 @@ describe('Team credential Provider broker admission', () => {
         if (refusal === 'projection_not_current') projection.groups[0]!.sourceRevision = 'source-revision-2';
         const result = await fixture.open({
             resource, modelId, sessionId: session.id, authentication: TEST_AUTHENTICATION,
-            readProviderProjection: async ({ custodianAccountId }) => {
+            readProviderProjection: async ({ custodianAccountId, teamId, resourceId }) => {
                 expect(custodianAccountId).toBe(fixture.custodian.id);
+                expect({ teamId, resourceId }).toEqual({ teamId: fixture.team.id, resourceId: resource.id });
                 if (refusal === 'provider_catalog_unavailable') throw new Error('RPC transport unavailable');
                 if (refusal === 'shared_connection_changed') return { status: 'error', error: { v: 1, code: 'provider_connection_changed', retryable: true, action: 'review_connection' } };
                 return projection;

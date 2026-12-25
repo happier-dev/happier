@@ -1,3 +1,4 @@
+import { isTeamCredentialShareProjectionRefusalV1 } from '@happier-dev/protocol/rpc/providers';
 import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { z } from 'zod/mini';
@@ -112,11 +113,11 @@ import {
 import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/firstPartyConnectedAccountRequestAuthAdapter';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { projectConnectedAccountCatalog, readConnectedAccountModelCatalog, readConnectedAccountCatalogSources, readProviderConnectedAccountSessionBindings, type ResolveManagedProviderPurposeBindingIntentSelection } from './connectedAccountCatalog';
+import { projectConnectedAccountCatalog, projectCurrentConnectedAccountSourceCatalogs, readConnectedAccountModelCatalog, readConnectedAccountCatalogSources, readProviderConnectedAccountSessionBindings, type ResolveManagedProviderPurposeBindingIntentSelection } from './connectedAccountCatalog';
 import { qualifySessionTeamCredentialProviderModels, selectSessionTeamCredentialProviderModel } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { readProviderConnectionSourceCatalog, projectProviderConnectionSourceCatalog, projectCurrentProviderConnectionBrokerCatalogs } from './providerConnectionSourceCatalog';
 import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from './sourceCatalog';
-import { createProviderSourceCatalogRevision, projectCurrentProviderSourceModelCatalogs } from './sourceCatalog';
+import { createProviderSourceCatalogRevision } from './sourceCatalog';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import {
   createAccountScopedProviderModelProjectionReader,
@@ -124,7 +125,7 @@ import {
   type AccountScopedProviderReadInput,
 } from './remoteProjection';
 import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, readManagedObservedCatalogPurposes, type InvokeConnectedAccountNativeModels, type ObserveConnectedAccountSourceModels } from './connectedAccountModelObservation';
-import { TeamCredentialShareRecordUnavailableError, TeamCredentialShareRefusedError, type TeamCredentialShareAdmission } from '@/providers/broker/teamCredentialShareAdmission';
+import { pickSharedPoolAccount, readTeamCredentialShareProviderError, type TeamCredentialShareAdmission } from '@/providers/broker/teamCredentialShareAdmission';
 import { createTeamCredentialNativeSourceServices, type TeamCredentialNativeSourceContext } from './nativeProviderSource';
 import { hasInstalledRuntimeAccountCustody, isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { PrepareTeamCredentialNativeProviderSourceResult } from '@/providers/broker/teamCredentialNativeProviderSource';
@@ -542,6 +543,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       const observe = input.observeConnectedAccountSourceModels;
       const projection = await awaitWithinProviderOperation(readConnectedAccountModelCatalog({ registry, resolveSelection, signal,
         provider, purpose: savedPurpose?.purpose, readBrokerSelection: input.readConnectedPoolBrokerSelection,
+        pickPoolAccount: request.pickPoolAccount,
         request: { machineId: request.machineId, connectedAccountTarget: request.source.target,
           application: request.application, agentTargetKey: request.application?.agentTargetKey,
           refreshPolicy: request.refreshPolicy, forceRefresh: request.forceRefresh },
@@ -552,10 +554,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       if (projection.groups.length === 0 || !await awaitWithinProviderOperation(projection.isCurrent(), lifetime)) {
         return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') };
       }
-      return projectCurrentProviderSourceModelCatalogs(projection.groups.flatMap(group => group.sourceRevision
-        ? [{ application: group.application, sourceRevision: group.sourceRevision, rows: group.rows,
-          ...(group.borrowedEndpointUrl ? { borrowedEndpointUrl: group.borrowedEndpointUrl } : {}) }]
-        : []));
+      return projectCurrentConnectedAccountSourceCatalogs(projection.groups, Boolean(request.pickPoolAccount));
     } catch (error) {
       if (isConnectedAccountSourceReconnectRequiredError(error)) return { status: 'error',
         error: createProviderErrorV1(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) };
@@ -861,6 +860,17 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             if (purpose && !provider) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
             sources.push({ target: request.connectedAccountTarget, provider: provider ?? undefined, catalogPurpose: purpose?.purpose });
           }
+          const share = request.connectedPoolShare;
+          const shareTarget = request.connectedAccountTarget;
+          const shareAdmission = input.teamCredentialShareAdmission;
+          if (share && (!shareAdmission || shareTarget?.kind !== 'group')) {
+            return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') };
+          }
+          const pickPoolAccount = share && shareAdmission && shareTarget?.kind === 'group'
+            ? pickSharedPoolAccount(await shareAdmission.admit({
+              teamId: share.teamId, resourceId: share.resourceId, route: 'brokered',
+              source: { v: 1, kind: 'connected_pool', target: shareTarget, poolIncarnation: share.poolIncarnation },
+            })) : undefined;
           const readCatalogCustodian = input.readConnectedAccountCatalogCustodianMachineId;
           const catalogCustodianMachineId = !accountContext && sources.length > 0 && readCatalogCustodian
             ? await awaitAbortableWithinProviderOperation(async signal => readCatalogCustodian(signal), operationLifetime)
@@ -875,7 +885,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               agentPurpose: source.agentPurpose, provider: source.provider,
               sessionPurpose: source.sessionPurpose, purpose: source.catalogPurpose ?? source.sessionPurpose?.purpose,
               ...(adapter ? { support: adapter.support, adapterVersion: adapter.adapter.adapterVersion } : {}),
-              resolveSelection, signal: operationLifetime.signal, observeModels,
+              resolveSelection, signal: operationLifetime.signal, observeModels, pickPoolAccount,
               ...(!accountContext && sourceProjection && !request.includeDirectMaterialization
                 ? { readBrokerSelection: input.readConnectedPoolBrokerSelection } : {}),
               ...(source.sessionPurpose && ownsComputer && input.readPoolTeamModels ? { readPoolTeamModels: (target, signal) =>
@@ -908,6 +918,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             currentSelectionRecovery: null,
           });
         } catch (error) {
+          const shareFailure = readTeamCredentialShareProviderError(error);
+          if (shareFailure) return { status: 'error', error: shareFailure };
           if (error instanceof ProviderOperationAbandonedError) {
             if (error.reason === 'cancelled') throw error;
             return { status: 'error', error: createProviderErrorV1('provider_endpoint_unavailable', { machineId: request.machineId }) };
@@ -1643,15 +1655,15 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   };
 
   /** A Home request that names a share gets the same answer the share's use would get. */
-  const readShareRefusal = async (request: Readonly<{ teamId: string; resourceId: string;
-    source: TeamCredentialSourceBindingV1 }>, route: 'brokered' | null): Promise<'share_again_required' | 'share_record_unavailable' | 'source_unavailable' | null> => {
-    if (!input.teamCredentialShareAdmission) return 'source_unavailable';
+  const admitShareForSourceRead = async (request: Readonly<{ teamId: string; resourceId: string;
+    source: TeamCredentialSourceBindingV1 }>, route: 'brokered' | null) => {
+    if (!input.teamCredentialShareAdmission) return 'source_unavailable' as const;
     try {
-      await input.teamCredentialShareAdmission.admit({ teamId: request.teamId, resourceId: request.resourceId,
+      return await input.teamCredentialShareAdmission.admit({ teamId: request.teamId, resourceId: request.resourceId,
         source: request.source, route });
-      return null;
     } catch (error) {
-      if (error instanceof TeamCredentialShareRefusedError || error instanceof TeamCredentialShareRecordUnavailableError) return error.code;
+      const refusal = readTeamCredentialShareProviderError(error);
+      if (refusal) return refusal.code;
       throw error;
     }
   };
@@ -1663,8 +1675,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     if (!input.featureGate.isEnabled('providers') || request.machineId !== input.machineId) {
       return { status: 'unavailable', reason: 'source_unavailable' };
     }
-    const refusal = await readShareRefusal(request, 'brokered');
-    if (refusal) return { status: 'unavailable', reason: refusal };
+    const share = await admitShareForSourceRead(request, 'brokered');
+    if (typeof share === 'string') return { status: 'unavailable', reason: share };
     const candidate = await resolveTeamCredentialResourceTestCandidate({
       machineId: request.machineId,
       teamId: request.teamId,
@@ -1672,6 +1684,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       expectedResourceRevision: request.expectedResourceRevision,
       source: request.source,
       readSourceModelCatalogs: readAdmittedSourceModelCatalogs,
+      pickPoolAccount: pickSharedPoolAccount(share),
       refreshPolicy: request.refreshPolicy,
       createRequestId: randomUUID,
       ...(signal ? { signal } : {}),
@@ -1679,7 +1692,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       if (!isTeamCredentialSourceModelProjectionFailureV1(caught)) throw caught;
       return {
         status: 'unavailable' as const,
-        reason: caught.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired ? caught.reason
+        reason: caught.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+          || isTeamCredentialShareProjectionRefusalV1(caught.reason) ? caught.reason
           : isSharedConnectionRefusalCodeV1(caught.reason) ? caught.reason
           : caught.reason === 'incompatible' ? 'model_unavailable' as const : 'source_unavailable' as const,
       };
@@ -1704,8 +1718,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       return { status: 'unavailable', reason: 'source_unavailable' };
     }
     // Readiness describes the share over whichever routes it has; each use admits its own route.
-    const refusal = await readShareRefusal(request, null);
-    if (refusal) return { status: 'unavailable', reason: refusal };
+    const share = await admitShareForSourceRead(request, null);
+    if (typeof share === 'string') return { status: 'unavailable', reason: share };
+    const pickPoolAccount = pickSharedPoolAccount(share);
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
     // Saved Provider eligibility consumes one current catalog observation.
     // Connected sources retain their purpose owner's independent currentness.
@@ -1722,7 +1737,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           try {
             if (request.scope === 'source_credential') {
               const available = await input.observeConnectedAccountTargetAvailability?.(
-                request.source.target, signal ?? new AbortController().signal,
+                request.source.target, signal ?? new AbortController().signal, pickPoolAccount,
               );
               return available ? { status: 'eligible' as const }
                 : { status: 'unavailable' as const, reason: 'source_unavailable' as const };
@@ -1734,8 +1749,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               const target = request.source.target;
               const service = target.kind === 'account' ? target.account.service : target.service;
               const selection = await sourceSelection({ purpose: request.purpose, target,
-                serviceRefs: [service], signal: signal ?? new AbortController().signal })
-                .catch(preserveConnectedAccountSourceHealthFailure);
+                serviceRefs: [service], signal: signal ?? new AbortController().signal, pickPoolAccount })
+                .catch(error => {
+                  if (readTeamCredentialShareProviderError(error)) throw error;
+                  return preserveConnectedAccountSourceHealthFailure(error);
+                });
               return selection && await selection.isCurrent(signal)
                 ? { status: 'eligible' as const }
                 : { status: 'unavailable' as const, reason: 'source_unavailable' as const };
@@ -1766,12 +1784,14 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             if (!provider) return { status: 'unavailable' as const, reason: 'source_unavailable' as const };
             const sources = await readConnectedAccountCatalogSources({
               registry, provider, purpose: purpose?.purpose,
-              target: request.source.target, resolveSelection: sourceSelection, signal,
+              target: request.source.target, resolveSelection: sourceSelection, signal, pickPoolAccount,
             });
             return sources.length > 0 && (await Promise.all([...new Set(sources.map(source => source.selection))].map(selection => selection.isCurrent(signal)))).every(Boolean)
               ? { status: 'eligible' as const }
               : { status: 'unavailable' as const, reason: 'source_unavailable' as const };
           } catch (error) {
+            const shareFailure = readTeamCredentialShareProviderError(error);
+            if (shareFailure) return { status: 'unavailable' as const, reason: shareFailure.code };
             if (isConnectedAccountSourceReconnectRequiredError(error)) return { status: 'unavailable' as const,
               reason: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired };
             throw error;
@@ -1780,6 +1800,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       : await resolveTeamCredentialBrokerEligibility({
           ...request,
           readSourceModelCatalogs: readAdmittedSourceModelCatalogs,
+          pickPoolAccount,
           ...(signal ? { signal } : {}),
         });
     // A cancelled joiner must not wait again for another caller's transport.

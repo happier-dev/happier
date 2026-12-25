@@ -75,7 +75,7 @@ import {
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
-import { TeamCredentialConnectedSourceBindingV1Schema, TeamCredentialSourceBindingV1Schema } from '../teams/credentials/sourceBindingV1.js';
+import { TeamCredentialConnectedPoolSourceBindingV1Schema, TeamCredentialConnectedSourceBindingV1Schema, TeamCredentialSourceBindingV1Schema } from '../teams/credentials/sourceBindingV1.js';
 import { ProviderAccountUsageSnapshotV1Schema } from '../connect/providerAccountUsagePrimitives.js';
 import { TeamCredentialResourceTestApplicationRequestV1Schema } from '../teams/credentials/externalProviderApiV1.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
@@ -797,6 +797,12 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
     expectedConnectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema,
   })),
   connectedAccountTarget: z.optional(QualifiedConnectedAccountPurposeBindingTargetV1Schema),
+  /** The custodian uses this share's account list for a brokered pool catalog. */
+  connectedPoolShare: z.optional(z.strictObject({
+    teamId: DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema.shape.teamId,
+    resourceId: DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema.shape.resourceId,
+    poolIncarnation: TeamCredentialConnectedPoolSourceBindingV1Schema.shape.poolIncarnation,
+  })),
   /** Exact Provider purpose saved with a source or selected from the Agent's bindings. */
   connectedAccountSourcePurpose: z.optional(QualifiedConnectedAccountPurposeV1Schema),
   /** Selected Agent-declared managed purposes, resolved by the Provider catalog owner. */
@@ -837,6 +843,10 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
   if (value.nativeSource && (!value.sourceCatalog || !value.providerConnection || value.connectedAccountTarget
     || value.includeDirectMaterialization)) {
     ctx.addIssue({ code: 'custom', path: ['nativeSource'], message: 'Native metadata requires one private Provider source catalog' });
+  }
+  if (value.connectedPoolShare && (!value.sourceCatalog || value.connectedAccountTarget?.kind !== 'group'
+    || value.includeDirectMaterialization)) {
+    ctx.addIssue({ code: 'custom', path: ['connectedPoolShare'], message: 'A pool share requires one brokered Connected Pool catalog' });
   }
   if (value.teamCredentialResources && (value.providerConnection
     || value.connectedAccountTarget || value.sourceCatalog || value.nativeSource)) {
@@ -1244,7 +1254,7 @@ export const DaemonProviderModelRefreshResponseV1Schema = lazyZodSchema(() => z.
   DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema,
 ]));
 
-export { admitTeamCredentialSourceModelRowsV1, type TeamCredentialSourceModelProjectionFailureV1 } from './teamCredentialSourceModels.js';
+export { admitTeamCredentialSourceModelRowsV1, isTeamCredentialShareProjectionRefusalV1, type TeamCredentialSourceModelProjectionFailureV1 } from './teamCredentialSourceModels.js';
 
 const ProviderModelSettingsMutationBaseV1Schema = lazyZodSchema(() => z.object({ machineId: ProviderMachineIdSchema }));
 export const DaemonProviderModelSettingsMutationRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('action', [

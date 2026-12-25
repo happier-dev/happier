@@ -4,6 +4,7 @@ import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResul
 import { resolveTeamCredentialBrokerSourceCatalogObservation } from './resourceTestCandidate';
 import { teamCredentialBrokerResourceAcceptsMachine } from './teamCredentialBrokerSourceOwner';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
+import { pickSharedPoolAccount, type TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 
 /** The custodian reads its own catalog; Home independently admits the recipient. */
 export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
@@ -11,6 +12,7 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
   authority: ProviderBrokerModelRouteGrantPayloadV1;
   signal: AbortSignal;
   authorizedResource?: ProviderBrokerRequestPolicyProjectionV1;
+  shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
   readResource(resourceId: string, signal: AbortSignal): Promise<TeamCredentialResourceSummaryV1 | null>;
   readSourceModelCatalogs(request: ProviderSourceModelCatalogRequest, signal?: AbortSignal): Promise<ProviderSourceModelCatalogResult>;
 }>) {
@@ -20,16 +22,18 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
     if (!teamCredentialBrokerResourceAcceptsMachine(resource, input.machineId) || resource.teamId !== input.authority.teamId) return null;
     observation = { resourceRevision: resource.revision, source: resource.source, policy: resource.requestPolicy };
   }
+  const share = await input.shareAdmission.admit({ teamId: input.authority.teamId, resourceId: input.authority.resourceId,
+    source: observation.source, route: 'brokered' });
   const read = await resolveTeamCredentialBrokerSourceCatalogObservation({
     machineId: input.machineId, teamId: input.authority.teamId, resourceId: input.authority.resourceId,
     expectedResourceRevision: observation.resourceRevision, source: observation.source,
     application: input.authority.application, refreshPolicy: 'current_only',
-    readSourceModelCatalogs: input.readSourceModelCatalogs, signal: input.signal,
+    readSourceModelCatalogs: input.readSourceModelCatalogs, signal: input.signal, pickPoolAccount: pickSharedPoolAccount(share),
   }).catch(preserveBrokerSourceHealthFailure);
   if (!read) return null;
-  const { resolver: catalog, sourceCatalog } = read;
+  const { resolver: catalog, sourceCatalog: { sourceMember, ...sourceCatalog } } = read;
   return {
-    ...observation, sourceRevision: catalog.sourceRevision, application: input.authority.application,
+    ...observation, share, sourceMember, sourceRevision: catalog.sourceRevision, application: input.authority.application,
     ...(sourceCatalog.borrowedEndpointUrl ? { borrowedEndpointUrl: sourceCatalog.borrowedEndpointUrl } : {}),
     ...(observation.source.kind !== 'provider_connection' ? { sourceCatalog } : {}),
     modelCatalog: { models: catalog.rows.map(row => ({ id: row.descriptor.id,

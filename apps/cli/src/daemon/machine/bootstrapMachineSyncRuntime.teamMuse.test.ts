@@ -132,7 +132,9 @@ it('reads custodian Muse models for a Team member without impersonating requeste
     };
     // Home resource storage is a boundary; the member's exact Pi application is
     // resolved by the real broker policy, source catalog and native RPC owners.
+    const { createTeamCredentialShareAdmission } = await import('@/providers/broker/teamCredentialShareAdmission');
     const policy = await resolveTeamCredentialBrokerRequestPolicy({ machineId, authority, signal: new AbortController().signal,
+      shareAdmission: createTeamCredentialShareAdmission({ read: async () => ({ mode: 'plain' }) }),
       readResource: async () => resource, readSourceModelCatalogs: services.readSourceModelCatalogs });
     expect(policy?.modelCatalog.models).toEqual([{ id: 'muse-spark-1.3-contributor', name: 'Muse Spark' }]);
     expect(nativeReads).toBe(2);

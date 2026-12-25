@@ -121,7 +121,8 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
   resolveBindingIntent: ConnectedAccountPurposeBindingOwner['resolveBindingIntent'];
   resolveBindingIntentSelection: ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'];
   readBrokerSelection: ReturnType<typeof createPurposeTargetResolver>['readBrokerSelection'];
-  observeTargetAvailability(target: QualifiedConnectedAccountPurposeBindingTargetV1, signal: AbortSignal): Promise<boolean>;
+  observeTargetAvailability: (target: QualifiedConnectedAccountPurposeBindingTargetV1, signal: AbortSignal,
+    pickPoolAccount?: Parameters<ReturnType<typeof createPurposeTargetResolver>['readBrokerSelection']>[3]) => Promise<boolean>;
   /**
    * Lists exact Account targets and explicitly declared native choices for
    * one purpose already authorized by the caller. Group selection remains
@@ -923,9 +924,9 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     resolveBindingIntent: bindingOwner.resolveBindingIntent,
     resolveBindingIntentSelection: bindingOwner.resolveBindingIntentSelection,
     readBrokerSelection: resolveTarget.readBrokerSelection,
-    async observeTargetAvailability(target, signal) {
+    async observeTargetAvailability(target, signal, pickPoolAccount) {
       // A pool whose active member is borrowed from a Team exists too, without an account of its own.
-      return (await resolveTarget.readBrokerSelection(target, signal, true)) !== null;
+      return (await resolveTarget.readBrokerSelection(target, signal, true, pickPoolAccount)) !== null;
     },
     listActionFormConnectedAccountOptions,
     async listCoordinatorAccounts(signal = new AbortController().signal, demandedService?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][]) {

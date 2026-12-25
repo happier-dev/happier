@@ -14,6 +14,39 @@ const SOURCE_LABEL = projectPrivateLabelForRecipientV1({
     recipientAccountId: 'recipient',
 });
 
+it('projects two shares of the same pool through their own catalog observations', async () => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const target = { kind: 'group', service, groupId: 'pool' };
+    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_pool', target, poolIncarnation: 'incarnation' });
+    const application = { agentTargetKey: 'agent:happier.agent.codex/codex',
+        implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' as const };
+    const resources = ['share-a', 'share-b'].map(id => TeamCredentialResourceCatalogEntryV1Schema.parse({
+        id, teamId: 'team', displayName: SOURCE_LABEL, resourceRevision: 4, readiness: { kind: 'available' },
+        recoveryAction: null, mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
+        sessionUsePolicy: 'personal_allowed', providerModels: [], sourcePresentation: { kind: 'connected_service', service },
+    }));
+    const result: TeamCredentialCatalogReadinessProjection = { ok: true, page: { resources, nextCursor: null },
+        brokerReadinessRequests: [], unavailableNativeResourceIds: new Set(), projectionRequests: resources.map(resource => ({
+            resourceId: resource.id, teamId: resource.teamId, resourceRevision: 4,
+            custodianAccountId: 'custodian', brokerMachineId: 'machine', brokerPoolId: null, source, allowedModelIds: null,
+            deliveryMode: 'brokered', directMaterialReferences: [],
+        })), brokerReadiness: { unavailable: new Map(), poolSnapshots: new Map(), presenceByAccount: new Map() } };
+    const requests: DaemonProviderModelProjectionRequestV1[] = [];
+    const app: Pick<Fastify, 'forwardRpcForUser'> = { forwardRpcForUser: async ({ params }) => {
+        requests.push(DaemonProviderModelProjectionRequestV1Schema.parse(params));
+        return { ok: true, result: { status: 'error', error: createProviderErrorV1('share_again_required') } };
+    } };
+    const catalog = await projectTeamCredentialCatalogModels(app, result, application);
+    expect(requests).toEqual(resources.map(resource => expect.objectContaining({
+        connectedAccountTarget: target, connectedPoolShare: { teamId: resource.teamId, resourceId: resource.id, poolIncarnation: 'incarnation' },
+    })));
+    expect(catalog.resources.map(resource => resource.readiness)).toEqual([
+        { kind: 'source_unavailable', reason: 'share_again_required' },
+        { kind: 'source_unavailable', reason: 'share_again_required' },
+    ]);
+});
+
 it.each(['storage_failure', 'application_mismatch', 'saved_provider_purpose'] as const)('preserves the source RPC failure reason (%s)', async failure => {
     const providerPurpose = { consumer: { pluginId: 'example.provider.source', localId: 'source' }, purpose: 'models' };
     const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_account', credentialIncarnation: 'incarnation',

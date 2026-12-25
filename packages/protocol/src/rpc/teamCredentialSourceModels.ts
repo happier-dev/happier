@@ -5,8 +5,15 @@ import { isSharedConnectionRefusalCodeV1, SHARED_CONNECTION_REFUSAL_CODES_V1 } f
 import { ProviderBrokerApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
 import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionGroupV1, type DaemonProviderModelProjectionRowV1 } from './providers.js';
 
+const SHARE_REFUSAL_CODES = ['share_again_required', 'share_record_unavailable'] as const;
+
+export function isTeamCredentialShareProjectionRefusalV1(code: string): code is typeof SHARE_REFUSAL_CODES[number] {
+  return SHARE_REFUSAL_CODES.some(refusal => refusal === code);
+}
+
 export const TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1 = [
   'response_invalid', 'projection_unavailable', 'not_granted', 'incompatible',
+  ...SHARE_REFUSAL_CODES,
   CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired, ...SHARED_CONNECTION_REFUSAL_CODES_V1,
 ] as const;
 
@@ -31,7 +38,7 @@ export function admitTeamCredentialSourceModelRowsV1(response: unknown):
   if (parsed.data.status === 'error') {
     const error = sharedConnectionErrorV1(parsed.data.error);
     return { status: 'unavailable', reason: error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-      || isSharedConnectionRefusalCodeV1(error.code)
+      || isSharedConnectionRefusalCodeV1(error.code) || isTeamCredentialShareProjectionRefusalV1(error.code)
       ? error.code : error.code === 'provider_incompatible_with_agent'
         ? 'incompatible' : 'projection_unavailable', error };
   }

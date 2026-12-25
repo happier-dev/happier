@@ -5,6 +5,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerTeamPolicyRefusalV1Schema, PROVIDER_BROKER_ROUTE_AUDIENCE_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerRequestAdmissionV1Schema, SignedProviderBrokerModelRouteGrantV1Schema, type ProviderBrokerAdmissionFailureCodeV1, type ProviderBrokerOpenRequestV1, type ProviderBrokerOpenResponseV1, type ProviderBrokerRequestAdmissionV1, type ProviderBrokerRequestPolicyProjectionV1, type ProviderBrokerSourceOpenFailureReasonV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
+import { isTeamCredentialShareProjectionRefusalV1 } from '@happier-dev/protocol/rpc/providers';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { IrohEndpointDescriptorV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import type { MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -39,6 +40,8 @@ import { verifyRunnerBrokerOpenSelectionInTx } from '@/app/ephemeralRunner/runne
 import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, classifyProviderBrokerSessionPresence, readProviderBrokerInitiatorEndpointInTx } from '@/app/providers/brokerConsumerAdmission';
 
 type ProviderProjectionReader = (input: Readonly<{
+    teamId: string;
+    resourceId: string;
     custodianAccountId: string;
     brokerMachineId: string;
     source: TeamCredentialSourceBindingV1;
@@ -724,7 +727,9 @@ function finalizePreparedBrokerOpen(
             return failure('model_not_allowed');
         }
         if (projection.status === 'unavailable') {
-            if (isSharedConnectionRefusalCodeV1(projection.reason)) return failure(projection.reason);
+            if (isSharedConnectionRefusalCodeV1(projection.reason) || isTeamCredentialShareProjectionRefusalV1(projection.reason)) {
+                return failure(projection.reason);
+            }
             return unavailableBrokerOpen(projection.error?.code
                 ?? (projection.reason === 'incompatible' ? 'application_unavailable' : 'provider_catalog_unavailable'));
         }
@@ -999,6 +1004,8 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
     let projectionResponse: unknown;
     try {
         projectionResponse = await input.readProviderProjection({
+            teamId: preProjection.resource.teamId,
+            resourceId: preProjection.request.resourceId,
             custodianAccountId: preProjection.resource.custodianAccountId,
             brokerMachineId: selectedPoolMachineId,
             source: preProjection.source,

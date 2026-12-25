@@ -377,7 +377,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
                         agentTargetKey: projection.agentTargetKey,
                         application: projection.application,
                         sourceCatalog: true,
-                        ...projectTeamCredentialSourceCatalogQuery(projection.source),
+                        ...projectTeamCredentialSourceCatalogQuery(projection.source, projection),
                     },
                 });
                 if (!rpcResult.ok) throw new Error('Provider projection unavailable');

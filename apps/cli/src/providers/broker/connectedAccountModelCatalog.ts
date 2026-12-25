@@ -5,6 +5,7 @@ import { projectManagedConnectedAccountModelCatalogs } from '@/providers/modelMa
 import type { TeamCredentialBrokerSourceOpenInput } from './teamCredentialBrokerSourceOwner';
 import { isSameTeamCredentialBrokerApplication } from './teamCredentialModelCatalog';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
+import { pickSharedPoolAccount } from './teamCredentialShareAdmission';
 
 export type ReadConnectedAccountBrokerModelProjection = RuntimeProviderModelManagementServices['readSourceModelCatalogs'];
 
@@ -19,7 +20,7 @@ export async function readConnectedAccountBrokerModelCatalog(input: Readonly<{
   const { request } = input;
   const admitted = request.sourceCatalog ? { status: 'success' as const, catalogs: [request.sourceCatalog] } : await input.projectModels({
     machineId: request.brokerMachineId, source: request.source, application: request.application,
-    refreshPolicy: 'current_only',
+    refreshPolicy: 'current_only', pickPoolAccount: pickSharedPoolAccount(request.share),
   }, input.signal);
   input.signal.throwIfAborted();
   if (admitted.status !== 'success') return preserveBrokerSourceHealthFailure(admitted.error);
