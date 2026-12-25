@@ -132,10 +132,13 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
   assert.deepEqual(first.stdout.split('\n'), ['committed', 'linked', '../../gone.txt', '2', '']);
   write('packages/a/src/index.js', 'module.exports = require("./new");\n');
   write('packages/a/src/new.js', 'module.exports = "edited";\n');
+  // Left by a command with a mistake in it. No program may take such a name for an option.
+  write('--help', '');
   rmSync(join(repo, 'gone.txt'));
   const second = run(...show);
   assert.deepEqual(second.stdout.split('\n'), ['edited', 'linked', '3', ''], second.stderr);
   assert.doesNotMatch(second.stderr, /installing dependencies/);
+  rmSync(join(repo, '--help'));
 
   // Tests leave folders behind that nobody may write to.
   const locked = run('--target=w', '--', 'sh', '-c', 'ls node_modules/.installed/node_modules >/dev/null || exit 9; mkdir -p left/locked; ln packages/a/src/index.js left/locked/; chmod 555 left/locked packages/a');
@@ -152,6 +155,7 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
   const [mirror] = readdirSync(join(worker, '.happier-stack/run/mirrors'));
   const copy = join(worker, '.happier-stack/run/mirrors', mirror, 'src');
   assert.equal(existsSync(join(copy, 'gone.txt')), false);
+  assert.equal(existsSync(join(copy, '--help')), false);
   assert.equal(readFileSync(join(copy, 'packages/a/src/index.js'), 'utf8'), 'module.exports = require("./new");\n');
   assert.equal(statSync(join(copy, 'packages/a/src/index.js')).mode, statSync(join(repo, 'packages/a/src/index.js')).mode);
   assert.match(readFileSync(join(copy, 'packages/a/package.json'), 'utf8'), /1\.0\.0/);

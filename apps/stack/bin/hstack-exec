@@ -250,7 +250,7 @@ run_here() {
 # One line per file: path, size, time, mode, and what every edit changes: the exact change time and the inode.
 # Reads the paths from stdin.
 list_files() {
-  if stat --version >/dev/null 2>&1; then set -- stat -c '%n|%s|%Y|%a|%.9Z|%i'; else set -- stat -f '%N|%z|%m|%Lp|%Fc|%i'; fi
+  if stat --version >/dev/null 2>&1; then set -- stat -c '%n|%s|%Y|%a|%.9Z|%i' --; else set -- stat -f '%N|%z|%m|%Lp|%Fc|%i' --; fi
   tr '\n' '\0' | xargs -0 "$@" 2>/dev/null | LC_ALL=C sort
 }
 
@@ -373,12 +373,12 @@ serve() { # checkout-id folder wait size places command...
   names <"$mirror/files" >"$mirror/names"
   { LC_ALL=C comm -13 "$mirror/sent" "$mirror/files"; LC_ALL=C comm -3 "$mirror/kept" "$mirror/have" | tr -d '\t'; } \
     | names | LC_ALL=C comm -12 - "$mirror/names" >"$mirror/send"
-  names <"$mirror/have" | LC_ALL=C comm -23 - "$mirror/names" | (cd "$mirror/src" && tr '\n' '\0' | xargs -0 rm -f)
+  names <"$mirror/have" | LC_ALL=C comm -23 - "$mirror/names" | (cd "$mirror/src" && tr '\n' '\0' | xargs -0 rm -f --)
   wc -l <"$mirror/send"; cat "$mirror/send"; read -r go bytes deleted; [ "$go" = go ] || exit 1
   # Files edited while they were copied: their mark no longer tells the content.
   # One block, because head on a Mac takes more from its input than it prints. The first lines are the deleted files.
   head -c "$bytes" >"$mirror/late"; awk -v count="$deleted" 'NR <= count' "$mirror/late" >"$mirror/gone"
-  (cd "$mirror/src" && tr '\n' '\0' <../gone | xargs -0 rm -f)
+  (cd "$mirror/src" && tr '\n' '\0' <../gone | xargs -0 rm -f --)
   LC_ALL=C comm -23 "$mirror/names" "$mirror/gone" >"$mirror/names.new"; mv "$mirror/names.new" "$mirror/names"
   awk -F'|' -v late="$mirror/late" 'BEGIN { while ((getline name <late) > 0) skip[name] } !($1 in skip)' "$mirror/files" >"$mirror/sent"
   list_mirror "$mirror" >"$mirror/kept"
@@ -438,7 +438,7 @@ serve() { # checkout-id folder wait size places command...
       grep -F '[hstack-exec]' "$installed/install.log" >&2
       # Only what the installation added stays.
       mv "$installed/files/node_modules" "$installed/"
-      (cd "$installed/files" && tr '\n' '\0' <"$aside/names" | xargs -0 rm -f)
+      (cd "$installed/files" && tr '\n' '\0' <"$aside/names" | xargs -0 rm -f --)
       touch "$installed.ok"
     fi
   fi
