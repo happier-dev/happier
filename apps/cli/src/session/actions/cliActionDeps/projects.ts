@@ -5,7 +5,7 @@ import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { PROJECT_DEFINITION_ACTION_INPUT_SCHEMAS, PROJECT_DEFINITION_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { ProjectWorkerActionInputSchemasV1, ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { updatePersonalProjectContextV1 } from '@happier-dev/protocol/projects/projectContextV1';
 import type { readProjectAccountRows, createProjectAccountSnapshotMutation, mutateProjectAccountOrganization, mutateProjectAccountRows, OpenedProjectAccountRowMutationRequest, ProjectAccountRowsSelection } from '@/workspaces/projectAccountRows';
 import type { readProjectLastOpenedMemoryMap } from '@/workspaces/projectLastOpenedMemory';
@@ -540,6 +540,8 @@ export function createCliProjectActionDeps(
       if (failure.success) return failure.data;
       const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
       if (deferred.success && deferred.data.actionId === actionId) return deferred.data;
+      const accepted = spec.operation ? ActionOperationAcceptedResultSchema.safeParse(raw) : null;
+      if (accepted?.success) return accepted.data;
       const output = ProjectWorkerActionOutputSchemasV1[actionId].safeParse(raw);
       if (!output.success || ('candidate' in output.data && output.data.eligible
         && (output.data.candidate.serverId !== request.workspace.serverId || output.data.candidate.machineId !== machineId))

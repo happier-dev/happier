@@ -194,6 +194,10 @@ describe('worker Actions through requester CLI composition', () => {
     receive.mockImplementationOnce(() => { controller.abort(); return { ok: true, result: { status: 'retired' } }; });
     expect(await owner(args)).toEqual({ status: 'retired' });
     expect(receive).toHaveBeenCalledTimes(2);
+    // A tool caller gets the receipt of the running removal and follows it from there.
+    const receipt = { status: 'accepted', operationId: 'operation-1', machineId: request.machineId };
+    receive.mockReturnValueOnce({ ok: true, result: receipt });
+    expect(await owner({ ...args, signal: new AbortController().signal })).toEqual(receipt);
     expect(transport).not.toHaveBeenCalled();
   });
 
@@ -211,6 +215,12 @@ describe('worker Actions through requester CLI composition', () => {
     const settled = { endpoints: [{ workspaceRefId: 'spoke', status: 'applied' as const }] };
     receive.mockReturnValueOnce({ ok: true, result: settled });
     expect(await settle(args)).toEqual(settled);
+    // A computer that lets a tool caller follow the work answers with its receipt, or with the question it asks first.
+    for (const answer of [{ status: 'accepted', operationId: 'operation-1', machineId: 'worker' },
+      { kind: 'approval_request_created', artifactId: 'question-1', actionId: 'workspace.sync.conflict.resolve' }]) {
+      receive.mockReturnValueOnce({ ok: true, result: answer });
+      expect(await settle(args)).toEqual(answer);
+    }
     receive.mockReturnValueOnce({ ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
     await expect(settle(args)).rejects.toMatchObject({ errorCode: 'approval_stale' });
     expect(transport).not.toHaveBeenCalled();

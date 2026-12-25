@@ -4414,7 +4414,8 @@ export type ActionExecutorDeps = Readonly<{
     input: ProjectWorkerActionInputV1;
     context: ActionExecutorContext;
     signal?: AbortSignal;
-  }>) => Promise<ProjectWorkerActionOutputV1 | ActionExecuteFailure | ActionApprovalRequestCreatedResult>;
+  }>) => Promise<ProjectWorkerActionOutputV1 | ActionExecuteFailure | ActionApprovalRequestCreatedResult
+    | ActionOperationAcceptedResult>;
 
   /** Safe Machine-owned inventory projection; never an Account HTTP access operation. */
   machineWorkSummaryGet?: (args: Readonly<{

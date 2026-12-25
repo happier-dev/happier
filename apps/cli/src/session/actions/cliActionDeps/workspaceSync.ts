@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod/mini';
 import type { CliActionDepsParams } from './types';
 import type { CliMachineActionCall, CliOriginalAccountMachineActionDispatch } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
@@ -7,11 +8,16 @@ import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { WorkspaceSyncRelationshipsListRpcResultV1Schema, WorkspaceSyncConflictPageV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncRelationshipDisableActionOutputV1Schema, WorkspaceSyncRelationshipEnableActionOutputV1Schema, WorkspaceSyncRelationshipFlushActionOutputV1Schema, WorkspaceSyncRelationshipIdV1Schema, WorkspaceSyncRelationshipTerminateActionOutputV1Schema, WorkspaceSyncStatusV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncReadControllerV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { forwardHandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import type { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import { readRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+
+/** The computer answers a tool caller with the receipt of its running work, or with the question it asks first. */
+const ConflictResolveAnswerSchema = z.union([WorkspaceSyncConflictResolutionResultV1Schema,
+  ActionOperationAcceptedResultSchema, ActionApprovalRequestCreatedResultSchema]);
+
 export function createCliWorkspaceSyncActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'serverIdentityId' | 'machineActionDirectTargetTransport'>,
   { actionHomeId, callMachineAction, dispatchOriginalAccountMachineAction, normalizeStringValue, notSupported, projectHomeAdmission, projectHomeId, readProjectRows, readRecord, resolveProjectHomeIdentity }: Readonly<{
@@ -246,7 +252,7 @@ export function createCliWorkspaceSyncActionDeps(
         throw Object.assign(new Error('Workspace sync resolution requires an authenticated Account'), { code: 'not_authenticated' });
       }
       const dispatched = await dispatchOriginalControllerAction('workspace.sync.conflict.resolve', input,
-        WorkspaceSyncConflictResolutionResultV1Schema, context, signal);
+        ConflictResolveAnswerSchema, context, signal);
       if (dispatched && 'ok' in dispatched) throw createActionExecuteFailureError(dispatched);
       if (dispatched) return dispatched;
       return WorkspaceSyncConflictResolutionResultV1Schema.parse(await callMachineAction({
