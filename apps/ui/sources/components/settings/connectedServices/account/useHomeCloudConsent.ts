@@ -9,7 +9,7 @@ import { requestHostedTermsAcceptance } from '@/components/account/auth/requestH
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { readHomeName, readHomeSentenceName } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { createSavedSecretResource, updateSavedSecretResource, type SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
@@ -36,7 +36,7 @@ export function useHomeCloudConsent(
     account: QualifiedConnectedAccountRef | null,
     surface: 'start' | 'settings',
 ) {
-    const presented = useLayoutPresentationActive();
+    const presentation = useLayoutPresentationSignal();
     const execution = useMountedActionExecution(account ? scopeOrHome : null);
     const { binding, executeCaptured } = execution;
     const mode = usePluginSurfaceAccountEncryptionMode({ accountLifetime: binding });
@@ -60,29 +60,32 @@ export function useHomeCloudConsent(
     const [busy, setBusy] = React.useState<AbortSignal | null>(null);
 
     React.useEffect(() => {
-        if (!account || !binding || !presented || !permitted
+        if (!account || !binding || !permitted
             || (scopeOrHome && typeof scopeOrHome !== 'string' && !areServerAccountScopesEqual(binding.scope, scopeOrHome))) return;
-        const controller = new AbortController();
-        const { signal } = controller;
-        signalRef.current = signal;
-        const retirement = binding.onRetire(() => controller.abort());
-        void (async () => {
-            const result = await executeCaptured(binding, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
-                { purpose: HOME_CLOUD_SESSION_CONSENT.purpose, ref: account }, { signal });
-            if (!signal.aborted && binding.isCurrent()) {
-                const parsed = result.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
-                setLoaded({ binding, account, attempt, pins: parsed?.success ? parsed.data.resources : null,
-                    ambiguous: parsed?.success && parsed.data.cloudSelection === 'ambiguous' });
-            }
-        })().catch(() => {
-            if (!signal.aborted && binding.isCurrent()) setLoaded({ binding, account, attempt, pins: null });
+        return followSignal(presentation, presented => {
+            if (!presented) return;
+            const controller = new AbortController();
+            const { signal } = controller;
+            signalRef.current = signal;
+            const retirement = binding.onRetire(() => controller.abort());
+            void (async () => {
+                const result = await executeCaptured(binding, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
+                    { purpose: HOME_CLOUD_SESSION_CONSENT.purpose, ref: account }, { signal });
+                if (!signal.aborted && binding.isCurrent()) {
+                    const parsed = result.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
+                    setLoaded({ binding, account, attempt, pins: parsed?.success ? parsed.data.resources : null,
+                        ambiguous: parsed?.success && parsed.data.cloudSelection === 'ambiguous' });
+                }
+            })().catch(() => {
+                if (!signal.aborted && binding.isCurrent()) setLoaded({ binding, account, attempt, pins: null });
+            });
+            return () => {
+                retirement.dispose();
+                controller.abort();
+                if (signalRef.current === signal) signalRef.current = null;
+            };
         });
-        return () => {
-            retirement.dispose();
-            controller.abort();
-            if (signalRef.current === signal) signalRef.current = null;
-        };
-    }, [account, attempt, binding, executeCaptured, permitted, presented, scopeOrHome]);
+    }, [account, attempt, binding, executeCaptured, permitted, presentation, scopeOrHome]);
 
     async function change(intent: 'grant' | 'withdraw') {
         const signal = signalRef.current;

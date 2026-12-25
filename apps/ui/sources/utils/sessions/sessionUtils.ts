@@ -14,7 +14,7 @@ import { readSessionBotV1, readSessionBotFaceV1 } from '@happier-dev/protocol/se
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { isVoiceConversationCustodySessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import * as React from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { Message } from "@happier-dev/session-core/messages";
 import { storage, useSession, useSessionStatusPendingFacts } from '@/sync/domains/state/storage';
@@ -560,8 +560,8 @@ export function useSessionStatus(session: SessionStatusSource | null, options: U
             hasPendingPermissionRequests, hasPendingUserActionRequests,
             hasPendingUserMessages, optimisticPendingUserMessageAt, pendingRequestObservedAt }, nowMs),
     [resolvedSession, hasPendingPermissionRequests, hasPendingUserActionRequests, hasPendingUserMessages, optimisticPendingUserMessageAt, pendingRequestObservedAt]);
-    const presented = useLayoutPresentationActive();
-    const now = useSessionListRuntimeDeadlineNowMs(readNextRefresh, presented && session !== null);
+    const presentation = useLayoutPresentationSignal();
+    const now = useSessionListRuntimeDeadlineNowMs(readNextRefresh, session !== null && presentation);
 
     if (!session && !rawSession) return null;
     return getSessionStatus(resolvedSession, now, {
