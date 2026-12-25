@@ -139,6 +139,11 @@ function holderOf(sums: NativeUsageSums, record: NativeUsageSumRecord) {
     }
 }
 
+/** True when a sum lists this reply. What its log says about it later belongs to that sum, never to a row beside it. */
+export function isReplyInNativeUsageSums(sums: NativeUsageSums, record: NativeUsageSumRecord): boolean {
+    return !record.isTotal && holderOf(sums, record) !== undefined;
+}
+
 /** True when the sums already hold this record and it says nothing new. */
 export function isInNativeUsageSums(sums: NativeUsageSums, record: NativeUsageSumRecord): boolean {
     if (record.isTotal) {
@@ -233,10 +238,11 @@ export function toNativeUsageSumRow({ data, sum, amounts, atMs, stored }: Native
         metadata: { ...measured.metadata as Prisma.JsonObject, usageSum: sum } };
 }
 
-export function fromStoredNativeUsageSum(row: Omit<SumData, 'metadata'> & StoredSum): NativeUsageSum | null {
+export function fromStoredNativeUsageSum(row: Omit<SumData, 'metadata'> & Omit<StoredSum, 'metadata'> & { metadata: unknown }): NativeUsageSum | null {
     const sum = readUsageSum(row.metadata);
     if (!sum) return null;
-    const { id, createdAt, updatedAt: _updatedAt, metadata, ...data } = row;
-    const { usageSum: _usageSum, ...rest } = metadata as Prisma.JsonObject;
+    const { id, createdAt, updatedAt: _updatedAt, metadata: storedMetadata, ...data } = row;
+    const metadata = storedMetadata as Prisma.JsonObject;
+    const { usageSum: _usageSum, ...rest } = metadata;
     return { ...measure({ ...data, metadata: rest }), sum, stored: { id, createdAt, observedAt: row.observedAt, metadata } };
 }
