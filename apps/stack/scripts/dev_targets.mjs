@@ -24,7 +24,6 @@ async function configureWorkerPower(target) {
   for (const result of results) {
     if (!result.ok) process.stderr.write(`[dev-targets] ${target.name} ${result.role}: sleep configuration failed: ${result.detail}\n`);
   }
-  return { name: target.name, results };
 }
 
 function splitCommandArguments(argv) {
@@ -399,8 +398,6 @@ async function main() {
         '    Sets the free-space floor below which the target admits no command work; every AUTO command pool member needs one.',
         '    add accepts --host-disk-floor-bytes=BYTES; re-adding a target keeps its floor.',
         '    add accepts --auto-resource-classes=CLASS,... to limit AUTO routing. Re-adding keeps the configured classes.',
-        '',
-        '  hstack dev-targets power no-sleep NAME|auto [--stack=NAME]',
         '',
         'Mutagen is intentionally user-installed and remains available as the normal `mutagen` CLI.',
       ].join('\n'),
@@ -899,17 +896,6 @@ async function main() {
       }
     }
     printResult({ json, data: { targets: targets.map(target => target.name) }, text: '[dev-targets] host preparation finished' });
-    return;
-  }
-  if (command === 'power') {
-    if (positionals[1] !== 'no-sleep') throw new Error('[dev-targets] power requires no-sleep NAME|auto');
-    const requested = positionals[2];
-    const targets = requested === 'auto'
-      ? (loaded.config.commandExecution?.targets ?? []).map((name) => requireTarget(loaded.config.targets, name, 'power'))
-      : [requireTarget(loaded.config.targets, requested, 'power')];
-    const results = await Promise.all(targets.map(configureWorkerPower));
-    printResult({ json, data: { results }, text: results.map((entry) => `[dev-targets] ${entry.name} sleep: ${entry.results.every((result) => result.ok) ? 'disabled' : 'incomplete'}`).join('\n') });
-    if (results.some((entry) => entry.results.some((result) => !result.ok))) process.exitCode = 1;
     return;
   }
   if (command === 'placement') {

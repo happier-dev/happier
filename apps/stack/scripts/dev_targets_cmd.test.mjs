@@ -1402,14 +1402,12 @@ test('automatic worker power setup excludes manual targets and exposes OS permis
     const env = { PATH: bin + ':' + process.env.PATH, POWER_CONNECTIONS: log };
     for (const name of ['worker', 'manual']) await run(['add', name, '--stack=power-test', '--platform=posix', '--ssh=' + name, '--repo-dir=/home/dev/repo', '--cli-home-dir=/home/dev/cli', '--host-disk-floor-bytes=20000000000'], root, env);
     await run(['placement', 'set', 'commands', 'auto', '--targets=worker', '--stack=power-test'], root, env);
-    const configured = await run(['power', 'no-sleep', 'auto', '--stack=power-test'], root, env);
-    assert.deepEqual(configured.results.map((entry) => entry.name), ['worker']);
     const connections = await readFile(log, 'utf8');
+    assert.match(connections, /worker/u);
     assert.equal(connections.includes('manual'), false, 'manual computers are outside automatic worker setup');
     await writeFile(join(bin, 'ssh'), '#!/bin/sh\necho "sudo: authentication required" >&2\nexit 1\n');
-    const denied = await runRaw(['power', 'no-sleep', 'auto', '--stack=power-test', '--json'], root, env);
-    assert.equal(denied.code, 1);
-    assert.equal(JSON.parse(denied.stdout).results[0].results[0].ok, false);
+    const denied = await runRaw(['placement', 'set', 'commands', 'auto', '--targets=worker', '--stack=power-test'], root, env);
+    assert.match(denied.stderr, /worker .*sleep configuration failed/u);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

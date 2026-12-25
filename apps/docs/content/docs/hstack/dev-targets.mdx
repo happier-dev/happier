@@ -394,7 +394,7 @@ roots keep their layout; it does not enlarge disks or partitions.
 `--no-sleep` uses the existing power owner to mask `sleep.target`, `suspend.target`,
 `hibernate.target`, `hybrid-sleep.target`, and `suspend-then-hibernate.target`.
 When only sleep prevention is requested, already-masked hosts return successfully
-without sudo, including during `qa setup` and `power no-sleep`.
+without sudo, including during `qa setup`.
 `--passwordless-sudo` is optional: it is not needed for these
 checks or for browser setup when the browser and dependencies are already installed.
 
@@ -424,8 +424,8 @@ sudo. The grant restricts the installation flags and the agent-browser package/v
 it does not grant arbitrary elevated environment variables.
 Package-name and version arguments are constrained; arbitrary shell commands
 are not granted. The full `happier` toolchain provisioner still runs interactively.
-After this preparation, `qa setup` browser installation and `power no-sleep` can
-run without a terminal password prompt. Existing toolchain and SSH prerequisites
+After this preparation, `qa setup` browser installation can run without a
+terminal password prompt. Existing toolchain and SSH prerequisites
 still apply.
 
 Existing workers with an older narrow grant, rather than general `NOPASSWD: ALL`,
