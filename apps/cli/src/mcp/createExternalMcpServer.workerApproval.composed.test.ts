@@ -69,7 +69,8 @@ let sqlite: LightSqliteHarness;
 beforeAll(async () => { sqlite = await createLightSqliteHarness({ tempDirPrefix: 'happier-mcp-requester-',
   initAuth: false, initEncrypt: false, initFiles: false }); }, 120_000);
 afterAll(async () => { if (sqlite) await sqlite.close(); vi.unstubAllGlobals(); });
-beforeEach(async () => { native.reset(); vi.restoreAllMocks(); vi.unstubAllGlobals();
+// The stubbed fetch was put over the fixture's spy: take it away first, or the spy stays.
+beforeEach(async () => { native.reset(); vi.unstubAllGlobals(); vi.restoreAllMocks();
   // This harness owns the disposable SQLite boundary for each entry journey.
   await db.machine.deleteMany(); await db.account.deleteMany();
 });

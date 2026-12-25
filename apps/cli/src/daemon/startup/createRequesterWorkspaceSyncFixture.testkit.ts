@@ -379,8 +379,13 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       const sourceContext = routing.sourceWriterTarget.source.sourceContext;
       const receiver = sourceRpc;
       if (!receiver || !sourceContext) throw new Error('Installed SOURCE receiver is unavailable');
-      if (options.forwardHomeRpc) return options.forwardHomeRpc(payload, packet =>
-        requesterWorkspaceSyncTargetInstallationFiles.exit(() => receiver.handleRequest(packet, undefined, 'authenticated_home_socket')));
+      if (options.forwardHomeRpc) {
+        const response = await options.forwardHomeRpc(payload, packet =>
+          requesterWorkspaceSyncTargetInstallationFiles.exit(() => receiver.handleRequest(packet, undefined, 'authenticated_home_socket')));
+        // The stream between the two computers is this fixture's, and so is the grant that opens it.
+        return routing.carrierPublicKey && response && typeof response === 'object' && 'ok' in response && response.ok === true
+          ? { ...response, workspaceSyncSeedCarrier: fixture.mintAdmittedSeedCarrier(routing.carrierPublicKey) } : response;
+      }
       // Match real Home (registerSocketRpcHandlers.ts): consume carrierPublicKey on
       // the wire hop and forward only the receiver projection to SOURCE.
       const forwardedSeedRouting = { v: routing.v, sourceWriterTarget: routing.sourceWriterTarget, target: routing.target };
