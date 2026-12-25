@@ -4,7 +4,7 @@ import { isDeploymentRunningWithoutCheckV1, isDeploymentServiceRunningWithoutChe
 import type { DeploymentDatabasesServiceV1 } from '@happier-dev/plugin-sdk';
 import type { StoredCredentials } from '@/persistence';
 import type { ProjectManagedServiceHandle, EnvironmentProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
-import { MachineDeploymentServiceIdentityV1Schema } from '@happier-dev/protocol';
+import { MachineDeploymentServiceIdentityV1Schema } from '@happier-dev/protocol/local/services/serviceIdentityV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
