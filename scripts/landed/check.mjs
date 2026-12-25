@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { writeOwnLine } from './ownLine.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const git = (...args) => {
@@ -35,9 +36,8 @@ const LIMIT = [`MemoryMax=${process.env.LANDED_MEMORY || '16G'}`, 'MemorySwapMax
 const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
-const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
-const LARGE = ['apps/cli', 'apps/server']; // the launcher gives an app's types a large place; all others share a small one
+const LARGE = ['apps/cli', 'apps/server', 'apps/ui', 'packages/tests']; // the launcher gives these types a large place each, in this order; all others share a small one
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TESTS_PER_ROUND = 300; // the others are only counted
@@ -161,8 +161,7 @@ export function diagnostics(output, folder) {
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
 const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
-const SLOWEST = ['apps/cli', 'apps/server'];
-const EVERY = 120; // minutes between two readings of each of the slowest
+const EVERY = 120; // minutes between two readings of each of the large ones
 const FIRST = ['apps/cli', 'apps/server', 'packages/protocol', 'apps/ui'];
 
 /** The packages whose types can differ after a change, `changed` missing means all. A source file reaches what imports it,
@@ -192,10 +191,10 @@ export async function types({ entry, sha, tell, single }) {
   const text = importLines(sha);
   const packages = files.filter(path => /^(?:apps|packages|packages\/plugins)\/[^/]+\/package\.json$/u.test(path)).map(path => {
     const manifest = JSON.parse(git('show', `${sha}:${path}`));
-    return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck) && !NOT_MEASURED.includes(posix.dirname(path)),
+    return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck),
       uses: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies }) };
   });
-  entry.notRun = NOT_MEASURED.map(folder => `types of ${folder}: not measured yet`);
+  delete entry.notRun;
   const known = entry.packages ?? {};
   entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(({ folder }) => [folder, { ...known[folder] }]));
   entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([, { folder }]) => entry.packages[folder]));
@@ -217,14 +216,14 @@ export async function types({ entry, sha, tell, single }) {
   const recent = new Set(Object.values(entry.packages).every(one => one.sha) ? [] : lines(git('log', '--since=2 days ago', '--format=', '--name-only', sha, '--', 'apps', 'packages')).map(packageOf));
   for (const [folder, one] of Object.entries(entry.packages).filter(([folder]) => LARGE.includes(folder) === single)) {
     if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
-    else if (SLOWEST.includes(folder) && one.sha && !one.reason && Date.now() < one.began + EVERY * MINUTE) one.next = one.began + EVERY * MINUTE;
+    else if (single && one.sha && !one.reason && Date.now() < one.began + EVERY * MINUTE) one.next = one.began + EVERY * MINUTE;
     else if (one.tried !== sha) due.push({ folder, changed: one.sha ? since(one.sha).own.has(folder) : recent.has(folder) });
   }
   if (!due.length) return;
-  // A large one waits for the one that was read longest ago. Of the small ones, what may end the run again comes last, and
+  // The large ones take turns. Of the small ones, what may end the run again comes last, and
   // first those with a change of their own, then those never read.
   const last = folder => entry.packages[folder];
-  due = due.sort((a, b) => single ? (last(a.folder).began ?? 0) - (last(b.folder).began ?? 0)
+  due = due.sort((a, b) => single ? LARGE.indexOf(a.folder) - LARGE.indexOf(b.folder)
     : Boolean(last(a.folder).reason) - Boolean(last(b.folder).reason) || b.changed - a.changed || Boolean(last(a.folder).sha) - Boolean(last(b.folder).sha)).map(({ folder }) => folder);
   const finish = (folder, started, run) => {
     const found = diagnostics(run.output, folder);
@@ -569,18 +568,6 @@ const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', 
 
 const standsStill = ({ since, reason }) => `standing still since ${clock(since)}, ${reason.replace(/\s*\n\s*/gu, ' | ')}`;
 const OWN_LINE = 'LANDED (writes this line itself): generated files:';
-/** The same in the note that everybody writes to, NOW.md: one line, replaced where it stands, and gone after a good round. */
-export function tellShared(folder, still) {
-  const file = join(folder, 'NOW.md');
-  if (!existsSync(file)) return;
-  const text = readFileSync(file, 'utf8').split('\n');
-  const at = text.findIndex(line => line.includes(OWN_LINE));
-  const own = still ? [`- ${clock(Date.now()).slice(11, 16)}Z ${OWN_LINE} ${standsStill(still)}`] : [];
-  if (at < 0 && !still || at >= 0 && still && text[at].endsWith(own[0].slice(8))) return;
-  text.splice(at < 0 ? 1 : at, at < 0 ? 0 : 1, ...own);
-  writeFileSync(`${file}.landed`, text.join('\n'));
-  renameSync(`${file}.landed`, file);
-}
 
 /** What the time went into: each compiler run, what was left for preparing and waiting for a worker. */
 function took({ seconds, projects = [], worker }) {
@@ -740,7 +727,7 @@ async function follow(folder) {
       // Everybody builds from these files, so the page begins with it, counted from the end of the last good round.
       if (still) state.still = { since: state.still?.since ?? state.lastGood ?? started, reason: still.slice(0, 1000) };
       else { delete state.still; state.lastGood = Date.now(); }
-      tellShared(folder, state.still);
+      writeOwnLine(join(folder, 'NOW.md'), OWN_LINE, state.still && standsStill(state.still)); // gone after a good round
       publish();
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }

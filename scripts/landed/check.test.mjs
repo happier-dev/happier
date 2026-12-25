@@ -132,15 +132,17 @@ test('names new type errors with the commit that made them, and never calls an u
 
 });
 
-test('reads the slowest packages every two hours, the others whenever they change', async t => {
+test('reads the apps every two hours in turn, the others whenever they change', async t => {
   const { write, commit, start, types } = repository(t);
-  for (const folder of ['apps/cli', 'packages/a']) {
+  for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) {
     write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
     write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 1;\n");
   }
+  write('apps/ui/package.json', JSON.stringify({ name: 'ui', scripts: { typecheck: 'echo "src/own.ts(1,1): error TS1: One"; exit 1' } }));
   start();
-  assert.deepEqual((await types()).checked, ['apps/cli', 'packages/a'], 'the slowest first');
-  for (const folder of ['apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");
+  const first = await types();
+  assert.deepEqual([first.checked, Object.keys(first.failures).length, first.events], [['apps/cli', 'apps/ui', 'packages/a'], 1, []], 'a first reading is where counting starts, not news');
+  for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");
   commit('feat: change both', 'ONE');
   const second = await types();
   assert.deepEqual(second.checked, ['packages/a']);
@@ -249,20 +251,21 @@ test('the page tells what a worker says, and that its files did not land', async
   assert.match(page, /tests\n\n\*\*Generated files: standing still since \d{4}[^\n]* UTC\*\*, generated files NOT landed[^\n]*\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests:/u);
 });
 
-test('a standstill is one line of its own in the note others share, for as long as it lasts', async t => {
-  const { tellShared } = await import('./check.mjs');
+test('a program keeps one line of its own in the note others share, for as long as it has something to say', async t => {
+  const { writeOwnLine } = await import('./ownLine.mjs');
   const home = mkdtempSync(join(tmpdir(), 'landed-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const shared = () => readFileSync(join(home, 'NOW.md'), 'utf8');
-  tellShared(home, { since: 0, reason: 'no disk' });
+  const tell = text => writeOwnLine(join(home, 'NOW.md'), 'LOOP (writes this line itself):', text);
+  tell('no disk');
   assert.equal(existsSync(join(home, 'NOW.md')), false, 'it does not start the note');
   writeFileSync(join(home, 'NOW.md'), '# Now\n- one\n- two\n');
-  tellShared(home, { since: 0, reason: 'only 7 GB\nfree' });
-  assert.match(shared(), /^# Now\n- \d\d:\d\dZ [^\n]*generated files: standing still since 1970-01-01 00:00 UTC, only 7 GB \| free\n- one\n- two\n$/u);
+  tell('only 7 GB\nfree');
+  assert.match(shared(), /^# Now\n- \d\d:\d\dZ LOOP \(writes this line itself\): only 7 GB \| free\n- one\n- two\n$/u);
   writeFileSync(join(home, 'NOW.md'), shared().replace('# Now\n', '# Now\n- newer\n'));
-  tellShared(home, { since: 0, reason: 'only 6 GB' });
+  tell('only 6 GB');
   assert.match(shared(), /^# Now\n- newer\n- [^\n]* only 6 GB\n- one\n- two\n$/u);
-  tellShared(home, undefined);
+  tell(undefined);
   assert.equal(shared(), '# Now\n- newer\n- one\n- two\n');
 });
 
