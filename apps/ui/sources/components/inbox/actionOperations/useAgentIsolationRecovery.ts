@@ -54,7 +54,7 @@ export function useAgentIsolationRecovery(operation: QualifiedActionOperation | 
             }
             setState('checking');
             try {
-                const result = await execute('machines.agentIsolation.preview', { serverId, machineId, enabled: policy.policy.enabled }, {
+                const result = await execute('machines.agentIsolation.preview', { serverId, machineId, ...policy.policy }, {
                     surface: 'ui', serverId, expectedAccountId: accountId, signal: current.signal,
                 });
                 if (disposed || current.signal.aborted) return false;

@@ -6,6 +6,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { MachineAgentIsolationPreviewResultV1Schema } from '@happier-dev/protocol';
+import type { MachineAgentIsolationPolicyV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import registeredPreviews from '../../../../../../packages/tests/fixtures/machines/agentIsolationRecoveryPreviews.json';
 
 const rpc = vi.hoisted(() => ({ machine: vi.fn() }));
@@ -131,12 +132,13 @@ it.each(['revoked', 'locked', 'replaced', 'missing'] as const)('publishes the ad
 });
 
 /** An unknown isolation operation on a reachable Machine; the CHECK's answer is what the test chooses. */
-async function renderUnknownIsolation(name: string, answer: () => Promise<unknown>) {
+async function renderUnknownIsolation(name: string, answer: (call: unknown) => Promise<unknown>,
+    agentIsolation: MachineAgentIsolationPolicyV1 = { enabled: true }) {
     const accountId = 'owner', machineId = `${name}-machine`;
     const serverId = await homes.addHome({ name, serverUrl: `https://${name}.test`, accountId, currentAccount: true });
     const base = createMachineFixture();
     await publishMachineInventoryForTest({ serverId, accountId }, [createMachineFixture({ id: machineId, installationId: 'installation',
-        metadata: { ...base.metadata!, agentIsolation: { enabled: true } },
+        metadata: { ...base.metadata!, agentIsolation },
         daemonState: { status: 'running', runtimeId: 'successor' }, active: true, activeAt: Date.now() })]);
     actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1, operationId: `${name}-operation`, requestId: 'original-request',
         revision: 2, actionId: 'machines.agentIsolation.set', state: 'running', scope: { accountId, machineId },
@@ -181,6 +183,29 @@ it('shows what still needs applying from the CHECK and offers the retry only as 
         expect(screen.getTextContent()).toContain('inbox.actionOperations.isolationRecovery.receiptChecked');
         // Reading the CHECK never applies anything.
         expect(rpc.machine.mock.calls.every(([call]) => JSON.stringify(call).includes('preview') || !JSON.stringify(call).includes('agentIsolation.set'))).toBe(true);
+    } finally { await screen.unmount(); }
+});
+
+it.each([
+    ['one shared user', { enabled: true }],
+    ['a separate user per member', { enabled: true, memberProvisioning: 'linuxUsersV1' }],
+] as const)('checks and applies again with the stored choice of %s', async (_choice, policy) => {
+    const calls: string[] = [];
+    // Like the daemon, the plan describes the choice the request names.
+    const screen = await renderUnknownIsolation(`retry-${Object.keys(policy).length}`, async call => {
+        const sent = JSON.stringify(call);
+        calls.push(sent);
+        const preview = readyPreview('needs', { kind: 'enable_required', reason: 'existing_machine_workspace_migration' }, ['/srv/shop']);
+        return preview.kind === 'ready' && sent.includes('linuxUsersV1')
+            ? { ...preview, plan: { ...preview.plan, memberProvisioning: 'linuxUsersV1' } } : preview;
+    }, policy);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('action-operation-isolation-retry')).not.toBeNull());
+        const checks = calls.length;
+        await screen.pressByTestIdAsync('action-operation-isolation-retry');
+        await vi.waitFor(() => expect(calls.length).toBeGreaterThan(checks));
+        expect(calls[checks]).toContain('agentIsolation.set');
+        expect(calls.map(sent => sent.includes('"memberProvisioning":"linuxUsersV1"'))).toEqual(calls.map(() => 'memberProvisioning' in policy));
     } finally { await screen.unmount(); }
 });
 
