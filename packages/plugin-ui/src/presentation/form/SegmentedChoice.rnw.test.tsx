@@ -99,6 +99,31 @@ describe('a filled segmented choice', () => {
   });
 });
 
+describe('a segmented choice wider than its container', () => {
+  it('starts another line inside its track instead of running out of it', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierSegmentedChoice
+        accessibilityLabel="Show designs"
+        segments={['All', 'Design systems', 'Shared with Team', 'Linked to a Project'].map((label, index) => ({
+          key: label, label, selected: index === 0, disabled: false, testID: `scope:${index}`,
+        }))}
+        onSelect={() => undefined}
+        colors={COLORS}
+      />,
+    );
+    const first = () => view.container.querySelector<HTMLElement>('[data-testid="scope:0"]')!;
+    const measure = (node: Element, width: number) => act(() => (node as HTMLElement & { __reactLayoutHandler?: (event: unknown) => void })
+      .__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, height: 28, width } } }));
+    expect(getComputedStyle(first().parentElement!).flexWrap, 'one line while the labels fit').not.toBe('wrap');
+    const row = first().parentElement!;
+    measure(row, 435);
+    measure(row.closest('[role="radiogroup"]')!.parentElement!, 340);
+    expect(getComputedStyle(first().parentElement!).flexWrap).toBe('wrap');
+    expect(first().style.minWidth, 'a segment is never narrower than its label').toBe('max-content');
+    view.unmount();
+  });
+});
+
 describe('a scrollable segmented choice', () => {
   const COLUMNS = ['needs', 'agent', 'review', 'rest'].map((key, index) => ({
     key,

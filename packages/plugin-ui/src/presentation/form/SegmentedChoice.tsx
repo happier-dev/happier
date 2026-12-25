@@ -156,7 +156,8 @@ export function HappierSegmentedChoice(props: HappierSegmentedChoiceProps) {
   }, [selectedIndex, scrollable]);
 
   // A track that cannot show every label at its natural width gives up its segments' side padding and
-  // spreads them across the width it has (a narrow pane, an enlarged text size), instead of clipping.
+  // spreads them across the width it has (a narrow pane, an enlarged text size); labels that still do not fit
+  // side by side start another line, so none is cut and none runs out of the track.
   // The natural width is measured only while it is roomy, so the two states never fight over a size.
   const fitsContainer = !props.wrap && !scrollable;
   const fill = fitsContainer && props.fill === true;
@@ -183,8 +184,8 @@ export function HappierSegmentedChoice(props: HappierSegmentedChoiceProps) {
     : { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 };
   const fitRow = (segments: ReactNode) => fitsContainer ? (
     <View
-      style={fill ? { flexDirection: 'row', flexWrap: 'wrap', flexGrow: 1, flexShrink: 1, minWidth: 0 }
-        : stretch ? { flexDirection: 'row', flexGrow: 1, minWidth: 0 } : { flexDirection: 'row', flexShrink: 0, alignSelf: 'flex-start' }}
+      style={stretch ? { flexDirection: 'row', flexWrap: 'wrap', flexGrow: 1, flexShrink: 1, minWidth: 0 }
+        : { flexDirection: 'row', flexShrink: 0, alignSelf: 'flex-start' }}
       onLayout={(event) => {
         if (!stretch) fit.current.natural = event.nativeEvent.layout.width;
         refit();
@@ -258,7 +259,7 @@ export function HappierSegmentedChoice(props: HappierSegmentedChoiceProps) {
               paddingVertical: verticalPadding,
               paddingHorizontal: segmentPadding,
               ...(fill ? fillShare
-                : tight ? { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 } : undefined),
+                : tight ? { ...fillShare, flexBasis: 'auto' } : undefined),
               borderRadius: HAPPIER_SEGMENTED_METRICS.segmentRadiusPx[size],
               ...happierFocusRingStyle({ visible: state.focused, color: props.colors.focusRing }),
               backgroundColor: segment.selected && !inherited ? paintColor(props.colors.thumb, undefined, 'solidControl') : 'transparent',
