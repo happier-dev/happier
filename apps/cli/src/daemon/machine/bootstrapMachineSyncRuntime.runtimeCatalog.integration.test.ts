@@ -120,6 +120,7 @@ import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protoco
 import { SessionFollowObserveInactiveResponseV1Schema, SessionFollowObserveSourceRoutesRequestV1Schema, SessionFollowObserveSourceRoutesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher.testkit';
+import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { SessionFollowRuleInvalidation } from '@/agent/runtime/session/follow/sessionFollowRuleCache';
 import { DISCUSSION_CHANGE_HINT_V1, DISCUSSION_READ_STATE_CHANGE_HINT_V1 } from '@happier-dev/protocol/discussions';
@@ -129,11 +130,23 @@ import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime
 type ConnectedApiMachineForBootstrap = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
 
 function emptyMachineRpcLifecycleRegistration(
-    ..._args: Parameters<ConnectedApiMachineForBootstrap['setRPCHandlers']>
+    ...[handlers]: Parameters<ConnectedApiMachineForBootstrap['setRPCHandlers']>
 ): ReturnType<ConnectedApiMachineForBootstrap['setRPCHandlers']> {
     // The concrete boundary always returns a lifecycle registration. These
     // focused bootstrap fixtures only reach its reconnect restore, with no wait to restore.
-    return { restoreSessionAccountUsageLimitRecovery: async () => {} } as ReturnType<ConnectedApiMachineForBootstrap['setRPCHandlers']>;
+    const unreached = (): never => { throw new Error('unexpected_machine_rpc_lifecycle_call'); };
+    const createTransfers = () => ({ transferSessionStore: new TransferSessionStore({ ttlMs: 1 }),
+        downloadStore: new TransferSessionStore({ ttlMs: 1 }), dispose: async () => {} });
+    return {
+        restoreSessionAccountUsageLimitRecovery: async () => {}, probeInactiveUsageLimitRecovery: unreached,
+        hostCapabilities: { invokeRpc: unreached, invoke: unreached },
+        retireFiniteExecution: async () => {}, cleanupRequesterMachineTerminals: async () => ({ kind: 'settled' }),
+        getFiniteTerminalSessions: unreached, readRecordedProgramFailures: unreached, projectFiniteExecutionInstalled: false,
+        sessionsRoleFamily: { handlers }, connectivityResources: [],
+        promptAssetTransfers: createTransfers(), registryTransfers: createTransfers(),
+        voiceSpeech: { dispose: async () => {} }, voiceClientCredentials: { dispose: async () => {} },
+        voiceClientMediatedCredentials: { dispose: async () => {} }, dispose: async () => {},
+    };
 }
 
 function createManagedConnectionState(phase: ManagedConnectionPhase): ManagedConnectionState {
@@ -170,6 +183,7 @@ function createVoiceInferenceWorkerHandle(): VoiceInferenceWorkerHandle {
         })),
         listModels: vi.fn(async () => []),
         getModelsStatus: vi.fn(async () => []),
+        waitForModelInstallChange: vi.fn(async () => []),
         resolveInstalledPack: async () => { throw new Error('test_pack_unavailable'); },
         runBackgroundRemoval: async () => { throw new Error('test_background_removal_unavailable'); },
         warmModelPack: vi.fn(async () => {}),
