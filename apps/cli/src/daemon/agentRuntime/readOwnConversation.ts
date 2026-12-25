@@ -14,6 +14,6 @@ export async function readOwnConversation(operation: OwnConversationOperation, s
       answer: await executeExternalSessionTranscriptPageAction(operation.request, { recordedByAgent, ...(signal ? { signal } : {}) }) } };
   }
   const answer = await executeExternalSessionTranscriptReadAfterAction(operation.request, { recordedByAgent });
-  if (answer.ok && !('items' in answer)) throw new Error('The conversation answered a refresh instead of a read');
+  if (!('ok' in answer)) throw new Error('The conversation answered a refresh instead of a read');
   return { ok: true, result: { kind: 'own_conversation.read_after', answer } };
 }

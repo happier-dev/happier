@@ -118,6 +118,7 @@ import type { Metadata } from '@/api/types';
 import type { ACPMessageData, ACPProvider } from '../../sessionMessageTypes';
 import type { TranscriptSessionPort } from '../../transcriptPort';
 import { deriveVoiceAgentTurnLocalId, readVoiceAgentTurnPayloadFromMeta } from '@happier-dev/protocol/messages/structured/voiceAgentTurnLocalId';
+import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import type { SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol';
 import type { ExecutionRunPermissionRequestStoreProvider } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
@@ -1072,7 +1073,7 @@ export function registerSessionClientRuntimeHandlers(
             sessionId: params.sessionId,
             machineId: sessionMachineId,
             readAddress: () => parentSessionForTools.readOwnConversationAddress(),
-            readMaterialization: () => params.getSessionMetadata()?.connectedServiceMaterializationIdentityV1,
+            readMaterialization: () => readConnectedServiceMaterializationIdentityV1FromMetadata(params.getSessionMetadata()) ?? undefined,
         } : null, createServerBackedSessionTranscriptStore({
             token: params.token,
             sessionId: params.sessionId,

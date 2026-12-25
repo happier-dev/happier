@@ -1,5 +1,8 @@
 import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol';
-import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
+import {
+  readConnectedServiceMaterializationIdentityV1FromMetadata,
+  type ConnectedServiceMaterializationIdentityV1,
+} from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { isDeepStrictEqual } from 'node:util';
 
 import { configuration } from '@/configuration';

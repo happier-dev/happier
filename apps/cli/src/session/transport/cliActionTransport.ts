@@ -221,7 +221,7 @@ export function createCliSessionActionTransport(
     waitForReady?: boolean;
     approvedNewDirectoryCreation?: boolean;
     resumeRequest?: SessionResumeRequestV1;
-  }>) => {
+  }>): Promise<InactiveSessionResumeResult> => {
     if (input.transport.rawSession.active === true && !input.resumeRequest) {
       return { ok: true } as const;
     }
