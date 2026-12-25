@@ -70,7 +70,7 @@
   "plansCopy.PLANS_COPY.iSelfHostCanI": "セルフホストしていますが、Supporter Packを購入できますか？",
   "plansCopy.PLANS_COPY.yesTheSupporterPackWorks": "はい。Supporter Packはどのサーバーからでも利用できます。",
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "これらの数値は変更されることがありますか？",
-  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "はい。ただし、Happier Cloudのすべての利用者にアプリ内で30日前に通知されるまで変更は行われません。詳細は販売規約に定めています。",
+  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "はい。ただし、アプリ内でのお知らせから30日が経つまで、あなたへの変更は行われません。詳細は販売規約に定めています。",
   "plansCopy.PLANS_COPY.exampleHistoryOnEverySession": "{plan}での履歴例：過去1年間のすべてのセッションがHappier Cloudに保存されます。",
   "plansCopy.PLANS_COPY.exampleHistoryOnSessionsFrom": "{plan}での履歴例：過去{retention}のセッションとすべてのピン留めセッションがHappier Cloudに保存され、それ以前は一覧の「外部」に表示されます。",
   "plansCopy.PLANS_COPY.allTheSoftwareFree": "すべてのソフトウェアを、無料で。",

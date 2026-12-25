@@ -70,7 +70,7 @@
   "plansCopy.PLANS_COPY.iSelfHostCanI": "Я использую свой сервер. Могу ли я всё равно взять Supporter Pack?",
   "plansCopy.PLANS_COPY.yesTheSupporterPackWorks": "Да. Supporter Pack работает с любого сервера.",
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "Могут ли эти числа измениться?",
-  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "Да. Ничего не меняется, пока все пользователи Happier Cloud не получат уведомление в приложении за 30 дней. Подробности описаны в Условиях продажи.",
+  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "Да. Для вас ничего не изменится, пока не пройдёт 30 дней после уведомления в приложении. Подробности описаны в Условиях продажи.",
   "plansCopy.PLANS_COPY.exampleHistoryOnEverySession": "Пример истории на {plan}: каждая сессия за последний год находится в Happier Cloud.",
   "plansCopy.PLANS_COPY.exampleHistoryOnSessionsFrom": "Пример истории на {plan}: сессии за последние {retention} и все закреплённые сессии находятся в Happier Cloud; более старые отображаются в вашем списке в разделе «Внешние».",
   "plansCopy.PLANS_COPY.allTheSoftwareFree": "Весь софт — бесплатно.",

@@ -70,7 +70,7 @@
   "plansCopy.PLANS_COPY.iSelfHostCanI": "我使用自托管，还能购买 Supporter Pack 吗？",
   "plansCopy.PLANS_COPY.yesTheSupporterPackWorks": "可以。Supporter Pack 适用于任意服务器。",
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "这些数值会变化吗？",
-  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "会的，但在 Happier Cloud 上所有用户收到应用内 30 天提前通知之前，任何内容都不会改变。具体流程见销售条款。",
+  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "会的，但在应用内通知你满 30 天之前，对你来说不会有任何改变。具体流程见销售条款。",
   "plansCopy.PLANS_COPY.exampleHistoryOnEverySession": "{plan} 历史示例：过去一年的每个会话都在 Happier Cloud 上。",
   "plansCopy.PLANS_COPY.exampleHistoryOnSessionsFrom": "{plan} 历史示例：过去 {retention} 内的会话以及所有置顶会话都在 Happier Cloud 上；更早的会话会保留在列表的「外部」分类中。",
   "plansCopy.PLANS_COPY.allTheSoftwareFree": "全部软件，免费。",

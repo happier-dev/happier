@@ -70,7 +70,7 @@ export const PLANS_COPY = {
     "iSelfHostCanI": "I self-host. Can I still get the Supporter Pack?",
     "yesTheSupporterPackWorks": "Yes. The Supporter Pack works from any server.",
     "canTheseNumbersChange": "Can these numbers change?",
-    "yesNothingChangesUntilEveryone": "Yes. Nothing changes until everyone on Happier Cloud has had 30 days’ notice in the app. The Terms of Sale set out how.",
+    "yesNothingChangesUntilEveryone": "Yes. Nothing changes for you until you’ve had 30 days’ notice in the app. The Terms of Sale set out how.",
     "exampleHistoryOnEverySession": "Example history on {plan}: every session from the last year is on Happier Cloud.",
     "exampleHistoryOnSessionsFrom": "Example history on {plan}: sessions from the last {retention} and every pinned session are on Happier Cloud; older ones are in your list under External.",
     "allTheSoftwareFree": "All the software, free.",

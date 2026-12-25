@@ -70,7 +70,7 @@
   "plansCopy.PLANS_COPY.iSelfHostCanI": "我使用自架伺服器，還能購買 Supporter Pack 嗎？",
   "plansCopy.PLANS_COPY.yesTheSupporterPackWorks": "可以。Supporter Pack 適用於任何伺服器。",
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "這些數值可能會變動嗎？",
-  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "會的，但在 Happier Cloud 上所有使用者於應用程式內收到 30 天提前通知之前，任何內容都不會變更。詳細方式見銷售條款。",
+  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "會的，但在應用程式內通知你滿 30 天之前，對你來說不會有任何變更。詳細方式見銷售條款。",
   "plansCopy.PLANS_COPY.exampleHistoryOnEverySession": "{plan} 歷史範例：過去一年的每個工作階段都在 Happier Cloud 上。",
   "plansCopy.PLANS_COPY.exampleHistoryOnSessionsFrom": "{plan} 歷史範例：過去 {retention} 內的工作階段以及所有已釘選工作階段都在 Happier Cloud 上；較早的會留在清單的「外部」分類中。",
   "plansCopy.PLANS_COPY.allTheSoftwareFree": "全部軟體，免費。",

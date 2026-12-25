@@ -70,7 +70,7 @@
   "plansCopy.PLANS_COPY.iSelfHostCanI": "J’auto-héberge Happier. Puis-je quand même prendre le Supporter Pack ?",
   "plansCopy.PLANS_COPY.yesTheSupporterPackWorks": "Oui. Le Supporter Pack fonctionne depuis n’importe quel serveur.",
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "Ces chiffres peuvent-ils changer ?",
-  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "Oui. Rien ne change tant que chaque utilisateur de Happier Cloud n’a pas reçu un préavis de 30 jours dans l’appli. Les conditions de vente en précisent les modalités.",
+  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "Oui. Rien ne change pour toi tant que tu n’as pas eu un préavis de 30 jours dans l’appli. Les conditions de vente en précisent les modalités.",
   "plansCopy.PLANS_COPY.exampleHistoryOnEverySession": "Exemple d’historique avec {plan} : chaque session de l’année écoulée est sur Happier Cloud.",
   "plansCopy.PLANS_COPY.exampleHistoryOnSessionsFrom": "Exemple d’historique avec {plan} : les sessions des {retention} derniers et chaque session épinglée sont sur Happier Cloud ; les plus anciennes restent dans ta liste sous « Externe ».",
   "plansCopy.PLANS_COPY.allTheSoftwareFree": "Tout le logiciel, gratuit.",
