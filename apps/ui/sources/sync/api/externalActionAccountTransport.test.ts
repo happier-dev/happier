@@ -1955,6 +1955,12 @@ describe('captured Account Action response decoding', () => {
                 record: { key: 'purposes', value: { v: 1, bindings: [{ target: { kind: 'account', account },
                     purpose: { consumer: codex.identity, purpose: codex.connectedAccounts![0]!.purpose } }] } } }) } });
         homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: ownCodexPoolAnswer });
+        const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing });
+        const [here, elsewhere] = [machineId, 'machine-own'].map(id => ({ id: `project-on-${id}`, serverId: binding.serverIdentityId, machineId: id, rootPath: '/project', createdAtMs: 1 }));
+        homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows: [here!, elsewhere!].map(value => {
+            const key = { kind: 'workspace-ref' as const, serverId: binding.serverIdentityId, id: value.id };
+            return { key, revision: 0, content: projectCipher.seal({ key, value }) };
+        }) } });
         const input = { machineId, intent: 'delegate', instructions: 'Go', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
             ioMode: 'request_response', backendTarget: { kind: 'backend', backendId: 'codex' },
             ...(variant === 'saved default' ? {} : { connectedServices: variant === 'named account' ? ownCodex.selection : ownCodexPool(variant === 'named Pool' ? 'pool' : 'deleted') }) };
@@ -1998,6 +2004,8 @@ describe('captured Account Action response decoding', () => {
             ...(variant === 'named Pool' ? { pools: [{ service: account.service, groupId: 'pool', accountId: account.accountId }] } : {}),
             accounts: [{ account, content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCodex.revision,
                 payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownCodex.expiry } }, ...(settings ? { configuration: { ...settings, secretValues: {} } } : {}) } }] });
+        // The computer finds this person's Project of the folder, and hears of no other computer's.
+        expect(opened.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [here] });
         const carried = JSON.stringify(opened);
         expect(['own-refresh', 'own-client-secret', ...[secret, contentRoot].flatMap(key => [encodeBase64(key), encodeBase64(key, 'base64url')])]
             .some(value => carried.includes(value))).toBe(false);

@@ -1727,6 +1727,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         return respond(fixture);
       }
     }
+    // This person has no Projects, unless the case says so above.
+    if (request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return respond({ status: 'listed', rows: [], coverage: 'complete' });
     // Nobody chose an account for the Agent in this Home, unless the case says so above.
     if (request.method === 'GET' && request.url === '/v1/account/entity-rows/connected-accounts/purposes') return respond({ status: 'absent' });
     if (options.existingReviewSession && request.url?.startsWith('/v2/sessions/existing-session')) {
@@ -4246,12 +4248,15 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
     const { randomBytes } = await import('node:crypto');
     const { sealQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
+    const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
     const events: string[] = [];
     const actionId = 'execution.run.start' as const;
     const secret = new Uint8Array(32).fill(23);
     const contentRoot = deriveAccountContentRootV2(secret);
     const sealing = { material: { type: 'contentRoot' as const, contentRoot }, randomBytes,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
+    const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing });
+    const [here, elsewhere] = ['alice-machine', 'bob-machine'].map(machineId => ({ id: `project-on-${machineId}`, serverId: homeIdentityId, machineId, rootPath: '/tmp', createdAtMs: 1 }));
     const receiver = await createSignedFixtureInstallation();
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const account = { service, accountId: 'current' };
@@ -4275,6 +4280,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', ...sealing, record: { key: 'purposes', value: { v: 1, bindings: [{
               purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
               target: { kind: 'account', account } }] } } }) }
+          : url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` ? { status: 'listed', coverage: 'complete', rows: [here!, elsewhere!].map(value => {
+            const key = { kind: 'workspace-ref' as const, serverId: homeIdentityId, id: value.id };
+            return { key, revision: 0, content: projectCipher.seal({ key, value }) };
+          }) }
           : url.pathname === '/v4/connect/qualified/group' && variant === 'named Pool' ? { group: { v: 1, ref: { service, groupId: 'pool' },
             incarnation: 'pool-incarnation', displayName: 'Pool', policy: { v: 2 }, activeConnectedAccountId: 'current',
             generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [] } }
@@ -4302,6 +4311,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(opened?.runSignIns?.pools).toEqual(variant === 'named Pool' ? [{ service, groupId: 'pool', accountId: 'current' }] : undefined);
     expect(opened?.runSignIns?.accounts).toEqual([{ account, content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision,
         payload: { v: 1, values: { accessToken: 'current-access', expiresAtMs } } } }]);
+    // The computer finds this person's Project of the folder, and hears of no other computer's.
+    expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [here] });
     const carried = JSON.stringify(opened);
     expect(['current-refresh', ...[secret, contentRoot].flatMap(key => [encodeBase64(key), encodeBase64(key, 'base64url')])]
       .some(value => carried.includes(value))).toBe(false);
