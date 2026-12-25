@@ -2059,7 +2059,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         transcript: 'Send a message to the missing Session' });
       responseCreated('reply');
       toolCall('reply', 'person-write', 'sendSessionMessage', { sessionId: 'missing-session', message: 'Hello' });
-      expect(await result('person-write')).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete' });
+      expect(await result('person-write')).toMatchObject({ ok: false, errorCode: 'session_not_found' });
       if (opening === 'listen') expect(responseRequestsAtOpen).toBe(0);
     } finally {
       await composed.runtime.dispose();

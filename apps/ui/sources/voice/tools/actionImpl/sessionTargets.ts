@@ -147,7 +147,7 @@ export async function setPrimaryActionSessionId(params: Readonly<{
           status: 'incomplete',
           error: {
             code: 'session_lookup_incomplete',
-            message: `I cannot verify that "${sessionTitle}" is unique while one or more selected Homes are unavailable.`,
+            message: `I cannot verify that "${sessionTitle}" is unique because I cannot read every session right now.`,
             sessionTitle,
           },
         };

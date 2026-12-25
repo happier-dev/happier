@@ -53,7 +53,7 @@ export async function openSessionForVoiceTool(params: Readonly<{
       status: 'incomplete',
       error: {
         code: 'session_lookup_incomplete',
-        message: 'One or more selected Homes are unavailable, so I cannot verify this session is unique.',
+        message: 'I cannot read every session right now, so I cannot verify this session is unique.',
       },
     };
   }

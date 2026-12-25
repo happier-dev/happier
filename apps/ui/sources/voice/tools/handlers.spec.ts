@@ -677,6 +677,19 @@ function retainOrdinaryVoiceSessionReferenceCorpus(input: Readonly<{
   });
 }
 
+/** The Homes stop answering their Sessions list at this page, until the returned call. */
+function failSessionListPage(page: 'first' | 'second'): () => void {
+  const answers = account.request.getMockImplementation()!;
+  account.request.mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname !== '/v2/sessions') return answers(input, init);
+    if (page === 'first' || url.searchParams.has('cursor')) return Response.json({}, { status: 503 });
+    const first = await answers(input, init);
+    return Response.json({ ...await first!.json(), hasNext: true, nextCursor: 'page-two' });
+  });
+  return () => { account.request.mockImplementation(answers); };
+}
+
 // The mounted Sessions pane, not retained lookup rows, owns Voice membership.
 function retainFixtureSessionListCorpus(): void {
   retainVoiceSessionReferenceCorpus({
@@ -2438,34 +2451,37 @@ describe('voice tool handlers', () => {
     }
   });
 
-  it('keeps an exhausted feature-off ordinary corpus incomplete for strict My Work title resolution', async () => {
+  it.each([
+    ['the Home cannot be read', 'first'],
+    ['its second page cannot be read', 'second'],
+  ] as const)('keeps a feature-off ordinary title incomplete while %s, and opens it once the list was read to its end', async (_case, page) => {
     retainOrdinaryVoiceSessionReferenceCorpus({ selectedServerIds: [homeA] });
+    const restoreList = failSessionListPage(page);
 
     const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
     const result = JSON.parse(await tools.openSession({ sessionTitle: 'Session QA Voice Matrix' }));
 
     expect(result).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete' });
     expect(routerNavigate).not.toHaveBeenCalled();
-  });
 
-  it('keeps feature-off ordinary title resolution incomplete while its list corpus is not exhausted', async () => {
-    retainOrdinaryVoiceSessionReferenceCorpus({ selectedServerIds: [homeA] });
-
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
-    const result = JSON.parse(await tools.openSession({ sessionTitle: 'Session QA Voice Matrix' }));
-
-    expect(result).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete' });
-    expect(routerNavigate).not.toHaveBeenCalled();
+    restoreList();
+    const read = JSON.parse(await tools.openSession({ sessionTitle: 'Session QA Voice Matrix' }));
+    expect(read).toMatchObject({ ok: true, sessionId: 's_matrix' });
   });
 
   it('does not treat an exhausted empty feature-off ordinary corpus as authoritative absence', async () => {
     state.ordinarySessionListMembershipByServerId[homeA] = [];
     retainOrdinaryVoiceSessionReferenceCorpus({ selectedServerIds: [homeA] });
+    const restoreList = failSessionListPage('first');
 
     const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
     const result = JSON.parse(await tools.openSession({ sessionTitle: 'Missing session' }));
 
     expect(result).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete' });
+
+    restoreList();
+    expect(JSON.parse(await tools.openSession({ sessionTitle: 'Missing session' })))
+      .toMatchObject({ ok: false, errorCode: 'session_not_found' });
   });
 
   it('uses the focused retained Sessions corpus when another data-active pane remains mounted', async () => {
@@ -2534,10 +2550,15 @@ describe('voice tool handlers', () => {
       addresses: [{ serverId: homeA, sessionId: 's_matrix' }],
       complete: false,
     });
+    const restoreList = failSessionListPage('second');
     const incompleteTools = createVoiceToolHandlers({ resolveSessionId: () => null });
     expect(JSON.parse(await incompleteTools.openSession({ sessionTitle: 'Session QA Voice Matrix' })))
       .toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete' });
     expect(routerNavigate).not.toHaveBeenCalled();
+
+    restoreList();
+    expect(JSON.parse(await incompleteTools.openSession({ sessionTitle: 'Session QA Voice Matrix' })))
+      .toMatchObject({ ok: true, sessionId: 's_matrix' });
   });
 
   it('starts review on the exact captured Home while another Home is active', async () => {
@@ -3148,6 +3169,7 @@ describe('voice tool handlers', () => {
     { complete: false, errorCode: 'session_lookup_incomplete' },
   ])('preserves Session lookup refusal before send admission ($errorCode)', async ({ complete, errorCode }) => {
     retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: 's1' }], complete });
+    if (!complete) failSessionListPage('second');
     const tools = createVoiceToolHandlers({ currentServerId: homeA,
       resolveSessionId: explicit => explicit ?? 's1' });
     const result = JSON.parse(await tools.sendSessionMessage({ sessionId: 'cmw8g2fvf002nmcyaoup36tyj',

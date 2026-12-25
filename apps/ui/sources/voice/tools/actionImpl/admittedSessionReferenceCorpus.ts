@@ -1,3 +1,5 @@
+import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
+
 import { readActiveRetainedSessionListReferenceCorpus } from '@/components/sessions/shell/sessionListPaneRetention';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import {
@@ -6,6 +8,13 @@ import {
     resolveOrdinarySessionListHomeOwner,
 } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import {
+    advanceOrdinarySessionListFrontier,
+    EMPTY_ORDINARY_SESSION_LIST_FRONTIER,
+    isOrdinarySessionListFrontierExhausted,
+    resolveOrdinarySessionListContinuation,
+    type OrdinarySessionListContinuation,
+} from '@/sync/engine/sessions/ordinarySessionListFrontier';
 
 import type { VoiceSessionCorpusOptions } from './voiceSessionRows';
 
@@ -35,14 +44,51 @@ export function readAdmittedSessionReferenceCorpusOptions(
     };
 }
 
+/** One Home's Sessions list, read page after page to its end. A page that cannot be read leaves it unfinished. */
+async function readWholeSessionList(serverId: string, signal: AbortSignal) {
+    const pages: Awaited<ReturnType<typeof fetchSessionListQueryPageForHome>>[] = [];
+    let frontier = EMPTY_ORDINARY_SESSION_LIST_FRONTIER;
+    let continuation: OrdinarySessionListContinuation | null = null;
+    try {
+        do {
+            const page = await fetchSessionListQueryPageForHome(serverId, {
+                membership: 'rowOnly',
+                // A spoken reference is resolved by title, so every row of the corpus must be named.
+                hydration: 'required',
+                source: { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true },
+                limit: SESSION_LIST_PAGE_MAX_LIMIT,
+                ...(continuation?.kind === 'ordinary' ? { cursor: continuation.cursor } : {}),
+                ...(continuation?.kind === 'attention' ? { attentionCursor: continuation.cursor } : {}),
+                signal,
+            });
+            if (!page.current) break;
+            pages.push(page);
+            frontier = advanceOrdinarySessionListFrontier({ previous: frontier, continuation, result: page });
+            continuation = resolveOrdinarySessionListContinuation(frontier);
+        } while (continuation);
+    } catch {
+        // The frontier still names the page that is missing.
+    }
+    const sessionIds = new Set(pages.flatMap((page) => (
+        page.sessionIds.filter((sessionId) => page.isSessionCurrent?.(sessionId) !== false)
+    )));
+    return {
+        serverId,
+        read: pages.length > 0,
+        // A finished list that withheld historical rows is still not the whole corpus.
+        complete: isOrdinarySessionListFrontierExhausted(frontier) && !frontier.metadataUpgradeRequiredCount,
+        addresses: [...sessionIds].map((sessionId): SessionAddress => ({ serverId, sessionId })),
+    };
+}
+
 /**
  * The corpus a bare or spoken Session reference is resolved against, acquiring one
- * when no pane owns it.
+ * when no pane has a complete one.
  *
- * A mounted pane remains a valid scoped hint and is used as-is. Off the Sessions
- * list there is no pane, and a presentation artefact is not the authority for
+ * A mounted pane with complete coverage is used as-is. An unfinished one still says
+ * which Homes are meant, but how far a person scrolled is not the authority for
  * "which Sessions may this reference mean": the canonical `session.list` operation
- * is. So this reads each reachable Home once through the existing row-only
+ * is. So this reads each reachable Home's list to its end through the existing row-only
  * acquisition seam — the same seam ad-hoc Voice/Action reads already use, which
  * hydrates shared rows without publishing ordinary, archived or mounted-query
  * membership — and carries that read's exact coverage into the resolution.
@@ -59,58 +105,32 @@ export async function acquireAdmittedSessionReferenceCorpusOptions(
     options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<VoiceSessionCorpusOptions | null> {
     const paneCorpus = readAdmittedSessionReferenceCorpusOptions(state);
-    if (paneCorpus) return paneCorpus;
+    if (paneCorpus?.coverage === 'complete') return paneCorpus;
 
-    // The intended corpus is every Home a runtime mounts, fixed before reachability
+    // The intended corpus is the pane's Homes or every Home a runtime mounts, fixed before reachability
     // is consulted: an offline/pending mounted Home stays in it as uncovered, so a
     // match on the reachable Homes cannot be called unique. Reachability only
     // decides which members can be read now; it never decides membership.
-    const serverIds = [...new Set(
+    const serverIds = paneCorpus?.knownServerIds?.length ? paneCorpus.knownServerIds : [...new Set(
         listServerProfiles()
             .map((profile) => String(profile.id ?? '').trim())
             .filter((serverId) => serverId.length > 0),
     )].filter((serverId) => resolveOrdinarySessionListHomeOwner(serverId) !== null);
     const readableServerIds = serverIds.filter((serverId) => isSessionListQueryHomeOnline(serverId));
-    if (readableServerIds.length === 0) return null;
+    if (readableServerIds.length === 0) return paneCorpus;
 
     const signal = options?.signal ?? new AbortController().signal;
-    const pages = await Promise.all(readableServerIds.map(async (serverId) => {
-        try {
-            const page = await fetchSessionListQueryPageForHome(serverId, {
-                membership: 'rowOnly',
-                // A spoken reference is resolved by title, so every row of the corpus must be named.
-                hydration: 'required',
-                source: { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true },
-                signal,
-            });
-            return page.current ? { serverId, page } : null;
-        } catch {
-            return null;
-        }
-    }));
-
-    const addresses: SessionAddress[] = [];
-    let covered = 0;
-    let complete = readableServerIds.length === serverIds.length;
-    for (const entry of pages) {
-        if (!entry) {
-            complete = false;
-            continue;
-        }
-        covered += 1;
-        for (const sessionId of entry.page.sessionIds) {
-            if (entry.page.isSessionCurrent?.(sessionId) === false) continue;
-            const normalized = String(sessionId ?? '').trim();
-            if (normalized) addresses.push({ serverId: entry.serverId, sessionId: normalized });
-        }
-        // Exhausted pages that withheld historical rows are still not the whole corpus.
-        if (entry.page.hasNext || entry.page.attentionHasNext || (entry.page.metadataUpgradeRequiredCount ?? 0) > 0) complete = false;
-    }
-    if (covered === 0) return null;
+    const lists = (await Promise.all(readableServerIds.map((serverId) => readWholeSessionList(serverId, signal))))
+        .filter((list) => list.read);
+    if (lists.length === 0) return paneCorpus;
 
     return {
         knownServerIds: serverIds,
-        coverage: complete ? 'complete' : 'incomplete',
-        addresses,
+        coverage: lists.length === serverIds.length && lists.every((list) => list.complete) ? 'complete' : 'incomplete',
+        addresses: [
+            ...lists.flatMap((list) => list.addresses),
+            // A Home that could not be read keeps what the pane already shows of it.
+            ...(paneCorpus?.addresses ?? []).filter((address) => !lists.some((list) => list.serverId === address.serverId)),
+        ],
     };
 }

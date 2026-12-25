@@ -15,9 +15,10 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
 const { isSessionListQueryHomeOnline, resolveOrdinarySessionListHomeOwner } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
-const { resetSessionListPaneRetentionForTests } = await import('@/components/sessions/shell/sessionListPaneRetention');
+const { resetSessionListPaneRetentionForTests, retainSessionListPaneState } = await import('@/components/sessions/shell/sessionListPaneRetention');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { acquireAdmittedSessionReferenceCorpusOptions } = await import('./admittedSessionReferenceCorpus');
+const { resolveVoiceActionSessionReference } = await import('./resolveVoiceActionSessionReference');
 const initialState = storage.getState();
 const initialConcurrentFlag = process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
 const NO_ORDINARY_MEMBERSHIP = { ordinarySessionListMembershipByServerId: {} } as const;
@@ -32,6 +33,53 @@ function page(sessionId: string, options: { hasNext?: boolean; metadataUpgradeRe
         }],
         hasNext: options.hasNext ?? false, nextCursor: options.hasNext ? 'next' : null,
         ...(options.metadataUpgradeRequiredCount !== undefined ? { metadataUpgradeRequiredCount: options.metadataUpgradeRequiredCount } : {}),
+    });
+}
+
+type ListedSession = Readonly<{ id: string; title?: string; unreadable?: boolean }>;
+
+/** One Home's Sessions list, a page for each entry; the cursor is the next page's number. */
+function answerPages(serverId: string, pages: readonly (readonly ListedSession[])[], beforePage?: (index: number) => void) {
+    home.answer(serverId, '/v2/sessions', { select: (_input, request) => {
+        const index = Number(new URL(request.url).searchParams.get('cursor') ?? 0);
+        beforePage?.(index);
+        const hasNext = index + 1 < pages.length;
+        return { body: createSessionListSourceFixture({
+            sessions: pages[index]!.map(({ id, title, unreadable }) => ({
+                id, seq: 0, createdAt: 1, updatedAt: 2, active: true, activeAt: 2,
+                ...(unreadable
+                    ? { encryptionMode: 'e2ee' as const, metadata: 'cannot be opened here' }
+                    : { encryptionMode: 'plain' as const, metadata: JSON.stringify({ path: '/repo', host: 'test',
+                        ...(title ? { summary: { text: title, updatedAt: 1 } } : {}) }) }),
+                metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+            })),
+            hasNext, nextCursor: hasNext ? String(index + 1) : null,
+        }) };
+    } });
+}
+
+async function resolveReference(reference: Readonly<{ sessionId?: string; sessionTitle?: string }>, signal?: AbortSignal) {
+    const options = await acquireAdmittedSessionReferenceCorpusOptions(storage.getState(), signal ? { signal } : undefined);
+    return resolveVoiceActionSessionReference({ ...reference, ...(signal ? { signal } : {}) },
+        options ? { state: storage.getState(), options } : null);
+}
+
+/** The Sessions page is open and has read only its first rows. */
+function retainUnfinishedPane(serverId: string, sessionIds: readonly string[]) {
+    retainSessionListPaneState({
+        storageKind: 'all', pathname: '/', sourceScopeKey: 'unfinished-pane',
+        paneState: {
+            summary: { sessionsReady: true, sessionCount: sessionIds.length }, visibleSessionListIndex: [],
+            hasHiddenInactiveSessions: false, folderFeatureEnabledServerIds: [], showLoading: false, showEmptyState: false,
+            query: { active: true, byServerId: {}, source: null, coverageComplete: false,
+                statesByServerId: { [serverId]: {
+                    requestedQueryKey: 'q', appliedQueryKey: 'q', addresses: sessionIds.map(sessionId => ({ serverId, sessionId })),
+                    nextCursor: '1', hasNext: true, attentionNextCursor: null, attentionHasNext: false, phase: 'ready', freshnessAt: 1,
+                    homeObservation: { phase: 'ready', lastSuccessAt: 1 }, failureReason: null, failureCode: null, appliedSourceKind: 'query',
+                } },
+                loadNext: async () => {}, refresh: async () => {}, retry: async () => {} },
+        },
+        queryMembershipActive: true, referenceCorpusActive: true, selectedServerIds: [serverId],
     });
 }
 
@@ -89,8 +137,53 @@ describe('acquireAdmittedSessionReferenceCorpusOptions', () => {
         expect(storage.getState().sessionListRowsByServerId[b]?.['s-beta']).toBeDefined();
         expect(storage.getState().ordinarySessionListMembershipByServerId).toEqual(ordinaryMembershipBefore);
     });
-    it('reports incomplete coverage when a mounted Home read fails or another Home has more pages', async () => {
+    it.each([
+        ['an id', { sessionId: 's-2' }, 's-2'],
+        ['a name on page two', { sessionTitle: 'Release notes' }, 's-2'],
+    ])('reads the list to its end and finds a Session by %s', async (_case, reference, sessionId) => {
+        const { a } = await arrangeHomes(false);
+        answerPages(a, [[{ id: 's-1', title: 'Shared delivery' }], [{ id: 's-2', title: 'Release notes' }], [{ id: 's-3', title: 'Harbour list' }]]);
+        await expect(resolveReference(reference)).resolves.toEqual({ kind: 'unique', address: { serverId: a, sessionId } });
+    });
+    it('asks which Session is meant when pages one and three hold the same name', async () => {
+        const { a } = await arrangeHomes(false);
+        answerPages(a, [[{ id: 's-1', title: 'Release notes' }], [{ id: 's-2', title: 'Harbour list' }], [{ id: 's-3', title: 'Release notes' }]]);
+        await expect(resolveReference({ sessionTitle: 'Release notes' })).resolves.toEqual({ kind: 'ambiguous',
+            candidates: ['s-1', 's-3'].map(sessionId => ({ serverId: a, sessionId })) });
+    });
+    it('does not call a name unique beside a row on a later page that cannot be read', async () => {
+        const { a } = await arrangeHomes(false);
+        answerPages(a, [[{ id: 's-1', title: 'Release notes' }], [{ id: 's-2', unreadable: true }]]);
+        await expect(resolveReference({ sessionTitle: 'Release notes' })).resolves.toEqual({ kind: 'incomplete' });
+    });
+    it('reads the rest of an open Sessions page that is not finished', async () => {
+        const { a } = await arrangeHomes(false);
+        answerPages(a, [[{ id: 's-1', title: 'Shared delivery' }], [{ id: 's-2', title: 'Release notes' }]]);
+        retainUnfinishedPane(a, ['s-1']);
+        await expect(resolveReference({ sessionTitle: 'Release notes' })).resolves.toEqual({ kind: 'unique', address: { serverId: a, sessionId: 's-2' } });
+    });
+    it('keeps what an open Sessions page shows of a Home that cannot be read now', async () => {
+        const { a } = await arrangeHomes(false);
+        home.answer(a, '/v2/sessions', { status: 503, body: {} });
+        retainUnfinishedPane(a, ['s-1']);
+        await expect(acquireAdmittedSessionReferenceCorpusOptions(storage.getState())).resolves.toEqual({
+            knownServerIds: [a], coverage: 'incomplete', addresses: [{ serverId: a, sessionId: 's-1' }],
+        });
+    });
+    it('ends the reading when the person stops', async () => {
+        const { a } = await arrangeHomes(false);
+        const stop = new AbortController();
+        const pagesRead: number[] = [];
+        answerPages(a, [[{ id: 's-1', title: 'Release notes' }], [{ id: 's-2' }], [{ id: 's-3' }]], index => {
+            pagesRead.push(index);
+            if (index === 1) stop.abort();
+        });
+        await expect(resolveReference({ sessionTitle: 'Release notes' }, stop.signal)).resolves.toEqual({ kind: 'incomplete' });
+        expect(pagesRead).toEqual([0, 1]);
+    });
+    it('reports incomplete coverage when a mounted Home read fails or another Home cannot reach its last page', async () => {
         const { a, b } = await arrangeHomes();
+        // This Home answers every cursor with the same page and the same next cursor.
         home.answer(a, '/v2/sessions', { body: page('s-alpha', { hasNext: true }) });
         home.answer(b, '/v2/sessions', { status: 503, body: {} });
         await expect(acquireAdmittedSessionReferenceCorpusOptions(NO_ORDINARY_MEMBERSHIP)).resolves.toMatchObject({
