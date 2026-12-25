@@ -279,7 +279,9 @@ export function createGrokExternalSessionsContribution(env: () => NodeJS.Process
           }
         }
 
-        const tailAtEnd = !prior && request.direction === 'older' && chosen.length === page.rows.length;
+        // The newest page ends where the file ends, however few of its items were asked for.
+        const tailAtEnd = !prior && request.direction === 'older' && end === page.rows.length
+          && (chosen.length > 0 || page.rows.length === 0);
         const tailByte = tailAtEnd || chosen.length === 0
           ? (tailAtEnd ? fileSize : (prior ? prior.byteOffset : 0))
           : Math.min(fileSize, chosen[chosen.length - 1]!.endOffsetBytes + 1);

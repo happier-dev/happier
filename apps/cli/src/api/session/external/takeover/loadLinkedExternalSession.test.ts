@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import axios from 'axios';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -70,6 +71,7 @@ vi.mock('@/session/external/resolveExternalSessionSourceKeyOwner', async (import
 import {
   loadLinkedExternalSession,
   loadPersistedLinkedExternalSession,
+  readRetainedNativeExternalSession,
 } from './loadLinkedExternalSession';
 
 describe('loadLinkedExternalSession', () => {
@@ -266,6 +268,28 @@ describe('loadLinkedExternalSession', () => {
       errorCode: 'invalid_request',
       error: 'linked_session_identity_mismatch',
     });
+  });
+
+  it.each([
+    ['the exact file its Agent opened', { homePath: '/home/person/.codex' }, true],
+    ['another Codex home', { homePath: '/home/person/other-codex' }, false],
+  ] as const)('reads a linked conversation whose own runner recorded %s', async (_label, recordedHome, readable) => {
+    const linkedSource = ExternalSessionsSourceSchema.parse({ kind: 'codexHome', home: 'user', homePath: '/home/person/.codex' });
+    const identity = { agentId: 'codex', machineId: 'machine_1', remoteSessionId: '22222222-2222-4222-8222-222222222222' } as const;
+    fetchSessionByIdMock.mockResolvedValueOnce({ id: 'sess_continued_linked', currentStorageState: 'machine_only' });
+    tryDecryptSessionOwnerMetadataViewMock.mockReturnValueOnce({
+      path: '/repo', machineId: 'machine_1', flavor: 'codex', codexSessionId: '22222222-2222-4222-8222-222222222222',
+      externalSessionV1: { v: 1, ...identity, source: linkedSource, linkedAtMs: 1_000 },
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' },
+        nativeExternalTranscriptSource: { machineId: 'machine_1', remoteSessionId: '22222222-2222-4222-8222-222222222222',
+          source: { ...linkedSource, ...recordedHome, rolloutPath: '/home/person/.codex/sessions/rollout.jsonl' } } },
+    });
+    await expect(readRetainedNativeExternalSession({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
+      sessionId: 'sess_continued_linked', expectedIdentity: { ...identity, source: linkedSource }, requireLinked: true,
+    })).resolves.toMatchObject(readable
+      ? { ok: true, session: { source: linkedSource } }
+      : { ok: false, error: 'linked_session_identity_mismatch' });
   });
 
   it('rejects when the installed Agent source-key owner is unavailable', async () => {

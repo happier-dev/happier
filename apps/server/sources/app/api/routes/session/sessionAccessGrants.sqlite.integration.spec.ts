@@ -272,6 +272,27 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         });
     });
 
+    it("notes that a person added before the import sees the Session after it, and then shows it without adding them again", async () => {
+        const { owner, recipient } = await fixture();
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const created = await app.inject({ method: "POST", url: "/v1/sessions", headers: headers(owner.id), payload: body("import-later") });
+            const session = created.json().session as { id: string };
+            await db.session.update({ where: { id: session.id }, data: { currentStorageState: "machine_only" } });
+            const set = () => app.inject({ method: "POST", url: "/v2/sessions/access-grants/set", headers: headers(owner.id), payload: {
+                sessionId: session.id, subject: { kind: "account", accountId: recipient.id }, accessLevel: "view", canApprovePermissions: false,
+            } });
+            const open = async () => (await app.inject({ method: "GET", url: `/v2/sessions/${session.id}`, headers: headers(recipient.id) })).statusCode;
+
+            expect((await set()).json()).toMatchObject({ changed: true, note: { code: "session_transcript_not_shareable" } });
+            expect(await open()).toBe(404);
+
+            await db.session.update({ where: { id: session.id }, data: { currentStorageState: "snapshot_complete",
+                materializationPublicationId: "import-1", materializedThroughSourceAt: 1_700_000_000_000n, publishedThroughServerSeq: 0 } });
+            expect(await open()).toBe(200);
+            expect((await set()).json()).not.toHaveProperty("note");
+        });
+    });
+
     it("inspects exact recipient access through current direct grants without treating view as input authority", async () => {
         const { owner, recipient } = await fixture();
         const session = await db.session.create({ data: {

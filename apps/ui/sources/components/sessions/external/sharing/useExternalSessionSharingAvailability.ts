@@ -23,7 +23,7 @@ import {
     startUiExternalSessionMaterialization,
 } from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { presentExternalSessionOperationActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
-import { presentExternalSessionOperationProgress, resolveExternalSessionOperationOriginAvailability } from '@/components/sessions/external/progress/externalSessionOperationProgressPresentation';
+import { presentExternalSessionOperationProgress, resolveExternalSessionOperationOriginAvailability, resolveExternalSessionOperationStatusSummaryKey } from '@/components/sessions/external/progress/externalSessionOperationProgressPresentation';
 
 function createMaterializeIdempotencyKey(): string {
     return Array.from(getRandomBytes(16))
@@ -175,14 +175,21 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
             })
             : null
     ), [operationMachine, operationMachineReachable, operationPresence?.reachability, operationOwnerHydration.progress]);
-    const canResumePartialImport = sharingPresentation.action === 'resume_awaiting_action_owner'
-        && operationPresentation !== null
+    const operationStopped = sharingPresentation.action === 'resume_awaiting_action_owner' && operationPresentation !== null;
+    // The same words the Session's own page uses for this stop; its pushed status until the owner's details are read.
+    const stoppedReason = operationStopped
+        ? t(operationProgressPresentation?.detailKey ?? operationProgressPresentation?.summaryKey
+            ?? resolveExternalSessionOperationStatusSummaryKey(operationPresentation.status))
+        : null;
+    const continueAction = operationProgressPresentation?.actions.find(
+        (action) => action.kind === 'resume' || action.kind === 'retry',
+    );
+    const continueActionKind = continueAction?.kind === 'retry' ? 'retry' : 'resume';
+    const canResumePartialImport = operationStopped
         && operationOwnerHydration.progress !== null
         && operationOwnerHydration.progress.operationId === operationPresentation.operationId
         && operationOwnerHydration.progress.revision === operationPresentation.revision
-        && operationProgressPresentation?.actions.some(
-            (action) => action.kind === 'resume' && action.enabled,
-        ) === true
+        && continueAction?.enabled === true
         && operationMachineId !== null;
     const [resumeInFlight, resumePartialImport] = useHappyAction(
         useCallback(async () => {
@@ -195,7 +202,7 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
                     false,
                 );
             }
-            const result = await executeUiExternalSessionOperationControl('sessions.external.operation.resume', {
+            const result = await executeUiExternalSessionOperationControl(`sessions.external.operation.${continueActionKind}`, {
                 sessionId,
                 operationId: progress.operationId,
                 revision: progress.revision,
@@ -219,6 +226,7 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
             operationOwnerHydration.onActionResult(result.presentation);
         }, [
             canResumePartialImport,
+            continueActionKind,
             operationOwnerHydration,
             serverId,
             sessionId,
@@ -230,7 +238,8 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
         sourceMachineUnavailableReason, updateSharedCopySubtitle,
         materializeInFlight: materializeRequestInFlight || sharingPresentation.action === 'materialize_in_flight',
         canStartMaterialization: canStartNewMaterialization && !materializeRequestInFlight,
-        startMaterialization, canResumePartialImport,
+        startMaterialization, canResumePartialImport, stoppedReason,
+        resumeTitle: t(continueAction && continueActionKind === 'retry' ? 'common.retry' : 'externalSessions.operationActionResume'),
         resumeInFlight, resumePartialImport,
     };
 }

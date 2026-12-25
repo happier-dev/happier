@@ -30,7 +30,7 @@ import {
 } from '@/session/external/resolveExternalSessionSourceKeyOwner';
 import type { ExternalSessionExecutionSurface } from '@/session/external/providerOps';
 import type { ExternalSessionSourceKeyOwner } from '@/plugins/projection/registry/externalSessionSources';
-import { preservesExternalSessionSourceIdentity } from '@/session/external/sourceIdentity';
+import { externalSessionSourcesAgree } from '@/session/external/sourceIdentity';
 import { refreshExistingExternalSessionMetadataIfNeeded } from '@/api/session/external/linking/linkedMetadata';
 import { resolveLinkedExternalSessionQualifiedIdentity } from '@/api/session/external/linking/qualifiedLinkIdentity';
 import { resolveCurrentExternalSessionAgentIdentity } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
@@ -419,7 +419,7 @@ export async function readRetainedNativeExternalSession(params: Readonly<{
   }
   const linked = direct?.linkedAtMs === undefined ? null : direct;
   if (linked && (linked.machineId !== exact.machineId || !areSameAgentRoutingIdentity(linked.agentId, exact.agentId)
-      || linked.remoteSessionId !== exact.remoteSessionId || !preservesExternalSessionSourceIdentity(exact.source, linked.source))) {
+      || linked.remoteSessionId !== exact.remoteSessionId || !externalSessionSourcesAgree(exact.source, linked.source))) {
     return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
   }
   const source = linked?.source ?? exact.source;

@@ -1,6 +1,6 @@
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createHash } from 'node:crypto';
-import { array as zArray, enum as zEnum, int as zInt, lazy as zLazy, literal as zLiteral, minLength as zMinLength, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, object as zObject, positive as zPositive, record as zRecord, string as zString, unknown as zUnknown, type infer as ZodInfer } from 'zod/mini';
+import { array as zArray, enum as zEnum, int as zInt, lazy as zLazy, literal as zLiteral, minLength as zMinLength, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, object as zObject, optional as zOptional, positive as zPositive, record as zRecord, string as zString, unknown as zUnknown, type infer as ZodInfer } from 'zod/mini';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import type { CodexAppServerClient } from '../../../runtime/appServer/client.js';
 import { projectCodexNativeHistoryItem } from '../../../runtime/appServer/projection/historyItems.js';
@@ -11,7 +11,10 @@ import type { CodexExternalSessionInvocationBounds } from './invocationBounds.js
 const TailSchema = zLazy(() => zObject({ position: zNullable(zString()), anchor: zNullable(zString()), fingerprint: zNullable(zString()) }));
 const CursorSchema = zLazy(() => zObject({
   v: zLiteral(1), kind: zLiteral('codexNativeHistory'), threadId: zString(), home: zString(),
-  direction: zEnum(['older', 'newer']), position: zNullable(zString()), limit: zNumber().check(zInt(), zPositive()),
+  direction: zEnum(['older', 'newer']), position: zNullable(zString()),
+  // Only a cursor inside a page keeps that page's size, because skip and offset count within it. A tail
+  // cursor names a position alone, so every page size yields the same one.
+  limit: zOptional(zNumber().check(zInt(), zPositive())),
   skip: zNumber().check(zInt(), zNonnegative()), offset: zNumber().check(zInt(), zNonnegative()), pendingId: zNullable(zString()),
   anchor: zNullable(zString()), fingerprint: zNullable(zString()), tail: TailSchema,
 }));
@@ -55,14 +58,26 @@ export async function pageCodexNativeTranscript(params: Readonly<{
     const decoded = decodeCodexNativeTranscriptCursor(params.cursor);
     if (params.cursor && (!decoded || decoded.home !== params.home || decoded.threadId !== params.remoteSessionId
       || decoded.direction !== params.direction)) throw new Error('Codex native transcript cursor no longer matches its source');
-    const state: NativeCursor = decoded ?? { v: 1, kind: 'codexNativeHistory', threadId: params.remoteSessionId,
-      home: params.home, direction: params.direction, position: null, limit: params.tailOnly ? 1 : params.maxItems,
+    const cursorState: NativeCursor = decoded ?? { v: 1, kind: 'codexNativeHistory', threadId: params.remoteSessionId,
+      home: params.home, direction: params.direction, position: null, ...(params.tailOnly ? { limit: 1 } : {}),
       skip: 0, offset: 0, pendingId: null, anchor: null, fingerprint: null,
       tail: { position: null, anchor: null, fingerprint: null } };
-    const page = PageSchema.parse(await params.client.request('thread/items/list', {
+    // Items to skip were already returned, so they do not use up the size asked for.
+    const state = { ...cursorState, limit: cursorState.limit ?? params.maxItems + cursorState.skip };
+    const readPage = async (position: string | null) => PageSchema.parse(await params.client.request('thread/items/list', {
       threadId: params.remoteSessionId, sortDirection: params.tailOnly || params.direction === 'older' ? 'desc' : 'asc',
-      limit: state.limit, ...(state.position ? { cursor: state.position } : {}),
+      limit: state.limit, ...(position ? { cursor: position } : {}),
     }));
+    let page = await readPage(state.position);
+    if (params.direction === 'older' && state.position === null && state.pendingId) {
+      // The newest page has no position of its own, so items added since move the unread rest down.
+      const pendingIndex = () => page.data.findIndex(entry => identity(entry) === state.pendingId);
+      while (pendingIndex() < 0 && page.nextCursor && page.nextCursor !== state.position) {
+        state.position = page.nextCursor;
+        page = await readPage(state.position);
+      }
+      state.skip = Math.max(pendingIndex(), 0);
+    }
     // Codex can recreate an empty SQL projection from a surviving paginated
     // rollout. That successful empty head does not establish complete history.
     // An exclusive forward frontier may legitimately be empty when caught up.
@@ -79,7 +94,7 @@ export async function pageCodexNativeTranscript(params: Readonly<{
       state.tail = { position: page.backwardsCursor, anchor: head ? identity(head) : null,
         fingerprint: head ? fingerprint(head) : null };
     }
-    const tailCursor = encode({ ...state, ...state.tail, direction: 'newer', limit: params.maxItems,
+    const tailCursor = encode({ ...state, ...state.tail, direction: 'newer', limit: undefined,
       skip: state.tail.anchor ? 1 : 0, offset: 0, pendingId: null });
     if (params.tailOnly) return { items: [], nextCursor: tailCursor, tailCursor, hasMore: false, truncated: false };
 

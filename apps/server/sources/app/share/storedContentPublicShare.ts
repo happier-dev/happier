@@ -19,6 +19,7 @@ import { beforeAccountChangePublication, markAccountChanged } from "@/app/change
 import { acquireArtifactPublicationLocksInTx } from "@/app/artifacts/artifactAccessService";
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { tryParseEncryptedDataKeyV0 } from "@/app/api/routes/share/encryptedDataKeyValidation";
+import { SESSION_TRANSCRIPT_NOT_SHAREABLE_V1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT, } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { isSessionMetadataPrivacyUpgradeRequiredError, projectSessionMetadataForRecipient, readSessionMetadataOwnerAccountMode, } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -144,7 +145,7 @@ export async function writeSessionPublicShare(input: SessionPublicShareWrite) {
             return {
                 type: 'publication-error' as const,
                 error: "Session transcript is not shareable" as const,
-                code: "session_transcript_not_shareable" as const,
+                code: SESSION_TRANSCRIPT_NOT_SHAREABLE_V1,
             };
         }
         try {

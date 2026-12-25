@@ -17,3 +17,16 @@ export function preservesExternalSessionSourceIdentity(
         && deepEqual(value, resolvedSource[key])
     ));
 }
+
+/**
+ * A linked conversation and the Agent continuing it can each know something the other does not,
+ * such as the file it opened. They name one source as long as nothing both of them name differs.
+ */
+export function externalSessionSourcesAgree(
+    left: AgentExternalSessionSource,
+    right: AgentExternalSessionSource,
+): boolean {
+    return Object.entries(left).every(([key, value]) => (
+        !Object.prototype.hasOwnProperty.call(right, key) || deepEqual(value, right[key])
+    ));
+}

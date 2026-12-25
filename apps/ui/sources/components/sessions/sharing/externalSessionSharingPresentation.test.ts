@@ -58,6 +58,20 @@ describe('resolveExternalSessionSharingPresentation', () => {
         expect(resolveExternalSessionSharingPresentation(input).action).toBe('materialize_in_flight');
     });
 
+    it.each([
+        { kind: 'requires_persisted_import' },
+        { kind: 'published_snapshot', materializedThroughSourceAt: 1_700_000_000_000 },
+    ] as const)('offers to continue a stopped import where a new one is refused ($kind)', (sharing) => {
+        expect(resolveExternalSessionSharingPresentation({
+            machineName: 'Studio Mac',
+            sharing,
+            operation: ExternalSessionOperationSharedPresentationV1Schema.parse({
+                v: 1, operationId: 'import-1', revision: 3, kind: 'materialize',
+                status: 'awaiting_user_resume', phase: 'final_catch_up',
+            }),
+        }).action).toBe('resume_awaiting_action_owner');
+    });
+
     it('shows published linked snapshots as shareable but stale', () => {
         expect(resolveExternalSessionSharingPresentation({
             machineName: 'Studio Mac',

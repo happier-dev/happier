@@ -31,6 +31,10 @@ import { createGrokNativeHistoryFixture } from '../../../../../../../packages/pl
 import grokBuild from '../../../../../../../packages/plugins/grok/src/agent/externalSessions/__fixtures__/grok-build-2.0.15.json';
 import { createKiroChatV1Fixture } from '../../../../../../../packages/plugins/kiro/src/agent/externalSessions/__fixtures__/kiroChatV1.test-support';
 import { writeKimiFixture } from '../../../../../../../packages/plugins/kimi/src/agent/externalSessions/__fixtures__/kimiCode.test-support';
+import * as geminiFixture from '../../../../../../../packages/plugins/gemini/src/agent/surfaces/sessions/external/__fixtures__/gemini064';
+import * as qwenFixture from '../../../../../../../packages/plugins/qwen/src/agent/externalSessions/__fixtures__/qwen0253';
+import { buildAuggieNativeSession } from '../../../../../../../packages/plugins/auggie/src/agent/surfaces/sessions/external/__fixtures__/nativeSession.test-support';
+import { createDevinNativeFixture } from '../../../../../../../packages/plugins/devin/src/agent/externalSessions/__fixtures__/nativeSession.test-support';
 
 import { acquireCanonicalExternalSessionFollowLease, canAttemptCanonicalExternalSessionLiveFollow } from './acquireCanonicalExternalSessionFollowLease';
 import { createExternalSessionObservationDaemonProjection } from './createExternalSessionObservationDaemonProjection';
@@ -159,9 +163,67 @@ const vendors = [
             join(agentDir, 'sessions', '-fixture-work', '2026-12-09T09-59-58-167Z_' + remoteSessionId + '.jsonl'));
         return { source: { kind: 'ohMyPiAgentDir', agentDir }, remoteSessionId, append };
     } },
-] satisfies readonly { name: string; agentId: string; localId?: string; seed(home: string): Promise<VendorFixture> }[];
+    { name: 'Claude', agentId: 'claude', async seed(home) {
+        const configDir = join(home, '.claude');
+        const projectId = '-workspace';
+        const remoteSessionId = '149ed0c6-4f55-40b9-8df8-cbdf7e172f91';
+        const append = await recordedTurn('claude/src/agent/surfaces/sessions/external/__fixtures__/claude-2.1.339',
+            join(configDir, 'projects', projectId, remoteSessionId + '.jsonl'));
+        return { source: { kind: 'claudeConfig', configDir, projectId }, remoteSessionId, append };
+    } },
+    { name: 'Gemini', agentId: 'gemini', watched: false, async seed(home) {
+        const configDir = join(home, '.gemini');
+        const chats = join(configDir, 'tmp', 'project', 'chats');
+        await mkdir(chats, { recursive: true });
+        await writeFile(join(configDir, 'projects.json'), JSON.stringify({ projects: { '/repo': 'project' } }));
+        const file = join(chats, 'session-2026-10-20T10-00-8b6e1959.jsonl');
+        await writeFile(file, geminiFixture.jsonl());
+        return { source: { kind: 'geminiConfigDir', configDir }, remoteSessionId: geminiFixture.sessionId,
+            append: () => appendFile(file, geminiFixture.jsonl([geminiFixture.user('u2', 'A later fixture turn')])) };
+    } },
+    { name: 'Qwen', agentId: 'qwen', watched: false, async seed(home) {
+        const runtimeDir = join(home, '.qwen');
+        const file = join(runtimeDir, 'projects', '-repo', 'chats', qwenFixture.sessionId + '.jsonl');
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, qwenFixture.jsonl());
+        return { source: { kind: 'qwenRuntimeDir', runtimeDir }, remoteSessionId: qwenFixture.sessionId,
+            append: () => appendFile(file, qwenFixture.jsonl([qwenFixture.record('u2', 'result', 'user',
+                { message: { role: 'user', parts: [{ text: 'A later fixture turn' }] } })])) };
+    } },
+    { name: 'Auggie', agentId: 'auggie', watched: false, async seed(home) {
+        const file = join(home, '.augment', 'sessions', 'native-session.json');
+        await mkdir(dirname(file), { recursive: true });
+        const write = (texts: readonly string[]) => writeFile(file, JSON.stringify(buildAuggieNativeSession(texts)));
+        await write(['First fixture turn']);
+        return { source: { kind: 'auggieHome' }, remoteSessionId: 'native-session',
+            append: () => write(['First fixture turn', 'A later fixture turn']) };
+    } },
+    { name: 'CodeBuddy', agentId: 'codebuddy', watched: false, async seed(home) {
+        const configDir = join(home, '.codebuddy');
+        vi.stubEnv('CODEBUDDY_CONFIG_DIR', configDir);
+        const file = join(configDir, 'projects', 'fixture-workspace', 'fixture-session.jsonl');
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, await readFile(new URL('codebuddy/src/agent/externalSessions/__fixtures__/codebuddy-2.170.0-producer.jsonl', pluginFixtures)));
+        return { source: { kind: 'codebuddyHome' }, remoteSessionId: 'fixture-session',
+            append: () => appendFile(file, JSON.stringify({ id: 'u2', parentId: 'result1', type: 'message', role: 'user',
+                content: [{ type: 'input_text', text: 'A later fixture turn' }], timestamp: 1788851510005, cwd: '/fixture/workspace' }) + '\n') };
+    } },
+    { name: 'Devin local', agentId: 'devin', watched: false, async seed(home) {
+        const devinHome = join(home, 'devin');
+        const native = createDevinNativeFixture(devinHome);
+        return { source: { kind: 'devinHome', devinHome }, remoteSessionId: native.sessionId,
+            append: () => { native.append('A later fixture turn'); }, close: native.close };
+    } },
+    { name: 'FX', agentId: 'fx', async seed(home) {
+        const remoteSessionId = 'w59GjpYn-yqg';
+        const append = await recordedTurn('fx/src/agent/externalSessions/__fixtures__/fx-0.0.19',
+            join(home, '.fx', 'sessions', 'v2', remoteSessionId, 'log.jsonl'));
+        await mkdir(join(home, '.fx', 'sessions', 'v2', '.tmp'));
+        return { source: { kind: 'fxHome' }, remoteSessionId, append };
+    } },
+] satisfies readonly { name: string; agentId: string; localId?: string; /** Read again on request; no file watch. */ watched?: false; seed(home: string): Promise<VendorFixture> }[];
 
-it.each(vendors)('$name watches the linked vendor transcript after reopening', async (vendor) => {
+it.each(vendors)('$name keeps its place in the linked transcript across page sizes, reopening and growth', async (vendor) => {
     const { agentId, seed } = vendor;
     const localId = vendor.localId ?? agentId;
     await withTempDir('vendor-session-follow-', async directory => {
@@ -209,6 +271,23 @@ it.each(vendors)('$name watches the linked vendor transcript after reopening', a
             const page = await providerOps.pageTranscript({ ...request, direction: 'older' });
             expect(page.items.length).toBeGreaterThan(0);
             expect(page.tailCursor).toBeTruthy();
+            // A marker says where the conversation stands, never how much was read to get there: whoever
+            // looks with another page size finds the same place and reads on from it.
+            const lastItem = await providerOps.pageTranscript({ ...request, maxItems: 1, direction: 'older' });
+            expect(lastItem.tailCursor).toBe(page.tailCursor);
+
+            const readsGrowth = async (cursor: string) => {
+                const after = await providerOps.readAfterTranscript!({ ...request, cursor });
+                expect(after.outcome).toBe('advanced');
+                if (after.outcome !== 'advanced') return;
+                expect(after.items.length).toBeGreaterThan(0);
+                expect((await providerOps.readAfterTranscript!({ ...request, cursor: after.nextCursor })).outcome).toBe('already_current');
+            };
+            if (vendor.watched === false) {
+                await fixture.append();
+                await readsGrowth(lastItem.tailCursor!);
+                return;
+            }
 
             const observation = await resolveExternalSessionObservationLinkInput({ linked, sessionId });
             expect(canAttemptCanonicalExternalSessionLiveFollow({ observation, resource, providerOps }),
@@ -233,11 +312,7 @@ it.each(vendors)('$name watches the linked vendor transcript after reopening', a
             await vi.waitFor(() => expect(refresh).toHaveBeenCalledWith({
                 sessionId, resource: { linkGeneration: linked.linkGeneration, occurrenceId: resource.occurrenceId },
             }));
-            const after = await providerOps.readAfterTranscript({ ...request, cursor });
-            expect(after.outcome).toBe('advanced');
-            if (after.outcome !== 'advanced') return;
-            expect(after.items.length).toBeGreaterThan(0);
-            expect((await providerOps.readAfterTranscript({ ...request, cursor: after.nextCursor })).outcome).toBe('already_current');
+            await readsGrowth(cursor);
         } finally {
             await lease?.release();
             await projection.dispose();

@@ -7103,6 +7103,7 @@ const externalSessionOperationTranslations = { zhHant: {
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `此工作階段的記錄位於 ${machine}。請將它匯入 Happier 後再分享。`,
     sharingImportIncomplete: '匯入正在進行或尚未完成。請先繼續匯入再分享。',
+    sharingVisibleAfterImport: '你加入的人會在匯入完成後看到它。',
     sharingTranscriptUnavailableTitle: '工作階段記錄無法使用',
     transcriptRetainedRefreshFailedTitle: '正在顯示最近一次取得的工作階段記錄',
     cloudTranscriptUnavailable: "雲端工作階段記錄無法使用",

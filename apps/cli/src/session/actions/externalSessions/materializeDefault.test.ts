@@ -13,6 +13,7 @@ import type {
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
 import { createBoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
+import type { ExternalSessionTranscriptReadAfter } from '@/session/external/providerOps';
 import type {
   AgentExternalSessionsContribution,
   AgentExternalSessionsManagedEndpointRead,
@@ -64,6 +65,13 @@ const { MockExternalSessionHistoricalImportRequiredItemError } = vi.hoisted(() =
   },
 }));
 
+// Native startup locks are per OS user; keep the fixture apart from live Agents.
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  const { mkdtemp: createHome } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const homedir = await createHome(`${actual.tmpdir()}/happier-materialize-startup-`);
+  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir }) };
+});
 vi.mock('@/persistence', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/persistence')>(),
   readStoredCredentials: (...args: unknown[]) => readCredentialsMock(...args),
@@ -91,6 +99,7 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
 }));
 
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
+import { createThreadListingExec } from '../../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/nativeHistoryExec.test-support';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import {
   createExternalSessionOperationPrivateStagingStore,
@@ -152,6 +161,7 @@ function inspectAuthorityResponse(
 
 function createRealContributionProviderOps(input: Readonly<{
   contribution: AgentExternalSessionsContribution;
+  exec?: ReturnType<typeof createThreadListingExec>;
   omitContinuationTail?: boolean;
   managedEndpointRead?: AgentExternalSessionsManagedEndpointRead;
   source: AgentExternalSessionSource;
@@ -163,7 +173,7 @@ function createRealContributionProviderOps(input: Readonly<{
     deadlineAtMs: Date.now() + 30_000,
     maxSerializedBytes,
     managedEndpointRead: input.managedEndpointRead ?? unavailableManagedEndpointRead,
-    exec: unavailableInvocationExec,
+    exec: input.exec ?? unavailableInvocationExec,
     ripgrep: unavailableInvocationRipgrep,
   });
   const pageTranscript = vi.fn(async (request: Readonly<{
@@ -212,6 +222,7 @@ async function runRealContributionMaterialization(input: Readonly<{
   activeServerDir: string;
   agentId: string;
   contribution: AgentExternalSessionsContribution;
+  exec?: ReturnType<typeof createThreadListingExec>;
   omitContinuationTail?: boolean;
   id: string;
   managedEndpointRead?: AgentExternalSessionsManagedEndpointRead;
@@ -264,7 +275,7 @@ async function runRealContributionMaterialization(input: Readonly<{
     localId: `history:${item.id}`,
     sidechainId: null,
     messageRole: 'user',
-    content: { t: 'plain', v: { role: 'user', text: item.id } },
+    content: { t: 'plain', v: item },
   }));
   fetchSessionByIdMock.mockResolvedValue({
     materializationPublicationId: `publication-${input.id}`,
@@ -274,6 +285,7 @@ async function runRealContributionMaterialization(input: Readonly<{
 
   let acceptedThroughServerSeq = 0;
   const acceptedLocalIds: string[] = [];
+  const acceptedItems: { localId: string; content: unknown }[] = [];
   let firstBatch = true;
   const commandKinds: string[] = [];
   const sendHistoricalCommand = vi.fn(async (
@@ -295,6 +307,7 @@ async function runRealContributionMaterialization(input: Readonly<{
     }
     if (command.kind === 'batch') {
       acceptedLocalIds.push(...command.items.map((item) => item.localId));
+      acceptedItems.push(...command.items);
       acceptedThroughServerSeq += command.items.length;
       if (firstBatch) {
         firstBatch = false;
@@ -358,6 +371,7 @@ async function runRealContributionMaterialization(input: Readonly<{
     },
   });
   return {
+    acceptedItems,
     acceptedLocalIds,
     commandKinds,
     providerOps,
@@ -1285,6 +1299,79 @@ describe('default external session materialize capture', () => {
     });
     expect(materialized.commandKinds).toEqual(['begin', 'batch', 'finalize']);
     expect(materialized.providerOps.readAfterTranscript).toHaveBeenCalled();
+  });
+
+  it.each(['still', 'being written'] as const)('imports a native Codex conversation that is %s', async (activity) => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-codex-native-'));
+    roots.push(activeServerDir);
+    const codexHome = join(activeServerDir, 'codex-home');
+    const remoteSessionId = '44444444-4444-4444-8444-444444444444';
+    const sessionsDir = join(codexHome, 'sessions', '2026', '12', '25');
+    await mkdir(sessionsDir, { recursive: true });
+    await writeFile(join(sessionsDir, `rollout-2026-12-25T10-00-00-${remoteSessionId}.jsonl`), `${JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-12-25T10:00:00.000Z',
+      payload: { id: remoteSessionId, cwd: '/workspace', history_mode: 'paginated' },
+    })}\n`, 'utf8');
+    vi.stubEnv('CODEX_HOME', codexHome);
+    const activation = await createPluginTestkit({
+      manifest: CODEX_PLUGIN_MANIFEST,
+      module: { activate: activateCodexPlugin },
+    });
+    const contribution = activation.registration('agents', 'codex')?.externalSessions;
+    await activation.dispose();
+    if (!contribution) throw new Error('Codex External Sessions contribution was not registered');
+
+    const entry = (index: number) => ({
+      turnId: 'turn-1',
+      startedAtMs: index + 1,
+      completedAtMs: index + 1,
+      item: { id: `item-${index}`, type: 'agentMessage', text: `message-${index}` },
+    });
+    const history = { items: Array.from({ length: 250 }, (_, index) => entry(index)) };
+    const command = { id: 'command', type: 'commandExecution', command: 'make', cwd: '/workspace', aggregatedOutput: null as string | null,
+      exitCode: null as number | null, status: 'inProgress' };
+    if (activity === 'being written') history.items.push({ ...entry(250), item: command } as never);
+    const grow = () => { history.items.push(entry(history.items.length)); };
+    const requests: string[] = [];
+    let readsSeen = 0;
+    const materialized = await runRealContributionMaterialization({
+      activeServerDir,
+      agentId: 'codex',
+      contribution,
+      exec: createThreadListingExec(requests, [], {
+        items: history.items,
+        // One more reply after every second read, up to a few, as a working Agent would add them.
+        onLaunch: () => {
+          readsSeen += 1;
+          if (activity !== 'being written') return;
+          if (readsSeen === 3) Object.assign(command, { status: 'completed', aggregatedOutput: 'built', exitCode: 0 });
+          else if (readsSeen % 2 === 0 && history.items.length < 256) grow();
+        },
+      }),
+      id: `codex-native-${activity === 'still' ? 'still' : 'growing'}`,
+      qualifiedIdentity: {
+        v: 1,
+        agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+        source: { kind: 'codexHome', contractVersion: 1 },
+      },
+      remoteSessionId,
+      source: { kind: 'codexHome', home: 'user', homePath: codexHome },
+    });
+
+
+    expect(requests).toContain('thread/items/list');
+    expect(materialized.result).toMatchObject({ ok: true, progress: { status: 'completed' } });
+    const messages = Array.from({ length: activity === 'still' ? 250 : 256 }, (_, index) => index)
+      .flatMap(index => activity === 'being written' && index === 250 ? ['command:0', 'command:1'] : [`item-${index}:0`]);
+    // An item read before it settled comes again with the same content, which the Home keeps once.
+    const imported = new Map<string, unknown>();
+    for (const item of materialized.acceptedItems) {
+      const id = item.localId.replace(/^.*"(.+)"\]:/u, '$1:');
+      if (imported.has(id)) expect(item.content).toEqual(imported.get(id));
+      imported.set(id, item.content);
+    }
+    expect([...imported.keys()]).toEqual(messages);
   });
 
   it.each([false, true])('imports 1,001 real Codex messages exactly once in source order (omitted continuation tail: %s)', async (omitContinuationTail) => {
@@ -2275,7 +2362,8 @@ describe('default external session materialize capture', () => {
         return {
           items: [{ id: 'oldest' }],
           nextCursor: null,
-          tailCursor: 'tail-1',
+          // Several sources mark the end of the page they just returned.
+          tailCursor: 'end-of-this-page',
           hasMore: false,
           truncated: false,
         };
@@ -2284,7 +2372,7 @@ describe('default external session materialize capture', () => {
         return {
           items: [{ id: 'appended' }],
           nextCursor: null,
-          tailCursor: 'tail-2',
+          tailCursor: 'tail-2-spelled-differently',
           hasMore: true,
           truncated: malformedFinalTail,
           ...(malformedFinalTail ? {
@@ -2300,7 +2388,10 @@ describe('default external session materialize capture', () => {
         truncated: false,
       };
     });
-    const readAfterTranscript = vi.fn(async (input: Readonly<{ cursor: string }>) => (
+    const readAfterTranscript = vi.fn(async (input: Readonly<{ cursor: string }>): Promise<
+      | Exclude<ExternalSessionTranscriptReadAfter, { outcome: 'advanced' }>
+      | { outcome: 'advanced'; items: { id: string }[]; nextCursor: string; boundary: string }
+    > => (
       input.cursor === 'tail-1'
         ? {
           outcome: 'advanced' as const,
@@ -2472,7 +2563,7 @@ describe('default external session materialize capture', () => {
           truncated: false,
         }
     ));
-    readAfterTranscript.mockResolvedValue({ outcome: 'already_current' });
+    readAfterTranscript.mockResolvedValue({ outcome: 'source_replaced' });
     const serverCallsBeforeRewrite = sendHistoricalCommand.mock.calls
       .filter(([command]) => command.kind !== 'inspect')
       .length;
@@ -2509,6 +2600,7 @@ describe('default external session materialize capture', () => {
       .filter(([command]) => command.kind !== 'inspect'))
       .toHaveLength(serverCallsBeforeRewrite);
 
+    readAfterTranscript.mockResolvedValue({ outcome: 'already_current' });
     pageTranscript.mockImplementation(async (input: Readonly<{
       cursor?: string;
       maxItems: number;

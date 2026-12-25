@@ -7083,6 +7083,7 @@ const externalSessionOperationTranslations = { zhHans: {
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `此会话的记录位于 ${machine}。请将其导入 Happier 后再共享。`,
     sharingImportIncomplete: '导入正在进行或尚未完成。请先继续导入再共享。',
+    sharingVisibleAfterImport: '你添加的人会在导入完成后看到它。',
     sharingTranscriptUnavailableTitle: '会话记录不可用',
     transcriptRetainedRefreshFailedTitle: '正在显示最近一次获取的会话记录',
     cloudTranscriptUnavailable: "云端会话记录不可用",

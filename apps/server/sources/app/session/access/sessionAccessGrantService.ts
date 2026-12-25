@@ -1,4 +1,5 @@
 import type { Prisma, SessionGrant } from '@prisma/client';
+import { isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { resolveStructuralSessionAccessForAccountsInTx, resolveStructuralSessionAccessForSessionsInTx } from "./sessionAccess";
 import { decodeBase64 } from "privacy-kit";
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx, resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
@@ -124,6 +125,8 @@ export type PutSessionAccessGrantResult =
         subject: ShareSubject;
         value: SessionAccessGrantValue;
         requiredByTeamPolicy: boolean;
+        /** Whether the grant already lets its people read the Session, or waits for the import. */
+        transcriptShareable: boolean;
         directShare: SessionAccessDirectShareRow | null;
         effects: SessionAccessGrantEffects;
     }>
@@ -934,9 +937,9 @@ export async function putSessionAccessGrantInTx(
         where: { id: params.sessionId },
         select: {
             id: true,
-            accountId: true,
             primaryTeamId: true,
             encryptionMode: true,
+            ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
         },
     });
     if (!session) return { ok: false, error: "session_access_session_not_found" };
@@ -946,6 +949,7 @@ export async function putSessionAccessGrantInTx(
             ? "e2ee"
             : null;
     if (sessionEncryptionMode === null) return { ok: false, error: "invalid_request" };
+    const transcriptShareable = isSessionTranscriptShareable(session);
 
     // Transcript shareability is a disclosure rule, not an admission rule: a grant
     // on a not-yet-published Session pre-authorizes its recipient, and
@@ -1059,6 +1063,7 @@ export async function putSessionAccessGrantInTx(
             subject,
             value,
             requiredByTeamPolicy,
+            transcriptShareable,
             directShare: storedDirectShare,
             effects: EMPTY_EFFECTS,
         };
@@ -1181,6 +1186,7 @@ export async function putSessionAccessGrantInTx(
         subject,
         value,
         requiredByTeamPolicy,
+        transcriptShareable,
         directShare,
         effects,
     };

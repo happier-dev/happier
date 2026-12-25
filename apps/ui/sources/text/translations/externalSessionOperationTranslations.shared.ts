@@ -99,6 +99,7 @@ export const en = {
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `This session’s transcript lives on ${machine}. Import it into Happier to share.`,
     sharingImportIncomplete: 'Import in progress or incomplete. Resume the import before sharing.',
+    sharingVisibleAfterImport: 'People you add see it once it’s imported.',
     sharingTranscriptUnavailableTitle: 'Transcript unavailable',
     transcriptRetainedRefreshFailedTitle: 'Showing the last known transcript',
     cloudTranscriptUnavailable: "Cloud transcript unavailable",

@@ -139,9 +139,11 @@ After a restart or interruption, the progress card may show **Awaiting your resu
 
 If the Agent cannot start after the session has already transferred to Happier, the session remains hosted but offline and offers **Retry start**. If saved and current state do not agree, Happier shows **Reconciliation required** rather than continuing automatically.
 
-A source change or disappearance can leave the initial import incomplete and unshareable. If a previously complete snapshot was being updated, Happier keeps that published snapshot available and leaves unfinished additions unpublished.
+In 0.3 development builds, a conversation that is still being written can be imported: Happier brings in what was there when the import read to the end. Later messages come with the next update. When an import stops, the share window says why and offers the same **Resume** as the session's own page.
 
-Sharing becomes available only after a complete published import. It may remain temporarily unavailable with `metadata_privacy_upgrade_required` until the session owner completes the metadata privacy upgrade; recipients do not receive the older private metadata while that upgrade is pending.
+A conversation that was rewritten or disappeared can leave the initial import incomplete and unshareable. If a previously complete snapshot was being updated, Happier keeps that published snapshot available and leaves unfinished additions unpublished.
+
+Sharing becomes available only after a complete published import. In 0.3 development builds, you can add people before that; they see the session as soon as it is imported, without being added again. It may remain temporarily unavailable with `metadata_privacy_upgrade_required` until the session owner completes the metadata privacy upgrade; recipients do not receive the older private metadata while that upgrade is pending.
 
 ## What providers are supported
 

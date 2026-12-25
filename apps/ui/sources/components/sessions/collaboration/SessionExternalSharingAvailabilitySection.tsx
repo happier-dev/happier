@@ -86,17 +86,21 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
     if (sharingPresentation.state === 'hosted') return null;
 
     const machineName = sharingPresentation.machineName ?? t('status.unknown');
+    const { stoppedReason } = availability;
     if (sharingPresentation.state === 'requires_persisted_import') {
-        const subtitle = availability.sourceMachineUnavailableReason
+        const subtitle = availability.sourceMachineUnavailableReason ?? stoppedReason
             ?? t('externalSessions.sharingTranscriptOnMachine', { machine: machineName });
         // A prerequisite, said once with its one action: where the transcript is, then the button that
-        // brings it into Happier. The statement is information; only the button acts.
+        // brings it into Happier. The statement is information; only the button acts. After a stop the
+        // statement says why, and the button continues that import: a second one cannot start beside it.
+        const actionTitle = stoppedReason === null ? t('externalSessions.operationTitleMaterialize') : availability.resumeTitle;
         return (
             <ItemGroup>
                 <Item
                     testID="session-external-sharing-materialize-row"
                     title={subtitle}
                     titleLines={2}
+                    subtitle={t('externalSessions.sharingVisibleAfterImport')}
                     icon={<Icon name="cloud-arrow-up" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />}
                     mode="info"
                     showChevron={false}
@@ -106,11 +110,11 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
                         testID="session-external-sharing-materialize"
                         size="small"
                         display="secondary"
-                        title={t('externalSessions.operationTitleMaterialize')}
-                        loading={availability.materializeInFlight}
-                        disabled={!availability.canStartMaterialization}
-                        onPress={availability.startMaterialization}
-                        accessibilityLabel={`${t('externalSessions.operationTitleMaterialize')}. ${subtitle}`}
+                        title={actionTitle}
+                        loading={availability.materializeInFlight || availability.resumeInFlight}
+                        disabled={stoppedReason === null ? !availability.canStartMaterialization : !availability.canResumePartialImport}
+                        onPress={stoppedReason === null ? availability.startMaterialization : availability.resumePartialImport}
+                        accessibilityLabel={`${actionTitle}. ${subtitle}`}
                     /></View>}
                 />
             </ItemGroup>
@@ -119,17 +123,17 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
     if (sharingPresentation.state === 'import_incomplete') {
         const { materializeInFlight, canResumePartialImport, resumeInFlight } = availability;
         const title = materializeInFlight ? t('externalSessions.operationTitleMaterialize')
-            : canResumePartialImport ? t('externalSessions.operationActionResume')
+            : canResumePartialImport ? availability.resumeTitle
                 : t('externalSessions.sharingImportIncomplete');
-        const subtitle = materializeInFlight ? undefined
-            : canResumePartialImport ? t('externalSessions.sharingImportIncomplete')
-                : availability.sourceMachineUnavailableReason ?? t('externalSessions.sharingActionAwaitingAvailability');
+        const cause = materializeInFlight ? null
+            : canResumePartialImport ? stoppedReason ?? t('externalSessions.sharingImportIncomplete')
+                : availability.sourceMachineUnavailableReason ?? stoppedReason ?? t('externalSessions.sharingActionAwaitingAvailability');
         return (
             <ItemGroup>
                 <Item
                     testID="session-external-sharing-resume"
                     title={title}
-                    subtitle={subtitle}
+                    subtitle={[cause, t('externalSessions.sharingVisibleAfterImport')].filter(Boolean).join(' ')}
                     icon={<Icon name="cloud-arrow-up" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />}
                     loading={materializeInFlight || resumeInFlight}
                     disabled={!canResumePartialImport || materializeInFlight || resumeInFlight}
@@ -142,6 +146,9 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
     }
     if (sharingPresentation.state === 'shared_snapshot_stale') {
         const staleAt = sharingPresentation.materializedThroughSourceAt;
+        const updateTitle = stoppedReason === null ? t('externalSessions.sharingUpdateSharedCopy') : availability.resumeTitle;
+        const updateSubtitle = stoppedReason === null ? availability.updateSharedCopySubtitle
+            : availability.sourceMachineUnavailableReason ?? stoppedReason;
         return (
             <ItemGroup>
                 {staleAt !== null ? (
@@ -157,14 +164,14 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
                 ) : null}
                 <Item
                     testID="session-external-sharing-update"
-                    title={t('externalSessions.sharingUpdateSharedCopy')}
-                    subtitle={availability.updateSharedCopySubtitle}
+                    title={updateTitle}
+                    subtitle={updateSubtitle}
                     icon={<Icon name="arrow-clockwise" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />}
-                    loading={availability.materializeInFlight}
-                    disabled={!availability.canStartMaterialization}
-                    onPress={availability.startMaterialization}
+                    loading={availability.materializeInFlight || availability.resumeInFlight}
+                    disabled={stoppedReason === null ? !availability.canStartMaterialization : !availability.canResumePartialImport}
+                    onPress={stoppedReason === null ? availability.startMaterialization : availability.resumePartialImport}
                     showChevron={false}
-                    accessibilityLabel={`${t('externalSessions.sharingUpdateSharedCopy')}. ${availability.updateSharedCopySubtitle}`}
+                    accessibilityLabel={`${updateTitle}. ${updateSubtitle}`}
                 />
             </ItemGroup>
         );

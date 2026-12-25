@@ -7143,6 +7143,7 @@ const externalSessionOperationTranslations = { ja: {
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `このセッションのトランスクリプトは ${machine} にあります。共有するには Happier にインポートしてください。`,
     sharingImportIncomplete: 'インポート中または未完了です。共有する前にインポートを再開してください。',
+    sharingVisibleAfterImport: '追加した人には、インポート後に表示されます。',
     sharingTranscriptUnavailableTitle: 'トランスクリプトを利用できません',
     transcriptRetainedRefreshFailedTitle: '最後に取得したトランスクリプトを表示しています',
     cloudTranscriptUnavailable: "クラウドの会話履歴を取得できません",

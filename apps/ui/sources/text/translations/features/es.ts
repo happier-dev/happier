@@ -7081,6 +7081,7 @@ const externalSessionOperationTranslations = { es: {
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `La transcripción de esta sesión está en ${machine}. Impórtala a Happier para compartirla.`,
     sharingImportIncomplete: 'La importación está en curso o incompleta. Reanúdala antes de compartir.',
+    sharingVisibleAfterImport: 'Las personas que añadas la verán cuando se haya importado.',
     sharingTranscriptUnavailableTitle: 'Transcripción no disponible',
     transcriptRetainedRefreshFailedTitle: 'Mostrando la última transcripción conocida',
     cloudTranscriptUnavailable: "Transcripción de la nube no disponible",

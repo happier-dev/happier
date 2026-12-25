@@ -30,6 +30,8 @@ function availability(overrides: Partial<ExternalSessionSharingAvailability>): E
         updateSharedCopySubtitle: 'Refresh the shared snapshot.',
         materializeInFlight: false,
         startMaterialization: vi.fn(),
+        stoppedReason: null,
+        resumeTitle: t('externalSessions.operationActionResume'),
         canResumePartialImport: false,
         resumeInFlight: false,
         resumePartialImport: vi.fn(),
@@ -48,6 +50,8 @@ describe('SessionExternalSharingAvailabilitySection', () => {
         );
 
         expect(screen.findByTestId('session-external-sharing-materialize')).not.toBeNull();
+        // People may already be added: the notice says that they wait for the import too.
+        expect(screen.getTextContent()).toContain(t('externalSessions.sharingVisibleAfterImport'));
         await screen.pressByTestIdAsync('session-external-sharing-materialize');
         expect(startMaterialization).toHaveBeenCalledTimes(1);
     });
@@ -91,6 +95,38 @@ describe('SessionExternalSharingAvailabilitySection', () => {
         );
         await updateScreen.pressByTestIdAsync('session-external-sharing-update');
         expect(startMaterialization).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        { state: 'requires_persisted_import', control: 'session-external-sharing-materialize' },
+        { state: 'shared_snapshot_stale', control: 'session-external-sharing-update' },
+    ] as const)('says why an import stopped and continues it in place of starting one ($state)', async ({ state, control }) => {
+        const resumePartialImport = vi.fn();
+        const startMaterialization = vi.fn();
+        const screen = await renderScreen(
+            <SessionExternalSharingAvailabilitySection
+                snapshot={readySnapshot}
+                availability={availability({
+                    sharingPresentation: {
+                        shareable: state === 'shared_snapshot_stale',
+                        state,
+                        machineName: 'Studio',
+                        action: 'resume_awaiting_action_owner',
+                        materializedThroughSourceAt: null,
+                    },
+                    canStartMaterialization: false,
+                    stoppedReason: t('externalSessions.operationErrorSourceChanged'),
+                    canResumePartialImport: true,
+                    resumePartialImport,
+                    startMaterialization,
+                })}
+            />,
+        );
+        expect(screen.getTextContent()).toContain(t('externalSessions.operationErrorSourceChanged'));
+        expect(screen.getTextContent()).toContain(t('externalSessions.operationActionResume'));
+        await screen.pressByTestIdAsync(control);
+        expect(resumePartialImport).toHaveBeenCalledTimes(1);
+        expect(startMaterialization).not.toHaveBeenCalled();
     });
 
     it('keeps exact-snapshot failure visible and retryable', async () => {

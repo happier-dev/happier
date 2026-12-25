@@ -46,7 +46,8 @@ export function resolveExternalSessionSharingPresentation(input: Readonly<{
             action: materializing
                 ? 'materialize_in_flight'
                 : operation.blocksNewOperation
-                    ? 'none'
+                    // A stopped operation is continued where it stopped; a running one is waited for.
+                    ? operation.running ? 'none' : 'resume_awaiting_action_owner'
                     : published ? 'update_awaiting_action_owner' : 'import_awaiting_action_owner',
         };
     }

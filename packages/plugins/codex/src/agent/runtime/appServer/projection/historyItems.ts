@@ -18,7 +18,9 @@ export function projectCodexNativeHistoryItem(item: Readonly<Record<string, unkn
     const text = readProviderEventText({ item }, ['text', 'message']);
     return text === null ? null : [{ type: 'assistant-text', text, sidechainId: null }];
   }
-  const events = projectCodexAppServerToolEventsFromNotification({ method: 'item/completed', notificationParams: { item } });
+  // A tool still running has no result yet. Its call keeps the same place when the result follows.
+  const method = item.status === 'inProgress' ? 'item/started' : 'item/completed';
+  const events = projectCodexAppServerToolEventsFromNotification({ method, notificationParams: { item } });
   if (events.length) return events;
   if (item.type === 'reasoning' || item.type === 'hookPrompt' || item.type === 'contextCompaction') return [];
   return null;

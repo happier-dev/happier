@@ -291,8 +291,16 @@ export const SetSessionAccessGrantRequestV1Schema = lazyZodSchema(() => z.strict
   }
 })));
 export type SetSessionAccessGrantRequestV1 = z.infer<typeof SetSessionAccessGrantRequestV1Schema>;
+/** Why nobody but the owner can read a Session yet: its conversation is not published to the Home. */
+export const SESSION_TRANSCRIPT_NOT_SHAREABLE_V1 = 'session_transcript_not_shareable' as const;
+/** Said beside a recorded grant: it is kept, and takes effect with the import. */
+export const SESSION_ACCESS_GRANT_AFTER_IMPORT_NOTE_V1 = {
+  code: SESSION_TRANSCRIPT_NOT_SHAREABLE_V1,
+  message: 'Access is saved. They see this Session only once its conversation is imported into Happier; you need not add them again.',
+} as const;
 export const SetSessionAccessGrantResponseV1Schema = lazyZodSchema(() => z.strictObject({
   changed: z.boolean(), grant: SessionAccessGrantV1Schema,
+  note: z.optional(z.strictObject({ code: z.literal(SESSION_TRANSCRIPT_NOT_SHAREABLE_V1), message: z.string() })),
 }));
 export type SetSessionAccessGrantResponseV1 = z.infer<typeof SetSessionAccessGrantResponseV1Schema>;
 

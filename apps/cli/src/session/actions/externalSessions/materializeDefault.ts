@@ -55,15 +55,11 @@ const MAX_CAPTURE_PAGES = 10_000;
 const CAPTURE_MAX_ITEMS = 200;
 const CAPTURE_MAX_BYTES = 512 * 1024;
 
-// Continuation pages may omit the optional source tail. Read-after and final
-// validation still verify the captured boundary after paging.
-function preservesCapturedTranscriptTail(
-  page: ExternalSessionTranscriptPage,
-  capturedTail: string | null,
-  pageIndex: number,
-) {
-  return (!page.truncated || hasRequiredTranscriptDiagnostics(page))
-    && (page.tailCursor === capturedTail || (pageIndex > 0 && page.tailCursor === null));
+// A page's tail cursor is opaque: a continuation may omit it, name the end of its own page, or spell
+// the captured position differently. Whether the captured boundary still holds is the source's answer
+// to reading after it, once paging is done.
+function isCompleteTranscriptPage(page: ExternalSessionTranscriptPage): boolean {
+  return !page.truncated || hasRequiredTranscriptDiagnostics(page);
 }
 
 function hasRequiredTranscriptDiagnostics(page: ExternalSessionTranscriptPage): boolean {
@@ -736,7 +732,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       let page = capture.firstPage;
       let pageIndex = 0;
       for (; pageIndex < MAX_CAPTURE_PAGES; pageIndex += 1) {
-        const stillCurrent = preservesCapturedTranscriptTail(page, capture.capturedTailCursor, pageIndex);
+        const stillCurrent = isCompleteTranscriptPage(page);
         const prepared = await stageRequiredHistoricalItems({
           transcriptItems: page.items,
           workingDirectory,
@@ -846,15 +842,15 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         }
       }
 
-      const finalPage = await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
+      // Catch-up ended because the source has nothing after the cursor. A source that gave no cursor
+      // cannot say that, so it must still have none.
+      const continuous = catchUpCursor !== null || (await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
         source: linked.source,
         remoteSessionId: linked.remoteSessionId,
         direction: 'older',
         maxBytes: CAPTURE_MAX_BYTES,
         maxItems: 1,
-      }));
-      const finalTail = finalPage.tailCursor;
-      const finalMatches = finalTail === catchUpCursor;
+      }))).tailCursor === null;
       yield {
         groupId: `historical-final-validation:${catchUpIndex}`,
         replayOrder: -1 - catchUpIndex,
@@ -863,11 +859,11 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
           availability: 'reachable' as const,
           sourceIdentity: capture.sourceIdentity,
           sourceGeneration: request.source.sourceGeneration,
-          revision: revisionForTail(capture.sourceIdentity, finalTail),
-          relationshipToCapture: finalMatches
-            ? finalTail === capture.capturedTailCursor ? 'same' as const : 'appended' as const
+          revision: revisionForTail(capture.sourceIdentity, catchUpCursor),
+          relationshipToCapture: continuous
+            ? catchUpCursor === capture.capturedTailCursor ? 'same' as const : 'appended' as const
             : 'rewritten' as const,
-          eof: finalMatches,
+          eof: continuous,
         },
       };
     },
@@ -905,7 +901,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         if (finalTail === null && !hasRequiredTranscriptDiagnostics(page)) return;
         const seenCursors = new Set<string>();
         for (let pageIndex = 0; pageIndex < MAX_CAPTURE_PAGES; pageIndex += 1) {
-          if (!preservesCapturedTranscriptTail(page, finalTail, pageIndex)) {
+          if (!isCompleteTranscriptPage(page)) {
             throw new ExternalSessionMaterializeSourceInterruptionError(
               'source_changed',
               'External session source changed during final catch-up.',
@@ -973,22 +969,14 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         // A diagnostic-only page establishes the refusal but has no valid
         // cursor to use for a success witness.
         if (finalTail === null) return;
-        const finalPage = await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
+        const continuity = await readTranscriptSource(() => resolved.providerOps.readAfterTranscript!({
           source: current.linked.source,
           remoteSessionId: current.linked.remoteSessionId,
-          direction: 'older',
+          cursor: finalTail,
           maxBytes: CAPTURE_MAX_BYTES,
           maxItems: 1,
-        }));
-        if (
-          finalPage.tailCursor !== finalTail
-          || finalPage.truncated
-        ) {
-          throw new ExternalSessionMaterializeSourceInterruptionError(
-            'source_changed',
-            'External session source changed during final catch-up validation.',
-          );
-        }
+        }), 'External session transcript source could not be read before finalization.');
+        requireContinuousReadAfter(continuity, finalTail);
         yield {
           groupId: `final-empty-validation:${createHash('sha256')
             .update(finalTail, 'utf8')
@@ -1070,41 +1058,21 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
           'External session final catch-up exceeded its bounded page limit.',
         );
       }
-      const finalCurrent = current;
-      const finalResolved = resolved;
-      // Cursors are opaque. A catch-up cursor and a page tail at the same position can be
-      // different strings (a source may carry resume state in one), so only then does the
-      // source itself decide whether the catch-up cursor is still at its end.
-      const finalPage = await readTranscriptSource(() => finalResolved.providerOps.pageTranscript!({
-        source: finalCurrent.linked.source,
-        remoteSessionId: finalCurrent.linked.remoteSessionId,
+      // The source just said that nothing follows the cursor. Lines written since then belong to the
+      // next catch-up; this read only finds records at the end that cannot be read.
+      const finalPage = await readTranscriptSource(() => resolved.providerOps.pageTranscript!({
+        source: current.linked.source,
+        remoteSessionId: current.linked.remoteSessionId,
         direction: 'older',
         maxBytes: CAPTURE_MAX_BYTES,
         maxItems: 1,
       }));
-      let requiredDiagnostics = finalPage.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required') ?? [];
-      if (requiredDiagnostics.length === 0) {
-        let alreadyCurrent = !finalPage.truncated && finalPage.tailCursor === cursor;
-        if (!finalPage.truncated && !alreadyCurrent) {
-          const continuity = await readTranscriptSource(() => finalResolved.providerOps.readAfterTranscript!({
-            source: finalCurrent.linked.source,
-            remoteSessionId: finalCurrent.linked.remoteSessionId,
-            cursor,
-            maxBytes: CAPTURE_MAX_BYTES,
-            maxItems: 1,
-          }), 'External session transcript source could not be read before finalization.');
-          alreadyCurrent = continuity.outcome === 'already_current';
-          requireContinuousReadAfter(continuity, cursor);
-          if (continuity.outcome === 'read_failed' || continuity.outcome === 'advanced') {
-            requiredDiagnostics = continuity.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required') ?? [];
-          }
-        }
-        if (!alreadyCurrent && requiredDiagnostics.length === 0) {
-          throw new ExternalSessionMaterializeSourceInterruptionError(
-            'source_changed',
-            'External session source was rewritten before finalization.',
-          );
-        }
+      const requiredDiagnostics = finalPage.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required') ?? [];
+      if (finalPage.truncated && requiredDiagnostics.length === 0) {
+        throw new ExternalSessionMaterializeSourceInterruptionError(
+          'source_changed',
+          'External session source was rewritten before finalization.',
+        );
       }
       if (appendedPageCount === 0 && requiredDiagnostics.length === 0) return;
       yield {

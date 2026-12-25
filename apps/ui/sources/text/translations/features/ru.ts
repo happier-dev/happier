@@ -7218,6 +7218,7 @@ const externalSessionOperationTranslations = { ru: {
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `История этой сессии находится на машине ${machine}. Импортируйте её в Happier, чтобы поделиться.`,
     sharingImportIncomplete: 'Импорт выполняется или не завершён. Продолжите импорт перед публикацией.',
+    sharingVisibleAfterImport: 'Добавленные люди увидят её после импорта.',
     sharingTranscriptUnavailableTitle: 'История недоступна',
     transcriptRetainedRefreshFailedTitle: 'Показана последняя известная история',
     cloudTranscriptUnavailable: "Облачная история недоступна",

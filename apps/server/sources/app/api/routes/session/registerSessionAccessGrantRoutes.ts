@@ -13,7 +13,7 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { type Fastify } from "../../types";
 import { inspectSessionAccessCandidatesInTx, resolveSessionAccessPrincipalsInTx } from "@/app/session/access/sessionAccessPrincipalResolution";
 import { SessionAccessCandidatesInspectRequestV1Schema, SessionAccessCandidatesInspectResponseV1Schema, SessionAccessGrantListSignInRefusalV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, PrepareInitialSessionGrantRecipientRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { SESSION_ACCESS_GRANT_AFTER_IMPORT_NOTE_V1, PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, PrepareInitialSessionGrantRecipientRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { prepareInitialSessionGrantRecipientInTx } from '@/app/session/access/sessionAccessGrantService';
 
 const ErrorSchema = z.object({ error: z.string(), reason: z.optional(SessionTeamCredentialBindingRejectionV1Schema) });
@@ -184,7 +184,8 @@ export function registerSessionAccessGrantRoutes(app: Fastify) {
                     subject: result.subject,
                     ...result.value,
                 };
-        return reply.send({ changed: result.changed, grant });
+        return reply.send({ changed: result.changed, grant,
+            ...(result.transcriptShareable ? {} : { note: SESSION_ACCESS_GRANT_AFTER_IMPORT_NOTE_V1 }) });
     });
     collaborationApp.post("/v2/sessions/access-grants/remove", {
         preHandler: app.authenticate,
