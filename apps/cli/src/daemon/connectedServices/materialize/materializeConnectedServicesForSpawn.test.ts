@@ -25,6 +25,7 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 import { AccountSettingsSchema, buildConnectedServiceCredentialRecord, buildQualifiedPluginContributionKey, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import * as nativeFilesystem from '@happier-dev/plugin-sdk/fs';
 import { resolveCodexRuntimeHomeEnvironment } from '../../../../../../packages/plugins/codex/src/agent/auth/services/state/sharing/files';
 import { ApiClient } from '@/api/api';
@@ -377,9 +378,10 @@ it.skipIf(process.platform !== 'linux')('persists the admitted Account policy in
     };
     expect(await materializeAndLaunch({ mode: 'days', days: 365 })).toEqual({ cleanupPeriodDays: 365, theme: 'member' });
     expect(await materializeAndLaunch(null)).toEqual({ cleanupPeriodDays: 365, theme: 'member' });
-    expect(await materializeAndLaunch({ mode: 'providerDefault' })).toEqual({ theme: 'member' });
+    // A saved choice without a minimum leaves the person's file as it is.
+    expect(await materializeAndLaunch({ mode: 'providerDefault' })).toEqual({ cleanupPeriodDays: 365, theme: 'member' });
     for (const unavailable of ['plugin', 'version', 'agent', 'build'] as const) {
-      expect(await materializeAndLaunch({ mode: 'days', days: 36500 }, unavailable)).toEqual({ theme: 'member' });
+      expect(await materializeAndLaunch({ mode: 'days', days: 36500 }, unavailable)).toEqual({ cleanupPeriodDays: 365, theme: 'member' });
     }
   } finally {
     await result?.cleanupOnExit?.();
@@ -1055,7 +1057,9 @@ describe('materializeConnectedServicesForSpawn', () => {
         accountSettings: {
           connectedServicesProviderStateSharingSettingsV1: {
             v: 1, defaults: { configMode: 'isolated', stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {} },
-          ...(enabled ? { connectedAccountStatusEnabledByTargetKey: { 'agent:happier.agent.antigravity/antigravity': true } } : {}),
+          // Each Antigravity account asks for itself.
+          ...(enabled ? { connectedServicesAccountUsageReadsByServiceIdV1: {
+            [buildQualifiedConnectedAccountLocalSubjectId({ service: scope.serviceRefs[0]!, accountId: 'status-profile' })]: true } } : {}),
         },
       });
       const selection = result?.sessionConnectedAccounts?.find(candidate => candidate.purpose === 'model_upstream');
@@ -1072,7 +1076,7 @@ describe('materializeConnectedServicesForSpawn', () => {
     { agentId: 'devin', serviceId: 'devin-cloud-account', purpose: 'devin-rest', cloud: true },
     { agentId: 'droid', serviceId: 'factory-cloud', purpose: 'factory-cloud', cloud: true },
     { agentId: 'devin', serviceId: 'devin-cloud-account', purpose: 'devin-rest', cloud: false },
-  ] as const)('projects the admitted $agentId HTTP credential identity only for Cloud launch (cloud: $cloud)', async ({ agentId, serviceId, purpose, cloud }) => {
+  ] as const)('uses the chosen $agentId Cloud account for a Cloud launch only (cloud: $cloud)', async ({ agentId, serviceId, purpose, cloud }) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-cloud-launch-binding-'));
     const consumer = { pluginId: `happier.agent.${agentId}`, localId: agentId };
     const service = { pluginId: consumer.pluginId, localId: serviceId };
@@ -1100,9 +1104,14 @@ describe('materializeConnectedServicesForSpawn', () => {
             configurationReady: true, configurationRevision: null, kind: 'token', expiresAt: null, scopes: [], }],
         }), readGroup: async () => { throw new Error('Profile launch must not read a group'); } },
       });
+      if (!cloud) {
+        // A launch on this computer has no use for a Cloud account, and says so instead of leaving the choice out.
+        expect(prepared).toMatchObject({ ok: false, result: { errorCode: 'SPAWN_VALIDATION_FAILED' } });
+        return;
+      }
       expect(prepared).toMatchObject({ ok: true });
       if (!prepared.ok) throw new Error('Expected the selected Account to be admitted');
-      expect(prepared.sessionConnectedAccounts).toEqual(cloud ? [{ purpose, account }] : undefined);
+      expect(prepared.sessionConnectedAccounts).toEqual([{ purpose, account }]);
     } finally {
       if (prepared?.ok) {
         await prepared.auth?.materializationPurposeLease?.dispose();
@@ -3089,7 +3098,6 @@ describe('materializeConnectedServicesForSpawn', () => {
       connectedAccountMaterializationAuthority: LEGACY_UNFENCED_ONE_SHOT_MATERIALIZATION_AUTHORITY,
       recordsByServiceId: new Map([['claude-subscription', setup]]),
       processEnv: {
-        ...process.env,
         CLAUDE_CONFIG_DIR: sourceClaudeConfigDir,
       },
     } satisfies MaterializeParams;
