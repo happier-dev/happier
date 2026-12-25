@@ -2271,6 +2271,7 @@ describe('Channels mounted provider setup recovery', () => {
   it.each([
     { name: 'the place is still being removed', shown: 'channels-provider-setup-being-removed', text: 'is still being removed' },
     { name: 'the place was already connected', shown: 'channels-connection-created-continue-status', text: 'already connected' },
+    { name: 'the app refuses it', shown: 'channels-provider-setup-creation-failed', text: 'The bot is not in this workspace.' },
   ])('never says a connection was created when $name', async ({ shown, text }) => {
     const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       if (request.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare) {
@@ -2278,6 +2279,7 @@ describe('Channels mounted provider setup recovery', () => {
           overlapSafety: 'safe', replayContinuity: 'none', outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' } };
       }
       if (text === 'already connected') return { kind: 'rejoined', connectionId: 'connection-1' };
+      if (text.startsWith('The bot')) return { kind: 'notReady', reason: 'permissionMissing', diagnostic: text };
       throw new PluginError({ code: 'channels_connection_being_removed', message: 'Still being removed.', retryable: true });
     });
     const fixture = await createPluginUiTestkit({
@@ -9155,6 +9157,7 @@ describe('Channels connection lifecycle actions', () => {
   it.each([
     { app: 'has one way for messages to arrive', prepared: 'ready' },
     { app: 'still sends its messages the way it did before', prepared: 'requiresRemediation' },
+    { app: 'refuses the transfer', prepared: 'refused' },
   ])('transfers to a setup whose app $app', async ({ prepared }) => {
     const transferred: unknown[] = [];
     const fixture = await createPluginUiTestkit({
@@ -9187,6 +9190,7 @@ describe('Channels connection lifecycle actions', () => {
             };
           }
           transferred.push(input);
+          if (prepared === 'refused') return { kind: 'notReady', reason: 'permissionMissing', diagnostic: 'The bot is not in this workspace.' };
           return { kind: 'transferred', connectionId: 'connection-1', revision: 2, authorityEpoch: 2 };
         },
         readResource: async ({ resource }) => resourceFixtureLocalId(resource) === BINDINGS_RESOURCE.localId
@@ -9207,6 +9211,10 @@ describe('Channels connection lifecycle actions', () => {
       expect(transferArrival()?.querySelector('[aria-haspopup]')).toBeNull();
       await fixture.press(await fixture.getByRole('button', { name: 'Confirm transfer' }));
       await vi.waitFor(() => expect(transferred).toEqual([expect.objectContaining({ selectedTransport: 'durablePush' })]));
+      if (prepared === 'refused') {
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connection-transfer-result-failed"]')?.textContent)
+          .toContain('The bot is not in this workspace.'));
+      }
     } finally {
       await fixture.dispose();
     }

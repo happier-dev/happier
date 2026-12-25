@@ -515,7 +515,7 @@ describe('Discord Channels provider Actions', () => {
     ]);
   });
 
-  it.each([0, 86_400_000])('materializes the exact selected bot account before verifying its identities with reset_after %i', async (resetAfterMs) => {
+  it('materializes the exact selected bot account before verifying its identities', async () => {
     const requests: Array<Readonly<{ url: string; headers?: Readonly<Record<string, string>> }>> = [];
     const { context, materialize } = channelsCallerContext({
       async request(request) {
@@ -525,17 +525,6 @@ describe('Discord Channels provider Actions', () => {
         }
         if (request.url.endsWith('/users/@me')) {
           return jsonResponse({ id: 'discord-bot-1', username: 'Happier', bot: true });
-        }
-        if (request.url.endsWith('/gateway/bot')) {
-          return jsonResponse({
-            url: 'wss://gateway.discord.gg',
-            session_start_limit: {
-              total: 1_000,
-              remaining: 999,
-              reset_after: resetAfterMs,
-              max_concurrency: 1,
-            },
-          });
         }
         throw new Error(`Unexpected Discord request: ${request.url}`);
       },
@@ -575,14 +564,30 @@ describe('Discord Channels provider Actions', () => {
           'user-agent': 'DiscordBot (https://happier.dev, 0.0.0)',
         },
       }),
-      expect.objectContaining({
-        url: 'https://discord.com/api/v10/gateway/bot',
-        headers: {
-          authorization: 'Bot bot-token',
-          'user-agent': 'DiscordBot (https://happier.dev, 0.0.0)',
-        },
-      }),
     ]);
+  });
+
+  it('connects a bot at once after its review, within the two gateway reads Discord allows in five seconds', async () => {
+    let gatewayReads = 0;
+    const { context } = channelsCallerContext({
+      async request(request) {
+        if (request.url.endsWith('/oauth2/applications/@me')) return jsonResponse({ id: 'application-1', name: 'Happier Discord' });
+        if (request.url.endsWith('/users/@me')) return jsonResponse({ id: 'discord-bot-1', username: 'Happier', bot: true });
+        gatewayReads += 1;
+        return gatewayReads > 2 ? jsonResponse({ message: 'You are being rate limited.', retry_after: 4.5 }, 429) : jsonResponse({
+          url: 'wss://gateway.discord.gg',
+          session_start_limit: { total: 1_000, remaining: 999, reset_after: 0, max_concurrency: 1 },
+        });
+      },
+    });
+    const caller = context as Parameters<typeof setupDiscordChannels>[1];
+    // The review prepares the bot; creating the connection prepares it again and then tests it.
+    await setupDiscordChannels({ credentialRef }, caller);
+    const setup = await setupDiscordChannels({ credentialRef }, caller);
+    await expect(testDiscordConnection({
+      v: 1, connectionId: 'connection-1', providerConnectionKey: setup.providerConnectionKey,
+      providerConfigVersion: setup.providerConfigVersion, providerConfig: setup.providerConfig, credentialRef, selectedTransport: 'socket',
+    }, caller)).resolves.toMatchObject({ kind: 'ready' });
   });
 
   it('classifies exact Connected Account materialization failures before any Discord delivery effect', async () => {

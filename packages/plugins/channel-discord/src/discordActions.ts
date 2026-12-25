@@ -398,22 +398,13 @@ export async function setupDiscordChannels(
   if ('kind' in api) {
     throw new PluginError({ code: `discord_bot_${api.reason}`, message: api.diagnostic ?? 'Discord is unavailable.' });
   }
-  // Gateway Bot is the current authority for the Identify session-start
-  // budget and URL. Setup does not persist this transient transport fact, but
-  // it verifies that a selected bot can obtain it before core creates a socket
-  // connection that would otherwise fail only in the background service.
-  const [identity, gateway] = await Promise.all([
-    api.getIdentity({ signal: context.signal }),
-    api.getGatewayBot({ signal: context.signal }),
-  ]);
+  // The connection test core runs before it creates the connection reads the Gateway.
+  // Discord allows two of those reads in five seconds, so setup doesn't add its own.
+  const identity = await api.getIdentity({ signal: context.signal });
   context.signal.throwIfAborted();
   if ('kind' in identity) {
     const failure = failureFromApi(identity);
     throw new PluginError({ code: `discord_bot_${failure.reason}`, message: failure.diagnostic ?? 'Discord is unavailable.' });
-  }
-  if ('kind' in gateway) {
-    const failure = failureFromApi(gateway);
-    throw new PluginError({ code: `discord_gateway_${failure.reason}`, message: failure.diagnostic ?? 'Discord Gateway is unavailable.' });
   }
   return ConversationProviderSetupResultV1Schema.parse(createDiscordSetupResult(identity, credentialRef));
 }

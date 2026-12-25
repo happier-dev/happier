@@ -222,17 +222,6 @@ describe('Discord Channel plugin activation', () => {
         if (request.url.endsWith('/users/@me')) {
           return discordResponse({ id: 'discord-bot-1', username: 'Happier', bot: true });
         }
-        if (request.url.endsWith('/gateway/bot')) {
-          return discordResponse({
-            url: 'wss://gateway.discord.gg',
-            session_start_limit: {
-              total: 1_000,
-              remaining: 999,
-              reset_after: 86_400_000,
-              max_concurrency: 1,
-            },
-          });
-        }
         throw new Error(`Unexpected Discord request: ${request.url}`);
       });
       await expect(setup(discordSetupInput, providerActionContext({
@@ -245,7 +234,7 @@ describe('Discord Channel plugin activation', () => {
         integrationPrincipal: { id: 'discord:bot:discord-bot-1', label: 'Happier' },
       });
       expect(authorizedMaterialize).toHaveBeenCalledTimes(1);
-      expect(authorizedRequest).toHaveBeenCalledTimes(3);
+      expect(authorizedRequest).toHaveBeenCalledTimes(2);
     } finally {
       await testkit.dispose();
     }

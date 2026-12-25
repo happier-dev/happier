@@ -56,17 +56,17 @@ function makeContext(request: (input: { url: string }) => Promise<ReturnType<typ
 }
 
 describe('W51-D Discord Actions performance contracts', () => {
-  it('overlaps getIdentity and getGatewayBot in setupDiscordChannels and testDiscordConnection', async () => {
-    for (const mode of ['setup', 'test'] as const) {
+  it('overlaps the reads of setupDiscordChannels and testDiscordConnection', async () => {
+    for (const [mode, reads] of [['setup', 2], ['test', 3]] as const) {
       let inFlight = 0;
       let maxInFlight = 0;
-      const allThreeStarted = createDeferred();
+      const allStarted = createDeferred();
 
       const ctx = makeContext(async (req) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
-        if (inFlight >= 3) allThreeStarted.resolve();
-        await Promise.race([allThreeStarted.promise, new Promise((r) => setTimeout(r, 25))]);
+        if (inFlight >= reads) allStarted.resolve();
+        await Promise.race([allStarted.promise, new Promise((r) => setTimeout(r, 25))]);
         inFlight -= 1;
         if (req.url.endsWith('/oauth2/applications/@me')) return jsonResponse({ id: 'app-1', flags: 1 << 18 });
         if (req.url.endsWith('/users/@me')) return jsonResponse({ id: 'bot-1', username: 'Happier', bot: true });
@@ -95,7 +95,7 @@ describe('W51-D Discord Actions performance contracts', () => {
         expect(res.kind).toBe('ready');
       }
       console.log(`[W51-D METRIC] discord ${mode} maxInFlight=${maxInFlight}`);
-      expect(maxInFlight).toBe(3);
+      expect(maxInFlight).toBe(reads);
     }
   });
 });

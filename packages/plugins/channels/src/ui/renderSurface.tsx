@@ -3766,7 +3766,7 @@ function resolverRefusalCopy(refusal: ResolverRefusal, t: Translate): readonly [
   }
   return [
     t('plugins.channels.surface.resolverRefusedTitle', 'The provider refused this search'),
-    refusal.diagnostic ?? providerFailureReasonDescription(refusal.reason, t),
+    providerFailureText(refusal, t),
   ];
 }
 
@@ -11753,7 +11753,7 @@ function ConnectionTransferControls(props: Readonly<{
               testID="channels-connection-transfer-result-failed"
               tone="warning"
               title={props.t('plugins.channels.surface.connectionTransferFailedTitle', 'Could not transfer the connection')}
-              description={props.t(
+              description={settledConnectionRefusal(transferAction.execution, props.t) ?? props.t(
                 'plugins.channels.surface.connectionTransferResultFailedDescription',
                 'The provider did not accept this replacement. Refresh connection details and make a new provider selection before trying again.',
               )}
@@ -12027,7 +12027,7 @@ function useConnectionRetest(props: ConnectionRetestProps): Readonly<{
             testID="channels-connection-retest-not-ready"
             tone="warning"
             title={props.t('plugins.channels.surface.connectionRetestNotReadyTitle', 'The connection is still not working')}
-            description={verdict.diagnostic ?? providerFailureReasonDescription(verdict.reason, props.t)}
+            description={providerFailureText(verdict, props.t)}
           />
         ) : null}
         {retestAction.execution.status === 'error' ? (
@@ -12087,13 +12087,21 @@ function ConnectionRetestControls(props: Readonly<{
   );
 }
 
+/** Why the app refused to be connected or transferred: the settled Action says it. */
+function settledConnectionRefusal(execution: PluginActionExecution, t: Translate): string | undefined {
+  if (execution.status !== 'success') return undefined;
+  const settled = ConversationConnectionTransferResultV1Schema.safeParse(execution.result);
+  return settled.success && settled.data.kind === 'notReady' ? providerFailureText(settled.data, t) : undefined;
+}
+
 /**
  * The provider-neutral reason vocabulary the connection test already shares
  * with every other provider failure. It is projected here, never re-derived
  * into a Channels-local health verdict.
  */
-function providerFailureReasonDescription(reason: string, t: Translate): string {
-  switch (reason) {
+function providerFailureText(failure: Readonly<{ reason: string; diagnostic?: string }>, t: Translate): string {
+  if (failure.diagnostic !== undefined) return failure.diagnostic;
+  switch (failure.reason) {
     case 'credentialInvalid':
       return t(
         'plugins.channels.surface.providerFailureCredentialInvalid',
@@ -14196,7 +14204,7 @@ function ProviderSetupPicker(props: Readonly<{
           testID="channels-provider-setup-creation-failed"
           tone="warning"
           title={props.t('plugins.channels.surface.providerCreationFailedTitle', 'Could not create the connection')}
-          description={props.t(
+          description={settledConnectionRefusal(createAction.execution, props.t) ?? props.t(
             'plugins.channels.surface.providerCreationFailedDescription',
             'The connection was not saved. Review the setup and try again.',
           )}
