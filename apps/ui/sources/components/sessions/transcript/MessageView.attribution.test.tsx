@@ -1135,6 +1135,30 @@ describe('MessageView Account attribution', () => {
             expect(screen.findHostByTestId('transcript-account-attribution:continuation')?.props.accessibilityLabel).toBe(sentBy);
         });
 
+        it.each([
+            ['another person\u2019s Agent', 'account-alice', 'message.accountActorSentBy(name=Alice)'],
+            ['the viewer\u2019s own host', 'viewer-a', undefined],
+        ] as const)('names who a message sent through an Agent is from (%s)', async (_case, accountId, sentBy) => {
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true });
+            const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp');
+            const screen = await renderScreen(
+                <MessageView
+                    sessionId="transcript"
+                    serverId={home.id}
+                    metadata={null}
+                    message={{
+                        ...authoredMessage(home.id, 'agent-sent', { accountId, firstName: 'Alice' }),
+                        meta: {
+                            ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }),
+                            [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+                        },
+                    }}
+                />,
+            );
+            expect(screen.getTextContent()).toContain('Checking the migration path');
+            expect(screen.findHostByTestId('transcript-account-attribution:agent-sent')?.props.accessibilityLabel).toBe(sentBy);
+        });
+
         it('uses the exact Home audience signal when raw Session ids collide', async () => {
             const homeA = await upsertServerProfile({ serverUrl: 'https://attribution-home-a.example.test' });
             const homeB = await upsertServerProfile({ serverUrl: 'https://attribution-home-b.example.test' });

@@ -668,13 +668,13 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
     <View style={messageContentStyle} renderToHardwareTextureAndroid={true}>
         <RecoveredHistoryIndicator message={props.message} />
         {/* A relayed Discussion message is written by the host's Account; its Discussion names the origin. */}
-        {/* A continuation's id is only a claim, so another Account that sent it stays named. */}
-        {props.message.kind === 'user-text' && (!isHostFollowInput || isContinuation) && !reactionWake && !readHostDiscussionInputMeta(props.message.meta) && (
+        {/* Host-sent words (a continuation, an Agent's message) never announce the viewer, but another Account that sent them stays named. */}
+        {props.message.kind === 'user-text' && !readHostFollowInputMeta(props.message.meta) && !reactionWake && !readHostDiscussionInputMeta(props.message.meta) && (
           <SessionMessageAccountByline
             messageId={props.message.id}
             actor={props.message.accountActor}
             viewerScope={props.messageDisplayCommon.accountActorViewerScope ?? null}
-            hasOtherNamedCollaborator={!isContinuation && props.messageDisplayCommon.hasOtherNamedCollaborator === true}
+            hasOtherNamedCollaborator={!isHostFollowInput && props.messageDisplayCommon.hasOtherNamedCollaborator === true}
           />
         )}
         {!props.hideProvenanceAttribution && !returnedAnswer && <MessageProvenanceAttribution
