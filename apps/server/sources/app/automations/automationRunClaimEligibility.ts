@@ -141,8 +141,8 @@ export function buildAutomationRunClaimEligibilityBaseWhere(
         OR: [
             { state: 'queued', assignments: runAssignmentClaimWhere(params.machineId),
                 AND: [
-                    ...(activeTriggerIds.length ? [{ OR: [{ triggerId: null }, { triggerId: { notIn: activeTriggerIds } }] }] : []),
-                    ...(cappedRuleIds.length ? [{ OR: [{ automationId: null }, { automationId: { notIn: cappedRuleIds } }] }] : []),
+                    ...(activeTriggerIds.length ? [{ OR: [{ triggerId: null }, { triggerId: { notIn: [...activeTriggerIds] } }] }] : []),
+                    ...(cappedRuleIds.length ? [{ OR: [{ automationId: null }, { automationId: { notIn: [...cappedRuleIds] } }] }] : []),
                 ] },
             { ...leasedAutomationRunClaimWhere(params.machineId),
                 ...(params.now ? { leaseExpiresAt: workerLeaseExpiredWhere(params.now) } : { leaseExpiresAt: { not: null } }) },

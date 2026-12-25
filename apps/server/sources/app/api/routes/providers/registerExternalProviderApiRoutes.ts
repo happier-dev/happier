@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import type { FastifyReply, FastifyRequest } from "fastify";
+// Declares the route option "compress".
+import type {} from "@fastify/compress";
 import * as privacyKit from "privacy-kit";
 
 const UTF8_ENCODER = new TextEncoder();

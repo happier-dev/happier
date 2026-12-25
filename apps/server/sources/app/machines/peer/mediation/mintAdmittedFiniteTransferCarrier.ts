@@ -1,5 +1,6 @@
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { AdmittedFiniteTransferCarrierV1 } from '@happier-dev/protocol/socketRpc';
+import { IrohEndpointDescriptorV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
 
@@ -31,7 +32,8 @@ export async function mintAdmittedFiniteTransferCarrier(
         readAvailableMachineIrohEndpointAuthority({ machineId: receiver.machineId, accountId: receiver.custodianAccountId, installationId: receiver.installationId }),
     ]);
     if (!exporterEndpoint || !receiverEndpoint) return undefined;
-    const { revision: _revision, ...endpoint } = exporterEndpoint;
+    const { revision: _revision, ...descriptor } = exporterEndpoint;
+    const endpoint = IrohEndpointDescriptorV1Schema.parse(descriptor);
     const minted = mintDirectRouteGrantV2({
         accountId: exporter.custodianAccountId,
         machineId: exporter.machineId,

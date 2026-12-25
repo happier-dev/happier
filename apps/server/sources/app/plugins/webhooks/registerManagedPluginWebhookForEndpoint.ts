@@ -87,12 +87,9 @@ export async function registerManagedPluginWebhookForEndpoint(
                 if (!isActiveManagedEndpoint || endpoint.providerRepositoryHookId === null) {
                     return { kind: 'result', result: polling('endpoint_unavailable') } as const;
                 }
-                return {
-                    kind: 'result',
-                    result: endpoint.providerConfirmedAt !== null
-                        ? { kind: 'webhook' }
-                        : { kind: 'pendingVerification' },
-                } as const;
+                const result: RegistrationResult = endpoint.providerConfirmedAt !== null
+                    ? { kind: 'webhook' } : { kind: 'pendingVerification' };
+                return { kind: 'result', result } as const;
             }
             if (trigger.observationTransport !== 'checkpointedPull'
                 || !trigger.watcherMachineId || !trigger.watcherMaterializationId
@@ -105,8 +102,10 @@ export async function registerManagedPluginWebhookForEndpoint(
                 triggerEventLocalId: trigger.eventLocalId, triggerSourceSelectorId: trigger.sourceSelectorId,
             });
             if (!binding) return { kind: 'result', result: polling('endpoint_unavailable') } as const;
+            const mode = trigger.automation.account.encryptionMode;
+            if (mode !== 'plain' && mode !== 'e2ee') return { kind: 'result', result: polling('endpoint_unavailable') } as const;
             const envelope = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
-                raw: trigger.definitionEnvelope, mode: trigger.automation.account.encryptionMode, binding,
+                raw: trigger.definitionEnvelope, mode, binding,
             });
             if (envelope.kind !== 'available') return { kind: 'result', result: polling('endpoint_unavailable') } as const;
             const target = await resolveCurrentPluginWebhookTargetTxV1({
@@ -164,7 +163,7 @@ export async function registerManagedPluginWebhookForEndpoint(
             const ensured = await ensurePluginWebhookEndpointV1({
                 tx, accountId: input.accountId, contribution, target, publicBaseUrl: input.publicBaseUrl, managed: true,
                 input: { webhookContribution, targetMaterialization: target.materialization, sourceInstanceId,
-                    setup: { kind: 'accountEndpointV1' }, idempotencyKey: endpointKey },
+                    setup: { kind: 'accountEndpointV1', credential: 'serverGenerated' }, idempotencyKey: endpointKey },
             });
             const endpoint = await tx.pluginWebhookEndpoint.findUniqueOrThrow({
                 where: { id: ensured.webhookEndpointId },

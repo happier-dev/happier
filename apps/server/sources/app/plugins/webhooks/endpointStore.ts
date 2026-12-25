@@ -878,7 +878,7 @@ async function readOperationV1(tx: Tx, params: Readonly<{
     return operation;
 }
 
-export async function revokePluginWebhookEndpointV1(params: Readonly<{
+type RevokePluginWebhookEndpointParams = Readonly<{
     tx?: Tx;
     accountId: string;
     webhookEndpointId: string;
@@ -886,7 +886,13 @@ export async function revokePluginWebhookEndpointV1(params: Readonly<{
     idempotencyKey: string;
     onlyIfUnused?: true;
     now?: Date;
-}>): Promise<PluginWebhookEndpointRevokeResultV1> {
+}>;
+
+/** Only a caller that asks to spare a used endpoint can be told that it is in use. */
+export function revokePluginWebhookEndpointV1(params: RevokePluginWebhookEndpointParams & Readonly<{ onlyIfUnused?: undefined }>):
+    Promise<PluginWebhookEndpointRevokeResultV1 & Readonly<{ kind: "revoked" | "alreadyRevoked" }>>;
+export function revokePluginWebhookEndpointV1(params: RevokePluginWebhookEndpointParams): Promise<PluginWebhookEndpointRevokeResultV1>;
+export async function revokePluginWebhookEndpointV1(params: RevokePluginWebhookEndpointParams): Promise<PluginWebhookEndpointRevokeResultV1> {
     const now = params.now ?? new Date();
     const persist = async (tx: Tx): Promise<PluginWebhookEndpointRevokeResultV1> => {
         const prior = await readOperationV1(tx, {

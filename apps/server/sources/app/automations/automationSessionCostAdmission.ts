@@ -10,7 +10,7 @@ import { rejoinAutomationOccurrenceInsertRace } from './automationOccurrencePers
 import { admitSessionLifecycleAutomationRunsTx, prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from './automationSessionLifecycleAdmission';
 import { hasEnabledAutomationSessionLifecycleDemandInTx, readAutomationSessionLifecycleCandidatesInTx } from './automationSessionLifecycleSubjects';
 
-type CostOccurrence = Extract<AutomationSessionLifecycleOccurrenceEvidenceV1, { event: 'costThresholdReached' | 'sessionIdle' }>;
+type CostOccurrence = AutomationSessionLifecycleOccurrenceEvidenceV1 & Readonly<{ event: 'costThresholdReached' }>;
 
 /** A Session's cost only grows, so each trigger starts once for it: the occurrence names the Session alone. */
 function buildCostOccurrence(sessionId: string, facts?: Readonly<{ costUsd: number }>): CostOccurrence {

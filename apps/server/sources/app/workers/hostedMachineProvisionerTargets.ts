@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { ConnectedAccountPortableReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { hostedMachineProviderImports, type HostedMachineProviderModule } from './hostedMachineProviderImports';
@@ -102,7 +102,7 @@ export function createHostedMachineAccountContext(
     secret: string,
     context: PluginInvocationContext,
     selectedCredential: Readonly<{ resourceId: string; resourceRevision: number | string }>,
-): ConnectedAccountPortableReadContext {
+): ConnectedAccountReadContext {
     let capture: Record<string, unknown> = { token: secret };
     if (target.credential.kind === 'json') {
         const parsed = StrictJsonValueSchema.safeParse(readJson(secret));
