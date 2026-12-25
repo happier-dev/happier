@@ -6,6 +6,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 type Header = Readonly<Record<string, unknown>>;
+/** The part of a stored request that names the Run that asked. */
+type AskingRun = Readonly<{ v: number; executionOriginV1?: Readonly<{ caller?: Readonly<{ kind?: string; runId?: string }> }> }>;
 
 /** The Run on another person's computer that asks, written in the question's own sealed header. */
 const WorkflowQuestionRunV1Schema = lazyZodSchema(() => z.object({ homeId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)) }));
@@ -34,8 +36,8 @@ export function isWorkflowQuestionConfirmedV1(input: Readonly<{
   if (input.header.workflowQuestion === undefined) return true;
   const run = WorkflowQuestionRunV1Schema.safeParse(input.header.workflowQuestion);
   if (!run.success || !input.contentRoot) return false;
-  const request = approvalArtifactBodyMatchesHeaderV1(input.header, input.body)?.request;
-  const caller = request && 'executionOriginV1' in request ? request.executionOriginV1?.caller : undefined;
+  const request: AskingRun | undefined = approvalArtifactBodyMatchesHeaderV1(input.header, input.body)?.request;
+  const caller = request?.executionOriginV1?.caller;
   if (request && !(caller?.kind === 'workflowRun' && caller.runId === run.data.runId)) return false;
   const runKey = deriveWorkflowRunQuestionKeyV1(input.contentRoot, run.data);
   const expected = deriveWorkflowQuestionDataKeyV1(runKey, input.artifactId);
