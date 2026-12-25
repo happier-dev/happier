@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { PluginProjectionV2Schema, PluginProjectedResourceV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -18,11 +17,10 @@ import { projectPluginPortableUiDeclarationsV1, projectPluginReactNativeArtifact
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
+import type { PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
-import { getInstalledPluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
-import { dispatchAppPageAction as dispatchPluginSurfaceAction } from '@/dev/testkit/harness/appPluginPage';
+import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientActionRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { createPluginUiProjectedActionResolver, readCompletePluginUiResourceDeclarations } from './projection';
-import { createActionExecutorBoundaryFixture } from '@/dev/testkit';
 import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import { resolvePluginMachineExecutionOriginState } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolvePluginSurfaceDestinationOpen } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
@@ -605,7 +603,7 @@ it('retains runtime client callback graphs beside host-owned renderer bytes with
     } })).toEqual([]);
 
     // Consume the real producer → union → installed merge → executable resolver
-    // output at dispatch. Descriptor presence alone does not prove activation.
+    // output at the committed registration. Descriptor presence alone does not prove activation.
     const target = targets(merged)[0];
     if (!target) throw new Error('Expected external plugin client target');
     const cache = createPluginReactNativeBundleCache();
@@ -626,12 +624,13 @@ it('retains runtime client callback graphs beside host-owned renderer bytes with
                 (api: PluginClientApi) => { api.actions.register(localId, async input => ({ selected: input })); } },
         }]);
         expect(attempts).toMatchObject([{ result: { ok: true } }]);
-        expect(await dispatchPluginSurfaceAction({
-            callerPluginId: pluginId, action: { pluginId, localId }, input: 'linked-session',
-            clientAction: {}, resolveContributedAction: createPluginUiProjectedActionResolver(merged.actionsById),
-            hostAction: { execute: createActionExecutor(createActionExecutorBoundaryFixture({})).execute,
-                context: { authority: 'present_user' } },
-        })).toEqual({ ok: true, result: { selected: 'linked-session' } });
+        // The dispatch itself needs a signed-in Home; pluginSurfaceActionDispatch.composed.test.ts covers it.
+        const selected = createPluginUiProjectedActionResolver(merged.actionsById)({ pluginId, localId });
+        if (!selected) throw new Error('Expected the projected client Action');
+        const registration = resolvePluginUiClientActionRegistration({ action: selected, platform: 'web' });
+        if (!registration) throw new Error('Expected the committed client Action registration');
+        await expect((registration.handler as PluginClientActionHandler)('linked-session', {} as never))
+            .resolves.toEqual({ selected: 'linked-session' });
     } finally { await composition.unload(); }
 });
 
