@@ -18,7 +18,9 @@ const account = createMachineProvisionerApiKeyAccount({
     read(value) {
       const access = readDigitalOceanAccountAccess(value);
       if (!access) return undefined;
-      return access.kind === 'active' ? { status: 'connected', displayName: 'DigitalOcean', scopes: [] }
+      // Reconnect must refuse another team's key, and accept a colleague's key of the same team.
+      return access.kind === 'active' ? { status: 'connected', displayName: 'DigitalOcean',
+        providerIdentity: { accountId: access.ownerId }, scopes: [] }
         : { status: 'rejected', diagnostic: { code: 'digitalocean_account_unavailable', severity: 'error',
           message: 'This DigitalOcean account is not active. Check its status in the DigitalOcean dashboard.' } };
     },

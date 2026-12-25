@@ -24,7 +24,8 @@ function connection(values: Readonly<Record<string, unknown>>, token: string | n
 
 const diagnostic = (code: string, message: string) => ({ code, severity: 'error' as const, message });
 
-/** Asks the coordinator whose token this is before the account is saved; nothing means it answered. */
+/** Asks the coordinator whose token this is before the account is saved. Only a signed-in person's token names its
+ * owner; with a shared token the coordinator repeats what the caller claims to be. */
 async function confirm(context: Pick<ConnectedAccountAuthenticationContext, 'services' | 'signal'>,
   selected: ReturnType<typeof connection>, signal = context.signal) {
   const unreachable = { status: 'unavailable' as const, diagnostic: diagnostic('native_connection_unavailable',
@@ -37,7 +38,9 @@ async function confirm(context: Pick<ConnectedAccountAuthenticationContext, 'ser
       'The Crabbox coordinator refused this token. Ask its operator for a coordinator token and paste it here.') };
     const identity: unknown = reply.status === 200 ? JSON.parse(new TextDecoder().decode(reply.body)) : null;
     // Any web page answers 200; only a coordinator says whose token this is.
-    return typeof identity === 'object' && identity !== null && 'owner' in identity ? null : unreachable;
+    if (typeof identity !== 'object' || identity === null || !('owner' in identity)) return unreachable;
+    const signedIn = 'auth' in identity && identity.auth === 'github' && typeof identity.owner === 'string' && identity.owner;
+    return { status: 'confirmed' as const, ...(signedIn ? { providerIdentity: { accountId: signedIn } } : {}) };
   } catch { signal.throwIfAborted(); return unreachable; }
 }
 
@@ -47,10 +50,11 @@ export const CRABBOX_CONNECTED_ACCOUNT_RUNTIME: ConnectedAccountRuntime = {
     async complete(input, context, options) {
       try {
         const selected = connection(context.configuration.values, input.fields.token?.trim());
-        const refusal = await confirm(context, selected, options?.signal);
-        if (refusal) return refusal;
+        const answer = await confirm(context, selected, options?.signal);
+        if (answer.status !== 'confirmed') return answer;
         await context.attemptCredentials.set('token', selected.token);
         return { status: 'connected', ...(context.attempt.kind === 'reconnect' ? { accountId: context.attempt.account.accountId } : {}),
+          ...(answer.providerIdentity ? { providerIdentity: answer.providerIdentity } : {}),
           displayName: 'Crabbox coordinator', scopes: [] };
       } catch {
         return { status: 'rejected', diagnostic: { code: 'native_connection_invalid', severity: 'error', message: 'Review the Crabbox coordinator connection.' } };

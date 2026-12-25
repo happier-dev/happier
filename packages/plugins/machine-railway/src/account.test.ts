@@ -24,7 +24,7 @@ describe('Railway Account token authentication', () => {
     const mode = connectedAccountRuntime.authentication!.modes.token!;
     if (mode.kind !== 'manual') throw new Error('Expected token authentication');
     const connected = { status: 'connected', displayName: 'Team workspace',
-      providerIdentity: { accountId: null, email: null, organizationId: 'workspace-one' } };
+      providerIdentity: { accountId: 'workspace-one', email: null, organizationId: 'workspace-one' } };
     expect(await mode.complete({ fields: { token: 'private-token' } }, b.context as unknown as ConnectedAccountAuthenticationContext))
       .toMatchObject(connected);
     expect(b.staged).toEqual(['private-token']);

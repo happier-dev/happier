@@ -44,7 +44,7 @@ describe('Docker portable Connected Account authentication', () => {
         },
       } satisfies ConnectedAccountPortableAuthenticationContext;
       expect(await mode.complete({ fields: { token: 'private-docker-pat' } }, context))
-        .toEqual({ status: 'connected', displayName: 'docker-user', scopes: [] });
+        .toEqual({ status: 'connected', displayName: 'docker-user', providerIdentity: { accountId: 'docker-user' }, scopes: [] });
       expect(staged.get('token')).toBe('private-docker-pat');
     } finally { await kit.dispose(); }
   });

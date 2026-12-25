@@ -16,7 +16,9 @@ export const DOCKER_PORTABLE_ACCOUNT_RUNTIME: ConnectedAccountPortableRuntime = 
     try {
       const selected = credential(context.configuration.values, input.fields.token);
       await context.attemptCredentials.set('token', selected.token);
+      // Cloud sandboxes belong to the Docker ID: Reconnect must refuse another one's token.
       return { status: 'connected', displayName: selected.username, scopes: [],
+        providerIdentity: { accountId: selected.username.toLowerCase() },
         ...(context.attempt.kind === 'reconnect' ? { accountId: context.attempt.account.accountId } : {}) };
     } catch { return { status: 'rejected', diagnostic: { code: 'credential_unavailable', severity: 'error',
       message: 'Enter your Docker ID and personal access token.' } }; }

@@ -35,8 +35,9 @@ const account = createMachineProvisionerApiKeyAccount({
     read(value) {
       if (!object(value) || typeof value.name !== 'string' || !value.name.trim()
         || typeof value.organizationId !== 'string' || !value.organizationId.trim()) return undefined;
+      // The key belongs to one organization, and so do its sandboxes: Reconnect must refuse another one's key.
       return { status: 'connected', displayName: value.name,
-        providerIdentity: { accountId: null, email: null, organizationId: value.organizationId }, scopes: [] };
+        providerIdentity: { accountId: value.organizationId, email: null, organizationId: value.organizationId }, scopes: [] };
     },
   },
 });

@@ -39,8 +39,9 @@ const account = createMachineProvisionerApiKeyAccount({
       if (scope.kind === 'workspace') {
         const [workspace] = scope.workspaces;
         if (scope.workspaces.length !== 1 || !workspace) return undefined;
+        // The token belongs to the workspace, not to a person: Reconnect must refuse another workspace's token.
         return { status: 'connected', displayName: workspace.name,
-          providerIdentity: { accountId: null, email: null, organizationId: workspace.id }, scopes: [] };
+          providerIdentity: { accountId: workspace.id, email: null, organizationId: workspace.id }, scopes: [] };
       }
       const me = scope.data.me;
       if (!object(me) || typeof me.id !== 'string' || !me.id.trim()

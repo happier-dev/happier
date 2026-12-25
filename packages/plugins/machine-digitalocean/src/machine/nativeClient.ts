@@ -13,10 +13,14 @@ import {
 // native facts; no hourly-to-monthly conversion is performed here.
 const origin = 'https://api.digitalocean.com';
 const base = `${origin}/v2`;
-const accountResponseSchema = z.object({ account: z.object({ status: z.string() }) });
-export function readDigitalOceanAccountAccess(value: unknown): Readonly<{ kind: 'active' | 'inactive' }> | undefined {
+const accountResponseSchema = z.object({ account: z.object({ status: z.string(), uuid: z.optional(z.string()),
+  team: z.optional(z.nullable(z.object({ uuid: z.optional(z.string()) }))) }) });
+/** `ownerId` is the team a key works in, or the person's own account without a team. Droplets belong to it. */
+export function readDigitalOceanAccountAccess(value: unknown): Readonly<{ kind: 'active' | 'inactive'; ownerId: string | null }> | undefined {
   const parsed = accountResponseSchema.safeParse(value);
-  return parsed.success ? { kind: parsed.data.account.status === 'active' ? 'active' : 'inactive' } : undefined;
+  if (!parsed.success) return undefined;
+  const { status, team, uuid } = parsed.data.account;
+  return { kind: status === 'active' ? 'active' : 'inactive', ownerId: team?.uuid || uuid || null };
 }
 type ResourceUnavailable = Unavailable & Readonly<{ resource: DropletResourceV1 }>;
 type SshAddress = Readonly<{ address: string; user: typeof MACHINE_PROVISIONER_CLOUD_SSH_USER }>;
