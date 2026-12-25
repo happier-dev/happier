@@ -91,7 +91,7 @@ export type HappyMcpSessionClient = {
     getMcpRequestAuthPort?: import('@/api/session/sessionClient').ApiSessionClient['getMcpRequestAuthPort'];
     rpcHandlerManager: RpcHandlerManagerLike;
     updateMetadata(updater: (metadata: Metadata) => Metadata): void | Promise<void>;
-    updateAgentState?: SessionClientPort['updateAgentState'];
+    updateSessionKeyRuntimeAgentState?: import('@/api/session/sessionClient').ApiSessionClient['updateSessionKeyRuntimeAgentState'];
     enqueueRegisteredSessionStateFieldMutation?: import('@/api/session/sessionClient').ApiSessionClient['enqueueRegisteredSessionStateFieldMutation'];
     enqueueSessionEventCommitted?: import('@/api/session/sessionClient').ApiSessionClient['enqueueSessionEventCommitted'];
     getMetadataSnapshot?(): Metadata | null;

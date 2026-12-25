@@ -5244,7 +5244,9 @@ export class ApiSessionClient extends EventEmitter {
      * @param handler - Handler function that returns the updated agent state
      */
     updateAgentState(handler: (metadata: AgentState) => AgentState): Promise<void> {
-        if (this.isSessionKeyRuntime()) return this.updateSessionKeyRuntimeAgentState(handler);
+        if (this.isSessionKeyRuntime()) {
+            return this.updateSessionKeyRuntimeAgentState(handler).then(() => undefined);
+        }
         // Full Agent state is owner-only in every supported layout: the server
         // neither serves nor accepts it for a shared editor. Refuse before any
         // fetch or socket effect instead of emulating owner credentials.
@@ -5346,16 +5348,21 @@ export class ApiSessionClient extends EventEmitter {
         return this.agentStateRequestStore?.applyAppliedCompletions(next) ?? next;
     }
 
-    private updateSessionKeyRuntimeAgentState(handler: (state: AgentState) => AgentState): Promise<void> {
+    /** Return the version committed by this Session-key write, while it still holds the tuple lock. */
+    updateSessionKeyRuntimeAgentState(handler: (state: AgentState) => AgentState): Promise<number> {
+        if (!this.isSessionKeyRuntime()) {
+            return Promise.reject(new SessionOwnerAuthorityUnavailableError('Session-key Agent-state write'));
+        }
         const queuedAt = performance.now();
         return this.metadataLock.inLock(async () => {
             logger.infoFile('[API] Session tuple mutation phase', { operation: 'agent_state', phase: 'lock_wait',
                 durationMs: Math.round(performance.now() - queuedAt) });
-            await this.commitSessionKeyRuntimeTuple('agent_state', {
+            const committed = await this.commitSessionKeyRuntimeTuple('agent_state', {
                 kind: 'agentState',
                 update: (state: AgentState) => this.projectAgentStateWrite(state, handler),
             });
             this.agentStateRequestStore?.confirmAppliedCompletions();
+            return committed.agentStateVersion;
         });
     }
 
@@ -5368,8 +5375,8 @@ export class ApiSessionClient extends EventEmitter {
     private async commitSessionKeyRuntimeTuple(
         operation: 'agent_state' | 'metadata',
         mutation: Parameters<typeof updateSessionMetadataEnvelopeTupleWithRetry>[0]['mutation'],
-    ): Promise<void> {
-        await this.withInFlightTupleCommit(async () => {
+    ) {
+        return await this.withInFlightTupleCommit(async () => {
             const sessionDetailProof = this.transport.sessionDetailProof;
             const cryptoContext = this.getStoredContentEncryptionContext();
             const readSession = (signal?: AbortSignal) => this.runSessionRequest(() => fetchSessionByIdCompat({
@@ -5419,6 +5426,7 @@ export class ApiSessionClient extends EventEmitter {
                 );
             }
             this.applyMetadataEnvelopeTupleSnapshot(updated);
+            return updated;
         });
     }
 

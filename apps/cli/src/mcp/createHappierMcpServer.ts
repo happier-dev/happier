@@ -75,7 +75,7 @@ import { MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow'
 import type { MemorySearchResultV1, MemoryWindowV1, SessionStateCapabilitiesV1 } from '@happier-dev/protocol';
 import { createSessionStateSyncEngine, type SessionStateMetadataWriteResult } from '@happier-dev/agents/session/state/syncEngine';
 import { getActionSpec, type AdmittedActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
-import { completeActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { resolveSessionStateFieldActionWrite, SESSION_FIELD_NOT_SAVED_V1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
@@ -399,11 +399,11 @@ function createHappierMcpToolRuntime(
 
     try {
       if ((write.fieldId === 'display.statusReason' || write.fieldId === 'display.statusProgress')
-        && client.updateAgentState && client.hasOwnerMetadataAuthority?.() === false) {
+        && client.updateSessionKeyRuntimeAgentState && client.hasOwnerMetadataAuthority?.() === false) {
         // The person's private part, where these are kept otherwise, can't be opened here.
         const setAt = Date.now();
-        await client.updateAgentState(state => writeSessionAgentStatusV1(state, write, setAt));
-        return { ok: true as const, sessionId: normalizedSessionId,
+        const version = await client.updateSessionKeyRuntimeAgentState(state => writeSessionAgentStatusV1(state, write, setAt));
+        return { ok: true as const, sessionId: normalizedSessionId, version,
           ...(write.fieldId === 'display.statusReason' ? { reason: write.value } : { progress: write.value === 'clear' ? null : write.value }) };
       }
       const result = await writeMcpSessionStateFieldMetadata({
@@ -984,8 +984,9 @@ function createHappierMcpToolRuntime(
       const admission = resolveInitiatingActionCaller();
       if (!admission.ok) return admission.result;
       const parsed = getActionSpec(actionId).inputSchema.parse(input) as AdmittedActionInputById[typeof actionId];
-      return completeActionResult(await sessionStateFieldSet({ context: { ...context, actionCaller: admission.caller }, actionId, sessionId: client.sessionId,
-        ...resolveSessionStateFieldActionWrite(actionId, parsed) }));
+      const result = await sessionStateFieldSet({ context: { ...context, actionCaller: admission.caller }, actionId, sessionId: client.sessionId,
+        ...resolveSessionStateFieldActionWrite(actionId, parsed) });
+      return settleActionOutput(actionId, completeActionResult(result));
     },
     ...(authenticationHost ? { executeInCurrentProcess: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) =>
       authenticationHost.executeAction(actionId, input, context, async (id, operands, admittedContext, host) => {

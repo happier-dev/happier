@@ -331,7 +331,8 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(readStoredCredentialsMock).not.toHaveBeenCalled();
     });
 
-    it.each(cases)("keeps its Agent's status note and progress where the Session key reaches, for $name", async guest => {
+    it.each(cases.flatMap(guest => [savedByOwnProcess, withoutSignIn].map(answer => ({ name: guest.name, code: answer.errorCode, guest, answer }))))(
+        "publishes its Agent's status and returns the saved revision when the daemon answers $code, for $name", async ({ guest, answer }) => {
         let version = 2;
         let stored = guest.raw({ metadataVersion: 4, agentStateVersion: 2 });
         fetchSessionByIdCompatMock.mockImplementation(async () => ({ ...stored, agentStateVersion: version }));
@@ -340,21 +341,28 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
             stored = { ...stored, agentState: tuplePatches().at(-1)!.agentState.ciphertext };
             return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 4 }, agentState: { version } };
         }));
-        const run = await openAgentTools(client, savedByOwnProcess);
+        const run = await openAgentTools(client, answer);
         const shown = () => {
             const state = guest.openAgentState(String(stored.agentState));
             expect(state).toMatchObject({ requests: {} });
             const { statusReason, statusProgress } = readSessionAuthoredDisplayV1(undefined, state) ?? {};
             return { statusReason, statusProgress };
         };
-        const progress = { done: 1, total: 2 };
-        expect(await run('session.status.set_reason', { reason: 'Waiting' })).toMatchObject({ ok: true, result: { reason: 'Waiting' } });
+        const progress = { done: 2, total: 5 };
+        const reasonResult = await run('session.status.set_reason', { reason: 'Waiting' });
         expect(shown()).toEqual({ statusReason: 'Waiting', statusProgress: undefined });
-        expect(await run('session.status.set_progress', { progress })).toMatchObject({ ok: true, result: { progress } });
+        expect(reasonResult).toMatchObject({ ok: true, result: { ok: true, sessionId: SESSION_ID, reason: 'Waiting', version: 3 } });
+        expect(await run('session.status.set_progress', { progress })).toMatchObject({
+            ok: true, result: { ok: true, sessionId: SESSION_ID, progress, version: 4 },
+        });
         expect(shown()).toEqual({ statusReason: 'Waiting', statusProgress: progress });
-        expect(await run('session.status.set_reason', { reason: null })).toMatchObject({ ok: true, result: { reason: null } });
+        expect(await run('session.status.set_reason', { reason: null })).toMatchObject({
+            ok: true, result: { ok: true, sessionId: SESSION_ID, reason: null, version: 5 },
+        });
         expect(shown()).toEqual({ statusReason: undefined, statusProgress: progress });
-        expect(await run('session.status.clear', {})).toMatchObject({ ok: true, result: { progress: null } });
+        expect(await run('session.status.clear', {})).toMatchObject({
+            ok: true, result: { ok: true, sessionId: SESSION_ID, progress: null, version: 6 },
+        });
         expect(shown()).toEqual({ statusReason: undefined, statusProgress: undefined });
         for (const patch of tuplePatches()) {
             expect(patch.ownerMetadata).toEqual(guest.ownerEnvelope);
