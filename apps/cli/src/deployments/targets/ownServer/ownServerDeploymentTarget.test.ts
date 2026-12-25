@@ -1457,6 +1457,8 @@ describe('own-server target at the Action host boundary', () => {
                     expect(invocations.some(call => call.args.includes('bake'))).toBe(true);
                     expect(invocations.some(call => call.args.includes('up'))).toBe(true);
                     expect(await docker.readRunningImageConfig('app')).toBe(rebuiltImage!.configDigest);
+                    expect(receipt.content.steps.map(({ id, state }) => [id, state])).toEqual([['build', 'succeeded'],
+                        ['create', 'succeeded'], ['start', 'succeeded'], ['health', expect.stringMatching(/^(succeeded|skipped)$/u)]]);
                     return;
                 }
                 const input = imageInput;

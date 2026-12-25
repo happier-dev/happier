@@ -36,6 +36,7 @@ import { resolveNativeBackupProjectKeys, withNativeBackupRepositoryForHost } fro
 import {
     nativeComposeActivationPhases,
     planNativeComposeActivationSteps,
+    readNativeComposeImagePhase,
     settleNativeComposeActivationSteps,
     type NativeComposeActivationPhase,
 } from '@/daemon/local/services/launch/nativeComposeProgress';
@@ -1883,16 +1884,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             logger.warnLocalFile('[Deployment] Native phase publication failed', { code: codeOf(error) });
                         });
                     };
-                    const onPhase = input.phase === 'activate' && !parentApproval.buildServices?.length
-                        ? (phase: NativeComposeActivationPhase) => {
+                    const onPhase = input.phase === 'activate'
+                        ? (reported: NativeComposeActivationPhase) => {
+                            const phase = reported === 'pull' ? readNativeComposeImagePhase(receipt.content.steps) : reported;
                             if (currentPhase && phases.indexOf(phase) <= phases.indexOf(currentPhase)) return;
-                            if (phase === 'pull' && receipt.content.steps.some(step => step.id === 'pull' && step.state === 'succeeded')) {
-                                currentPhase = 'pull';
+                            if (reported === 'pull' && receipt.content.steps.some(step => step.id === phase && step.state === 'succeeded')) {
+                                currentPhase = phase;
                                 return;
                             }
                             writePhase(phase, 'running', currentPhase);
                             currentPhase = phase;
-                            if (phase === 'pull' || phase === 'health') {
+                            if (reported === 'pull' || phase === 'health') {
                                 prepared.stageOutput?.appendRedacted('stderr', Buffer.from(`${nativeComposeActivationPhases[phase]}\n`));
                             }
                         } : undefined;

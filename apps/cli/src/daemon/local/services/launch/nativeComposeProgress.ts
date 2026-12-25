@@ -5,6 +5,7 @@ const resourcePrefixes = [Buffer.from(' Network '), Buffer.from(' Volume ')];
 const containerPrefix = Buffer.from(' Container ');
 
 export const nativeComposeActivationPhases = {
+    build: 'Build images',
     pull: 'Acquire images',
     create: 'Create containers',
     start: 'Start containers',
@@ -15,6 +16,19 @@ export const nativeComposeActivationPhaseOrder = Object.keys(nativeComposeActiva
 export type NativeComposeActivationStepState = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled' | 'outcome_unknown';
 export type NativeComposeActivationStep = { id: string; label: string; state: NativeComposeActivationStepState };
 export type NativeComposeActivationProgress = (phase: NativeComposeActivationPhase) => void;
+
+/** A deploy has one step for its images: building them when something is built, otherwise acquiring them. */
+export function readNativeComposeImagePhase(steps: readonly { id: string }[]): 'build' | 'pull' {
+    return steps.some(step => step.id === 'build') ? 'build' : 'pull';
+}
+
+/** The step a finished, failed or cancelled run was in takes that outcome; the steps after it stay pending. */
+export function settleRunningDeploymentSteps<T extends { state: string }>(
+    steps: readonly T[],
+    state: Exclude<NativeComposeActivationStepState, 'pending' | 'running'>,
+): Array<T | (Omit<T, 'state'> & { state: typeof state })> {
+    return steps.map(step => step.state === 'running' ? { ...step, state } : step);
+}
 
 /** A missing healthcheck settles Check health as not applicable (skipped), never failed or unknown. */
 export function settleNativeComposeActivationPhaseState(
@@ -34,7 +48,9 @@ export function planNativeComposeActivationSteps<T extends { id: string; label: 
     activeState: NativeComposeActivationStepState = 'running',
 ): Array<T | NativeComposeActivationStep> {
     const planned = new Map<string, T | NativeComposeActivationStep>(existing.map(step => [step.id, step]));
+    const imagePhase = activePhase === 'build' ? 'build' : readNativeComposeImagePhase(existing);
     for (const phase of nativeComposeActivationPhaseOrder) {
+        if ((phase === 'build' || phase === 'pull') && phase !== imagePhase) continue;
         if (phase === activePhase) {
             planned.set(phase, { id: phase, label: nativeComposeActivationPhases[phase], state: activeState });
         } else if (!planned.has(phase)) {

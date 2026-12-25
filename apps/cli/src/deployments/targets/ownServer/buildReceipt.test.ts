@@ -97,6 +97,8 @@ describe('admitted builder receipt production', () => {
             expect(result).toMatchObject({ ok: false });
             if (result.ok) throw new Error('The Docker boundary must fail');
             expect(receipt.content.failure).toMatchObject({ code: result.errorCode, phase: 'build', failureCause: result.failureCause });
+            expect(receipt.content.steps.map(({ id, state }) => [id, state])).toEqual([
+                ['build', 'failed'], ['create', 'pending'], ['start', 'pending'], ['health', 'pending']]);
             expect(receipt.content.ownServer?.stageLogs?.[0], JSON.stringify({ errorCode: result.errorCode,
                 failure: receipt.content.failure, boundaryActivity }))
                 .toMatchObject({ machineId: 'builder-c', installationId: 'installation-c', relativePath: '.happier/deploy.log' });
@@ -367,8 +369,14 @@ describe('admitted builder receipt production', () => {
             let environmentReads = 0;
             let receiptReads = 0;
             let editedFuturePlacement = false;
+            let buildShownBeforeNativeBuild = false;
             const result = await buildOwnServerDeploymentReceipt({ ...host,
                 async readEnvironment(input) { environmentReads++; return host.readEnvironment(input); },
+                async writeTransition(input) {
+                    if (input.content.steps.some(step => step.id === 'build' && step.state === 'running')
+                        && !nativeRequests.some(call => call.args.includes('--metadata-file'))) buildShownBeforeNativeBuild = true;
+                    return host.writeTransition(input);
+                },
                 async readReceipt(input) {
                     receiptReads++;
                     if (!editedFuturePlacement && nativeRequests.some(call => call.args.includes('--metadata-file'))) {
@@ -386,6 +394,13 @@ describe('admitted builder receipt production', () => {
             expect(environmentReads).toBe(1);
             expect(receiptReads).toBeLessThanOrEqual(2);
             expect(editedFuturePlacement).toBe(true);
+            expect(buildShownBeforeNativeBuild).toBe(true);
+            expect(receipt.content.steps).toEqual([
+                { id: 'build', label: 'Build images', state: 'succeeded' },
+                { id: 'create', label: 'Create containers', state: 'pending' },
+                { id: 'start', label: 'Start containers', state: 'pending' },
+                { id: 'health', label: 'Check health', state: 'pending' },
+            ]);
             expect(receipt.content.images).toHaveLength(4);
             expect(isOwnServerBuildReceiptComplete(receipt.content)).toBe(true);
             expect(receipt.content.ownServer?.imageArchives).toHaveLength(4);

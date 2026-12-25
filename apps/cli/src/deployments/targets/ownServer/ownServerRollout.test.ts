@@ -194,7 +194,11 @@ it.each([
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: input.state };
         },
         runtime: { async acquire() { throw new Error('Controller must not acquire remote native custody'); } },
-        async dispatchBuild() { return cancelledChild(); },
+        async dispatchBuild() {
+            receipt.content.steps.push({ id: 'build', label: 'Build images', state: 'running' },
+                { id: 'create', label: 'Create containers', state: 'pending' });
+            return cancelledChild();
+        },
         async readExpectedDownDomains() { return [{ environmentId: environment.environment.id, targetLinkId: link.id,
             domainId: 'domain', machineId: 'edge-c', installationId: 'edge-installation' }]; },
         // Only Home storage and the remote native response are substituted.
@@ -356,6 +360,8 @@ it.each([
     expect(receipt.deployment.state).toBe(state);
     if ('serverCancellation' in scenario && state === 'cancelled') {
         expect(receipt.content.failure).toMatchObject({ code: 'cancelled' });
+        if (scenario.serverCancellation === 'build') expect(receipt.content.steps.map(({ id, state }) => [id, state]))
+            .toEqual([['build', 'cancelled'], ['create', 'pending']]);
         // The same reviewed receipt can be read again after reopening. Its
         // settled result must neither stage new work nor change its revision.
         const terminal = structuredClone(receipt);

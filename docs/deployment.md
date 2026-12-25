@@ -2378,9 +2378,10 @@ recovery choice consume that same consequence. Historical evidence
 needs no additional request. In 0.3 development, the receipt hook also joins the
 Environment's runtime pointer with its shared retained-history page. That page
 opens visible receipt contents in one Account batch, projecting revision and
-recorded failure into each attempt's title. Image-only own-server Compose
-deploys publish image acquisition, observed container creation and startup,
-and health verification through the private receipt's existing step list.
+recorded failure into each attempt's title. Own-server Compose deploys publish
+their image step (building when something is built, otherwise acquisition),
+observed container creation and startup, and health verification through the
+private receipt's existing step list.
 History and Overview consume the receipt step list. The receipt projection
 derives the previous retained version, retained predecessor count and rollback choice from
 that same page, using the selection shared with native release retention. The
@@ -3944,7 +3945,7 @@ binding, the tab waits for retained samples and offers redeploy guidance.
 Receiving shows the latest retained sample, which can predate a rotation.
 Settings uses the Environment binding owner. Clear capture deletes retained data
 for the selected Machine worktree or managed Environment after confirmation.
-Environment agents use the Environment's Database Agent Level and approval policy.
+Agents use the Clear capture Action's approval settings for the selected Environment.
 The Environment tab shows an unreachable collector as unavailable.
 
 In the Services Apps list, the optional [Requests column](collection-presentation.md#model-and-presentation)

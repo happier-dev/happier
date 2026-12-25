@@ -13,6 +13,7 @@ import type { OwnServerDeploymentRequest, OwnServerDeploymentResult, OwnServerDe
 import { isOwnServerBuildReceiptComplete, requiresOwnServerBuildReceipt } from './buildReceipt';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { MIGRATION_STEP } from './migration';
+import { settleRunningDeploymentSteps } from '@/daemon/local/services/launch/nativeComposeProgress';
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentUniformTargetLinkRevisionV1 } from '../../deploymentUniformProof';
@@ -81,7 +82,8 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
     const current = () => receipt.deployment.state === 'running';
     const write = (state: 'running' | 'succeeded' | 'running_unverified' | 'failed' | 'cancelled' | 'outcome_unknown',
         content = receipt.content, telemetry?: Pick<DeploymentMachineResultV1, 'telemetryMachineId' | 'telemetryTokenHash'>) => host.writeTransition({ environmentId: receipt.deployment.environmentId,
-        deploymentId: receipt.deployment.id, receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state, content, context, ...telemetry });
+        deploymentId: receipt.deployment.id, receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state,
+        content: state === 'cancelled' ? { ...content, steps: settleRunningDeploymentSteps(content.steps, state) } : content, context, ...telemetry });
     let unresolvedTransitionWrite: ActionExecuteFailure | undefined;
     const applyRunningWrite = async (written: OwnServerDeploymentResult, content: OwnServerDeploymentReceipt['content']): Promise<OwnServerDeploymentResult> => {
         if (written.ok) {

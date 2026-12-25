@@ -4,7 +4,7 @@ import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '../..
 import { configuration } from '@/configuration';
 import { DeploymentOwnServerContentV1Schema, type DeploymentEnvironmentDetailV1, type DeploymentOwnServerContentV1, type DeploymentImageV1, type OwnServerDeploymentDetailsV1 } from '@happier-dev/deployments/contracts/v1';
 import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nativeComposeLifecycle';
-import { nativeComposeActivationPhases, planNativeComposeActivationSteps } from '@/daemon/local/services/launch/nativeComposeProgress';
+import { nativeComposeActivationPhases, planNativeComposeActivationSteps, settleRunningDeploymentSteps } from '@/daemon/local/services/launch/nativeComposeProgress';
 import { nativeRailpackBuildVariableAliases } from '@/daemon/local/services/launch/nativeComposeRailpack';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
@@ -192,7 +192,9 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             try {
                 const sourceProvenance = await captureOwnServerDeploymentSource({ source, admission: runtime.source });
                 const commitSubject = readDeploymentSourceCommitSubjectForHost(source);
+                const imagePhase = initial.basis.buildServices?.length ? 'build' : 'pull';
                 const admittedContent = DeploymentOwnServerContentV1Schema.parse(captureOwnServerDeploymentStageLog({ ...initial.content,
+                    steps: planNativeComposeActivationSteps(initial.content.steps, imagePhase, 'running'),
                     ...(commitSubject === undefined ? {} : { commitSubject }), ownServer: {
                     ...initial.content.ownServer,
                     approvedInputBasis: initial.basis,
@@ -225,6 +227,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                 const compose = initial.content.sourceIntent.kind === 'stored' ? { ...initial.content.sourceIntent, path: 'compose.yaml' }
                     : initial.content.sourceIntent.compose;
                 await stageOutput.beginStep({ stepId: 'build' });
+                stageOutput.appendRedacted('stderr', Buffer.from(`${nativeComposeActivationPhases[imagePhase]}\n`));
                 const referenceAddresses: NonNullable<OwnServerDeploymentDetailsV1['referenceAddresses']> = [];
                 const project = createNativeComposeLifecycle({ kind: 'environmentProject', phase: 'build',
                     onReferenceAddresses: addresses => {
@@ -267,13 +270,6 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                         operation: { operationId: initial.receipt.deployment.actionOperationId, kind: request.actionId, signal },
                         keys: described.keys, settleNative: project.settleNative,
                     }, async context => {
-                        if (!described.buildServices.length) {
-                            await publishRunningContent({
-                                ...initial.content,
-                                steps: planNativeComposeActivationSteps(initial.content.steps, 'pull', 'running'),
-                            });
-                            sourceOutput.appendRedacted('stderr', Buffer.from(`${nativeComposeActivationPhases.pull}\n`));
-                        }
                         const { images, railpackBuilds } = await project.prepareImages({ servicePlatforms,
                             build: { noCacheServices, secretVariableNames: buildBindings.map(binding => binding.name),
                                 ...(railpackBuildVariableNames === undefined ? {} : { railpackBuildVariableNames,
@@ -290,8 +286,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                             serverId: expectedIdentity.homeServerIdentityId, signal, assertCurrent });
                         return { images, imageArchives, railpackBuilds };
                     });
-                    const steps = initial.content.steps.map(step => step.id === 'pull' && step.state === 'running'
-                        ? { ...step, state: 'succeeded' as const } : step);
+                    const steps = settleRunningDeploymentSteps(initial.content.steps, 'succeeded');
                     const content = DeploymentOwnServerContentV1Schema.parse({ ...initial.content, steps, images, ownServer: {
                         ...initial.content.ownServer, imageArchives, buildSecretRevisions: revisions,
                         ...(railpackBuilds === undefined ? {} : { railpackBuilds }),
@@ -320,7 +315,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             const state: 'outcome_unknown' | 'cancelled' | 'failed' = code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? 'outcome_unknown'
                 : signal.aborted ? 'cancelled' : 'failed';
             if (signal.aborted) throw error;
-            const steps = initial.content.steps.map(step => step.id === 'pull' && step.state === 'running' ? { ...step, state } : step);
+            const steps = settleRunningDeploymentSteps(initial.content.steps, state);
             const captured = captureOwnServerDeploymentStageLog({ ...initial.content, steps }, stageOutput);
             const written = await host.writeTransition({ environmentId: initial.receipt.deployment.environmentId,
                 deploymentId: initial.receipt.deployment.id, receiptHeader: initial.deployment,
