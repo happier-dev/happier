@@ -149,9 +149,6 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
       const declarations = agents.flatMap(agent => agent.richDefinition?.definition.surfaces?.externalSession?.sources ?? []);
       if (declarations.length === 0) return;
       const onChange = () => { refreshAllSources = true; input.onChange(true); };
-      const unsubscribeLegacy = subscribeActiveAccountConfiguredExternalSessionSourceRevision(
-        onChange, declarations, configuration.activeServerId, true,
-      );
       const pluginSettings = subscribeConfiguredExternalSessionSettings({
         readAgents: () => agents,
         async readSettings(signal) {
@@ -163,6 +160,9 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
         },
         onChange,
       });
+      const unsubscribeLegacy = subscribeActiveAccountConfiguredExternalSessionSourceRevision(
+        pluginSettings.noteSourcesChanged, declarations, configuration.activeServerId, true,
+      );
       unsubscribeAccountSources = () => { unsubscribeLegacy(); pluginSettings.dispose(); };
       try {
         pluginSettings.observe(await readConfiguredExternalSessionSettings({ agents, registry: lease.registry, signal: lifetime.signal }));

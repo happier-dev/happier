@@ -55,6 +55,7 @@ export function subscribeConfiguredExternalSessionSettings(input: Readonly<{
     const lifetime = new AbortController();
     let revision = configuredExternalSessionSettingsRevision(new Map());
     let pending = Promise.resolve();
+    let sourcesChanged = false;
     const observe = (settings: ConfiguredExternalSessionSettings) => {
         revision = configuredExternalSessionSettingsRevision(settings);
     };
@@ -64,11 +65,15 @@ export function subscribeConfiguredExternalSessionSettings(input: Readonly<{
             const settings = await input.readSettings(lifetime.signal);
             if (lifetime.signal.aborted) return;
             const next = configuredExternalSessionSettingsRevision(settings);
-            if (next === revision) return;
+            if (next === revision && !sourcesChanged) return;
+            sourcesChanged = false;
             revision = next;
             input.onChange(next);
         }).catch(() => {
             // The next owner hint can retry a failed read, while the admitted revision remains current.
+            if (!sourcesChanged || lifetime.signal.aborted) return;
+            sourcesChanged = false;
+            input.onChange(revision);
         });
     };
     const unsubscribePlugin = subscribePluginAccountSettingsWatchInvalidation(hint => {
@@ -81,6 +86,8 @@ export function subscribeConfiguredExternalSessionSettings(input: Readonly<{
     );
     return {
         observe,
+        /** The sources changed for another reason than these settings: one notice covers both. */
+        noteSourcesChanged() { sourcesChanged = true; refresh(); },
         dispose() { lifetime.abort(); unsubscribePlugin(); unsubscribeReleased(); },
     };
 }

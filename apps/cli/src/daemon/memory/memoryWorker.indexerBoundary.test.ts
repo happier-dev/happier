@@ -520,11 +520,8 @@ export function activate(api) { api.agents.register('fixture', createFixtureAgen
       await expectNativeDemand(() => setActiveAccountSettingsSnapshot({ ...current, settingsVersion: 6 }));
       await expectNativeDemand(() => setActiveAccountSettingsSnapshot({ ...current, settingsVersion: 7,
         settingsSecretsReadKeys: [new Uint8Array([1])] }));
-      // Leaving the Account withdraws both the Account and its setting; each may wake Memory.
-      demands.length = 0;
-      accountSnapshots.clearActiveAccountSettingsSnapshot();
-      await settle();
-      expect([...new Set(demands)]).toEqual(['tick']);
+      // Leaving the Account withdraws both the Account and its setting: still one look at the sources.
+      await expectNativeDemand(accountSnapshots.clearActiveAccountSettingsSnapshot);
     } finally {
       await worker.stop(); Object.assign(configuration, { isDaemonProcess: previous });
       resetActiveAccountSettingsSnapshotForTests();
