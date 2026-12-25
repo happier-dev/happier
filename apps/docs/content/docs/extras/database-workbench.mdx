@@ -276,7 +276,8 @@ or it is off, Activity reports that coverage and still shows available row-lock 
 On MariaDB, **Activity** shows the sessions visible to the login and InnoDB row-lock
 blockers when the login has `PROCESS`. Activity reports partial coverage for
 table metadata locks. Statement statistics and I/O counters require
-Performance Schema. If Performance Schema is off on MariaDB, or the MySQL or
+Performance Schema. MySQL doesn't count statements that an app sends as prepared
+statements, so **Statements** can leave out some of its queries. If Performance Schema is off on MariaDB, or the MySQL or
 MariaDB login cannot read the I/O counters, **Tables** and **Indexes** still
 show the catalog data the login can read and report partial coverage.
 For a worktree with capture enabled, **Queries** groups captured executions by

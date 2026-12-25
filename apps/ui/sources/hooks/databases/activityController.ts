@@ -35,7 +35,7 @@ export function createDatabaseActivityController<T>(resource: DatabaseActivityRe
             } catch (error) {
                 if (!abort.signal.aborted) publish({ ...snapshot, loading: false, error });
             } finally {
-                pending = null;
+                if (pending?.abort === abort) pending = null;
             }
         });
         pending = { abort, promise };
@@ -51,6 +51,7 @@ export function createDatabaseActivityController<T>(resource: DatabaseActivityRe
     }), { requireWindowFocus: false, intervalFromStart: true });
     const cancel = () => {
         pending?.abort.abort();
+        pending = null; // The next opening reads for itself.
         publish({ ...snapshot, loading: false });
     };
     return {

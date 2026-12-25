@@ -35,6 +35,25 @@ describe('database Activity presented demand', () => {
         expect(read).toHaveBeenCalledTimes(13);
     });
 
+    it('reads again when it is opened while the read of its last opening is still ending', async () => {
+        const settle: Array<(value: { backends: number }) => void> = [];
+        const controller = createDatabaseActivityController({ read: () => new Promise<{ backends: number }>(done => { settle.push(done); }) });
+        const close = controller.retainAutoRefresh({ intervalMs: 0 });
+        await vi.advanceTimersByTimeAsync(0);
+        close();
+        releases.push(controller.retainAutoRefresh({ intervalMs: 0 }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settle).toHaveLength(2);
+        settle[0]!({ backends: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(controller.getSnapshot()).toMatchObject({ value: null, loading: true });
+        const manual = controller.refresh();
+        settle[1]!({ backends: 2 });
+        await manual;
+        expect(settle).toHaveLength(2);
+        expect(controller.getSnapshot()).toMatchObject({ value: { backends: 2 }, loading: false, error: null });
+    });
+
     it('joins a pending manual or automatic read and preserves the last result after a typed failure', async () => {
         let resolve!: (value: { backends: number }) => void;
         const read = vi.fn<() => Promise<{ backends: number }>>()
