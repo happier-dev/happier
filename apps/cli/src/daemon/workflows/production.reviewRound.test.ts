@@ -25,7 +25,7 @@ const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: nul
 afterEach(() => vi.restoreAllMocks());
 
 describe('production Review round lifecycle', () => {
-  it.each(['cancelled', 'cancelled_by_recovery', 'cancelled_with_review_write_failure', 'cancelled_then_recovered',
+  it.each(['cancelled', 'cancelled_by_recovery', 'cancelled_after_review_deleted', 'cancelled_with_review_write_failure', 'cancelled_then_recovered',
     'cancelled_before_prepare', 'prepare_failed', 'failed', 'interrupted', 'outcome_uncertain',
     'partial_interrupted', 'partial_uncertain', 'resume_interrupted', 'resume_paused', 'waiting_for_review', 'session_review'] as const)(
     'settles only terminal Review execution after %s, using the actual prepared round', async state => {
@@ -140,7 +140,7 @@ describe('production Review round lifecycle', () => {
         failed.index = { ...failed.index, lifecycle: state === 'failed' || interrupted ? 'failed'
           : uncertain ? 'outcome_uncertain' : 'running' };
       }
-      if (state === 'cancelled' || state === 'cancelled_by_recovery' || retainedSessionCustody || beforePrepare) {
+      if (state === 'cancelled' || state === 'cancelled_by_recovery' || state === 'cancelled_after_review_deleted' || retainedSessionCustody || beforePrepare) {
         const stopped = await boundary.execute({ operation: 'cancel', runId, expectedRevision: boundary.run().revision });
         expect(stopped).toMatchObject({ intent: 'cancel_requested' });
       }
@@ -217,6 +217,13 @@ describe('production Review round lifecycle', () => {
         writeAvailable = true;
         await recover('reconnect', undefined, runId);
         expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+      } else if (state === 'cancelled_after_review_deleted') {
+        const deleted = createReviewRecordPortV1({ read: async () => null,
+          create: async () => { throw new Error('Recovery cannot create a Review'); },
+          update: async () => { throw new Error('A deleted Review cannot be updated'); } });
+        await createRecovery(async context => ({ ...await reviewServices!(context), records: deleted }))('control', undefined, runId);
+        expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+        return;
       } else if (state === 'cancelled_by_recovery') {
         await createRecovery()('control', undefined, runId);
         expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });

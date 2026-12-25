@@ -85,6 +85,8 @@ export async function settleWorkflowReviewRound(input: Readonly<{
       reviewerOutcomes, finishedAt: Date.now(), runs });
   } catch (error) {
     input.signal?.throwIfAborted();
+    // A deleted Review has no round left to close, and it never comes back: the Run may end.
+    if (error instanceof Error && 'code' in error && error.code === 'artifact_not_found') return undefined;
     return { error };
   }
   return undefined;
