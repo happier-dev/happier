@@ -138,7 +138,10 @@ describe('Provider default preference Action at its Account Settings boundary', 
             throw Object.assign(new Error('Action purpose refused'), { code: 'action_forbidden', status: 401 });
           }
           if (input.method !== RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE) throw new Error('Cancelled policy must not write');
-          return { status: 'success', connections: [connection], available: [], discoveryCandidates: [],
+          return { status: 'success', connections: [connection], available: [], discoveryCandidates: [{ v: 1, machineId: 'machine',
+            contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama', endpointTemplateId: 'native',
+            normalizedEndpointUrl: 'http://127.0.0.1:11434', candidateId: 'discovery-candidate:v1:found', evidence: { kind: 'attributed_listener' },
+            ownership: 'adopted', connection: { status: 'enable_default' } }],
             diagnosticsTruncated: false, diagnostics: [], availableTruncated: false };
         } }),
     });
@@ -155,6 +158,13 @@ describe('Provider default preference Action at its Account Settings boundary', 
       .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
     expect(previews).toMatchObject([{ providerEndpointPolicyReview: { scope: 'machine', machineId: 'machine',
       before: { baseUrl: 'http://127.0.0.1:1/v1' }, after: { baseUrl: 'http://127.0.0.1:49997/v1' } } }]);
+    previews.length = 0;
+    const detected = await executor.execute('providers.connections.enable_detected', { action: 'enableDetected', machineId: 'machine',
+      connectionId: 'pc_found', candidateId: 'discovery-candidate:v1:found', displayName: null, savedSecretId: null }, { ...context,
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization,
+        binding: { ...authorization.binding, actionId: 'providers.connections.enable_detected' } }) });
+    expect(detected, JSON.stringify(detected)).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(previews).toMatchObject([{ summary: 'Connect Ollama at http://127.0.0.1:11434?' }]);
   });
   it.each(['owner', 'missing'] as const)('reads the %s Session binding through authenticated MCP Action dispatch', async scenario => {
     const credentials = { token: 'binding-reader-token', encryption: null };

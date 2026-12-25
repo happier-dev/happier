@@ -80,6 +80,12 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(RPC_METHODS.BASH, { ...binding, actionId: 'machines.command.run' })).toBe('machines.command.run');
     expect(resolve(describe, { ...binding, actionId: 'machines.command.run' })).not.toBe('machines.command.run');
     expect(resolve(describe, binding)).toBe(binding.actionId);
+    // The question about a detected Provider reads its name and address on the same computer.
+    const detected = { ...binding, actionId: 'providers.connections.enable_detected' };
+    expect(resolve(describe, detected)).toBe(detected.actionId);
+    expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_PROBE, detected)).toBeNull();
+    expect(resolve(describe, detected, { machineId: 'machine', installationId: 'other' })).toBeNull();
+    expect(resolve(describe, { ...binding, actionId: 'providers.connections.enabled.set' })).toBeNull();
     // Standalone reads keep their own purpose.
     expect(resolve(describe, { ...binding, actionId: 'providers.connections.describe' })).toBe('providers.connections.describe');
     const foreign = { ...binding, accountId: 'requester' };

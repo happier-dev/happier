@@ -102,6 +102,7 @@ export function resolveProviderActionRpcEffectV1(method: string, rootActionId: s
       // Both creation paths read the probe owner's published health summary.
       return method === RPC_METHODS.DAEMON_PROVIDERS_PROBE || method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE
         ? rootActionId : null;
+    case 'providers.connections.enable_detected':
     case 'providers.connections.endpoint.set':
       return method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE ? rootActionId : null;
     default: return null;
