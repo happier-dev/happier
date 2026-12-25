@@ -342,7 +342,7 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'deployments',
         title: 'Deployments — repo to production & previews | Happier',
         description:
-            'Ship web apps, APIs, and preview environments to Cloudflare, Vercel, Fly.io, Railway, or your own servers with rollback controls.',
+            'Ship web apps, APIs, and preview environments to Cloudflare, Vercel, Railway, or your own servers with rollback controls.',
         ogTitle: 'Go from repository to live previews and production deploys',
         ogDescription:
             'Trigger, verify, and roll back deployments alongside the coding session that wrote the change.',
