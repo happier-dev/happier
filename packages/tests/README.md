@@ -448,7 +448,9 @@ Current Codex scope note:
   - `HAPPIER_E2E_PROVIDER_SCENARIO_TIER=smoke` (or `extended`)
   - A malformed filter is refused before anything starts; it never means "all scenarios"
 - `providers:run` and `providers:run:parallel` take one engine, a comma-separated list or `all`. After a failure the
-  parallel command repeats that engine's whole selection once.
+  parallel command repeats that engine's whole selection once. Its summary lists the requested engines, the engines
+  that ran, any engines with no result and why, and any that passed only on the repeat. A selected engine with no
+  result makes the command exit with status `1`, including when the scenario filter leaves it no matching scenarios.
 
 Scenario IDs are source-of-truth in provider registries:
 - `packages/plugins/opencode/src/agent/e2e/providerScenarios.json`

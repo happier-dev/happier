@@ -123,6 +123,34 @@ if (process.argv.includes('providers:run')) {
 describe('providers parallel retry', () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it.each([
+    { selection: 'claude', code: 0, missing: false, recovered: true },
+    { selection: 'claude,qwen', code: 1, missing: true, recovered: true },
+    { selection: 'qwen', code: 1, missing: true, recovered: false },
+  ])('reports missing and recovered engines for $selection', async ({ selection, code, missing, recovered }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-providers-results-'));
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await writeFile(join(dir, 'child.mjs'), CHILD);
+      vi.stubEnv('npm_execpath', join(dir, 'child.mjs'));
+      vi.stubEnv('CHILD_CALLS', join(dir, 'calls'));
+      vi.stubEnv('CHILD_ONCE', join(dir, 'once'));
+      vi.stubEnv('CHILD_SCENARIOS', 'first,agent_sdk_read_known_file,last');
+      vi.stubEnv('HAPPIER_E2E_PROVIDER_SCENARIOS', 'agent_sdk_read_known_file');
+
+      const exitCode = await runProvidersParallelScript.main(['node', 'run-providers-parallel.mjs', selection, 'extended']);
+      const summary = output.mock.calls.flat().join('\n');
+      expect({
+        exitCode,
+        missing: summary.includes('no result: qwen'),
+        recovered: summary.includes('passed only on the repeat: claude'),
+      }).toEqual({ exitCode: code, missing, recovered });
+    } finally {
+      output.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('repeats the whole selection, so a scenario the first run never reached still decides', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-providers-retry-'));
     try {

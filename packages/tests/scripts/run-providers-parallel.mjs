@@ -443,13 +443,12 @@ export async function main(argv = process.argv) {
     tier: parsed.tier,
     scenarioSelectionRaw,
   });
-  if (providerIds.length === 0) return usage(2);
-
+  const results = new Map();
+  const recovered = [];
   const state = createRunnerState();
   const parallelRunId = `providers-parallel-${formatStampForDirName()}-${Math.random().toString(16).slice(2, 8)}`;
   const parallelRunDir = resolve(REPO_ROOT, '.project', 'logs', 'e2e', safeSegment(parallelRunId));
   const ledgersDir = resolve(parallelRunDir, 'token-ledgers');
-  await mkdir(ledgersDir, { recursive: true });
 
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {
@@ -460,6 +459,8 @@ export async function main(argv = process.argv) {
   }
 
   try {
+    if (providerIds.length === 0) return 1;
+    await mkdir(ledgersDir, { recursive: true });
     await prewarmServerGenerateProviders(state);
 
     const initial = await runWithConcurrency(
@@ -477,9 +478,7 @@ export async function main(argv = process.argv) {
     );
 
     const initialFailures = initial.filter((item) => item.code !== 0);
-    let exitCode = initialFailures.length === 0 ? 0 : 1;
-
-    const retryFailures = [];
+    for (const item of initial) results.set(item.providerId, item.code);
     if (parsed.retrySerial && initialFailures.length > 0) {
       // eslint-disable-next-line no-console
       console.log(`[providers:parallel] retrying ${initialFailures.length} provider(s) serially`);
@@ -504,9 +503,9 @@ export async function main(argv = process.argv) {
         console.log(
           `[providers:parallel] retry done ${providerId} code=${retry.code} elapsed=${Math.round(retry.elapsedMs / 1000)}s`,
         );
-        if (retry.code !== 0) retryFailures.push(providerId);
+        results.set(providerId, retry.code);
+        if (retry.code === 0) recovered.push(providerId);
       }
-      exitCode = retryFailures.length === 0 ? 0 : 1;
     }
 
     const ledgerPaths = providerIds.map((providerId) =>
@@ -536,9 +535,23 @@ export async function main(argv = process.argv) {
       `[providers:parallel] token summary written: ${resolve(parallelRunDir, 'provider-token-ledger.merged.v1.json')}`,
     );
 
-    return exitCode;
+    return resolvedProviderIds.every((providerId) => results.get(providerId) === 0) ? 0 : 1;
   } finally {
     await shutdown(state);
+    const ran = resolvedProviderIds.filter((providerId) => results.has(providerId));
+    const missing = resolvedProviderIds.filter((providerId) => !results.has(providerId));
+    // eslint-disable-next-line no-console
+    console.log(`[providers:parallel] requested: ${resolvedProviderIds.join(', ')}; ran: ${ran.join(', ') || 'none'}`);
+    if (missing.length > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[providers:parallel] no result: ${missing.map((providerId) =>
+        `${providerId} (${providerIds.includes(providerId) ? 'run did not complete' : 'no matching scenario'})`
+      ).join(', ')}`);
+    }
+    if (recovered.length > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[providers:parallel] passed only on the repeat: ${recovered.join(', ')}`);
+    }
   }
 }
 
