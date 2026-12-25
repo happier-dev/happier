@@ -132,9 +132,8 @@ function createJunieRegistryBoundary() {
 }
 
 describe('addRegistryAgent', () => {
-  it('does not start setup after the reviewed source or Account retires during confirmation', async () => {
+  it('does not start setup after the reviewed source or Account retired', async () => {
     const { addRegistryAgent } = await import('./agentAddModalConfig');
-    let current = true;
     const registry = createJunieRegistryBoundary();
     let writes = 0;
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
@@ -148,16 +147,14 @@ describe('addRegistryAgent', () => {
       row: { sourceId: ACP, itemId: 'junie' }, agent: junie, machines: [], choice: 'firstUse',
       execute: (actionId, input, options) => executor.execute(actionId, input,
         { surface: 'ui', authority: 'present_user', ...options }),
-      isCurrent: () => current,
-      confirm: async () => { current = false; return true; },
+      isCurrent: () => false,
     });
     expect(added).toBeNull();
     expect(writes).toBe(0);
   });
 
-  it('confirms once, naming machines installing now and on first use, then adds and installs in one Action and stays', async () => {
+  it('adds and installs on the machines that are online now in one Action, answering only its default question', async () => {
     const { addRegistryAgent } = await import('./agentAddModalConfig');
-    const confirm = vi.fn(async () => true);
     const execute = vi.fn(async (_id: string, input: unknown) =>
       installed((input as { installOn?: string[] }).installOn ?? []),
     );
@@ -167,20 +164,8 @@ describe('addRegistryAgent', () => {
       machines,
       choice: 'now',
       execute: execute as never,
-      confirm,
     });
 
-    expect(confirm).toHaveBeenCalledTimes(1);
-    // The offline machine that can run it installs when a session first uses it; the one with no build is not named.
-    expect(confirm).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'Junie',
-        version: '3579.5.0',
-        nowMachines: ['MacBook Pro', 'nl2'],
-        firstUseMachines: ['Windows desktop'],
-        sourceHost: 'download.jetbrains.com',
-      }),
-    );
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute).toHaveBeenCalledWith(
       'agents.acp.backends.installFromRegistry',
@@ -188,9 +173,7 @@ describe('addRegistryAgent', () => {
         fromRegistry: { sourceId: ACP, itemId: 'junie', version: '3579.5.0' },
         installOn: ['mbp', 'nl2'],
       },
-      {
-        confirmed: true,
-      },
+      { presentUserConfirmation: { actionId: 'agents.acp.backends.installFromRegistry' } },
     );
     expect(added).toEqual({
       definitionId: installed([]).result.definition.id,
@@ -200,7 +183,7 @@ describe('addRegistryAgent', () => {
     });
   });
 
-  it('On first use starts no job, and a declined confirm changes nothing', async () => {
+  it('On first use starts no job, and declining a saved Ask adds nothing', async () => {
     const { addRegistryAgent } = await import('./agentAddModalConfig');
     const execute = vi.fn(async (_id: string, _input: unknown) => installed([]));
     const firstUse = await addRegistryAgent({
@@ -209,24 +192,21 @@ describe('addRegistryAgent', () => {
       machines,
       choice: 'firstUse',
       execute: execute as never,
-      confirm: async () => true,
     });
     expect(execute.mock.calls[0]?.[1]).toEqual({
       fromRegistry: { sourceId: ACP, itemId: 'junie', version: '3579.5.0' },
     });
     expect(firstUse?.installOn).toEqual([]);
 
-    const declinedExecute = vi.fn(async (_id: string, _input: unknown) => installed([]));
+    const declinedExecute = vi.fn(async () => ({ ok: false as const, errorCode: 'approval_canceled', error: 'approval_canceled' }));
     const declined = await addRegistryAgent({
       row: { sourceId: ACP, itemId: 'junie' },
       agent: junie,
       machines,
       choice: 'now',
       execute: declinedExecute as never,
-      confirm: async () => false,
     });
     expect(declined).toBeNull();
-    expect(declinedExecute).not.toHaveBeenCalled();
   });
 });
 
@@ -255,7 +235,6 @@ it('keeps the committed definition, accepted job and refused machine in a partia
   }));
   const added = await addRegistryAgent({
     row: { sourceId: ACP, itemId: 'junie' }, agent: junie, machines, choice: 'now',
-    confirm: async () => true,
     execute: async (actionId, input) => executor.execute(actionId, input,
       { surface: 'ui', authority: 'present_user' }),
   });
@@ -265,16 +244,14 @@ it('keeps the committed definition, accepted job and refused machine in a partia
     jobs: [{ machineId: 'mbp', jobId: 'job-mbp' }], failures: [{ machineId: 'nl2', errorCode: 'install_unavailable' }] });
   retrying = true;
   startedMachines.length = 0;
-  const confirmRetry = vi.fn(async () => true);
   const retried = await addRegistryAgent({
     row: { sourceId: ACP, itemId: 'junie' }, agent: junie,
     machines: machines.map(machine => machine.machineId === 'nl2' ? { ...machine, offline: true } : machine),
-    choice: 'now', ...{ retryMachineId: 'nl2' }, confirm: confirmRetry,
+    choice: 'now', ...{ retryMachineId: 'nl2' },
     execute: async (actionId, input) => executor.execute(actionId, input,
       { surface: 'ui', authority: 'present_user' }),
   });
   expect(startedMachines).toEqual(['nl2']);
-  expect(confirmRetry).toHaveBeenCalledWith(expect.objectContaining({ nowMachines: ['nl2'] }));
   expect(retried).toMatchObject({ definitionId: definition.id, installOn: ['nl2'],
     jobs: [{ machineId: 'nl2', jobId: 'job-nl2' }], failures: [] });
 });

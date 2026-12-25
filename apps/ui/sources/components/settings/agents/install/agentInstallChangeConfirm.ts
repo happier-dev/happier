@@ -14,8 +14,6 @@ export type AgentInstallChange = Readonly<{
   /** Machines that download it the first time a session uses it. */
   firstUseMachines: readonly string[];
   sizeBytes?: number | null;
-  /** The download's host ("github.com"), when known. */
-  sourceHost?: string | null;
   /** `consent.vendorRecipe` of the request: approving this confirm is that consent, so nothing asks twice. */
   vendorRecipe?: boolean;
 }>;
@@ -51,10 +49,6 @@ export function buildAgentInstallChangeConfirm(
       t('capabilities.agentAdd.confirm.size', {
         size: formatHappierDataBytes(change.sizeBytes, { kind: 'storage' }),
       }),
-    );
-  if (change.sourceHost)
-    paragraphs.push(
-      t('capabilities.agentAdd.confirm.source', { host: change.sourceHost }),
     );
   if (change.vendorRecipe)
     paragraphs.push(

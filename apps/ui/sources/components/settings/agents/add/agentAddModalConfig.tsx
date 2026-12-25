@@ -3,8 +3,7 @@ import { z } from 'zod/mini';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { AgentsAcpBackendsInstallFromRegistryOutputV1Schema } from '@happier-dev/protocol/acp/catalog/registry/registryInstallActionV1';
-import type { AcpPlatformFitV1 } from '@happier-dev/protocol/acp/catalog/registry/acpPlatformFitV1';
-import { selectAcpRegistryDistributionV1 } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
   AcpRegistryAgentV1,
   RegistryItemPointerV1,
@@ -38,7 +37,6 @@ import { t } from '@/text';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import { AcpBackendEditorScreen } from '@/components/settings/acpCatalog/AcpBackendEditorScreen';
-import { confirmAgentInstallChange } from '../install/agentInstallChangeConfirm';
 import { useAgentAdministrationCatalog } from '../collection/useAgentAdministrationCatalog';
 import { buildPluginListingRoute } from '../../plugins/model/pluginsSurfaceRoutes';
 import {
@@ -126,31 +124,10 @@ export function useAgentAddMachines(): readonly AgentAddMachine[] {
 
 type Execute = ReturnType<typeof useMountedActionExecution>['execute'];
 
-/** Where the download comes from, by the distribution the mapper will choose. */
-function downloadHost(
-  agent: AcpRegistryAgentV1,
-  fits: readonly Readonly<{ fit: AcpPlatformFitV1 }>[],
-): string | null {
-  const selected = selectAcpRegistryDistributionV1(agent.distributions);
-  if (selected?.kind === 'npm') return 'npmjs.com';
-  if (selected?.kind === 'uv') return 'pypi.org';
-  const target = fits.find(
-    ({ fit }) => fit.kind === 'can_run' && fit.target,
-  )?.fit;
-  const asset =
-    target?.kind === 'can_run' && target.target
-      ? agent.distributions.binary?.[target.target]
-      : undefined;
-  try {
-    return asset ? new URL(asset.archiveUrl).host : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Add agent: one confirm naming the machines installing now and on first use, then the one Action writes the
- * definition and starts each machine's job. `null` when the person declines (nothing changes).
+ * Add agent: the details name the agent, its download and the machines installing now or on first use, so pressing Add
+ * is the yes. The one Action writes the definition and starts each machine's job. A saved Ask still asks; `null` when
+ * the person declines it (nothing changes).
  */
 export async function addRegistryAgent(
   input: Readonly<{
@@ -161,8 +138,7 @@ export async function addRegistryAgent(
     /** Explicit recovery targets this machine even while its presence is stale. */
     retryMachineId?: string;
     execute: Execute;
-    confirm?: typeof confirmAgentInstallChange;
-    /** The caller's original Account and admitted source/pin must survive confirmation. */
+    /** The caller's original Account and admitted source/pin must still be current. */
     isCurrent?: () => boolean;
   }>,
 ): Promise<Omit<AgentAddState, 'status'> | null> {
@@ -178,15 +154,6 @@ export async function addRegistryAgent(
     input.choice === 'now'
       ? runnable.filter((machine) => input.retryMachineId === machine.machineId || !machine.offline)
       : [];
-  const firstUse = runnable.filter((machine) => !now.includes(machine));
-  const confirmed = await (input.confirm ?? confirmAgentInstallChange)({
-    name: input.agent.name,
-    version: input.agent.version,
-    nowMachines: now.map((machine) => machine.name),
-    firstUseMachines: firstUse.map((machine) => machine.name),
-    sourceHost: downloadHost(input.agent, fits),
-  });
-  if (!confirmed || input.isCurrent?.() === false) return null;
   const installOn = now.map((machine) => machine.machineId);
   const result = await input.execute(
     'agents.acp.backends.installFromRegistry',
@@ -198,10 +165,10 @@ export async function addRegistryAgent(
       },
       ...(installOn.length > 0 ? { installOn } : {}),
     },
-    {
-      confirmed: true,
-    },
+    // Answers only the default question of this Action; an Ask the person saved still wins.
+    { presentUserConfirmation: { actionId: 'agents.acp.backends.installFromRegistry' } },
   );
+  if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return null;
   if (!result.ok && result.errorCode === 'agent_install_partial') {
     const details = z.object({
       definition: z.unknown(),

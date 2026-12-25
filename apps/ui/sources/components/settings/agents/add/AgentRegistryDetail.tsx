@@ -282,7 +282,7 @@ export function AgentRegistryDetail(
           title: t('capabilities.agentAdd.detail.installsArchive', {
             file: fileName,
           }),
-          body: t('capabilities.agentAdd.detail.installsArchiveBody'),
+          body: `${t('capabilities.agentAdd.confirm.source', { host: new URL(asset!.archiveUrl).host })} ${t('capabilities.agentAdd.detail.installsArchiveBody')}`,
         }
       : null;
   })();

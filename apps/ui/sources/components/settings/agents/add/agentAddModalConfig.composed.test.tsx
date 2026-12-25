@@ -229,6 +229,24 @@ it('keeps a late Agent A acknowledgement on A while B is selected and registers 
     expect(boundary.acpWrites()).toBe(1);
 });
 
+it.each([['adds on one press', false], ['asks once where the person chose Ask', true]] as const)('%s', async (_name, ask) => {
+    const boundary = await setup(`one-question-${ask}`);
+    const { storage } = await import('@/sync/domains/state/storage');
+    if (ask) await act(async () => { storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: { v: 1, actions: {
+        'agents.acp.backends.installFromRegistry': { approvalRequiredSurfaces: ['ui'] } } } } as never }); });
+    const { Modal } = await import('@/modal');
+    // The modal host answers a review through `confirm` as well, so each question counts once here.
+    const questions = () => vi.mocked(Modal.confirm).mock.calls.length;
+    const modal = await mount({ ...callbacks(), sourceId: ACP });
+    await waitForHomeGovernance(() => expect(modal.config().catalog.items).toHaveLength(100));
+    await modal.measure(1080);
+    await waitForHomeGovernance(() => expect(modal.config().detailFooter(modal.config().catalog.items[0]).primary.disabledReason).toBeUndefined());
+    const before = questions();
+    await act(async () => { modal.screen.pressByTestId('agents.add:primary'); });
+    await waitForHomeGovernance(() => expect(boundary.acpWrites()).toBe(1));
+    expect(questions() - before).toBe(ask ? 1 : 0);
+});
+
 it('withdraws catalog demand while source administration is open, then reads current results on return', async () => {
     const { fixture, plugins } = await setup('source-demand');
     const calls = observeReads();
