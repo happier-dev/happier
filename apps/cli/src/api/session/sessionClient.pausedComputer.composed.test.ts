@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Server as SocketServer } from 'socket.io';
 import type { Socket } from 'socket.io-client';
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { waitForNextPermissionModeMessage } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import axios from '@/api/client/credentialAxios';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -12,22 +15,31 @@ import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIro
 import { getDirectHttpAgents } from '@/utils/proxy/agents';
 import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
-import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ApiSessionClient } from './sessionClient';
 
 /** A Home behind a network that can forget the connections of a computer that was paused. */
-async function createHomeBehindNetwork(closeFeaturesConnection: boolean, serveMachineSocket = false) {
+async function createHomeBehindNetwork(
+    closeFeaturesConnection: boolean,
+    serveMachineSocket = false,
+    readPausedSession?: (pathname: string) => unknown,
+) {
     let signedFeatureReads = 0;
     const home = createHttpServer({ keepAliveTimeout: 72_000 }, (request, response) => {
         response.setHeader('content-type', 'application/json');
-        if (request.url === '/v1/features' && request.headers.authorization) signedFeatureReads += 1;
-        if (closeFeaturesConnection && request.url?.startsWith('/v1/features')) {
+        const pathname = new URL(request.url ?? '/', 'http://home').pathname;
+        if (pathname === '/v1/features' && request.headers.authorization) signedFeatureReads += 1;
+        if (closeFeaturesConnection && pathname === '/v1/features') {
             response.setHeader('connection', 'close');
         }
-        response.end(request.url?.startsWith('/v1/features') ? JSON.stringify({ features: {}, capabilities: { session: {
-            runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 }, publisherAuthority: { protocolVersion: 1 },
-        } } }) : '{}');
+        const body = pathname === '/v1/features' ? {
+            features: readPausedSession ? { sharing: { pendingQueueV2: { enabled: true } } } : {},
+            capabilities: { session: {
+                runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: readPausedSession ? 3 : 1 }, publisherAuthority: { protocolVersion: 1 },
+            } },
+        } : readPausedSession?.(pathname) ?? {};
+        response.end(JSON.stringify(body));
     });
     const io = serveMachineSocket
         ? new SocketServer(home, { path: '/v1/updates', pingInterval: 150, pingTimeout: 1_000 })
@@ -141,6 +153,102 @@ describe('a computer that comes back from a pause', () => {
         await vi.waitFor(() => expect(connects, `Requests on discarded connections: ${JSON.stringify(network.forgottenRequests)}`).toBe(2), { timeout: 15_000, interval: 100 });
         await vi.waitFor(() => expect(network.signedFeatureReads()).toBe(2));
         expect(network.forgottenRequests).toEqual([]);
+    }, 60_000);
+
+    it('delivers an input queued during silent loss without a Pending push', async () => {
+        const sessionId = 'paused-computer-pending-input';
+        const localId = 'input-sent-during-pause';
+        const content = 'message sent during the pause';
+        const metadata = createTestMetadata({ machineId: 'machine-1' });
+        let pendingCount = 0;
+        let changesReads = 0;
+        const network = await createHomeBehindNetwork(true, false, pathname => {
+            if (pathname === `/v2/sessions/${sessionId}`) {
+                return { session: createSessionRecordFixture({
+                    id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify(metadata),
+                    pendingCount, pendingBlockedCount: 0, pendingVersion: pendingCount + 1,
+                }) };
+            }
+            if (pathname === '/v2/changes') {
+                // Account catch-up can complete without a change for this Session.
+                changesReads += 1;
+                return { changes: [], nextCursor: 0, full: false };
+            }
+            if (pathname === `/v1/sessions/${sessionId}/messages`) return { messages: [] };
+            return {};
+        });
+        cleanups.push(network.close);
+        const activityHome = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1' });
+        const socket = createApiSessionSocketStub({
+            connected: false,
+            emitWithAck: (event, payload) => {
+                if (event === 'pending-materialize-next' && pendingCount > 0) {
+                    return {
+                        ok: true, didMaterialize: true, didWrite: false, localId,
+                        pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3,
+                        message: {
+                            id: null, seq: null, localId, providerAction: 'send', messageRole: 'user',
+                            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: content } } },
+                            createdAt: 1, updatedAt: 1, deliveryState: { mode: 'provider', unresolved: true },
+                        },
+                    };
+                }
+                if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+                    const { localId } = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+                    return { v: 1, result: { status: 'accepted', localId } };
+                }
+                return activityHome.answer(event, payload) ?? resolveApiSessionSocketDefaultAck(event, payload);
+            },
+        });
+        let onDisconnected: Parameters<ManagedConnectionTransport['onDisconnected']>[0] | undefined;
+        const client = new ApiSessionClient('test-token', createPlainSessionFixture({ id: sessionId, metadata }), {
+            authenticatedAccountId: 'paused-computer-account',
+            readAccountEncryptionCurrentnessForRead: async () => createAccountEncryptionCurrentnessFixture(),
+            transport: {
+                serverId: 'paused-computer',
+                serverUrl: network.url,
+                createSessionSocketTransport: () => ({
+                    socket: socket as unknown as Socket<ServerToClientEvents, ClientToServerEvents>,
+                    transport: {
+                        connect: async () => { socket.connected = true; },
+                        disconnect: async () => { socket.connected = false; },
+                        destroy: async () => {},
+                        isConnected: () => socket.connected,
+                        onConnected: () => () => {},
+                        onDisconnected: listener => { onDisconnected = listener; return () => { onDisconnected = undefined; }; },
+                        onError: () => () => {},
+                    },
+                }),
+            },
+            metadataAuthority: { kind: 'owner', credentials: { token: 'test-token', encryption: null } },
+            localMachineId: 'machine-1',
+            durableMutationDeliveryInitiallyActive: false,
+        });
+        cleanups.unshift(() => client.close());
+        await vi.waitFor(() => expect(changesReads).toBe(1), { timeout: 15_000 });
+        await client.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' });
+        expect(client.getPendingQueueState()).toMatchObject({ pendingCount: 0, pendingVersion: 1 });
+        const queue = new MessageQueue2<string>(() => 'default');
+        client.onUserMessage(message => { queue.pushImmediate(message.content.text, 'default'); return true; });
+        const lifetime = new AbortController();
+        let delivered: string | undefined;
+        const input = waitForNextPermissionModeMessage({ session: client, messageQueue: queue, abortSignal: lifetime.signal })
+            .then(batch => { delivered = batch?.message; });
+        try {
+            await warmHomePools(network.url);
+            network.lose('the computer hears nothing');
+            pendingCount = 1;
+            socket.connected = false;
+            onDisconnected?.({ reason: 'ping timeout' });
+
+            await vi.waitFor(() => expect(changesReads).toBe(2), { timeout: 15_000 });
+            await vi.waitFor(() => expect(delivered).toBe(content), { timeout: 3_000 });
+            expect(network.forgottenRequests).toEqual([]);
+        } finally {
+            lifetime.abort();
+            await input.catch(() => undefined);
+        }
     }, 60_000);
 
     it('reconnects the daemon Machine after a silent loss on a real WebSocket', async () => {

@@ -1257,6 +1257,10 @@ still observe later eligibility updates. Caller cancellation and client close
 release the client's listeners. The runtime separately aborts its consumer when
 the turn or session ends.
 
+In 0.3 development, renewing the Session's Pending contract wakes its attached
+input consumer through the existing queue reconciliation. An empty queue
+snapshot from before the disconnect can miss input queued while it was offline.
+
 Ordinary Pending updates and explicit queue reconciliation also refresh every
 locally claimed main-conversation input, including blocked and archived uncertain
 claims. The API client retires exact absent or definitively discarded custody;

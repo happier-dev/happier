@@ -2508,7 +2508,8 @@ export class ApiSessionClient extends EventEmitter {
                 for (const binding of this.executionRunPendingBindings.values()) {
                     if (binding.isCurrent()) binding.wake?.();
                 }
-                if (this.providerInputConsumer !== null && this.materializationRuntime.shouldAttemptPendingMaterialization()) {
+                // Reconcile on the renewed contract even if the cached queue was empty before disconnect.
+                if (this.providerInputConsumer !== null) {
                     this.wakePendingMaterialization();
                 }
             },
