@@ -253,6 +253,7 @@ test(
       HAPPIER_HOME_DIR: cliHomeDir,
       HAPPIER_ACTIVE_SERVER_ID: serverId,
       HAPPIER_SERVER_URL: serverUrl,
+      HAPPIER_DAEMON_TEST_SERVER_URL: serverUrl,
       HAPPIER_WEBAPP_URL: serverUrl,
       HAPPIER_PUBLIC_SERVER_URL: serverUrl,
       HAPPIER_NO_BROWSER_OPEN: '1',

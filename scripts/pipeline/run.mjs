@@ -3994,7 +3994,6 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           'server-url': { type: 'string', default: '' },
           'home-dir': { type: 'string', default: '' },
           'active-server-id': { type: 'string', default: '' },
-          'secret-base64': { type: 'string', default: '' },
           'dry-run': { type: 'boolean', default: false },
         },
         allowPositionals: false,
@@ -4003,7 +4002,6 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       const serverUrl = String(values['server-url'] ?? '').trim();
       const homeDir = String(values['home-dir'] ?? '').trim();
       const activeServerId = String(values['active-server-id'] ?? '').trim();
-      const secretBase64 = String(values['secret-base64'] ?? '').trim();
       const dryRun = values['dry-run'] === true;
 
       runTestingCreateAuthCredentials({
@@ -4014,7 +4012,6 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           ...(serverUrl ? ['--server-url', serverUrl] : []),
           ...(homeDir ? ['--home-dir', homeDir] : []),
           ...(activeServerId ? ['--active-server-id', activeServerId] : []),
-          ...(secretBase64 ? ['--secret-base64', secretBase64] : []),
         ],
       });
 

@@ -35,13 +35,13 @@ test('tests workflow runs daemon spawn/stop stress only with the local server la
   );
 });
 
-test('tests workflow creates daemon e2e credentials via pipeline script (no inline heredoc)', async () => {
+test('tests workflow names the server of the daemon suite, which signs in by itself', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8');
 
   assert.match(
     raw,
-    /node scripts\/pipeline\/run\.mjs testing-create-auth-credentials/,
-    'tests.yml should delegate /v1/auth credentials bootstrap to the pipeline command (no direct leaf script call)',
+    /HAPPIER_DAEMON_TEST_SERVER_URL:[\s\S]*src\/daemon\/daemon\.integration\.test\.ts/,
+    'without the server named, the integration lanes leave the daemon suite out',
   );
 
   assert.doesNotMatch(

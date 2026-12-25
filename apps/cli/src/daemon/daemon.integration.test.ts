@@ -1,8 +1,8 @@
 /**
  * Integration tests for daemon HTTP control system.
  *
- * Recommended execution:
- * - `yarn test:integration-test-env`
+ * They need a running Home and start real daemons, so the general lanes leave this file out:
+ * - `HAPPIER_DAEMON_TEST_SERVER_URL=http://localhost:3005 pnpm --dir apps/cli exec vitest run --config vitest.integration.config.ts src/daemon/daemon.integration.test.ts`
  */
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
@@ -11,7 +11,7 @@ import { randomUUID } from 'crypto';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { listDaemonSessions } from '@/daemon/listDaemonSessions';
 import { 
@@ -21,7 +21,7 @@ import {
   stopDaemon,
   checkIfDaemonRunningAndCleanupStaleState,
 } from '@/daemon/controlClient';
-import { readCredentials, readDaemonState, clearDaemonStateForTestTeardown, writeDaemonState } from '@/persistence';
+import { readDaemonState, clearDaemonStateForTestTeardown, writeDaemonState } from '@/persistence';
 import { Metadata } from '@/api/types';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { waitForCondition } from '@/testkit/async/waitFor';
@@ -68,13 +68,11 @@ const PROCESS_EXIT_WAIT: WaitForOptions = {
   label: 'daemon process exit',
 };
 
-let preparedDaemonHome: PreparedDaemonTestHome | null = null;
+/** The coding agent of these cases, played by the repository's stand-in for Claude Code. */
+const FAKE_CLAUDE_PATH = resolve('../../packages/tests/src/fixtures/fake-claude-code-cli.js');
+const CLAUDE_TARGET = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
 
-function debugIntegrationPreflight(message: string): void {
-  if (process.env.HAPPIER_CLI_DAEMON_INTEGRATION_DEBUG === '1') {
-    process.stderr.write(`[daemon.integration preflight] ${message}\n`);
-  }
-}
+let preparedDaemonHome: PreparedDaemonTestHome | null = null;
 
 async function listDaemonSessionsTyped(): Promise<DaemonSessionRecord[]> {
   return (await listDaemonSessions()) as DaemonSessionRecord[];
@@ -195,6 +193,7 @@ describe('ensureDaemonFullyStoppedBeforeRestart helper', () => {
 async function waitForDaemonStateWithDifferentPid(
   initialPid: number,
   expectedVersion: string,
+  debug: () => string,
 ): Promise<{ pid: number; startedWithCliVersion: string }> {
   let matchedState: { pid: number; startedWithCliVersion: string } | null = null;
   await waitForCondition(
@@ -218,6 +217,7 @@ async function waitForDaemonStateWithDifferentPid(
       timeoutMs: 20_000,
       intervalMs: 300,
       label: 'daemon restart with updated version metadata',
+      debug,
     },
   );
   if (!matchedState) {
@@ -346,54 +346,7 @@ function readDaemonLockPid(): number | null {
   }
 }
 
-// Check if dev server is running and properly configured
-async function isServerHealthy(): Promise<boolean> {
-  try {
-    const configuredServerUrl = process.env.HAPPIER_SERVER_URL || 'http://localhost:3005';
-    const healthUrl = new URL('/health', configuredServerUrl);
-    // Avoid IPv6/localhost resolution issues in some CI/container environments.
-    if (healthUrl.hostname === 'localhost') healthUrl.hostname = '127.0.0.1';
-
-    // First check if server responds
-    const response = await fetch(healthUrl.toString(), {
-      signal: AbortSignal.timeout(3000)
-    });
-    if (!response.ok) {
-      debugIntegrationPreflight(`health endpoint failed with ${response.status} ${response.statusText}`);
-      return false;
-    }
-
-    const credentials = await readCredentials();
-    if (!credentials?.token) {
-      debugIntegrationPreflight(`missing readable credentials for active server in ${configuration.happyHomeDir}`);
-      return false;
-    }
-
-    const profileUrl = new URL('/v1/account/profile', configuredServerUrl);
-    if (profileUrl.hostname === 'localhost') profileUrl.hostname = '127.0.0.1';
-    const profileResponse = await fetch(profileUrl.toString(), {
-      headers: {
-        Authorization: `Bearer ${credentials.token}`,
-      },
-      signal: AbortSignal.timeout(3_000),
-    });
-    if (!profileResponse.ok) {
-      debugIntegrationPreflight(`authenticated profile probe failed with ${profileResponse.status} ${profileResponse.statusText}`);
-      return false;
-    }
-
-    return true;
-  } catch (error) {
-    if (error instanceof Error) {
-      debugIntegrationPreflight(`server unreachable: ${error.name}: ${error.message}`);
-    } else {
-      debugIntegrationPreflight('server unreachable');
-    }
-    return false;
-  }
-}
-
-describe.skipIf(!await isServerHealthy())('Daemon Integration Tests', { timeout: 120_000 }, () => {
+describe('Daemon Integration Tests', { timeout: 120_000 }, () => {
   let daemonPid: number | null = null;
   let daemonLogPath: string | null = null;
 
@@ -401,6 +354,7 @@ describe.skipIf(!await isServerHealthy())('Daemon Integration Tests', { timeout:
     preparedDaemonHome = await prepareIsolatedDaemonTestHome({
       prefix: 'happier-cli-daemon-int-',
       logCopyPrefix: 'daemon-int',
+      extraEnv: { HAPPIER_CLAUDE_PATH: FAKE_CLAUDE_PATH },
     });
   });
 
@@ -483,7 +437,7 @@ describe.skipIf(!await isServerHealthy())('Daemon Integration Tests', { timeout:
   it('should spawn & stop a session via HTTP (not testing RPC route, but similar enough)', { timeout: 60_000 }, async () => {
     const response = await spawnDaemonSessionWithResolvedIdentity({
       directory: '/tmp',
-      sessionId: 'spawned-test-456',
+      agentTarget: CLAUDE_TARGET,
     }, {
       ...SESSION_CONSISTENCY_WAIT,
       label: 'accepted daemon spawn identity resolution',
@@ -542,8 +496,9 @@ describe.skipIf(!await isServerHealthy())('Daemon Integration Tests', { timeout:
     ], {
       cwd: '/tmp',
       detached: true,
-      stdio: 'ignore'
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
+    const terminalOutput = captureChildOutput(terminalHappyProcess);
     if (!terminalHappyProcess || !terminalHappyProcess.pid) {
       throw new Error('Failed to spawn terminal happy process');
     }
@@ -555,12 +510,13 @@ describe.skipIf(!await isServerHealthy())('Daemon Integration Tests', { timeout:
       timeoutMs: 30_000,
       intervalMs: 500,
       label: 'terminal-started session discovery',
+      debug: () => `exit=${terminalHappyProcess.exitCode ?? 'still running'}\n${terminalOutput.output()}`,
     });
 
     // Spawn a daemon session
     const spawnResponse = await spawnDaemonSessionWithResolvedIdentity({
       directory: '/tmp',
-      sessionId: 'daemon-session-bbb',
+      agentTarget: CLAUDE_TARGET,
     }, {
       ...SESSION_CONSISTENCY_WAIT,
       label: 'accepted daemon spawn identity resolution',
@@ -607,7 +563,7 @@ describe.skipIf(!await isServerHealthy())('Daemon Integration Tests', { timeout:
 
   it('should update session metadata when webhook is called', { timeout: 60_000 }, async () => {
     // Spawn a session
-    const spawnResponse = await spawnDaemonSessionWithResolvedIdentity({ directory: '/tmp' }, {
+    const spawnResponse = await spawnDaemonSessionWithResolvedIdentity({ directory: '/tmp', agentTarget: CLAUDE_TARGET }, {
       ...SESSION_CONSISTENCY_WAIT,
       label: 'accepted daemon spawn identity resolution',
     });
@@ -651,7 +607,7 @@ describe.skipIf(!await isServerHealthy())('Daemon Integration Tests', { timeout:
       promises.push(
         // Ensure each request is distinct; otherwise the daemon coalesces identical spawn requests
         // to prevent accidental double-spawns (e.g. user double-clicks).
-        spawnDaemonSessionWithResolvedIdentity({ directory: '/tmp', spawnNonce: randomUUID() }, {
+        spawnDaemonSessionWithResolvedIdentity({ directory: '/tmp', agentTarget: CLAUDE_TARGET, spawnNonce: randomUUID() }, {
           ...SESSION_CONSISTENCY_WAIT,
           label: 'accepted daemon spawn identity resolution',
         })
@@ -771,6 +727,8 @@ describe.skipIf(!await isServerHealthy())('Daemon Integration Tests', { timeout:
   });
 
   it('should detect daemon version mismatch and restart without workspace mutation', { timeout: 120_000 }, async () => {
+    // The daemon writes its state once more when it has connected; that would undo the version written below.
+    await waitForCondition(async () => (await readDaemonState())?.machineControlReady === true, DAEMON_READY_WAIT);
     const initialState = await readDaemonState();
     expect(initialState).toBeDefined();
     if (!initialState) {
@@ -787,7 +745,11 @@ describe.skipIf(!await isServerHealthy())('Daemon Integration Tests', { timeout:
 
     const secondChild = startDaemonProcessForStartSync();
     const captured = captureChildOutput(secondChild);
-    const restartedState = await waitForDaemonStateWithDifferentPid(initialPid, currentVersion);
+    const restartedState = await waitForDaemonStateWithDifferentPid(
+      initialPid,
+      currentVersion,
+      () => `exit=${secondChild.exitCode ?? 'still running'}\n${captured.output()}`,
+    );
 
     let exitCode: number | null = null;
     try {

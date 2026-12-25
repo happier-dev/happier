@@ -1,12 +1,15 @@
+import { execFile } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { copyFile, mkdir } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { resolveDaemonSpawnSessionByNonce, spawnDaemonSession } from '@/daemon/controlClient';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { createTempDir } from '@/testkit/fs/tempDir';
 import { spawnTestProcess } from '@/testkit/process/spawn';
 import { waitForCondition } from '@/testkit/async/waitFor';
 
@@ -62,13 +65,15 @@ export async function spawnDaemonSessionWithResolvedIdentity(
   return { success: true, sessionId: resolvedSessionId };
 }
 
-async function copyIfExists(sourcePath: string, targetPath: string): Promise<void> {
-  if (!existsSync(sourcePath)) {
-    return;
-  }
-
-  await mkdir(dirname(targetPath), { recursive: true });
-  await copyFile(sourcePath, targetPath);
+/** Every test starts in an empty Home, so the test makes its own Account on the server it was given. */
+async function signIn(input: Readonly<{ serverUrl: string; serverId: string; homeDir: string }>): Promise<void> {
+  const script = fileURLToPath(new URL('../../../../../scripts/pipeline/testing/create-auth-credentials.mjs', import.meta.url));
+  await promisify(execFile)(process.execPath, [
+    script,
+    '--server-url', input.serverUrl,
+    '--home-dir', input.homeDir,
+    '--active-server-id', input.serverId,
+  ]);
 }
 
 async function copyLogsToSourceHomeBestEffort(options: {
@@ -115,17 +120,16 @@ export async function prepareIsolatedDaemonTestHome(options: {
   extraEnv?: ExtraDaemonTestEnv;
 }): Promise<PreparedDaemonTestHome> {
   const sourceHomeDir = configuration.happyHomeDir;
-  const sourceSettingsFile = configuration.settingsFile;
-  const sourceLegacyKeyFile = configuration.legacyPrivateKeyFile;
-  const sourceServerKeyFile = configuration.privateKeyFile;
   const sourceServerId = configuration.activeServerId;
   const sourceServerUrl = configuration.serverUrl;
   const sourceWebappUrl = configuration.webappUrl;
   const sourcePublicServerUrl = configuration.publicServerUrl;
 
+  // Inside the worker's disposable Home, which is removed as a whole when the file ends.
   const parentDir = join(sourceHomeDir, 'tmp');
   await mkdir(parentDir, { recursive: true });
   const homeDir = await createTempDir(options.prefix, parentDir);
+  await signIn({ serverUrl: sourceServerUrl, serverId: sourceServerId, homeDir });
 
   const extraEnv = resolveExtraEnv(options.extraEnv, { homeDir, sourceHomeDir });
   const envScope = createEnvKeyScope([
@@ -149,10 +153,6 @@ export async function prepareIsolatedDaemonTestHome(options: {
   });
   reloadConfiguration();
 
-  await copyIfExists(sourceSettingsFile, configuration.settingsFile);
-  await copyIfExists(sourceLegacyKeyFile, configuration.legacyPrivateKeyFile);
-  await copyIfExists(sourceServerKeyFile, configuration.privateKeyFile);
-
   return {
     homeDir,
     sourceHomeDir,
@@ -168,17 +168,6 @@ export async function prepareIsolatedDaemonTestHome(options: {
       } finally {
         envScope.restore();
         reloadConfiguration();
-
-        const expectedPrefix = join(parentDir, options.prefix);
-        const safeToDelete = homeDir.startsWith(expectedPrefix);
-        if (!safeToDelete) {
-          process.stderr.write(
-            `[daemon.testkit cleanup] Refusing to delete unexpected isolated home dir: ${homeDir}\n`,
-          );
-          return;
-        }
-
-        await removeTempDir(homeDir);
       }
     },
   };

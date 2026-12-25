@@ -40,12 +40,11 @@ export const COMMAND_HELP_MISC = {
   'testing-create-auth-credentials': {
     summary: 'Create local auth credential files for testing (helper).',
     usage:
-      'node scripts/pipeline/run.mjs testing-create-auth-credentials [--server-url <url>] [--home-dir <dir>] [--active-server-id <id>] [--secret-base64 <b64>]',
+      'node scripts/pipeline/run.mjs testing-create-auth-credentials [--server-url <url>] [--home-dir <dir>] [--active-server-id <id>]',
     options: [
       '--server-url <url>                Optional.',
       '--home-dir <dir>                  Optional.',
       '--active-server-id <id>           Optional.',
-      '--secret-base64 <b64>             Optional.',
       '--dry-run',
     ],
     bullets: ['Used by e2e suites; avoid checking generated secrets into git.'],

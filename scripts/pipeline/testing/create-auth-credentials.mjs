@@ -85,7 +85,6 @@ async function main() {
       'server-url': { type: 'string', default: '' },
       'home-dir': { type: 'string', default: '' },
       'active-server-id': { type: 'string', default: '' },
-      'secret-base64': { type: 'string', default: '' },
     },
     allowPositionals: false,
   });
@@ -98,15 +97,6 @@ async function main() {
     String(values['home-dir'] ?? '').trim() ||
     String(process.env.HAPPIER_HOME_DIR ?? '').trim() ||
     path.join(os.homedir(), '.happier-dev-test');
-
-  const secretBase64Raw =
-    String(values['secret-base64'] ?? '').trim() ||
-    Buffer.alloc(32, 7).toString('base64');
-
-  const secretBuf = Buffer.from(secretBase64Raw, 'base64');
-  if (secretBuf.length !== 32) {
-    fail(`--secret-base64 must decode to 32 bytes (got: ${secretBuf.length})`);
-  }
 
   const url = new URL('/v1/auth', serverUrl);
   if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
@@ -143,7 +133,8 @@ async function main() {
   const activeServerId = sanitizeServerId(activeServerIdRaw);
 
   fs.mkdirSync(homeDir, { recursive: true });
-  const payload = JSON.stringify({ token, secret: secretBase64Raw }, null, 2);
+  // An Account made from a key alone is unencrypted, so there is no content key to store beside the token.
+  const payload = JSON.stringify({ token }, null, 2);
 
   const scopedDir = path.join(homeDir, 'servers', activeServerId);
   fs.mkdirSync(scopedDir, { recursive: true });

@@ -135,8 +135,6 @@ test('create-auth-credentials writes access.key for repo root and server-scoped 
       server.url,
       '--home-dir',
       homeDir,
-      '--secret-base64',
-      Buffer.alloc(32, 7).toString('base64'),
     ], { env: { HAPPIER_ACTIVE_SERVER_ID: undefined } });
 
     assert.equal(res.code, 0, `expected exit 0, got ${res.code} stderr=${res.stderr}`);
@@ -150,8 +148,7 @@ test('create-auth-credentials writes access.key for repo root and server-scoped 
     assert.equal(rootStat.mode & 0o777, 0o600, 'root access.key should be chmod 600');
 
     const rootCreds = JSON.parse(await readFile(rootCredsPath, 'utf8'));
-    assert.equal(rootCreds.token, 'test-token-123');
-    assert.equal(rootCreds.secret, Buffer.alloc(32, 7).toString('base64'));
+    assert.deepEqual(rootCreds, { token: 'test-token-123' });
 
     const serversDir = path.join(homeDir, 'servers');
     const entries = await readdir(serversDir);
@@ -163,8 +160,7 @@ test('create-auth-credentials writes access.key for repo root and server-scoped 
     assert.equal(scopedStat.mode & 0o777, 0o600, 'scoped access.key should be chmod 600');
 
     const scopedCreds = JSON.parse(await readFile(scopedCredsPath, 'utf8'));
-    assert.equal(scopedCreds.token, 'test-token-123');
-    assert.equal(scopedCreds.secret, Buffer.alloc(32, 7).toString('base64'));
+    assert.deepEqual(scopedCreds, { token: 'test-token-123' });
   } finally {
     await server.close();
   }
@@ -185,8 +181,6 @@ test('create-auth-credentials does not seed unrelated ambient active-server-id s
         homeDir,
         '--active-server-id',
         '127.0.0.1-52753',
-        '--secret-base64',
-        Buffer.alloc(32, 9).toString('base64'),
       ],
     );
 

@@ -103,7 +103,6 @@ test('pipeline run exposes testing-create-auth-credentials and writes access key
   const serverUrl = `http://127.0.0.1:${address.port}`;
 
   const homeDir = await mkdtemp(path.join(tmpdir(), 'happier-auth-'));
-  const secretBase64 = Buffer.alloc(32, 7).toString('base64');
 
   try {
     const res = await run(
@@ -113,8 +112,6 @@ test('pipeline run exposes testing-create-auth-credentials and writes access key
         serverUrl,
         '--home-dir',
         homeDir,
-        '--secret-base64',
-        secretBase64,
       ],
       { HAPPIER_ACTIVE_SERVER_ID: undefined },
     );
@@ -122,10 +119,9 @@ test('pipeline run exposes testing-create-auth-credentials and writes access key
 
     const rootKeyPath = join(homeDir, 'access.key');
     const rootData = JSON.parse(await readFile(rootKeyPath, 'utf8'));
-    assert.equal(rootData.token, 'test-token');
-    assert.equal(rootData.secret, secretBase64);
+    // The Account is unencrypted: with a key beside its token the CLI refuses to start Sessions.
+    assert.deepEqual(rootData, { token: 'test-token' });
 
-    assert.ok(typeof rootData === 'object');
     const serversDir = join(homeDir, 'servers');
     const entries = await readdir(serversDir, { withFileTypes: true });
     const serverDirs = entries.filter((e) => e.isDirectory());
@@ -133,8 +129,7 @@ test('pipeline run exposes testing-create-auth-credentials and writes access key
     const [serverEntry] = serverDirs;
 
     const scopedData = JSON.parse(await readFile(join(serversDir, serverEntry.name, 'access.key'), 'utf8'));
-    assert.equal(scopedData.token, 'test-token');
-    assert.equal(scopedData.secret, secretBase64);
+    assert.deepEqual(scopedData, { token: 'test-token' });
   } finally {
     for (const socket of sockets) socket.destroy();
     await new Promise((resolvePromise) => server.close(() => resolvePromise()));

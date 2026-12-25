@@ -26,6 +26,15 @@ const workspaceMachineCarrierMutagenRealIntegrationTest = 'src/daemon/peer/iroh/
 // real-dependency rows above rather than making this lane network-bound.
 const sessionAgentCanaryRealIntegrationTest = 'src/cli/commands/plugins.sessionAgentCanary.real.integration.test.ts';
 
+// The daemon suite starts real daemons against a running Home. It runs only when that Home is named here;
+// HAPPIER_SERVER_URL doesn't do, because a developer's session sets it to the Home they work with.
+const daemonIntegrationTest = 'src/daemon/daemon.integration.test.ts';
+const daemonTestServerUrl = process.env.HAPPIER_DAEMON_TEST_SERVER_URL?.trim();
+if (daemonTestServerUrl) {
+    mergedTestEnv.HAPPIER_SERVER_URL = daemonTestServerUrl;
+    mergedTestEnv.HAPPIER_WEBAPP_URL = daemonTestServerUrl;
+}
+
 if (mergedTestEnv.HAPPIER_SERVER_URL && !mergedTestEnv.HAPPIER_WEBAPP_URL) {
     mergedTestEnv.HAPPIER_WEBAPP_URL = mergedTestEnv.HAPPIER_SERVER_URL;
 }
@@ -82,6 +91,7 @@ export default defineConfig({
             ...(process.env.HAPPIER_RUN_SESSION_AGENT_CANARY === '1'
                 ? []
                 : [sessionAgentCanaryRealIntegrationTest]),
+            ...(daemonTestServerUrl ? [] : [daemonIntegrationTest]),
         ],
         globalSetup: ['./src/test-setup.slow.ts'],
         coverage: {
