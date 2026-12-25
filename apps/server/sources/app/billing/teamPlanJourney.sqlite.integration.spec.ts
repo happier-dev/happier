@@ -54,7 +54,7 @@ function createPolarSimulator() {
     const subscriptions: Subscription[] = [];
     const orders: Order[] = [];
     const nextBill = new Map<string, number>();
-    const state = { cardRefused: false, unitChangesDown: false, unitAnswersLost: false, unitAnswersCutOff: false, ordersDown: false, customerRefused: false };
+    const state = { cardRefused: false, unitChangesDown: false, unitAnswersLost: false, unitAnswersCutOff: false, ordersDown: false, teamListDown: false, customerRefused: false };
     /** Runs once, after Polar answered the first unit change and before the Home hears it. */
     let duringUnitChange: (() => Promise<void>) | null = null;
     /** Customer lookups that wait for each other, so two presses see the same moment. */
@@ -185,6 +185,7 @@ function createPolarSimulator() {
             recurring_interval_count: 1, started_at: new Date(item.start).toISOString(), cancel_at_period_end: false,
             current_period_end: new Date(item.end).toISOString(), metadata: { reference_id: item.accountId }, product: { metadata: {} },
         })));
+        if (resource === "subscriptions" && state.teamListDown) return new Response(null, { status: 503 });
         if (resource === "subscriptions") return page(subscriptions.filter(item => item.teamId === teamId).map(projectSubscription));
         if (resource === "orders" && state.ordersDown) return new Response(null, { status: 503 });
         const accountId = url.searchParams.get("metadata[reference_id]");
@@ -1346,6 +1347,16 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
             const logged = errors.mock.calls.map(([fields]) => fields as { teamId?: string; creditMinor?: number }).filter(fields => fields.creditMinor !== undefined);
             expect(logged).toEqual([expect.objectContaining({ teamId, subscriptionId: polar.live(teamId).id, currency: "usd" })]);
             expect(Math.abs(logged[0]!.creditMinor! - charged)).toBeLessThanOrEqual(1);
+        });
+
+        it("still says that a Team ends, and when, while Polar cannot be read", async () => {
+            const { owner, teamId } = await startTeam(2);
+            await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+            await deliver(teamId);
+            const { billingActions } = await readSeats(teamId, owner);
+            expect(billingActions).toMatchObject({ cancellationScheduled: true, cancellationAvailable: false, periodEndsAt: expect.any(String) });
+            polar.state.teamListDown = true;
+            expect((await readSeats(teamId, owner)).billingActions).toEqual(billingActions);
         });
 
         it("lets a Team that was set to end still end when the owner declines during the charge", async () => {

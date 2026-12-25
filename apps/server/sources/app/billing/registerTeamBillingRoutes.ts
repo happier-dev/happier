@@ -250,7 +250,8 @@ export function registerTeamBillingRoutes(
                 active: billing.active,
                 cancellationPending,
                 hadPaidSeats: hasPaidTeamSeats(qualified.team),
-                planEndedAt: billing.active || !hasPaidTeamSeats(qualified.team) ? null : qualified.team.planEndsAt,
+                planEndsAt: hasPaidTeamSeats(qualified.team) ? qualified.team.planEndsAt : null,
+                planCancellationScheduled: qualified.team.planCancellationScheduled === true,
                 checkoutConfigured: billing.checkoutConfigured,
                 intakeFull: billing.intakeFull,
                 seats: {
@@ -270,8 +271,9 @@ export function registerTeamBillingRoutes(
             throw error;
         });
         const hasObligation = subscriptions === null ? result.active : subscriptions.length > 0;
-        const scheduled = subscriptions !== null && hasObligation
-            && subscriptions.every(subscription => subscription.cancel_at_period_end === true);
+        // While Polar can't be read, the Team's last known state answers: an ending plan must not look renewed.
+        const scheduled = hasObligation && (subscriptions === null ? result.planCancellationScheduled
+            : subscriptions.every(subscription => subscription.cancel_at_period_end === true));
         const eligibleForCheckout = subscriptions !== null && result.checkoutConfigured && !hasObligation && !result.cancellationPending;
         const { activeMemberCount, activeGuestCount, monthlyPrice } = result.seats;
         const [subscription] = subscriptions ?? [];
@@ -280,7 +282,8 @@ export function registerTeamBillingRoutes(
         }) : undefined;
         // Every paid period runs out before the Team loses its plan.
         const periodEnds = (subscriptions ?? []).map(item => Date.parse(item.current_period_end ?? ""));
-        const periodEndsAt = periodEnds.length > 0 ? Math.max(...periodEnds) : result.planEndedAt?.getTime() ?? Number.NaN;
+        const periodEndsAt = periodEnds.length > 0 ? Math.max(...periodEnds)
+            : subscriptions === null || !result.active ? result.planEndsAt?.getTime() ?? Number.NaN : Number.NaN;
         return reply.send({
             ...result.seats,
             ...(nextSeatDueNowMinor !== undefined && { nextSeatDueNowMinor }),
