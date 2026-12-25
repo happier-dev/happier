@@ -2,6 +2,7 @@ import * as React from 'react';
 import { WorkflowEventsFilterProvider } from '../events/workflowEventsFilter';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
@@ -156,7 +157,8 @@ it('offers a checkout, a Machine first, before discovering repository workflows'
     const { WorkflowProjectTargetControl } = await import('../editor/WorkflowProjectTargetControl');
     await act(async () => { screen.findByType(WorkflowProjectTargetControl).props.onChange({ machineId: machine.id, directory: '' }); });
     expect(folder()?.props.disabled).toBe(false);
-    expect(execute.mock.calls.some(([, input]) => input?.includeRepo === true)).toBe(false);
+    expect(execute.mock.calls.some(([actionId, input]) => actionId === 'workflow.definition.list'
+        && workflowActionAddressesRepositoryV1(actionId, input))).toBe(false);
     // Which files are trusted belongs to a Project, so a plain folder leads to adding it instead of a refused read.
     const choose = (directory: string) => act(async () => {
         screen.findByType(WorkflowProjectTargetControl).props.onChange({ machineId: machine.id, directory });

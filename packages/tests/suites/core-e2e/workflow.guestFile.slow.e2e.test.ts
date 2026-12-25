@@ -8,7 +8,7 @@ import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmation
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowActionOutputSchemasV1, WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -73,7 +73,10 @@ it("starts an encrypted guest's Workflow file on somebody else's computer once t
       return JSON.stringify(WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: run.id }, folder)).authoredDefinition);
     };
 
-    expect(await consent()).not.toBe('trusted');
+    expect(await consent()).toBe('review_required');
+    const listFiles = async () => WorkflowActionOutputSchemasV1['workflow.definition.list'].parse(
+      await act('workflow.definition.list', { repositoryOnly: true }, folder)).repoWorkflows;
+    expect(await listFiles()).toEqual([expect.objectContaining({ workflow, path: NAMED, status: 'available' })]);
     expect(await start()).toContain('First version');
     expect(await consent()).toBe('trusted');
     expect(await start()).toContain('First version');
@@ -86,6 +89,8 @@ it("starts an encrypted guest's Workflow file on somebody else's computer once t
     // A file that starts a second one, which the start itself doesn't name.
     await save(CHILD, pause('Second file'));
     await save(NAMED, file(`kind: workflow, id: child, workflowRef: 'repo:${CHILD}', input: {}`));
+    expect(await listFiles()).toEqual(expect.arrayContaining([NAMED, CHILD].map(path =>
+      expect.objectContaining({ workflow: `repo:${path}`, path, status: 'available' }))));
     expect(await start()).toContain(CHILD);
     expect(await start()).toContain(CHILD);
   }, { confirmation: 'presented' });

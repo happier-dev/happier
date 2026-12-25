@@ -66,6 +66,7 @@ const repositoryContext = { ...context, serverId: 'home',
 
 it.each([
     { actionId: 'workflow.definition.list', repo: { includeRepo: true }, account: {} },
+    { actionId: 'workflow.definition.list', repo: { repositoryOnly: true }, account: {} },
     { actionId: 'workflow.definition.get', repo: { workflow }, account: { definitionId } },
     { actionId: 'workflow.definition.update', repo: { workflow, expectedHash: 'a'.repeat(64), yaml: 'version: 1' },
         account: { definitionId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, definition, metadata: { title: 'Checks' } } },

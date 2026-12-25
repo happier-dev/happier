@@ -22,7 +22,7 @@ function machineContext(project: WorkflowProjectTargetV1) {
 
 export async function listRepositoryWorkflows({ project, ...operation }: Address) {
     return callWorkflowAction({ ...operation, actionId: 'workflow.definition.list',
-        input: WorkflowActionInputSchemasV1['workflow.definition.list'].parse({ includeRepo: true }),
+        input: WorkflowActionInputSchemasV1['workflow.definition.list'].parse({ repositoryOnly: true }),
         context: machineContext(project),
         parseResult: value => {
             const result = WorkflowActionOutputSchemasV1['workflow.definition.list'].parse(value);

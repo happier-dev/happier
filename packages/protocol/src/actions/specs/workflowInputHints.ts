@@ -26,7 +26,7 @@ const definition = {
 } as const satisfies Field;
 const repositoryWorkflow = {
   path: 'workflow', title: 'Repository Workflow reference', widget: 'text',
-  description: 'Select a Project checkout and use the repo reference returned by workflow.definition.list with includeRepo enabled.',
+  description: 'Select a Project checkout and use the repo reference returned by workflow.definition.list.',
 } as const satisfies Field;
 const yamlDocument = {
   path: 'yaml', title: 'Workflow document YAML', widget: 'textarea',
@@ -137,7 +137,9 @@ export function getWorkflowInputHints(actionId: WorkflowActionIdV1, title: strin
         { path: 'cursor', title: 'Next page cursor', widget: 'text', description: 'Use the previous response nextCursor to continue the saved workflow library.' },
         { path: 'limit', title: 'Page size preference', widget: 'number' },
         { path: 'includeRepo', title: 'Include repository Workflows', widget: 'boolean',
-          description: 'Enable on the first page with a selected Project checkout to list Workflow files and their consent state.' },
+          description: 'Include files from the selected Project checkout on the first saved-library page.' },
+        { path: 'repositoryOnly', title: 'Only repository Workflows', widget: 'boolean',
+          description: 'List files from the selected Project checkout without the saved library. Use this on its own.' },
       ]
       : actionId === 'workflow.definition.get'
         ? [{ ...definitionId, required: false }, repositoryWorkflow]

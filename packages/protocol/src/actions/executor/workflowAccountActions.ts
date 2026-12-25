@@ -1,6 +1,6 @@
 import { WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetRequestV1Schema,
-  WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunWaitSnapshotV1Schema, type WorkflowRepositoryDefinitionGetResultV1,
+  WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunWaitSnapshotV1Schema, workflowActionAddressesRepositoryV1, type WorkflowRepositoryDefinitionGetResultV1,
   type WorkflowRepositoryDefinitionSummaryV1, type WorkflowRepositoryDefinitionUpdateRequestV1 } from '../../workflows/actionsV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
@@ -278,7 +278,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
 
       const actionId = rawArgs.actionId;
       const resolvesIngress = actionId === 'workflow.validate'
-        || actionId === 'workflow.definition.list' && 'includeRepo' in rawArgs.input && rawArgs.input.includeRepo === true
+        || actionId === 'workflow.definition.list' && workflowActionAddressesRepositoryV1(actionId, rawArgs.input)
         || actionId === 'workflow.definition.get' && 'workflow' in rawArgs.input
         || actionId === 'workflow.run.start'
         || actionId === 'workflow.run.resume'
@@ -326,9 +326,9 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       }
       if (actionId === 'workflow.definition.list') {
         const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
-        if (!input.includeRepo || input.cursor) return await deps.definitions.list(input, rawArgs.context.signal);
+        if (!workflowActionAddressesRepositoryV1(actionId, input) || input.cursor) return await deps.definitions.list(input, rawArgs.context.signal);
         if (!deps.repositoryDefinitions) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-        const library = await deps.definitions.list(input, rawArgs.context.signal);
+        const library = input.repositoryOnly ? { definitions: [] } : await deps.definitions.list(input, rawArgs.context.signal);
         if (readActionFailureEnvelope(library)) return library;
         const catalog = await deps.repositoryDefinitions.list(rawArgs.context, context);
         return WorkflowActionOutputSchemasV1[actionId].parse({

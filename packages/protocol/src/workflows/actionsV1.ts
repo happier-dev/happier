@@ -863,8 +863,10 @@ export const WorkflowRunDeleteResultV1Schema = lazyZodSchema(() => z.strictObjec
 
 export const WorkflowDefinitionListRequestV1Schema = lazyZodSchema(() => z.strictObject({
   cursor: zMini.optional(CursorSchema), limit: z.optional(PositivePagePreferenceSchema),
-  /** Resolve the selected checkout only when the caller opens its repository catalog. */
+  /** Add the selected checkout to the first saved-library page. */
   includeRepo: z.optional(z.literal(true)),
+  /** List the selected checkout without reading the saved library. */
+  repositoryOnly: z.optional(z.literal(true)),
   /** Exact saved identity, including retained non-UUID Artifact ids. */
   definitionId: z.optional(WorkflowDefinitionIdV1Schema),
   /** Exact saved identities, with the same selection supplied on continuation. */
@@ -875,6 +877,10 @@ export const WorkflowDefinitionListRequestV1Schema = lazyZodSchema(() => z.stric
     return ref?.kind === 'artifact' || ref?.kind === 'plugin';
   }))),
 }).check(z.refine(value => {
+  if (value.repositoryOnly) {
+    return value.includeRepo === undefined && value.cursor === undefined && value.limit === undefined
+      && value.definitionId === undefined && value.definitionIds === undefined && value.workflow === undefined;
+  }
   if (value.definitionIds !== undefined) {
     return value.workflow === undefined && value.definitionId === undefined && value.includeRepo === undefined;
   }
@@ -1006,7 +1012,7 @@ export { WORKFLOW_ACTION_IDS_V1, type WorkflowActionIdV1 };
 export function workflowActionAddressesRepositoryV1(actionId: WorkflowActionIdV1, input: unknown): boolean {
   const operands = readRecord(input);
   switch (actionId) {
-    case WORKFLOW_DEFINITION_LIST_ACTION_ID_V1: return operands.includeRepo === true;
+    case WORKFLOW_DEFINITION_LIST_ACTION_ID_V1: return operands.includeRepo === true || operands.repositoryOnly === true;
     case WORKFLOW_DEFINITION_GET_ACTION_ID_V1:
     case WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1:
     case WORKFLOW_VALIDATE_ACTION_ID_V1: return typeof operands.workflow === 'string';

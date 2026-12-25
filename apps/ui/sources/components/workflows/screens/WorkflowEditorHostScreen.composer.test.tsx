@@ -718,7 +718,7 @@ describe('editor workflow composer', () => {
         const boundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.list',
             execute: (input, { target }) => {
-                expect(input).toMatchObject({ includeRepo: true });
+                expect(input).toEqual({ repositoryOnly: true });
                 expect(target).toMatchObject({ kind: 'machine', machineId: project.machineId, project });
                 reads += 1;
                 return { definitions: [], repoWorkflows: paths.map(path => ({
