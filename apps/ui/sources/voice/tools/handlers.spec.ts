@@ -2408,6 +2408,21 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
   });
 
+  it('finds a Session by its name beside the hidden Session that keeps Voice’s own history, not beside one that can’t be read', async () => {
+    const openMatrixBeside = async (sessionId: string) => {
+      retainVoiceSessionReferenceCorpus({ addresses: ['s_matrix', sessionId].map(id => ({ serverId: homeA, sessionId: id })), complete: true });
+      return JSON.parse(await createVoiceToolHandlers({ resolveSessionId: () => null }).openSession({ sessionTitle: 'Session QA Voice Matrix' }));
+    };
+    expect(await openMatrixBeside('sys_voice')).toMatchObject({ ok: true, sessionId: 's_matrix' });
+    routerNavigate.mockClear();
+
+    state.sessionListRowsByServerId[homeA].s_unreadable = createSessionListRenderableSessionFixture({
+      id: 's_unreadable', metadataLayoutVersion: 1, metadataUnavailable: true, metadata: null,
+    });
+    expect(await openMatrixBeside('s_unreadable')).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete' });
+    expect(routerNavigate).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['with its Home', () => ({ serverId: homeA })],
     ['without its Home', () => ({})],

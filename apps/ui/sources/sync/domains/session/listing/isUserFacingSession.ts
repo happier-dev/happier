@@ -58,6 +58,11 @@ function isAuthorizedLockedRecipient(session: UserFacingSessionCandidate): boole
     return session.access != null && session.access.role === 'recipient';
 }
 
+/** Known to be hidden, rather than left out because its content can't be read yet. */
+export function isKnownHiddenSystemSession(session: UserFacingSessionCandidate): boolean {
+    return isHiddenSystemCandidate(session.ownerMetadataView) || isHiddenSystemCandidate(session.metadata);
+}
+
 export function isUserFacingSession(session: UserFacingSessionCandidate): boolean {
     if (session.metadataUnavailable === true) {
         if (isSessionAccessOwner(session.access, session.accessLevel)) {

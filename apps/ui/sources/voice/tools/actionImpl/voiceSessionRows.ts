@@ -8,7 +8,7 @@ import { readSessionListRowForServerId } from '@/sync/domains/session/listing/se
 import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { SessionMetadataLike } from '@/sync/domains/session/listing/sessionListLookupState';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
-import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
+import { isKnownHiddenSystemSession, isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import type { NormalizedSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 
@@ -196,19 +196,19 @@ function toVoiceSessionRowDraft(
   };
 }
 
-function isUserFacingVoiceSession(
+function readVoiceSessionVisibility(
   state: SessionListLookupStateLike,
   session: unknown,
   address: SessionAddress,
   resolvedOwnerMetadata: VoiceOwnerMetadata,
-): boolean {
+): 'listed' | 'hidden' | 'unknown' {
   const record = session && typeof session === 'object' ? session as Record<string, unknown> : null;
   const metadataLayoutVersion = readSessionMetadataLayoutVersion(record?.metadataLayoutVersion);
   const listRow = readSessionListRowForServerId(state?.sessionListRowsByServerId, address.serverId, address.sessionId);
   // Visibility uses the admitted compact owner projection; execution still needs the full owner view.
   const ownerMetadata = resolvedOwnerMetadata
     ?? (listRow ? readSessionListRenderableOwnerMetadataView(listRow) : null);
-  return isUserFacingSession({
+  const candidate = {
     metadata: metadataLayoutVersion === 1 ? record?.metadata : ownerMetadata,
     ownerMetadataView: metadataLayoutVersion === 1 ? ownerMetadata : undefined,
     metadataLayoutVersion,
@@ -216,7 +216,8 @@ function isUserFacingVoiceSession(
     accessLevel: record?.accessLevel,
     metadataUnavailable: record?.metadataUnavailable === true
       || (metadataLayoutVersion === 1 && ownerMetadata === null),
-  });
+  };
+  return isUserFacingSession(candidate) ? 'listed' : isKnownHiddenSystemSession(candidate) ? 'hidden' : 'unknown';
 }
 
 /**
@@ -242,6 +243,8 @@ export function collectVoiceSessionCorpus(
     ? new Set(options.addresses.map(sessionAddressKey))
     : null;
   const rows = new Map<string, VoiceSessionRowDraft>();
+  // Nobody can mean one of these, so leaving it out is no gap.
+  const hiddenKeys = new Set<string>();
   // Presence of an explicit address collection proves that every selected Home
   // participated, even when its authoritative result is empty. Row hydration
   // is checked separately below and may still make coverage incomplete.
@@ -261,8 +264,10 @@ export function collectVoiceSessionCorpus(
     if (authoritativeAddressKeys && !authoritativeAddressKeys.has(sessionAddressKey(next.address))) return;
     if (selectedServerIds && !selectedServerIds.has(next.address.serverId)) return;
     coveredServerIds.add(next.address.serverId);
-    if (!isUserFacingVoiceSession(stateRecord, session, next.address, next.ownerMetadata)) return;
     const key = sessionAddressKey(next.address);
+    const visibility = readVoiceSessionVisibility(stateRecord, session, next.address, next.ownerMetadata);
+    if (visibility === 'hidden') hiddenKeys.add(key);
+    if (visibility !== 'listed') return;
     rows.set(key, mergeVoiceSessionRow(rows.get(key), next));
   };
 
@@ -311,7 +316,7 @@ export function collectVoiceSessionCorpus(
     .filter((serverId, index, all) => all.indexOf(serverId) === index)
     .sort();
   const hasMissingAuthoritativeRows = authoritativeAddressKeys
-    ? [...authoritativeAddressKeys].some((key) => !rows.has(key))
+    ? [...authoritativeAddressKeys].some((key) => !rows.has(key) && !hiddenKeys.has(key))
     : false;
 
   return {
