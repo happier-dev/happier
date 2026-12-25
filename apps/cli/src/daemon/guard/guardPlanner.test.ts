@@ -123,6 +123,12 @@ describe('memory guard canonical ladder', () => {
       expect(row.processRef).toBe(processRef(root.pid, root.start));
     }
   });
+  it('names the Session of a Session row, and of no other', () => {
+    const steps = projectGuardLadderV1(planGuard({ policy, ownership, inventory, targets, now: 120000 }).ladder).steps;
+    const tracked = targets.flatMap(target => target.kind === 'session' ? [target.tracked.happySessionId] : []);
+    expect(steps.find(step => step.rung === 'idleSessions')?.candidates.map(row => row.sessionId)).toEqual(tracked);
+    expect(steps.filter(step => step.rung !== 'idleSessions').flatMap(step => step.candidates).every(row => row.sessionId === undefined)).toBe(true);
+  });
   it('uses rung order before size and the identical planner for preview and execution', () => {
     const plan = planGuard({ policy, ownership, inventory, targets, now: 120000 });
     expect(plan.candidate).toMatchObject({ kind: 'browser', footprintBytes: 100, root: { pid: 10 } });

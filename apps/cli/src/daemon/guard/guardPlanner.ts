@@ -210,6 +210,7 @@ export function projectGuardLadderV1(ladder: GuardLadderPreview): MachineGuardLa
   return { steps: ladder.steps.map(step => ({ ...step, candidates: step.candidates.map(candidate => ({
     ref: guardTargetRef(candidate), processRef: processRef(candidate.root.pid, candidate.root.start),
     kind: candidate.kind, label: candidate.target.label, qualifier: 'idle',
+    ...(candidate.target.kind === 'session' && candidate.target.tracked.happySessionId ? { sessionId: candidate.target.tracked.happySessionId } : {}),
     footprintBytes: candidate.footprintBytes, ...(candidate.target.wayBack ? { wayBack: candidate.target.wayBack } : {}),
   })) })), excluded: ladder.excluded.map(item => ({ ref: guardTargetRef(item.target),
     processRef: processRef(item.target.root.pid, item.target.root.start), kind: item.target.kind,

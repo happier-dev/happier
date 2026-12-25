@@ -8,6 +8,7 @@ import { MachineGuardViewV1Schema } from '@happier-dev/protocol/machines/guard/g
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -197,5 +198,49 @@ it('keeps every other machine\'s Activity read and watch when one machine of the
     await act(async () => { await vi.waitFor(() => expect(hook.getCurrent()[2]!.offline).toBe(true)); });
     expect({ reads, statuses: hook.getCurrent().map(entry => entry.status) }).toEqual({ reads: [], statuses: ['ready', 'ready', 'ready'] });
     expect(hook.getCurrent()[0]!.list).toBe(settled[0]!.list);
+    await hook.unmount();
+});
+
+it('names a Session as the Session list does, and only one this device lists', async () => {
+    const serverId = await home.addHome({ name: 'Guard names', serverUrl: 'https://guard-names.test', serverIdentityId: 'srv_guard_names',
+        accountId: 'owner', currentAccount: true });
+    home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createAnsweredMachineFixture({
+        id: 'machine', presenceProtocolVersion: 1, activeAt: Date.now(), storageMode: 'plain', isShared: false,
+        metadata: { host: 'Guard machine', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/test/.happier', homeDir: '/home/test' },
+        access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
+    })]);
+    storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: {
+        listed: createSessionListRenderableSessionFixture({ id: 'listed', serverId, metadata: { path: '/kitchen', host: 'h', name: 'Measure the long wall' } }),
+    } } }));
+    const stopped = (sessionId: string) => ({ v: 1 as const, id: `stop-${sessionId}`, at: 1, kind: 'stopped_session' as const, rule: 'idle_sessions' as const,
+        outcome: 'done' as const, attribution: { kind: 'unknown' as const }, subject: { kind: 'session' as const, sessionId, title: null } });
+    const base = createMachineGuardViewFixture();
+    const candidate = (sessionId: string) => ({ ref: `process-${sessionId}`, kind: 'session' as const, label: null, sessionId, qualifier: 'idle', footprintBytes: 1 });
+    const view = createMachineGuardViewFixture({
+        ladder: { ...base.ladder, steps: base.ladder.steps.map(step => step.rung === 'idleSessions'
+            ? { ...step, candidates: [candidate('listed'), candidate('elsewhere')] } : step) },
+        idle: ['listed', 'elsewhere'].map(sessionRef => ({ sessionRef, title: null, agentId: 'claude', status: 'not_yet' as const, idleMs: 1 })),
+        recentActivity: [stopped('listed'), stopped('elsewhere')],
+    });
+    const list = { entries: view.recentActivity, counts: { stopped: 2, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 2 };
+    network.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: { since?: number } }) => {
+        if (payload.since !== undefined) return new Promise(() => {});
+        return method === RPC_METHODS.DAEMON_GUARD_WATCH ? { changed: true, since: 1, view } : { changed: true, since: 1, list };
+    });
+    const query = { serverId, range: '7d', filter: 'all' } as const;
+    const machineIds = ['machine'];
+    const hook = await renderHook(() => ({
+        view: useMachineGuardView({ serverId, machineId: 'machine' }).view,
+        one: useMachineGuardActivity({ ...query, machineId: 'machine' }).list,
+        fleet: useMachinesGuardActivity({ ...query, machineIds })[0]?.list,
+    }));
+    const titles = (entries: typeof view.recentActivity | undefined) => entries?.map(entry => entry.subject?.kind === 'session' ? entry.subject.title : undefined);
+    const names = ['Measure the long wall', null];
+    await act(async () => { await vi.waitFor(() => { const read = hook.getCurrent(); expect({
+        ladder: read.view?.ladder.steps.find(step => step.rung === 'idleSessions')?.candidates.map(row => row.label),
+        idle: read.view?.idle.map(row => row.title), recent: titles(read.view?.recentActivity),
+        one: titles(read.one?.entries), fleet: titles(read.fleet?.entries),
+    }).toEqual({ ladder: names, idle: names, recent: names, one: names, fleet: names }); }); });
     await hook.unmount();
 });

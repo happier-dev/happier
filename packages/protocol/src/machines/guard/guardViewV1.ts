@@ -12,6 +12,8 @@ export const MachineGuardLadderCandidateV1Schema = lazyZodSchema(() => z.strictO
   /** The census process identity (pid + birth), the same ref the Processes census and stop Actions use. */
   processRef: z.optional(z.string().check(z.minLength(1))),
   kind: z.enum(['browser', 'service', 'session']), label: z.nullable(z.string()), qualifier: z.string(),
+  /** The Session of a `session` row, so an App names it as its Session list does. */
+  sessionId: z.optional(z.string().check(z.minLength(1))),
   footprintBytes: z.number().check(z.nonnegative()), wayBack: z.optional(z.array(MachineGuardActivityWayBackV1Schema)),
 }));
 export const MachineGuardLadderV1Schema = lazyZodSchema(() => z.strictObject({

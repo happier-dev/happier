@@ -3,6 +3,7 @@ import type { MachineGuardPolicyV1 } from '@happier-dev/protocol/machines/guard/
 
 import { useMachineDaemonReadTarget, useMachineDaemonReadTargets, type MachineDaemonReadTargetInput } from '../useMachineDaemonReadTarget';
 import { useMachineResourcesPolicy, type MachineResourcesPolicyState } from '../resources/useMachineResourcesPolicy';
+import { guardActivitySessionIds, guardViewSessionIds, nameGuardActivityList, nameGuardView, useGuardSessionNames } from './guardSessionNames';
 import type { MachineGuardActivityQuery } from './machineGuardRpc';
 import { machineGuardStore, type MachineGuardActivityKey, type MachineGuardActivityState, type MachineGuardViewState } from './machineGuardStore';
 
@@ -37,9 +38,11 @@ export function useMachineGuardView(input: MachineDaemonReadTargetInput): Machin
     }, [enabled, key]);
     const retry = React.useCallback(() => machineGuardStore.retryView(key), [key]);
     const refresh = React.useCallback(() => machineGuardStore.refreshMachine(key), [key]);
-    return React.useMemo(() => ({ ...state, settings, settingsPolicy: settings.policy?.guard ?? state.view?.policy ?? null,
+    const names = useGuardSessionNames(key.serverId, guardViewSessionIds(state.view));
+    const view = React.useMemo(() => (state.view ? nameGuardView(state.view, names) : null), [state.view, names]);
+    return React.useMemo(() => ({ ...state, view, settings, settingsPolicy: settings.policy?.guard ?? state.view?.policy ?? null,
         on: state.view ? isMachineGuardOn(state.view.policy) : null,
-        pending: enabled && state.pending, offline, retry, refresh }), [state, settings, enabled, offline, retry, refresh]);
+        pending: enabled && state.pending, offline, retry, refresh }), [state, view, settings, enabled, offline, retry, refresh]);
 }
 
 export type MachineGuardActivityHookResult = MachineGuardActivityState & Readonly<{ offline: boolean; retry: () => void }>;
@@ -56,7 +59,9 @@ export function useMachineGuardActivity(input: MachineDaemonReadTargetInput & Ma
         return machineGuardStore.demandActivity(key);
     }, [enabled, key]);
     const retry = React.useCallback(() => machineGuardStore.retryActivity(key), [key]);
-    return React.useMemo(() => ({ ...state, offline, retry }), [state, offline, retry]);
+    const names = useGuardSessionNames(machine.serverId, guardActivitySessionIds(state.list));
+    const list = React.useMemo(() => (state.list ? nameGuardActivityList(state.list, names) : null), [state.list, names]);
+    return React.useMemo(() => ({ ...state, list, offline, retry }), [state, list, offline, retry]);
 }
 
 export type MachinesGuardActivityEntry = MachineGuardActivityHookResult & Readonly<{ machineId: string }>;
@@ -99,10 +104,13 @@ export function useMachinesGuardActivity(input: Readonly<{ serverId?: string | n
         for (const release of demands.current.values()) release();
         demands.current.clear();
     }, []);
+    const names = useGuardSessionNames(input.serverId, states.flatMap(state => guardActivitySessionIds(state.list)));
+    const lists = React.useMemo(() => states.map(state => (state.list ? nameGuardActivityList(state.list, names) : null)), [states, names]);
     return React.useMemo(() => keys.map((key, index) => ({
-        ...(states[index] ?? { status: 'loading' as const, list: null }),
+        ...(states[index] ?? { status: 'loading' as const }),
+        list: lists[index] ?? null,
         machineId: key.machineId,
         offline: targets[index]?.offline ?? false,
         retry: () => machineGuardStore.retryActivity(key),
-    })), [keys, states, targets]);
+    })), [keys, lists, states, targets]);
 }
