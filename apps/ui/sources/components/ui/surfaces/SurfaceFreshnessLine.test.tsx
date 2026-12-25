@@ -89,10 +89,17 @@ describe('SurfaceFreshnessLine content', () => {
         let width = 390;
         const getWindow = vi.spyOn(Dimensions, 'get').mockImplementation(() => ({ width, height: 844, scale: 2, fontScale: 1 }));
         const listeners = new Set<() => void>();
-        const events = vi.spyOn(Dimensions, 'addEventListener').mockImplementation((_event, listener) => {
+        const subscribe = Dimensions.addEventListener.bind(Dimensions);
+        const events = vi.spyOn(Dimensions, 'addEventListener').mockImplementation((event, listener) => {
             const notify = () => listener({ window: Dimensions.get('window'), screen: Dimensions.get('screen') });
             listeners.add(notify);
-            return { remove: () => { listeners.delete(notify); } };
+            const subscription = subscribe(event, listener);
+            const remove = subscription.remove.bind(subscription);
+            subscription.remove = () => {
+                listeners.delete(notify);
+                remove();
+            };
+            return subscription;
         });
         const actions = [{ label: 'Copy', onPress: vi.fn() }, { label: 'Discard', onPress: vi.fn() }];
         const screen = await renderScreen(<>

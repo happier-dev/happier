@@ -2821,8 +2821,8 @@ async function startHostedArtifactSdkGuest(
     const realm: import('../../../../../../packages/plugin-sdk/src/ui/hostedWebClientBootstrapCore').HostedWebPluginUiClientRealm = {
         MessageChannel: class {
             // The browser's port accepts any event listener type; the client reads only `data`.
-            readonly port1 = channel.port1 as InstanceType<typeof realm.MessageChannel>['port1'];
-            readonly port2 = channel.port2 as InstanceType<typeof realm.MessageChannel>['port2'];
+            readonly port1 = channel.port1 as InstanceType<NonNullable<typeof realm.MessageChannel>>['port1'];
+            readonly port2 = channel.port2 as InstanceType<NonNullable<typeof realm.MessageChannel>>['port2'];
         },
         parent: { postMessage(message, _origin, transfer) {
             parentMessages.push(message);
@@ -3657,7 +3657,7 @@ describe('PluginSurfacePlacementHost', () => {
             surfacePlacementsById: { [placement.id]: placement },
             reactNativeBundlesById: { [`reactNativeBundle:${GITLAB_PLUGIN_ID}:native-panel`]: { ...artifact,
                 id: `reactNativeBundle:${GITLAB_PLUGIN_ID}:native-panel`, pluginId: GITLAB_PLUGIN_ID, occurrenceId: scmOccurrence } },
-        }, { mountedTarget: scmTarget, targetedContributions: scmContributions, projection: scmProjection },
+        }, { mountedTarget: scmTarget },
         { displayName: 'GitLab', version: '3.2.1' });
         reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(context => (
             <TriagePostMutationCompletionProvider onComplete={async () => {}}>
@@ -3870,12 +3870,10 @@ describe('PluginSurfacePlacementHost', () => {
         const navigation = createPluginSurfaceDestinationNavigationBinding({ placements: [], targetKind: 'app', projection: model,
             accountLifetime: pluginSurfaceAccountLifetime.value });
         const routePathFor = (subPath: string) => `/plugins/acme.browser/notes/${subPath}`;
-        const reload = () => {};
         const renderPage = (pluginUiProjection: typeof model) => <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
             <PluginPageContent pluginId="acme.browser" localId="notes" page={page} routePathFor={routePathFor} subPath="first"
                 projection={{ pluginUiProjection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
-                    machineId: 'machine_1', serverId: 'server-a', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
-                    reloadConnectedAccountProjection: reload, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: reload }} />
+                    machineId: 'machine_1', serverId: 'server-a', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value }} />
         </PluginSurfaceDestinationNavigationBindingProvider>;
         const screen = await renderScreen(renderPage(model));
         try {
@@ -3913,13 +3911,11 @@ describe('PluginSurfacePlacementHost', () => {
             accountLifetime: pluginSurfaceAccountLifetime.value });
         const mount = { publish: () => true, activateCurrent: () => { throw new Error("No activation expected."); }, clear: () => {}, dispose: () => {} };
         const publisher = { createMount: () => mount } as unknown as CurrentUiContextMountPublisher;
-        const reload = () => {};
         const screen = await renderScreen(<CurrentUiContextBridge publisher={publisher} reader={null}>
             <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
                 <PluginPageContent appChrome pluginId="acme.browser" localId="notes" page={page} routePathFor={subPath => `/plugins/acme.browser/notes/${subPath}`} subPath="first"
                     projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
-                        machineId: 'machine_1', serverId: 'server-a', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
-                        clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: reload }} />
+                        machineId: 'machine_1', serverId: 'server-a', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value }} />
             </PluginSurfaceDestinationNavigationBindingProvider>
         </CurrentUiContextBridge>);
         const tabTitle = () => screen.root.findAll(node => typeof node.props.options?.title === 'string').at(-1)?.props.options.title;

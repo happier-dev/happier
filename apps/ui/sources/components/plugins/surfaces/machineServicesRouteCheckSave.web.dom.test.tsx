@@ -8,7 +8,7 @@ import { expect, it, vi } from 'vitest';
 
 import { TelemetryKeyFlowConfigV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginUiActionReference, PluginUiActionResultFor } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionReference, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { renderSurface } from '../../../../../../packages/plugins/machine-services/src/ui/healthSetup';
 import {
     PluginUiPresentationHostProviderInternal,
@@ -73,16 +73,15 @@ it('keeps the trace check window entered while the statistic menu closes and sav
     };
     const settled: unknown[] = [];
     const configSchema: JsonValue = JSON.parse(JSON.stringify(TelemetryKeyFlowConfigV1Schema.jsonSchema));
-    async function executeAction<TAction extends PluginUiActionReference>(action: TAction): Promise<PluginUiActionResultFor<TAction>> {
-        const reply: JsonValue = typeof action === 'object' && action.localId === 'health/setup'
+    async function executeAction(action: PluginUiActionReference): Promise<JsonValue> {
+        return typeof action === 'object' && action.localId === 'health/setup'
             ? { mode: 'preview', destinationSelectionContext: { serverId: 'home', machineId: 'watcher' },
                 sourceConfig: { v: 1, subject, alerts: { channels: [], phases: ['open', 'recovered'] } } }
             : [{ pluginId: kind.pluginId, id: kind.localId, title: 'Key flow', action: 'health/key-flow', configSchema }];
-        // The Host transport fixture returns the reply for the Action selected above.
-        return reply as PluginUiActionResultFor<TAction>;
     }
     const hostApi = createHostApiStub(context, {
-        executeAction,
+        // The fixture transport maps its Action references to the corresponding replies.
+        executeAction: executeAction as PluginUiHostApi['executeAction'],
         settleEphemeralInput: async settlement => { settled.push(settlement); },
     });
     const shell = document.body.appendChild(document.createElement('div'));

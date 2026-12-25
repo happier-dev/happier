@@ -25,7 +25,7 @@ function createProjectionValue(
         pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION,
         pluginBrowserProjection: null,
         mountedActionProjections: [],
-        phase: 'ready' as const,
+        phase: 'current' as const,
         interactionEnabled: true,
         machineId: 'machine-1',
         serverId: 'server-1',
