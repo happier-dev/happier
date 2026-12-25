@@ -7,7 +7,7 @@ import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/json
 import { invalidCommandArguments, readCommandPositionals, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 import { assertSessionCommandArguments } from '@/cli/commands/session/shared/assertSessionCommandArguments';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createSessionCommandExecutor } from '@/cli/commands/session/shared/createSessionCommandExecutor';
 import {
   formatCliActionFailureText,
   normalizeActionExecuteResult,
@@ -82,7 +82,7 @@ export async function cmdSessionRunAction(
     process.exit(1);
   }
 
-  const executor = createCliActionExecutorFromCredentials({ credentials });
+  const executor = createSessionCommandExecutor({ credentials });
   const sessionTarget = await executor.resolveSessionTarget(idOrPrefix);
   if (!sessionTarget.ok) {
     if (json) {
@@ -96,7 +96,7 @@ export async function cmdSessionRunAction(
   const actionRes = await executor.execute(
     'execution.run.action',
     { sessionId, ...request },
-    { surface: 'cli', defaultSessionId: null },
+    { defaultSessionId: null },
   );
   const normalized = normalizeActionExecuteResult(actionRes);
   if (!normalized.ok) {

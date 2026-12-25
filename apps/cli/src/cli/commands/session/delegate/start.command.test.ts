@@ -151,7 +151,7 @@ describe('happier session delegate start command', () => {
           sessionId: 'sess-delegate-1',
           includeDisabled: true,
         },
-        { surface: 'cli', defaultSessionId: 'sess-delegate-1' },
+        { surface: 'cli', actionRequestId: expect.any(String), defaultSessionId: 'sess-delegate-1' },
       );
 
       if (expectedKey) {
@@ -166,7 +166,7 @@ describe('happier session delegate start command', () => {
             runClass: 'bounded',
             ioMode: 'request_response',
           },
-          { defaultSessionId: 'sess-delegate-1' },
+          { surface: 'cli', actionRequestId: expect.any(String), defaultSessionId: 'sess-delegate-1' },
         );
         expect(output.json()).toEqual(expect.objectContaining({
           ok: true,
@@ -213,7 +213,7 @@ describe('happier session delegate start command', () => {
           ioMode: 'request_response',
           modelId: 'model-a',
         },
-        { defaultSessionId: 'sess-delegate-1' },
+        { surface: 'cli', actionRequestId: expect.any(String), defaultSessionId: 'sess-delegate-1' },
       );
     } finally {
       output.restore();
@@ -272,6 +272,7 @@ describe('happier session delegate start command', () => {
       expect(createCliActionExecutorFromCredentials).toHaveBeenCalledWith({
         credentials: apiTokenCredentials,
         machineId: 'machine-selected',
+        externalActionClient: true,
       });
       expect(resolveSessionTarget).toHaveBeenCalledWith('sess-delegate');
       expect(createCliActionExecutor).not.toHaveBeenCalled();
@@ -288,7 +289,7 @@ describe('happier session delegate start command', () => {
           sessionId: 'sess-delegate-1',
           includeDisabled: true,
         },
-        { surface: 'cli', defaultSessionId: 'sess-delegate-1' },
+        { surface: 'cli', actionRequestId: expect.any(String), defaultSessionId: 'sess-delegate-1' },
       );
       expect(execute).toHaveBeenNthCalledWith(
         2,
@@ -301,7 +302,7 @@ describe('happier session delegate start command', () => {
           runClass: 'bounded',
           ioMode: 'request_response',
         },
-        { defaultSessionId: 'sess-delegate-1' },
+        { surface: 'cli', actionRequestId: expect.any(String), defaultSessionId: 'sess-delegate-1' },
       );
       expect(output.json()).toEqual(expect.objectContaining({
         ok: true,

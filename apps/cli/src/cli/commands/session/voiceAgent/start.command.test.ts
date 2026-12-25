@@ -79,7 +79,7 @@ describe('happier session voice-agent start command', () => {
         data: { sessionId, results: [{ key: 'agent:com.acme.agent/acme' }] },
       });
       expect(requests.filter(({ actionId }) => actionId === 'action.options.resolve').map(({ envelope }) => envelope)).toEqual([{
-        v: 1, target: { kind: 'machine', machineId: 'machine-voice' },
+        v: 1, requestId: expect.any(String), target: { kind: 'machine', machineId: 'machine-voice' },
         input: { actionId: 'voice_agent.start', fieldPath: 'backendTargetKeys',
           optionsSourceId: 'execution.backends.enabled', sessionId, includeDisabled: true },
       }]);

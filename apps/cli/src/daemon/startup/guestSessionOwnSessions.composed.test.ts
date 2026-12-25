@@ -92,6 +92,7 @@ import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/acces
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { cmdSessionReviewStart } from '@/cli/commands/session/review/start';
+import { handleSessionCommand } from '@/cli/commands/session/handleSessionCommand';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ensureLocalMachineId, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -1102,6 +1103,27 @@ it("starts an encrypted guest's Run in their own Session on the account they nam
   expect(onDefault, JSON.stringify(onDefault)).toMatchObject({ ok: true, result: { runId: 'run-2' } });
   expect(started[1]).toMatchObject({ instructions: 'Check it', modelSelection: null, connectedServices: null });
   expect(started[1]).not.toHaveProperty('childSelection');
+
+  // The commands of their own bring the same accounts, under one request of theirs each.
+  const command = async (argv: string[], credentials: StoredCredentials = device.credentials) => {
+    const output = captureStdoutJsonOutput<{ ok: boolean }>();
+    await runWithServerHttpBaseUrl(home.baseUrl, () => handleSessionCommand([...argv, '--json'], { readCredentialsFn: async () => credentials })).finally(() => output.restore());
+    return output.json();
+  };
+  const begin = (word: string, inSession: string, account: object) => [word, 'start', inSession, '--backends', 'codex', '--instructions', 'Check it',
+    '--permission-mode', 'read_only', '--input-json', JSON.stringify(account)];
+  for (const word of ['delegate', 'plan']) {
+    started.length = 0;
+    const named = await command(begin(word, sessionId, { connectedServices }));
+    expect(named, JSON.stringify(named)).toMatchObject({ ok: true, data: { results: [{ ok: true, result: { runId: 'run-1' } }] } });
+    const unnamed = await command(begin(word, sessionId, { childSelection: 'agentDefault' }));
+    expect(unnamed, JSON.stringify(unnamed)).toMatchObject({ ok: true, data: { results: [{ ok: true, result: { runId: 'run-2' } }] } });
+    expect(started).toEqual([expect.objectContaining({ connectedServices }), expect.objectContaining({ connectedServices: null })]);
+    expect(await command(begin(word, unsharedId, { connectedServices }))).toMatchObject({ ok: false });
+    expect(await command(begin(word, sessionId, { connectedServices }), ownersCredentials)).toMatchObject({ ok: false });
+    expect(started).toHaveLength(2);
+  }
+  expect(unsharedReceived).toEqual([]);
 }, 180_000);
 
 it("starts a Review in an encrypted guest's Session from their own device, with the engines of the owner's computer", async () => {

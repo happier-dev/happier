@@ -1,16 +1,14 @@
-import { randomUUID } from 'node:crypto';
-
 import chalk from 'chalk';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { reviewReviewersForEngineIdsV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 
 import type { StoredCredentials } from '@/persistence';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
 import { parseWorkflowActionCliInput } from '@/cli/actions/workflowActionInput';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { invalidCommandArguments } from '@/cli/commands/shared/argvFlags';
 import { SESSION_HELP_LINES } from '../shared/sessionCommandUsage';
+import { createSessionCommandExecutor } from '../shared/createSessionCommandExecutor';
 import { normalizeSessionStartActionResults } from '../shared/sessionStartActionResults';
 import { throwCliActionFailure, projectCliActionFailure } from '../shared/normalizeActionExecuteResult';
 import { cmd, fail } from '@happier-dev/cli-common/output';
@@ -72,7 +70,7 @@ export async function cmdSessionReviewStart(
     process.exit(1);
   }
 
-  const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true });
+  const executor = createSessionCommandExecutor({ credentials });
   const sessionTarget = await executor.resolveSessionTarget(idOrPrefix);
   if (!sessionTarget.ok) {
     if (json) {
@@ -92,8 +90,6 @@ export async function cmdSessionReviewStart(
   // The request itself names the Session: an Agent's shell sends only the input. A `target` already names its own place.
   const input: ReviewStartInput = reviewed.target ? reviewed : { ...reviewed, sessionId };
   const started = await executor.execute('review.start', input, {
-    surface: 'cli',
-    actionRequestId: randomUUID(),
     defaultSessionId: sessionId,
   });
   const receipt = readReviewStartActionResultV1(started, input);

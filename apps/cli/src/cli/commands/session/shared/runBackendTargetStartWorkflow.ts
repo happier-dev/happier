@@ -1,7 +1,6 @@
 import chalk from 'chalk';
 
 import type { StoredCredentials } from '@/persistence';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { parseWorkflowActionCliInput } from '@/cli/actions/workflowActionInput';
 import { invalidCommandArguments } from '@/cli/commands/shared/argvFlags';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -10,6 +9,7 @@ import {
   hasBackendTargetSelectionFromCsv,
   resolveBackendTargetKeysFromCsv,
 } from './normalizeBackendTargetKeys';
+import { createSessionCommandExecutor } from './createSessionCommandExecutor';
 import { normalizeSessionStartActionResults } from './sessionStartActionResults';
 import { formatCliActionFailureText, projectCliActionFailure } from './normalizeActionExecuteResult';
 
@@ -82,7 +82,7 @@ export async function runBackendTargetStartWorkflow(
     process.exit(1);
   }
 
-  const executor = createCliActionExecutorFromCredentials({
+  const executor = createSessionCommandExecutor({
     credentials,
     ...(machineId !== null ? { machineId } : {}),
   });

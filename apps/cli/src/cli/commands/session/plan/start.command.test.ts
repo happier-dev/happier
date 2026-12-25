@@ -131,7 +131,7 @@ describe('happier session plan start command', () => {
           sessionId: 'sess-plan-1',
           includeDisabled: true,
         },
-        { surface: 'cli', defaultSessionId: 'sess-plan-1' },
+        { surface: 'cli', actionRequestId: expect.any(String), defaultSessionId: 'sess-plan-1' },
       );
       expect(execute).toHaveBeenNthCalledWith(
         2,
@@ -146,12 +146,13 @@ describe('happier session plan start command', () => {
           runClass: 'bounded',
           ioMode: 'request_response',
         },
-        { defaultSessionId: 'sess-plan-1' },
+        { surface: 'cli', actionRequestId: expect.any(String), defaultSessionId: 'sess-plan-1' },
       );
       expect(createCliActionExecutorFromCredentials).toHaveBeenCalledTimes(1);
       expect(createCliActionExecutorFromCredentials).toHaveBeenCalledWith({
         credentials: expect.objectContaining({ credentialProvenance: 'api_token' }),
         machineId: 'machine-plan',
+        externalActionClient: true,
       });
       expect(resolveSessionTarget).toHaveBeenCalledWith('sess-plan');
       expect(createCliActionExecutor).not.toHaveBeenCalled();
