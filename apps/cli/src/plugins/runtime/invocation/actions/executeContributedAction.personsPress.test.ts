@@ -1,8 +1,6 @@
 import { expect, it } from 'vitest';
 import { createActionExecutor, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import type { ActionId } from '@happier-dev/protocol/actions';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createProductionPluginInvocationServiceOwners } from '../services/production';
@@ -30,10 +28,10 @@ it.each([
   // Nobody typed these.
   { surface: 'cli', authority: 'account_automation', step: CAPTURE, savedAsk: [], outcome: 'not admitted' },
   { surface: 'agent', authority: 'account_automation', step: CAPTURE, savedAsk: [], outcome: 'not admitted' },
-] as const)('$surface: $step.id with a saved Ask for $savedAsk: $outcome', async ({ surface, step, savedAsk, outcome, ...row }) => {
+] as const)('$surface: $step.id with a saved Ask for $savedAsk: $outcome', async ({ surface, step, savedAsk, outcome, authority = 'present_user' }) => {
   const settings = ActionsSettingsV1Schema.parse({ v: 1,
     actions: savedAsk.length === 0 ? {} : { [step.id]: { approvalRequiredSurfaces: savedAsk } } });
-  expect(await runPluginStep(surface, 'authority' in row ? row.authority : 'present_user', step, settings)).toEqual([outcome]);
+  expect(await runPluginStep(surface, authority, step, settings)).toEqual([outcome]);
 });
 
 const watchOn = (machineId: string) => ({ id: 'machines.services.watch', input: {
@@ -56,8 +54,10 @@ it.each((['ui', 'cli'] as const).flatMap(surface => [
   expect(await runPluginStep(surface, 'present_user', step, settings, 'itself')).toEqual([outcome]);
 });
 
+type PluginStep = typeof CAPTURE | typeof APPLY | typeof DROP | ReturnType<typeof watchOn> | ReturnType<typeof maintenanceOf>;
+
 async function runPluginStep(surface: 'ui' | 'cli' | 'agent', authority: 'present_user' | 'account_automation',
-  step: Readonly<{ id: ActionId; input: Readonly<Record<string, JsonValue>> }>, settings: ActionsSettingsV1,
+  step: PluginStep, settings: ActionsSettingsV1,
   by: 'plugin' | 'itself' = 'plugin'): Promise<string[]> {
   const seen: string[] = [];
   const actionExecutor = createActionExecutor({
