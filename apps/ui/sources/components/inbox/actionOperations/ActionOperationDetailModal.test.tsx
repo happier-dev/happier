@@ -16,6 +16,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { createScmOperationUnknownOutcome, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ActionOperationRpc } from '@/sync/ops/actionOperations';
 import { WorkspaceEmbeddedTerminalPane } from '@/components/projects/panes/details/views/WorkspaceEmbeddedTerminalPane';
 
@@ -237,7 +238,15 @@ describe('ActionOperationDetailModal', () => {
         });
         const placement = createPluginPagePlacementFixture({ pluginId: TRIAGE_FAILURE_TEST_BINDING.pluginId,
             localId: 'triage', title: 'Triage', targetKind: 'app' });
+        // The Account, not the failed Machine, holds the plugin whose page answers this Action.
+        const { pluginId, action: localId } = TRIAGE_FAILURE_TEST_BINDING;
+        const failureAction = { ...PluginProjectedActionV2Schema.parse({ id: localId, pluginId, title: 'Investigate a native failure',
+            scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe', occurrenceId: 'account-triage', available: true,
+            execution: { target: 'client', client: { artifactId: 'triage-mounted-ui-action-native', exportName: 'activate' }, platforms: ['web'] } }),
+            hostAccountOrigin: { serverId, accountId, custodyId: 'account-triage', sourceCustody: {
+                kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'fixture' } } } };
         const unpublish = publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION,
+            actionsById: { [`${pluginId}/${localId}`]: failureAction },
             surfacePlacementsById: { [placement.id]: { ...placement, failureActions: { action: TRIAGE_FAILURE_TEST_BINDING.action } } } }));
         const readCatalog = vi.fn();
         // Only the plugin's mounted executable is a fixture. The real Account
