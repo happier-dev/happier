@@ -40,7 +40,7 @@ describe('overload recovery countdown', () => {
         const openAccountSwitcher = vi.fn();
         const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
             title="Usage limit" body="Wait and resume" runtimeIssue={runtimeIssue} resetAtMs={1_794_056_400_000} onUseAnotherAccount={openAccountSwitcher} />);
-        expect(screen.getTextContent()).toContain('resets');
+        expect(screen.getTextContent()).toContain('Resets');
         expect(screen.getTextContent()).not.toContain('req-session-quota-fixture');
         await act(async () => { screen.pressByTestId('recovery-switch-account'); });
         expect(openAccountSwitcher).toHaveBeenCalledOnce();
@@ -110,9 +110,9 @@ describe('overload recovery countdown', () => {
         const banner = (resetAtMs?: number | null) => <SessionUsageLimitRecoveryBanner testID="recovery"
             title="Usage limit reached" body="Wait and resume" resetAtMs={resetAtMs} />;
         const screen = await renderScreen(banner(1_794_056_400_000));
-        expect(screen.getTextContent()).toContain('resets');
+        expect(screen.getTextContent()).toContain('Resets');
         await act(async () => { screen.tree.update(banner(null)); });
-        expect(screen.getTextContent()).toContain(t('usage.board.plans.resetNotGiven'));
+        expect(screen.getTextContent()).toContain(t('usage.board.plans.resetNotGiven').slice(1));
         // An overload is not a usage limit: it has no reset to speak of.
         await act(async () => { screen.tree.update(banner()); });
         expect(screen.getTextContent()).not.toContain(t('usage.board.plans.resetNotGiven'));

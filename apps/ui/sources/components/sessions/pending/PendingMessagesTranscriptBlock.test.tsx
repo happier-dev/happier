@@ -3024,10 +3024,12 @@ describe('PendingMessagesTranscriptBlock', () => {
             .toBe('Queued. Waiting for an earlier message');
     });
 
-    it.each(['native', 'connected', 'failed check'] as const)('says a message waits for the Session limit and when it resets (%s)', async kind => {
+    it.each(['native', 'connected', 'failed check', 'shared with a guest'] as const)('says a message waits for the Session limit and when it resets (%s)', async kind => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const resetAtMs = Date.now() + 2 * 60 * 60_000;
-        sessionValue = { active: false, presence: 'offline', thinking: false, metadata: { sessionUsageLimitRecoveryV1: {
+        sessionValue = { active: false, presence: 'offline', thinking: false, metadata: kind === 'shared with a guest' ? { usageLimitWaitV1: {
+            status: 'waiting', issueFingerprint: 'usage-limit:codex:turn-1:1:no-reset', armedAtMs: 1, resetAtMs, nextCheckAtMs: resetAtMs, attemptCount: 0,
+        } } : { sessionUsageLimitRecoveryV1: {
             v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:codex:turn-1:1:no-reset', armedAtMs: 1,
             resetAtMs, nextCheckAtMs: kind === 'failed check' ? null : resetAtMs, attemptCount: 0, maxAttempts: 3, lastProbeError: null, selectedAuth: { kind: 'native' },
             // The Home does not hold messages once no check is due.

@@ -187,6 +187,34 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     expect(JSON.stringify(patches.map(patch => Reflect.get(patch, 'usageTimingV1')))).not.toContain('privateId');
   });
 
+  it('publishes a usage-limit wait to every reader with the owner write that starts it, and withdraws it when it ends', async () => {
+    const recovery = { v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:claude:turn:1:9000',
+      armedAtMs: 1, resetAtMs: 9_000, nextCheckAtMs: 9_000, attemptCount: 0, maxAttempts: 1, lastProbeError: null,
+      selectedAuth: { kind: 'profile', serviceId: 'claude-subscription', profileId: 'private-profile' } };
+    const writeShared = async (current: ReturnType<typeof ownerSnapshot>, status: string) => {
+      const patch = await prepareSessionMetadataTuplePatchV1({ current,
+        mutation: { kind: 'metadata', update: metadata => ({ ...metadata, sessionUsageLimitRecoveryV1: { ...recovery, status } }) },
+        crypto: cryptoAdapter() });
+      if (patch?.mode !== 'owner') throw new Error('Expected an owner patch');
+      return patch.sharedMetadata.ciphertext;
+    };
+    const started = await writeShared(ownerSnapshot(), 'waiting');
+    expect(started).toContain('"usageLimitWaitV1"');
+    expect(started).not.toContain('private-profile');
+    const waiting = ownerSnapshot({ metadata: { path: '/workspace', host: 'local', sessionUsageLimitRecoveryV1: recovery } });
+    expect(waiting.value.sharedMetadata).toHaveProperty('usageLimitWaitV1');
+    expect(await writeShared(waiting, 'cancelled')).not.toContain('usageLimitWaitV1');
+
+    // Someone who may only edit the shared part keeps the wait they read.
+    const edited = await prepareSessionMetadataTuplePatchV1({ current: {
+      mode: 'shared_editor', metadataLayoutVersion: 1, metadataVersion: 2, sharedMetadataCiphertext: 'shared',
+      value: { metadata: waiting.value.sharedMetadata, sharedMetadata: waiting.value.sharedMetadata, ownerMetadata: null, agentState: null },
+    }, mutation: { kind: 'metadata', update: metadata => ({ ...metadata, summary: { text: 'changed', updatedAt: 4 } }) },
+      crypto: cryptoAdapter() });
+    if (edited?.mode !== 'shared_editor') throw new Error('Expected a shared edit');
+    expect(edited.sharedMetadata.ciphertext).toContain('"usageLimitWaitV1"');
+  });
+
   it('leaves owner timing unknown for a shared-only editor', async () => {
     const owner = ownerSnapshot();
     const patch = await prepareSessionMetadataTuplePatchV1({ current: {

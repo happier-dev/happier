@@ -79,7 +79,9 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         resetAtMs === undefined ? null : resetAtMs === null ? t('usage.board.plans.resetNotGiven')
             : t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, nowMs) })]
         .filter(Boolean).join(' · ');
-    const body = [localizedCause !== props.title ? localizedCause : null, accountLine, retryBody].filter(Boolean).join('\n');
+    const body = [localizedCause !== props.title ? localizedCause : null,
+        // Without an account the reset starts the line, so it starts with a capital.
+        accountLabel ? accountLine : accountLine.charAt(0).toLocaleUpperCase() + accountLine.slice(1), retryBody].filter(Boolean).join('\n');
     // One primary and one secondary: the account recovery when offered, else the first recovery the caller
     // ranked. A running wait adds a quieter Check now. The quiet Hide is the composer banner's own dismissal, not a recovery.
     const onAccountAction = switchPool ?? onUseAnotherAccount;

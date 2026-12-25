@@ -2,6 +2,7 @@ import { SessionIdSchema } from '../../idsV1.js';
 import { asProtocolZod } from '../../../plugins/actions/internalProtocolZodAdapter.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
+import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '../../control/runtimeIssueV1.js';
 
 import {
@@ -114,6 +115,54 @@ export function doesUsageLimitWaitHoldMessagesV1(
   wait: Readonly<{ armed: boolean; dueAtMs: number | bigint | null }> | null | undefined,
 ): boolean {
   return wait?.armed === true && wait.dueAtMs !== null;
+}
+
+/**
+ * What everybody who may read the Session learns of a running wait: that it waits, until when, and which wait
+ * it is, so that one of them who may act cancels exactly that one. Never the account, its pool or a check's error.
+ */
+export const SESSION_SHARED_USAGE_LIMIT_WAIT_METADATA_KEY = 'usageLimitWaitV1' as const;
+export const SessionSharedUsageLimitWaitV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.pick(SessionUsageLimitRecoveryV1Schema, {
+    issueFingerprint: true, armedAtMs: true, runtimeAuthRecoveryAttemptId: true, resetAtMs: true, nextCheckAtMs: true,
+    attemptCount: true,
+  }).shape,
+  status: z.enum(['armed', 'waiting', 'checking', 'paused']),
+}));
+export type SessionSharedUsageLimitWaitV1 = z.infer<typeof SessionSharedUsageLimitWaitV1Schema>;
+
+/**
+ * The Session's running wait, for whoever holds this metadata: the owner's recovery decides where it is present,
+ * otherwise the shared wait. `null` once it is over.
+ */
+export function readSessionUsageLimitWaitFromMetadata(metadata: unknown): SessionSharedUsageLimitWaitV1 | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  const recovery: unknown = Reflect.get(metadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY);
+  if (recovery === undefined) {
+    return createStoredReadSchema(SessionSharedUsageLimitWaitV1Schema)
+      .safeParse(Reflect.get(metadata, SESSION_SHARED_USAGE_LIMIT_WAIT_METADATA_KEY)).data ?? null;
+  }
+  const parsed = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema).safeParse(recovery);
+  if (!parsed.success) return null;
+  const { status, issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId, resetAtMs, nextCheckAtMs, attemptCount } = parsed.data;
+  if (status === 'exhausted' || status === 'cancelled') return null;
+  return {
+    status, issueFingerprint, armedAtMs, resetAtMs, nextCheckAtMs, attemptCount,
+    ...(runtimeAuthRecoveryAttemptId ? { runtimeAuthRecoveryAttemptId } : {}),
+  };
+}
+
+/**
+ * The wait as the Session's other readers may have it. A daemon before the retry id was hashed, 0.2 included, spelled
+ * the account and its pool in that id: such a wait stays with the owner until it ends.
+ */
+export function projectSessionSharedUsageLimitWaitV1(metadata: Record<string, unknown>): SessionSharedUsageLimitWaitV1 | null {
+  const wait = readSessionUsageLimitWaitFromMetadata(metadata);
+  if (!wait?.issueFingerprint.startsWith('temporary-throttle:')) return wait;
+  const auth = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema)
+    .safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]).data?.selectedAuth;
+  const names = auth?.kind === 'group' ? [auth.groupId, auth.profileId] : auth?.kind === 'profile' ? [auth.profileId] : [];
+  return names.some(name => name && `${wait.issueFingerprint}:`.includes(`:${name}:`)) ? null : wait;
 }
 
 /** Presentation only: never carries selected credential/profile identities or resume configuration. */

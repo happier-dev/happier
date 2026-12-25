@@ -88,7 +88,11 @@ import { SessionPendingQueueHoldV1Schema } from './sessionPendingQueueHoldV1.js'
 import { SessionExplicitStopV1Schema } from './sessionExplicitStopV1.js';
 import { ProviderAccountUsageRefsV1Schema } from './providerAccountUsageRefsV1.js';
 import { projectRuntimeDescriptorV1ForPredecessor } from './compat/runtimeDescriptorMetadata.js';
-import { SessionUsageLimitRecoveryV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
+import {
+  SessionSharedUsageLimitWaitV1Schema,
+  SessionUsageLimitRecoveryV1Schema,
+  projectSessionSharedUsageLimitWaitV1,
+} from '../state/valueSchemas/usageLimitRecovery.js';
 import { SessionRollbackModesSchema, SessionRollbackTargetSchema } from '../rollback.js';
 import { parseVoiceAgentRunMetadataV1 } from '../../voice/voiceAgentRunMetadataV1.js';
 import { VoiceConversationScopeV1Schema, VoiceConversationBindingV1Schema } from '../../voice/voiceConversationBirthV1.js';
@@ -642,6 +646,7 @@ export const SessionSharedMetadataV1Schema: z.ZodMiniObject<{
     sessionTurnProgressV1: z.ZodMiniOptional<typeof SessionTurnProgressV1Schema>;
     teamShareStatementV1: z.ZodMiniOptional<typeof SessionTeamShareStatementV1Schema>;
     gitIdentityKeyV1: z.ZodMiniOptional<typeof SessionGitIdentityKeyV1Schema>;
+    usageLimitWaitV1: z.ZodMiniOptional<typeof SessionSharedUsageLimitWaitV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(SESSION_SHARED_METADATA_VERSION_V1),
   bot: z.optional(SessionBotV1Schema),
@@ -658,6 +663,7 @@ export const SessionSharedMetadataV1Schema: z.ZodMiniObject<{
   sessionTurnProgressV1: z.optional(SessionTurnProgressV1Schema),
   teamShareStatementV1: z.optional(SessionTeamShareStatementV1Schema),
   gitIdentityKeyV1: z.optional(SessionGitIdentityKeyV1Schema),
+  usageLimitWaitV1: z.optional(SessionSharedUsageLimitWaitV1Schema),
 }));
 export type SessionSharedMetadataV1 = z.infer<
   typeof SessionSharedMetadataV1Schema
@@ -2046,6 +2052,7 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
   const sessionTurnProgressV1 = SessionTurnProgressV1Schema.safeParse(metadata.sessionTurnProgressV1);
   const teamShareStatementV1 = SessionTeamShareStatementV1Schema.safeParse(metadata.teamShareStatementV1);
   const gitIdentityKeyV1 = SessionGitIdentityKeyV1Schema.safeParse(metadata.gitIdentityKeyV1);
+  const usageLimitWaitV1 = projectSessionSharedUsageLimitWaitV1(metadata);
   const actionConfirmationsV1 = createStoredReadSchema(SessionActionConfirmationsV1Schema).safeParse(
     metadata.actionConfirmationsV1,
   );
@@ -2073,6 +2080,7 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
     ...(sessionTurnProgressV1.success ? { sessionTurnProgressV1: sessionTurnProgressV1.data } : {}),
     ...(teamShareStatementV1.success ? { teamShareStatementV1: teamShareStatementV1.data } : {}),
     ...(gitIdentityKeyV1.success ? { gitIdentityKeyV1: gitIdentityKeyV1.data } : {}),
+    ...(usageLimitWaitV1 ? { usageLimitWaitV1 } : {}),
   });
 }
 
@@ -2219,6 +2227,7 @@ const SHARED_ONLY_METADATA_KEYS = new Set([
   'sessionTurnProgressV1',
   'teamShareStatementV1',
   'gitIdentityKeyV1',
+  'usageLimitWaitV1',
   EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
   'actionConfirmationsV1',
 ]);

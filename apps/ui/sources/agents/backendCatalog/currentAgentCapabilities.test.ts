@@ -207,6 +207,19 @@ describe('readAgentSessionUsageLimitRecoveryOperations', () => {
         })).toEqual(operations);
     });
 
+    it.each([
+        ['one account', { serviceId, profileId: 'work', groupId: null }, 'attempt', ['checkNow']],
+        ['a pool', { serviceId, profileId: 'work', groupId: 'team' }, 'attempt', []],
+        ['no daemon wait', { serviceId, profileId: 'work', groupId: null }, undefined, []],
+    ])('reads the same answer for a guest from the shared wait and the limit they already see: %s', (_name, connectedService, runtimeAuthRecoveryAttemptId, operations) => {
+        expect(readAgentSessionUsageLimitRecoveryOperations({
+            agentId: 'claude', sessionActive: true, currentAgentCapabilities: null,
+            metadata: { usageLimitWaitV1: { status: 'waiting', issueFingerprint: 'usage-limit:claude:turn', armedAtMs: 1,
+                resetAtMs: 5, nextCheckAtMs: 5, attemptCount: 0, runtimeAuthRecoveryAttemptId } },
+            limitedAccount: connectedService,
+        })).toEqual(operations);
+    });
+
     it('offers a declared reset-credit spend only where the opened Session publishes support', () => {
         const query = (agentId: string, sessionActive: boolean, consumeResetCredit?: string) => ({
             agentId,

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectTemporaryThrottleRecoveryMetadata } from './projection/temporaryThrottleRecoveryMetadata';
 import { handleConnectedServiceRuntimeAuthFailure } from './handleConnectedServiceRuntimeAuthFailure';
 
 describe('handleConnectedServiceRuntimeAuthFailure', () => {
@@ -292,11 +294,37 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
             serviceId: 'openai-codex',
             profileId: 'primary',
             groupId: 'group_1',
-            issueFingerprint: 'temporary-throttle:openai-codex:group_1:primary',
+            issueFingerprint: expect.stringMatching(/^temporary-throttle:/),
             retryAfterMs: 2_500,
             resetAtMs: 12_500,
         });
         expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
+    });
+
+    it('tells readers of the Session about a retry without naming the account or its pool', async () => {
+        const retryId = async (profileId: string, groupId: string) => {
+            const enable = vi.fn(async (_input: { issueFingerprint: string }) => ({ status: 'waiting', nextRetryAtMs: 12_500, attemptCount: 0, maxAttempts: 0 }));
+            await handleConnectedServiceRuntimeAuthFailure({
+                sessionId: 'sess_1',
+                selection: { kind: 'group', serviceId: 'openai-codex', groupId, activeProfileId: profileId },
+                classification: { kind: 'temporary_throttle', serviceId: 'openai-codex', profileId, groupId, resetsAtMs: null,
+                    retryAfterMs: 2_500, planType: null, rateLimits: null, source: 'structured_provider_error' },
+                switchCoordinator: null,
+                temporaryThrottleRecovery: { enable },
+            });
+            return enable.mock.calls[0]![0].issueFingerprint;
+        };
+        const issueFingerprint = await retryId('work-account', 'team-pool');
+        const shared = projectSessionSharedMetadataV1({ metadata: projectTemporaryThrottleRecoveryMetadata({}, {
+            status: 'waiting', issueFingerprint, armedAtMs: 1_000, serviceId: 'openai-codex', profileId: 'work-account',
+            groupId: 'team-pool', nextRetryAtMs: 12_500, resetAtMs: null, attemptCount: 0, maxAttempts: 0, lastError: null,
+            continuation: null,
+        }, null) });
+        expect(shared).toMatchObject({ usageLimitWaitV1: { status: 'waiting', issueFingerprint, nextCheckAtMs: 12_500 } });
+        expect(JSON.stringify(shared)).not.toMatch(/work-account|team-pool/);
+        // The same failure is the same wait; another account's is not.
+        expect(await retryId('work-account', 'team-pool')).toBe(issueFingerprint);
+        expect(await retryId('second-account', 'team-pool')).not.toBe(issueFingerprint);
     });
 
     it('maps unsupported temporary-throttle schedulers to typed unavailable recovery', async () => {
@@ -393,7 +421,7 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
 
         expect(enable).toHaveBeenCalledWith(expect.objectContaining({
             sessionId: 'sess_1',
-            issueFingerprint: 'temporary-retry:rate_limit:openai-codex:group_1:primary',
+            issueFingerprint: expect.stringMatching(/^temporary-retry:rate_limit:/),
         }));
         expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
     });

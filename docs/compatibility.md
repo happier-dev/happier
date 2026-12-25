@@ -1069,6 +1069,9 @@ Account setting beside the commit composer. The same resolver supplies the retai
 Run launch overlay described in [CLI architecture](cli-architecture.md#agent-git-identity-at-native-launch-03-development).
 The strict shared Session metadata gained `gitIdentityKeyV1`; an unpublished 0.3
 client without it can't share a Session that has it until it is updated.
+`usageLimitWaitV1` joined the same strict metadata: an unpublished 0.3 Home or daemon
+without it refuses a plain or attached Session that waits for a usage limit. Load the Home,
+its daemons and the App together. 0.2 has no such field, and no client may read it as permission.
 Match unpublished 0.3 Protocol, SDK and requester/receiver sources; no shim,
 feature gate, credential field or wire epoch is introduced.
 

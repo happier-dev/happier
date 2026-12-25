@@ -3786,6 +3786,47 @@ describe('SessionView (direct sessions)', () => {
     expect(sessionUsageLimitSwitchAccountNowSpy).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('shows a guest the running wait, and its buttons only with the computer: %s', async mayUseComputer => {
+    installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true } } });
+    featureEnabledState['sessions.usageLimitRecovery'] = true;
+    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask', resumePromptMode: 'custom' };
+    const resetAtMs = Date.now() + 3_600_000;
+    const issueFingerprint = `usage-limit:codex:unknown-turn:1:${resetAtMs}`;
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      active: true, metadataLayoutVersion: 1, ownerMetadataView: null,
+      access: createSessionAccessFixture('edit', { approveRuntimePermissions: false }), accessLevel: 'edit',
+      ...(mayUseComputer ? { computerMachineBinding: { homeId: storageState.sessions.s1.serverId, machineId: 'machine-1' } } : {}),
+      metadata: { path: '', host: '', flavor: 'codex', usageLimitWaitV1: { status: 'waiting', issueFingerprint, armedAtMs: 7,
+        runtimeAuthRecoveryAttemptId: 'attempt-1', resetAtMs, nextCheckAtMs: resetAtMs, attemptCount: 0 } },
+      lastRuntimeIssue: {
+        v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, agentId: 'codex',
+        usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account',
+          connectedService: { serviceId: 'openai-codex', profileId: 'primary', groupId: null } },
+      },
+    };
+
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    const { t } = await import('@/text');
+    expect(screen.getTextContent()).toContain(t('session.usageLimitRecovery.banner.waitingTitle'));
+    for (const ownerOnly of ['enable', 'remember', 'switch-account', 'switchAccountNow']) {
+      expect(screen.findByTestId(`session-usageLimit-recovery-${ownerOnly}`)).toBeNull();
+    }
+    if (!mayUseComputer) {
+      expect(screen.findByTestId('session-usageLimit-recovery-cancel')).toBeNull();
+      expect(screen.findByTestId('session-usageLimit-recovery-checkNow')).toBeNull();
+      return;
+    }
+    await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-checkNow'));
+    await settleDirectSessionView();
+    // The wait's own resume choice applies, never the guest's.
+    expect(sessionUsageLimitCheckNowSpy).toHaveBeenCalledWith('s1', expect.not.objectContaining({ resumePromptMode: 'custom' }));
+    await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-cancel'));
+    await settleDirectSessionView();
+    expect(sessionUsageLimitWaitResumeCancelSpy).toHaveBeenCalledWith('s1', expect.objectContaining({
+      issueFingerprint, armedAtMs: 7, runtimeAuthRecoveryAttemptId: 'attempt-1' }));
+  });
+
   it('shows a user-facing check-now error instead of raw recovery-control codes', async () => {
     installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true, usageLimitRecovery: { active: ['checkNow'], inactive: ['checkNow'] } } } });
     featureEnabledState['sessions.usageLimitRecovery'] = true;

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { ConnectedServiceAuthGroupSwitchCoordinator } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from '../daemonAuthBridgeTypes';
@@ -192,6 +194,7 @@ function normalizeFingerprintPart(value: string | null | undefined, fallback: st
     return normalized.length > 0 ? normalized : fallback;
 }
 
+/** Everybody who may read the Session receives this id, so it tells accounts and pools apart without naming them. */
 function buildTemporaryThrottleIssueFingerprint(input: Readonly<{
     kind: ConnectedServiceRuntimeFailureClassification['kind'];
     serviceId: string;
@@ -202,9 +205,11 @@ function buildTemporaryThrottleIssueFingerprint(input: Readonly<{
         input.kind === 'temporary_throttle'
             ? 'temporary-throttle'
             : `temporary-retry:${input.kind}`,
-        normalizeFingerprintPart(input.serviceId, 'unknown-service'),
-        normalizeFingerprintPart(input.groupId, 'no-group'),
-        normalizeFingerprintPart(input.profileId, 'no-profile'),
+        createHash('sha256').update(JSON.stringify([
+            normalizeFingerprintPart(input.serviceId, 'unknown-service'),
+            normalizeFingerprintPart(input.groupId, 'no-group'),
+            normalizeFingerprintPart(input.profileId, 'no-profile'),
+        ])).digest('hex'),
     ].join(':');
 }
 

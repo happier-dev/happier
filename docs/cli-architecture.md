@@ -748,6 +748,13 @@ its separately owned quota backoff. A newer accepted failure replaces an older
 wait through the canonical usage-limit metadata merge; the presence of an older
 daemon attempt alone cannot suppress it.
 
+Everybody who may read a Session learns that it waits. `projectSessionSharedMetadataV1` derives
+`usageLimitWaitV1` from the owner's `sessionUsageLimitRecoveryV1` on every owner write: the status,
+the reset and next-check times, the attempt count and the identity an exact Cancel names. The account,
+its pool, a check's error and the resume choice stay in the owner metadata. A wait that is cancelled or
+used up leaves the shared metadata. A retry from a daemon that still spelled the account in its id, 0.2 included, stays with
+the owner until it ends. `readSessionUsageLimitWaitFromMetadata` is its one reader.
+
 The Home keeps one `SessionUsageLimitWait` row per Session, written with the owner
 metadata tuple. While it is armed and a check is due, Pending materialization
 claims only explicit `send_now` and `steer_now` input for the Session's own queue

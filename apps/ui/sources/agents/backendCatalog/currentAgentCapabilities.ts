@@ -29,6 +29,7 @@ import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollbac
 import {
     isPendingUsageLimitRecoveryStatus,
     readSessionUsageLimitRecoveryFromMetadata,
+    readSessionUsageLimitWaitFromMetadata,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 export type CurrentProjectedAgentSessionOpenOperation = NonNullable<
@@ -209,11 +210,18 @@ const NO_USAGE_LIMIT_RECOVERY_OPERATIONS: readonly CurrentProjectedAgentUsageLim
 
 /** The Agent's exact declaration, plus Check now while the daemon waits for one connected account, which it asks for every Agent. */
 export function readAgentSessionUsageLimitRecoveryOperations(
-    query: Omit<AgentLifecycleCapabilityQuery, 'capability'> & Readonly<{ sessionActive: boolean }>,
+    query: Omit<AgentLifecycleCapabilityQuery, 'capability'> & Readonly<{
+        sessionActive: boolean;
+        /** The account the limit names; it says pool or not to a guest, whose shared wait carries no account. */
+        limitedAccount?: Readonly<{ groupId?: string | null }> | null;
+    }>,
 ): readonly CurrentProjectedAgentUsageLimitRecoveryOperation[] {
     const declared = readDeclaredUsageLimitRecoveryOperations(query);
-    const wait = readSessionUsageLimitRecoveryFromMetadata(query.metadata);
-    return !declared.includes('checkNow') && wait?.runtimeAuthRecoveryAttemptId && wait.selectedAuth.kind === 'profile'
+    const wait = readSessionUsageLimitWaitFromMetadata(query.metadata);
+    const recovery = readSessionUsageLimitRecoveryFromMetadata(query.metadata);
+    const oneAccount = recovery ? recovery.selectedAuth.kind === 'profile'
+        : query.limitedAccount != null && !query.limitedAccount.groupId;
+    return !declared.includes('checkNow') && wait?.runtimeAuthRecoveryAttemptId && oneAccount
         && isPendingUsageLimitRecoveryStatus(wait.status)
         ? [...declared, 'checkNow'] : declared;
 }

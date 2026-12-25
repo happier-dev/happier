@@ -100,6 +100,62 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         expect(presentation?.banner.body).toContain('First');
         expect(presentation?.banner.body).toContain('Second');
     });
+    describe("for a guest of the shared Session", () => {
+        const wait = {
+            status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(usageLimitIssue),
+            armedAtMs: 10, runtimeAuthRecoveryAttemptId: 'attempt-1', attemptCount: 0,
+            resetAtMs: 9_000, nextCheckAtMs: 9_500,
+        } as const;
+        const present = (overrides: Partial<Parameters<typeof buildSessionUsageLimitRecoveryPresentation>[0]>) =>
+            buildSessionUsageLimitRecoveryPresentation({
+                featureEnabled: true, lastRuntimeIssue: usageLimitIssue, latestTurnStatus: 'failed', recoveryState: wait,
+                checkNowSupported: true, canConsumeResetCredit: true, settings: { v: 1, mode: 'ask' },
+                translate: translateUsageLimitRecoveryKeyForTest, ...overrides,
+            });
+        const buttons = (presentation: ReturnType<typeof present>) => [presentation?.banner.mode,
+            ...presentation?.banner.secondaryActions.map(action => action.kind) ?? []];
+
+        it('says that the Session waits and until when, with no button without the computer', () => {
+            const presentation = present({ guest: { mayUseComputer: false, sessionActive: true } });
+            expect(presentation).toMatchObject({ waiting: true, banner: {
+                title: 'session.usageLimitRecovery.banner.waitingTitle', resetAtMs: 9_000 } });
+            expect(presentation?.banner).not.toHaveProperty('actionLabel');
+            expect(buttons(presentation)).toEqual([null]);
+        });
+
+        it('offers Cancel wait and Check now to a guest who may use the computer, naming that exact wait', () => {
+            const presentation = present({ guest: { mayUseComputer: true, sessionActive: true } });
+            expect(buttons(presentation)).toEqual(['cancel', 'check_now']);
+            expect(presentation).toMatchObject({ issueFingerprint: wait.issueFingerprint, armedAtMs: 10, runtimeAuthRecoveryAttemptId: 'attempt-1' });
+            // A stopped Session's wait belongs to the owner's own part, which the guest's request can't open.
+            expect(buttons(present({ guest: { mayUseComputer: true, sessionActive: false } }))).toEqual([null]);
+        });
+
+        it('never offers to start a wait or to change the account', () => {
+            for (const lastRuntimeIssue of [usageLimitIssue, switchAccountUsageLimitIssue]) {
+                const presentation = present({ lastRuntimeIssue, recoveryState: null, guest: { mayUseComputer: true, sessionActive: true } });
+                expect(presentation).toMatchObject({ waiting: false });
+                expect(buttons(presentation)).toEqual([null]);
+            }
+        });
+
+        it('keeps Resume now, once the limit has reset, for a guest who may use the computer', () => {
+            const reset = { hasInterruptedWorkToResume: true, nowMs: 10_000 };
+            expect(buttons(present({ ...reset, guest: { mayUseComputer: true, sessionActive: false } }))).toEqual(['resume_now']);
+            expect(buttons(present({ ...reset, guest: { mayUseComputer: false, sessionActive: false } }))).toEqual([null]);
+        });
+
+        it('shows an automatic retry without claiming that the owner’s computer is offline', () => {
+            const retry = { ...wait, issueFingerprint: 'temporary-throttle:attempt', attemptCount: 2 } as const;
+            const input = { lastRuntimeIssue: temporaryThrottleIssue, recoveryState: retry, machineReachable: false } as const;
+            const reader = present({ ...input, guest: { mayUseComputer: false, sessionActive: true } });
+            expect(reader?.banner).toMatchObject({ mode: null, body: 'session.usageLimitRecovery.overloadWaiting',
+                temporaryThrottle: { nextCheckAtMs: 9_500, attemptCount: 2 } });
+            expect(buttons(present({ ...input, machineReachable: true, guest: { mayUseComputer: true, sessionActive: true } })))
+                .toEqual(['cancel', 'retry_temporary_throttle']);
+        });
+    });
+
     it('hides cancellation only for its exact current issue', () => {
         const issue = SessionRuntimeIssueV1Schema.parse({
             ...usageLimitIssue, agentId: 'claude', agentTurnId: 'turn-b', occurredAt: 2_000,

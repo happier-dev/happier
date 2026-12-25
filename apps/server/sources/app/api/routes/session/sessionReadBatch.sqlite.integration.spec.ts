@@ -25,7 +25,7 @@ import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionListResponseSchema
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { encodeSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createSessionOwnerMetadataV1, encodeSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { machineInstallationDataKeyContextV1, openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
@@ -278,6 +278,40 @@ describe('Session id-batched reads (SQLite integration)', () => {
             await db.session.delete({ where: { id } });
             await db.machine.delete({ where: { id: machine.id } });
             await db.account.deleteMany({ where: { id: { in: [owner.id, participant.id] } } });
+        }
+    });
+
+    it('tells a reader that the Session waits for its limit and until when, never which account, and a stranger nothing', async () => {
+        const [owner, reader, stranger] = await Promise.all([0, 1, 2].map(() => db.account.create({
+            data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } })));
+        const metadata = { sessionUsageLimitRecoveryV1: { v: 1, status: 'waiting', resumePromptMode: 'custom',
+            issueFingerprint: 'usage-limit:claude:turn-1:1000:9000', armedAtMs: 1_000, resetAtMs: 9_000, nextCheckAtMs: 9_500,
+            attemptCount: 0, maxAttempts: 5, runtimeAuthRecoveryAttemptId: 'runtime-auth-report:attempt-1', lastProbeError: 'private-error',
+            selectedAuth: { kind: 'profile', serviceId: 'claude-subscription', profileId: 'private-profile' } } };
+        const ownerMetadata = createSessionOwnerMetadataV1({ metadata });
+        if (!ownerMetadata.ok) throw new Error('Owner fixture refused');
+        const id = crypto.randomUUID();
+        await db.session.create({ data: { id, tag: id, accountId: owner.id, encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+            ownerMetadata: JSON.stringify({ t: 'plain', v: ownerMetadata.ownerMetadata }) } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: id, accountId: reader.id,
+            createdByAccountId: owner.id, accessLevel: 'view' } });
+        try {
+            await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+                const read = (accountId: string) => app.inject({ method: 'GET', url: `/v2/sessions/${id}`,
+                    headers: { 'x-test-user-id': accountId, ...currentAccountStoredContentCompatibilityHeaders } });
+                const shared = await read(reader.id);
+                expect(shared.statusCode, shared.body).toBe(200);
+                expect(JSON.parse(V2SessionByIdResponseSchema.parse(shared.json()).session.metadata)).toMatchObject({ usageLimitWaitV1: {
+                    status: 'waiting', resetAtMs: 9_000, nextCheckAtMs: 9_500, runtimeAuthRecoveryAttemptId: 'runtime-auth-report:attempt-1' } });
+                expect(shared.body).not.toContain('private-');
+                const refused = await read(stranger.id);
+                expect(refused.statusCode).toBe(404);
+                expect(refused.body).not.toContain('usageLimitWaitV1');
+            });
+        } finally {
+            await db.session.delete({ where: { id } });
+            await db.account.deleteMany({ where: { id: { in: [owner.id, reader.id, stranger.id] } } });
         }
     });
 

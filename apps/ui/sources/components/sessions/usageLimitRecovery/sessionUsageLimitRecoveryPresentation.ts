@@ -5,6 +5,7 @@ import type {
     PrimaryTurnStatusV1,
     SessionRuntimeIssueV1} from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type {
+    SessionSharedUsageLimitWaitV1,
     SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
@@ -24,7 +25,13 @@ import { t } from '@/text';
 
 export const SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY = 'usage-limit-recovery';
 
-export type SessionUsageLimitRecoveryState = SessionUsageLimitRecoveryV1;
+/** The owner reads the whole recovery; everybody else the wait the Session shares with them. */
+export type SessionUsageLimitRecoveryState =
+    Pick<SessionUsageLimitRecoveryV1, 'status' | Exclude<keyof SessionSharedUsageLimitWaitV1, 'status'>>
+    & Partial<SessionUsageLimitRecoveryV1>;
+
+/** Someone the Session is shared with. */
+export type UsageLimitRecoveryGuest = Readonly<{ mayUseComputer: boolean; sessionActive: boolean }>;
 
 export type UsageLimitRecoverySettings = Readonly<{
     v: 1;
@@ -125,6 +132,9 @@ export type SessionUsageLimitRecoveryTranslationParams = Readonly<{
     }>;
 }>;
 
+type UsageLimitRecoveryPrimaryMode =
+    'enable' | 'cancel' | 'resume_now' | 'switch_fallback_now' | 'switch_account_now' | 'retry_temporary_throttle';
+
 export type SessionUsageLimitRecoveryBannerPresentation = Readonly<{
     temporaryThrottle?: Readonly<{ nextCheckAtMs: number | null; attemptCount: number }>;
     quotaRetryAtMs?: number | null;
@@ -136,9 +146,10 @@ export type SessionUsageLimitRecoveryBannerPresentation = Readonly<{
     actionTestID: string;
     title: string;
     body: string;
-    actionLabel: string;
-    actionAccessibilityLabel: string;
-    mode: 'enable' | 'cancel' | 'resume_now' | 'switch_fallback_now' | 'switch_account_now' | 'retry_temporary_throttle';
+    /** Absent, with a null mode, when this viewer has nothing to press. */
+    actionLabel?: string;
+    actionAccessibilityLabel?: string;
+    mode: UsageLimitRecoveryPrimaryMode | null;
     secondaryActions: readonly SessionUsageLimitRecoverySecondaryActionPresentation[];
 }>;
 
@@ -227,7 +238,7 @@ function resolveWaitingStatusLabelKey(
     resetAtMs: number | null,
 ): SessionUsageLimitRecoveryTranslationKey {
     if (resetAtMs !== null) return 'session.usageLimitRecovery.status.waitingForQuotaReset';
-    if (recoveryState?.selectedAuth.kind === 'group') return 'session.usageLimitRecovery.status.accountRotationPending';
+    if (recoveryState?.selectedAuth?.kind === 'group') return 'session.usageLimitRecovery.status.accountRotationPending';
     return 'session.usageLimitRecovery.status.waiting';
 }
 
@@ -250,7 +261,7 @@ function isExhaustedGroupRecoveryForIssue(
     recoveryState: SessionUsageLimitRecoveryState | null,
     issue: SessionRuntimeIssueV1,
 ): boolean {
-    if (recoveryState?.status !== 'exhausted' || recoveryState.selectedAuth.kind !== 'group') return false;
+    if (recoveryState?.status !== 'exhausted' || recoveryState.selectedAuth?.kind !== 'group') return false;
     if (
         recoveryState.lastProbeError !== 'no_eligible_member'
         && recoveryState.lastProbeError !== 'connected_service_group_no_eligible_member'
@@ -264,13 +275,24 @@ function isExhaustedGroupRecoveryForIssue(
         && recoveryState.selectedAuth.groupId === connectedService.groupId;
 }
 
+/**
+ * The account, the choice to wait and the owner's settings stay the owner's. A guest who may use the Session's
+ * computer steers its running wait there; a stopped Session's wait is in the owner's own part.
+ */
+function mayViewerAct(guest: UsageLimitRecoveryGuest | undefined, kind: SessionUsageLimitRecoveryActionKind | null): boolean {
+    if (!guest) return true;
+    if (!guest.mayUseComputer) return false;
+    return kind === 'resume_now'
+        || (guest.sessionActive && (kind === 'cancel' || kind === 'check_now' || kind === 'retry_temporary_throttle'));
+}
+
 function resolvePrimaryAction(params: Readonly<{
     issue: SessionRuntimeIssueV1;
     recoveryState: SessionUsageLimitRecoveryState | null;
     ready: boolean;
     waiting: boolean;
     checkNowSupported: boolean;
-}>): SessionUsageLimitRecoveryBannerPresentation['mode'] {
+}>): UsageLimitRecoveryPrimaryMode {
     if (params.ready) return 'resume_now';
     if (params.waiting) return 'cancel';
     if (isTemporaryThrottleIssue(params.issue) && params.checkNowSupported) {
@@ -293,7 +315,7 @@ function resolvePrimaryAction(params: Readonly<{
     return 'enable';
 }
 
-function actionLabelKeyForMode(mode: SessionUsageLimitRecoveryBannerPresentation['mode']): SessionUsageLimitRecoveryTranslationKey {
+function actionLabelKeyForMode(mode: UsageLimitRecoveryPrimaryMode): SessionUsageLimitRecoveryTranslationKey {
     if (mode === 'resume_now') return 'session.usageLimitRecovery.actions.resumeNow';
     if (mode === 'cancel') return 'session.usageLimitRecovery.actions.cancel';
     if (mode === 'switch_fallback_now') return 'session.usageLimitRecovery.actions.switchFallbackNow';
@@ -302,7 +324,7 @@ function actionLabelKeyForMode(mode: SessionUsageLimitRecoveryBannerPresentation
     return 'session.usageLimitRecovery.actions.enable';
 }
 
-function actionTestIdForMode(mode: SessionUsageLimitRecoveryBannerPresentation['mode']): string {
+function actionTestIdForMode(mode: UsageLimitRecoveryPrimaryMode): string {
     if (mode === 'resume_now') return 'session-usageLimit-recovery-resumeNow';
     if (mode === 'cancel') return 'session-usageLimit-recovery-cancel';
     if (mode === 'switch_fallback_now') return 'session-usageLimit-recovery-switchFallbackNow';
@@ -324,11 +346,13 @@ function buildDaemonRetryPresentation(params: Readonly<{
     usageLimit: boolean;
     machineReachable?: boolean;
     checkNowSupported?: boolean;
+    guest?: UsageLimitRecoveryGuest;
     translate: SessionUsageLimitRecoveryTranslate;
 }>): SessionUsageLimitRecoveryPresentation {
-    const { recovery, translate } = params;
+    const { recovery, translate, guest } = params;
     const active = isActiveRecoveryStatus(recovery?.status);
-    const offline = params.machineReachable === false;
+    // Whether the computer answers is known only to whoever may use it.
+    const offline = params.machineReachable === false && guest?.mayUseComputer !== false;
     const dispatching = recovery?.status === 'checking';
     const nextCheckAtMs = !offline && !dispatching && active ? recovery?.nextCheckAtMs ?? null : null;
     const mode = active ? 'cancel' : 'retry_temporary_throttle';
@@ -351,11 +375,13 @@ function buildDaemonRetryPresentation(params: Readonly<{
         waiting: active,
         banner: {
             testID: 'session-usageLimit-recovery', actionTestID: actionTestIdForMode(mode),
-            title, body, mode, actionLabel, actionAccessibilityLabel: actionLabel,
+            title, body,
+            ...(mayViewerAct(guest, mode) ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
             actionsDisabled: offline || (!active && params.checkNowSupported !== true),
             ...(params.usageLimit ? { quotaRetryAtMs: nextCheckAtMs, resetAtMs: readUsageLimitResetAtMs(params.issue, null) }
                 : { temporaryThrottle: { nextCheckAtMs, attemptCount: recovery?.attemptCount ?? 0 } }),
-            secondaryActions: active && nextCheckAtMs !== null && params.checkNowSupported === true ? [{
+            secondaryActions: active && nextCheckAtMs !== null && params.checkNowSupported === true
+                && mayViewerAct(guest, 'retry_temporary_throttle') ? [{
                 kind: 'retry_temporary_throttle', label: retryLabel, accessibilityLabel: retryLabel,
                 testID: 'session-usageLimit-recovery-retryTemporaryThrottle',
             }] : [],
@@ -373,6 +399,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     operationStatus?: UsageLimitRecoveryOperationStatus | null;
     checkNowSupported?: boolean;
     canConsumeResetCredit?: boolean;
+    /** Set for everybody but the Session's owner. */
+    guest?: UsageLimitRecoveryGuest;
     recoveryCredits?: ConnectedServiceQuotaRecoveryCreditsV1 | null;
     runtimeWorking?: boolean;
     machineReachable?: boolean;
@@ -484,30 +512,29 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             // A pool says each provider's own time in its rows, and a limit that has lifted has nothing left to wait for.
             ...(resetAtMs === null && (poolRecovery || ready) ? {} : { resetAtMs }),
             ...(poolRecovery ? { multiProviderPoolId: poolRecovery.poolId } : {}),
-            actionLabel,
-            actionAccessibilityLabel: actionLabel,
-            mode,
+            ...(mayViewerAct(params.guest, mode) ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
             secondaryActions: [
-                ...(recoveryCreditSummary && !ready && params.canConsumeResetCredit === true ? [{
+                ...(recoveryCreditSummary && !ready && params.canConsumeResetCredit === true && !params.guest ? [{
                     kind: 'consume_reset_credit' as const,
                     label: consumeResetCreditLabel,
                     accessibilityLabel: consumeResetCreditLabel,
                     testID: 'session-usageLimit-recovery-consumeResetCredit',
                 }] : []),
-                ...(!ready && checkNowSupported && !isSessionUsageLimitRecoveryCheckNowAction(mode) ? [{
+                ...(!ready && checkNowSupported && !isSessionUsageLimitRecoveryCheckNowAction(mode)
+                    && (!params.guest || waiting) && mayViewerAct(params.guest, 'check_now') ? [{
                     kind: 'check_now' as const,
                     label: checkNowLabel,
                     accessibilityLabel: checkNowLabel,
                     testID: 'session-usageLimit-recovery-checkNow',
                 }] : []),
-                {
+                ...(params.guest ? [] : [{
                     kind: rememberActionKind,
                     label: rememberLabel,
                     accessibilityLabel: rememberLabel,
                     testID: rememberActionKind === 'forget'
                         ? 'session-usageLimit-recovery-forget'
                         : 'session-usageLimit-recovery-remember',
-                },
+                } as const]),
             ],
         },
         statusBadge: {

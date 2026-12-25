@@ -108,7 +108,7 @@ import type { PendingMessageWithdrawRecoveryResult } from '@/components/sessions
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { doesUsageLimitWaitHoldMessagesV1, isPendingUsageLimitRecoveryStatus, readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { doesUsageLimitWaitHoldMessagesV1, isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 const PENDING_AFFORDANCE_ICON_SIZE_PX = 12;
@@ -382,8 +382,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     // The Session's wait for a usage limit holds its own queue, never an execution run's.
     const sessionMetadata = session?.metadata;
     const usageLimitWait = React.useMemo(() => {
-        const recovery = props.recipient ? null : readSessionUsageLimitRecoveryFromMetadata(sessionMetadata);
-        return recovery && doesUsageLimitWaitHoldMessagesV1({ armed: isPendingUsageLimitRecoveryStatus(recovery.status), dueAtMs: recovery.nextCheckAtMs }) ? recovery : null;
+        const wait = props.recipient ? null : readSessionUsageLimitWaitFromMetadata(sessionMetadata);
+        return wait && doesUsageLimitWaitHoldMessagesV1({ armed: isPendingUsageLimitRecoveryStatus(wait.status), dueAtMs: wait.nextCheckAtMs }) ? wait : null;
     }, [props.recipient, sessionMetadata]);
     const blockedPendingExcerpt = pendingPresentation.blockedMessage ? excerptPendingText(pendingPresentation.blockedMessage, accountActorViewerScope) : '';
     const lastShownPendingIndex = pendingPresentation.shownRows.at(-1)?.index ?? -1;
