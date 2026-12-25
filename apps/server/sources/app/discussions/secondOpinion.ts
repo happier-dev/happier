@@ -282,6 +282,11 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
             const pair = sessionDisclosures.get(sessionId)!;
             // A repairable Discussion audience gap must not hide a reviewer refusal that grants cannot repair.
             if (disclosure.ok || (!pair.ok && pair.reason !== 'destination_audience_broader')) disclosure = pair;
+            // The Ask then invites this Session, which only works once everybody who reads it reads the new Discussion.
+            if ((disclosure.ok || disclosure.reason === 'destination_audience_broader')
+                && !session.audienceAccountIds.every(accountId => discussionAudience.includes(accountId))) {
+                disclosure = { ok: false, reason: 'destination_runtime_not_allowed' };
+            }
         }
         return { reviewer, runtimeAccountId, audience, disclosure };
     });

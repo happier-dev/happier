@@ -280,7 +280,7 @@ describe('Second opinion source admission (SQLite)', () => {
         expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: source.id, accountId: person.id } })).toBe(0);
     });
 
-    it.each([true, false])('asks a colleague beside somebody else\'s Session once the source is shared with them (its owner reads the source: %s)', async readsSource => {
+    it.each([[true, true], [true, false], [false, true]])('asks a colleague beside somebody else\'s Session once the source is shared with them (its owner reads the source: %s, is asked too: %s)', async (readsSource, chosen) => {
         const { owner, reader, source, answer } = await fixture();
         const helper = await db.account.create({ data: { encryptionMode: 'plain' } });
         await makeShareEligibleForTest(owner.id, helper.id);
@@ -289,13 +289,23 @@ describe('Second opinion source admission (SQLite)', () => {
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewer.id, createdByAccountId: helper.id, accountId: owner.id, accessLevel: 'edit' } });
         const preview = await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request: {
             source: { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
-            participants: [{ kind: 'account', accountId: reader.id }],
+            participants: [reader.id, ...(chosen ? [helper.id] : [])].map(accountId => ({ kind: 'account' as const, accountId })),
             reviewers: [{ selection: { kind: 'session', session: { serverId: 'home', sessionId: reviewer.id } } }],
         } });
         if (!preview.ok) throw new Error(preview.error);
         const grants = resolveDiscussionSecondOpinionSourceGrantsV1(preview.value);
         // Only the colleague is a gap sharing can close; a Session whose owner can't read the source is still not asked.
-        expect(grants).toEqual(readsSource ? { ok: true, accountIds: [reader.id] } : { ok: false, errorCode: 'discussion_access_forbidden' });
+        expect(grants).toEqual(readsSource && chosen ? { ok: true, accountIds: [reader.id] } : { ok: false, errorCode: 'discussion_access_forbidden' });
+        if (readsSource) {
+            // The invitation that follows decides the same.
+            const discussion = await createDiscussion({ authentication, actorAccountId: owner.id, request: buildDiscussionMutationRequestBodyV1({ kind: 'create',
+                creationLocalId: crypto.randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Ask' } },
+                ...(chosen ? { participants: [{ kind: 'account', accountId: helper.id }] } : {}),
+                firstMessage: { localId: crypto.randomUUID(), content: { t: 'plain', v: document('Look') }, authoredContent: document('Look'), mentionedAccountIds: [] } }) });
+            if (!discussion.ok) throw new Error(discussion.error);
+            expect((await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId: discussion.value.discussion.id,
+                request: { participant: { kind: 'session', sessionId: reviewer.id } } })).ok).toBe(grants.ok);
+        }
         // Asking what would be shared shares nothing.
         expect(await db.sessionGrant.count({ where: { sessionId: source.id, accountId: reader.id } })).toBe(0);
     });
@@ -342,13 +352,14 @@ describe('Second opinion source admission (SQLite)', () => {
             publisher: { sessionId: reviewer.id, answerPolicy: 'when_addressed', audienceAccountIds: expect.arrayContaining([owner.id, reader.id]),
                 disclosure: { ok: false, reason: 'destination_audience_broader' } }, reviewers: [{ runtimeAccountId: owner.id,
             missingSourceAccountIds: [reader.id], canGrantSource: false, sourceAccess: 'read',
-            disclosure: { ok: false, reason: 'destination_audience_broader' } }] } });
+            disclosure: { ok: false, reason: 'destination_runtime_not_allowed' } }] } });
         expect(JSON.stringify(preview)).not.toContain('Private answer');
         expect(await Promise.all([db.session.count(), db.discussion.count(), db.sessionGrant.count({ where: { principalKind: 'account' } })])).toEqual(counts);
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id, createdByAccountId: owner.id, accountId: reader.id, accessLevel: 'view' } });
         expect(await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request }))
             .toMatchObject({ ok: true, value: { publisher: { sessionId: reviewer.id, disclosure: { ok: true } },
-                reviewers: [{ missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } }] } });
+                // Its reader can open the source now, but isn't in the new Discussion, so inviting it would still be refused.
+                reviewers: [{ missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: false, reason: 'destination_runtime_not_allowed' } }] } });
         const uncontrolled = await db.session.create({ data: { accountId: reader.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         expect(await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id,
             request: { ...request, publisherSessionId: uncontrolled.id } }))

@@ -255,6 +255,36 @@ it('asks one person who cannot read the Session yet: says it is shared with them
   await screen.unmount();
 });
 
+it('says whom to choose when a reviewer Session is read by somebody who is not asked', async () => {
+  const { screen, serverId, previewPath } = await mount({ pane: true });
+  const viewer = boundary.accountId(serverId);
+  const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
+  boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
+    const request = input as { reviewers: Array<{ selection: unknown }>; participants?: Array<{ accountId: string }> };
+    const audience = [viewer, ...(request.participants ?? []).map(person => person.accountId)];
+    const chosen = audience.includes('session-owner');
+    return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [viewer, 'session-owner'],
+      sourceContentReady: true, discussionAudienceAccountIds: audience, missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true },
+      canGrantSource: true, reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read', runtimeAccountId: 'session-owner',
+        audienceAccountIds: [viewer, 'session-owner'], missingSourceAccountIds: [], canGrantSource: true,
+        disclosure: chosen ? { ok: true } : { ok: false, reason: 'destination_runtime_not_allowed' } })) }) } };
+  } });
+  boundary.http.answer(serverId, '/v1/user/search', { body: { users: [{
+    id: 'session-owner', firstName: 'Ada', lastName: null, username: 'ada', avatar: null, bio: null, status: 'none', publicKey: null,
+  }], nextCursor: null } });
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+    const choose = (people: string) => t('session.collaboration.discussion.secondOpinion.disclosure.choosePeople', { people });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(choose(t('accountDisplay.unnamed'))));
+    expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
+    await act(async () => screen.changeTextByTestId('contextual-start-who:header:input', 'Ada'));
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-person-session-owner')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-invite-person-session-owner');
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  } finally { await screen.unmount(); }
+});
+
 it('says in Discuss, too, what a chosen reviewer can read', async () => {
   const { screen } = await mount({ intent: 'discuss' });
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());

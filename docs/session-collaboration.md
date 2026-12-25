@@ -1691,6 +1691,9 @@ Session sources select their known committed `messageId` through the existing se
 perform their own admitted read; Ask never reuses the preview's quote. The selected result
 must be a complete assistant text message on the captured Home. Missing, filtered,
 truncated or unavailable content still refuses composition without a fallback scan.
+A reviewer Session is invited into the new Discussion, so the preview refuses it, as the
+invitation would, until everybody who reads that Session is in the Discussion. The sheet
+names whom to choose under People; nobody is added by itself.
 
 Voice proposes the ordinary human approval rather than acquiring human
 authority from a confirmation waiver. Approved preview reads retain the

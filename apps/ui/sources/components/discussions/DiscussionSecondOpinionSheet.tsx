@@ -39,6 +39,8 @@ import type { SharePrincipalPresentation } from '@/components/sharing/shareSheet
 import { useChosenSharePrincipalPresentations } from '@/components/sharing/useChosenSharePrincipalPresentations';
 import { executableParticipantOptionId } from './useExecutableParticipantSections';
 import { useExecutableParticipantLabel } from '@/components/sessions/authoring/useExecutableParticipantLabel';
+import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProfiles';
 import { useOpenDiscussion } from './useOpenDiscussion';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -364,6 +366,7 @@ function BoundForm(
         <ReadsSheet
           preview={preview}
           people={people.chosen}
+          accountLifetime={binding}
           serverId={binding.scope.serverId}
           viewerAccountId={binding.scope.accountId}
           sourceTitle={sourceTitle}
@@ -465,6 +468,7 @@ function ReadsSheet(
   props: Readonly<{
     preview: DiscussionSecondOpinionPreviewV1;
     people: readonly SharePrincipalPresentation[];
+    accountLifetime: ServerAccountScopeLifetime;
     serverId: string;
     viewerAccountId: string;
     sourceTitle: string | null;
@@ -492,7 +496,11 @@ function ReadsSheet(
         title: t('session.collaboration.discussion.secondOpinion.discussionTitleRow'),
         body: disclosureReason(props.preview.discussionDisclosure.reason),
       };
-  const { reviewers } = props.preview;
+  const { reviewers, discussionAudienceAccountIds } = props.preview;
+  const outsiders = React.useMemo(() => [...new Set(reviewers.flatMap(reviewer => reviewer.audienceAccountIds))]
+    .filter(accountId => !discussionAudienceAccountIds.includes(accountId)), [reviewers, discussionAudienceAccountIds]);
+  const { accounts } = useDiscussionParticipantProfiles({ scope: props.accountLifetime.scope, accountLifetime: props.accountLifetime,
+    roster: null, accountIds: outsiders, enabled: outsiders.length > 0 });
   return (
     <View>
       <View style={styles.hang}>
@@ -506,6 +514,10 @@ function ReadsSheet(
           <ReviewerReadRow
             key={executableParticipantOptionId(reviewer.selection) + (reviewer.participantSlotId ?? '')}
             reviewer={reviewer}
+            // Its Session would show the Discussion to people who aren't in it; choosing them closes that gap.
+            missingPeople={reviewer.runtimeAccountId !== null && reviewer.missingSourceAccountIds.includes(reviewer.runtimeAccountId) ? []
+              : outsiders.filter(accountId => reviewer.audienceAccountIds.includes(accountId)).map(accountId => resolveAccountDisplayName({
+                profile: accounts.get(accountId)?.profile, accountId, viewerAccountId: props.viewerAccountId }).name)}
             divider={index > 0}
             serverId={props.serverId}
             viewerAccountId={props.viewerAccountId}
@@ -534,6 +546,7 @@ function sourceGrantRow(name: string, sourceTitle: string | null, canGrant: bool
 function ReviewerReadRow(
   props: Readonly<{
     reviewer: ReviewerPreview;
+    missingPeople: readonly string[];
     divider: boolean;
     serverId: string;
     viewerAccountId: string;
@@ -550,7 +563,9 @@ function ReviewerReadRow(
           icon: 'warning',
           warning: true,
           title: t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name }),
-          body: disclosureReason(reviewer.disclosure.reason),
+          body: reviewer.disclosure.reason === 'destination_runtime_not_allowed' && props.missingPeople.length > 0
+            ? t('session.collaboration.discussion.secondOpinion.disclosure.choosePeople', { people: joinList(props.missingPeople) })
+            : disclosureReason(reviewer.disclosure.reason),
         }
       : reviewer.missingSourceAccountIds.length > 0
         ? sourceGrantRow(name, props.sourceTitle, reviewer.canGrantSource)
