@@ -43,7 +43,8 @@ export async function sessionStop(input: SessionStopInput): Promise<
     || tracked.sessionRunnerPid !== witness.sessionRunnerPid || tracked.processStartTimeMs !== witness.processStartTimeMs
     || tracked.processCommandHash !== witness.processCommandHash || tracked.runnerProcessIdentity !== witness.runnerIdentity) return failed('identity_changed');
   if (!eligibility.eligible) return failed(eligibility.reasons[0]?.kind ?? 'activity_unknown');
-  if (eligibility.settledAt !== candidate.settledAt) return failed('activity_changed');
+  // The plan's time also covers when this daemon accepted a resumed Session, so only later work counts as new.
+  if (eligibility.settledAt > candidate.settledAt) return failed('activity_changed');
   try {
     return await input.stopSession(id, tracked) ? { status: 'stopped' } : await failed('stop_incomplete');
   } catch { return failed('native_stop_failed'); }

@@ -80,6 +80,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       trackingKey: legacyPidSessionTrackingKey(11 + index), pid: 11 + index, happySessionId: `s${index + 2}`, startedBy: 'daemon' }))];
     let working = false;
     let otherSessionWorking = false;
+    let settledAt = 0;
     let draft: SessionDraftPresence = { status: 'absent' };
     let footprint: number | undefined = 80;
     let reads = 0;
@@ -96,7 +97,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
     const readActivity: Parameters<typeof createSessionLiveWorkProducer>[0]['readActivity'] = async session => {
       activityReads++; await duringActivityRead?.();
       return { session: working || session !== tracked && otherSessionWorking ? 'active' : 'settled',
-        input: 'settled', agents: 'settled', attention: 'settled', settledAt: 0 };
+        input: 'settled', agents: 'settled', attention: 'settled', settledAt };
     };
     const producer = createSessionLiveWorkProducer({ readSessions: () => kind === 'session' ? sessions : [background], readActivity });
     const inventory = createManagedActivityInventory({ producers: [producer], now: Date.now });
@@ -211,6 +212,8 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       },
       setConnections: (value: number | null) => { connections = value; changed(); },
       setWorking: (value: boolean) => { working = value; producer.notifyChanged(); },
+      setSettledAt: (value: number) => { settledAt = value; },
+      setSessionAcceptedAt: (value: number) => { tracked.sessionAcceptedAtMs = value; producer.notifyChanged(); },
       setOtherSessionWorking: (value: boolean) => { otherSessionWorking = value; producer.notifyChanged(); },
       setSessionAttribution: (value: NonNullable<TrackedSession['requesterWorkAttributionV1']>) => {
         for (const session of sessions) session.requesterWorkAttributionV1 = value;
@@ -789,6 +792,30 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
       expect(fixture.runtime.readEpisode()).toBeUndefined();
       expect(new Set(fixture.sampled)).toEqual(new Set([60000]));
+    } finally { await fixture.close(); }
+  });
+  it('frees memory when Windows itself reports it is out of memory, though more than a tenth of physical memory is free', async () => {
+    const fixture = await setup('session', true, true);
+    fixture.setAvailable(400);
+    try {
+      for (let minute = 0; minute < 8; minute++) { await vi.advanceTimersByTimeAsync(60000); await fixture.drain(); }
+      expect(fixture.stoppedIds).toEqual(['s']);
+    } finally { await fixture.close(); }
+  });
+  it.each([
+    ['stops it when it stays idle', undefined, ['s']],
+    ['leaves it alone when it settles new work before the stop', 200000, []],
+  ] as const)('warns a resumed Session under memory pressure and %s', async (_outcome, newActivityAt, stopped) => {
+    const fixture = await setup('session');
+    fixture.setSessionAcceptedAt(30000);
+    // The new work finishes while the stop marker is being written, after every earlier check.
+    fixture.onNotice(async state => { if (state.kind === 'stopped' && newActivityAt !== undefined) fixture.setSettledAt(newActivityAt); });
+    try {
+      await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
+      expect(fixture.runtime.readSessionWarning('s')).toEqual({ stopAt: 360000 });
+      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
+      expect(fixture.notices).toContainEqual(expect.objectContaining({ kind: 'stopped' }));
+      expect(fixture.stoppedIds).toEqual(stopped);
     } finally { await fixture.close(); }
   });
   it('does not act while paused and records a native stop failure once without retrying the same generation', async () => {

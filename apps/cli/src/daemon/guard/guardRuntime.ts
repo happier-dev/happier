@@ -5,6 +5,7 @@ import type { MachineGuardActivityEntryV1 } from '@happier-dev/protocol/machines
 import type { SessionGuardNoticeStateV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { isSustainedV1 } from '@happier-dev/protocol/machines/vitals/isSustainedV1';
 import { effectiveMachineMemoryPressureV1, isMachineMemoryScarceV1, MACHINE_MEMORY_SCARCE_AVAILABLE_PERCENT } from '@happier-dev/protocol/machines/vitals/effectiveMachineMemoryPressureV1';
+import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import type { MachineVitalsSampler } from '../vitals/createMachineVitalsSampler';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 import type { LiveWorkReadScopeV1 } from '../lifecycle/managedActivity';
@@ -17,10 +18,16 @@ import { guardTargetRef, isSharedGuardRoot, planGuard, planIdleSessions, project
  * orchestrator 2026-11-13). A kernel pressure signal alone is not scarcity: Linux PSI counts stall time and
  * stays nonzero on a busy host with most memory free. Scarcity line: available ≤ 10 % of the Machine's own
  * total, the default low-memory action line of earlyoom (`-m 10`), the userspace memory guard the Guard
- * already reports beside itself (`otherMemoryGuards`). Both the kernel signal and this line must hold.
+ * already reports beside itself (`otherMemoryGuards`).
  */
 export const GUARD_SCARCE_AVAILABLE_PERCENT = MACHINE_MEMORY_SCARCE_AVAILABLE_PERCENT;
 export const isGuardMemoryScarce = isMachineMemoryScarceV1;
+/**
+ * A kernel pressure level needs the scarcity line as well. Windows has no such level (source `none`), only its own
+ * low-memory signal and the commit limit, and allocations fail there however much physical memory is free.
+ */
+const mayGuardActOnPressure = (memory: Extract<MachineVitalsSampleV1['memory'], { reported: true }>) =>
+  memory.pressure.source === 'none' || isGuardMemoryScarce(memory);
 
 export type GuardPolicyWorkPlan = Readonly<{ nextAt?: number;
   run?: () => Promise<void | Readonly<{ errors: readonly unknown[] }>>; errors?: readonly unknown[] }>;
@@ -97,7 +104,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
       ? sample.memory : null;
     const level = memory ? effectiveMachineMemoryPressureV1(memory) : 'not_reported';
     const holds = (value: string) => value === 'critical' || policy.actAt === 'elevated' && value === 'elevated';
-    const pressureHigh = memory !== null && holds(level) && isGuardMemoryScarce(memory);
+    const pressureHigh = memory !== null && holds(level) && mayGuardActOnPressure(memory);
     const pressureLow = memory !== null && level !== 'not_reported' && !pressureHigh;
     return { sample, memory, minute, holds, pressureLevel: level, pressureHigh, pressureLow };
   };
@@ -445,7 +452,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
                     || JSON.stringify(firePolicy) !== JSON.stringify(memoryPolicy)
                     || candidate.kind === 'session' && (warning !== stoppingWarning
                       || fireGuardPolicy.idleSessions.warnBeforeMs !== policy.idleSessions.warnBeforeMs)
-                    || !fireMemory || !holds(effectiveMachineMemoryPressureV1(fireMemory)) || !isGuardMemoryScarce(fireMemory)
+                    || !fireMemory || !holds(effectiveMachineMemoryPressureV1(fireMemory)) || !mayGuardActOnPressure(fireMemory)
                     || !isSustainedV1({ records: input.vitals.minutes(now() - firePolicy.sustainMs - 60000), now: now(),
                       sustainMs: firePolicy.sustainMs, holds: record => holds(record.lvl) }).sustained
                     || !fireCandidate || fireCandidate.kind !== candidate.kind || guardTargetRef(fireCandidate) !== guardTargetRef(candidate)
