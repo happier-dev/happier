@@ -1609,7 +1609,9 @@ the Run, or its Session. In the Run's **Needs you** section, use the kind chips
 to find the request. The completed step keeps the answer, its reason, and who
 answered when those details are available.
 
-**Withdraw request** closes just that wait without supplying an answer. Other
+**Withdraw request** closes just that wait without supplying an answer. It is
+there when the wait asks for one: named choices or a result. A wait that only
+asks to go on has **Continue** and stopping the Run. Other
 lanes can keep running. A step that requires the withdrawn answer fails with
 a missing input, so declare the reference optional if that step can proceed
 without an answer.

@@ -1104,6 +1104,11 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             },
         });
     });
+    it('offers no Withdraw on a Wait that only asks to go on', async () => {
+        const h = await harness({ wait: true, fieldlessWait: true, inboxDetail: true });
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')).not.toBeNull());
+        expect(h.screen.findHostByTestId('workflow-review-wait-withdraw')).toBeNull();
+    });
     it('does not open Edit after CAS refusal, then records editing before emitting a fresh draft seed', async () => {
         const h = await harness({ plan: true });
         h.boundary.refuse = true;

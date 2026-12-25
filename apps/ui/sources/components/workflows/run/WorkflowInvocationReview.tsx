@@ -2,7 +2,7 @@ import { isWorkflowAdmissionReviewInvocationV1, WorkflowPrAdmissionReviewFactsV1
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import * as React from 'react';
 import { View } from 'react-native';
-import { WorkflowResultContractSchema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowResultContractSchema, workflowWaitAsksForAnswerV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowReviewDraftSetInputV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { classifyWorkflowHoldV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -88,7 +88,7 @@ export function WorkflowInvocationReview(props: Readonly<{
         if (!props.definition || !props.acceptedContext) return undefined;
         const block = resolveWorkflowInvocationBlock({ definition: props.definition,
             frozenChildren: props.acceptedContext.frozenChildren, invocationPath: progress.invocationPath });
-        return block?.kind === 'wait' ? { title: props.stepTitle === undefined ? workflowBlockReferenceLabel(block) : undefined,
+        return block?.kind === 'wait' ? { allowWithdraw: workflowWaitAsksForAnswerV1(block), title: props.stepTitle === undefined ? workflowBlockReferenceLabel(block) : undefined,
             subtitle: props.stepTitle === undefined ? props.stepSubtitle : undefined, prompt: block.document.text,
             ...props.waitPresentation } : undefined;
     }, [props.definition, props.acceptedContext, props.stepSubtitle, props.stepTitle,

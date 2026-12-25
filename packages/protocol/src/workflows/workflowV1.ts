@@ -549,6 +549,11 @@ export const WorkflowWaitLeafV1Schema = lazyZodSchema(() => z.strictObject({
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));
 export type WorkflowWaitLeafV1 = z.infer<typeof WorkflowWaitLeafV1Schema>;
 
+/** Whether a Wait asks for an answer. One that doesn't only asks to go on, so its no is stopping the Run, never a withdrawal. */
+export function workflowWaitAsksForAnswerV1({ result, choices }: Pick<WorkflowWaitLeafV1, 'result' | 'choices'>): boolean {
+  return result !== undefined || choices !== undefined;
+}
+
 export function projectWorkflowWaitMetadataV1({ waitKind, choices, links }: WorkflowWaitLeafV1): WorkflowWaitMetadataV1 | undefined {
   if (waitKind === undefined && choices === undefined && links === undefined) return undefined;
   return {

@@ -20,6 +20,7 @@ import {
   type WorkflowAcceptedAuthorizationV1,
   validateWorkflowDefinition,
 } from '../../workflows/index.js';
+import { OPEN_A_PULL_REQUEST_WORKFLOW_V1 } from '../../workflows/builtins/openAPullRequest.js';
 
 const runId = '11111111-1111-4111-8111-111111111111';
 const rootId = '22222222-2222-4222-8222-222222222222';
@@ -225,6 +226,17 @@ describe('Account review Actions', () => {
     } });
     await expect(finish()).resolves.toMatchObject({ invocation: { lifecycle: 'completed' } });
     expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(1);
+  });
+
+  it('does not take a withdrawal as the yes that opens a pull request after a second opinion disagreed', async () => {
+    const disagreed = OPEN_A_PULL_REQUEST_WORKFLOW_V1.blocks[1]!;
+    if (disagreed.kind !== 'if') throw new Error('fixture');
+    const h = harness({ definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: disagreed.then }), callerAccountId: 'editor' });
+    const finish = (mode: 'withdraw' | 'use_result') => h.owner.execute({ actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode }, context: actor });
+    await expect(finish('withdraw')).rejects.toMatchObject({ code: 'invalid_input' });
+    expect(h.rows.get(heldId)!.index).toMatchObject({ contentRevision: '4', lifecycle: 'waiting_for_review' });
+    await expect(finish('use_result')).resolves.toMatchObject({ invocation: { lifecycle: 'completed' } });
   });
 
   it.each([

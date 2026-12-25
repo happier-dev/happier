@@ -28,7 +28,7 @@ import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type Wo
 import { listWorkflowAcceptedLeafSelectionsV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
-import { workflowDefinitionInvocationBlocksV1 } from '../../workflows/workflowV1.js';
+import { workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
@@ -3849,6 +3849,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(note === undefined ? {} : { note }), ...(args.input.followUp ? { followUp: args.input.followUp } : {}) } } });
     } else if (args.input.mode === 'withdraw') {
       if (!wait) throw workflowError('ineligible_state');
+      if (!workflowWaitAsksForAnswerV1(wait)) throw workflowError('invalid_input', undefined,
+        'This step only asks whether to go on, so there is no answer to withdraw. Continue it, or stop the Run.');
       const { result: _unanswered, ...unanswered } = prior.progress;
       progress = WorkflowProgressEnvelopeV1Schema.parse({ ...unanswered, review: { resultSource: suppliedResultSource,
         decision: { kind: 'withdraw', requestedFromContentRevision: input.expectedContentRevision } } });
