@@ -12208,7 +12208,9 @@ Action the profile names for a member-chosen profile. For a captured Team/Group
 or project default, it only adds Off and Ask requirements and retains the
 member's stricter choices. The applier then consumes any admitted database
 agent level supplied by the target owner: `readWriteAsk` requires Ask, while
-`readWriteNoApproval` can waive the built-in Ask. It preserves the Account's
+`readWriteNoApproval` can waive the built-in Ask. A worktree database whose owner
+hasn't chosen a level supplies none, so the person's own Action approvals decide,
+starting from the Action's declared question. The applier preserves the Account's
 Ask or Off and the effective profile's Ask. The existing database type owns
 this value. The applier performs no database access read.
 These are invocation-local `targetApproval` inputs, not profile-body
