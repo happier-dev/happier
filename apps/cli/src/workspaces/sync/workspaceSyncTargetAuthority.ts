@@ -88,9 +88,6 @@ export type WorkspaceSyncTargetFileReadRequest = Readonly<{
   context?: RpcHandlerContext;
 }>;
 
-/** The settling request's own ingress. A person who linked two shared computers reaches the other one only through it. */
-export type WorkspaceSyncResolutionIngress = Readonly<{ signal?: AbortSignal; context?: RpcHandlerContext }>;
-
 export type WorkspaceSyncTargetBootstrapPrepareRequest = Readonly<
   WorkspaceSyncTargetBootstrapPrepareV1 & Readonly<{ targetMachineId: string; signal?: AbortSignal;
     /** Original admitted namespace for the first-hop authorization; never serialized as a new grant. */
@@ -111,10 +108,6 @@ export type WorkspaceSyncTargetPhaseDescriptor = Readonly<{
     | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_ENTRY_OBSERVE
     | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ
     | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE
-    | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE
-    | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_APPLY
-    | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE_DISCARD
-    | typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_CAPTURE_RELEASE
     | typeof RPC_METHODS.DAEMON_PROJECT_WORKER_DEPENDENCIES;
   request: unknown;
   routing: Omit<WorkspaceSyncTargetRoutingV1, 'targetContext'>;
@@ -224,8 +217,8 @@ export type WorkspaceSyncTargetAuthority = Readonly<{
   borrowSourceRootForCopy(request: Readonly<{ operationId: string; workspaceRefId: string }>): Promise<WorkspaceSyncSourceRootLoan | null>;
   preflightHandoffTargetReplacementHere(request: HandoffTargetReplacementPreflightV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<HandoffTargetReplacementPreflightResultV1>;
   preflightHandoffTargetReplacementAtTarget(request: HandoffTargetReplacementPreflightV1 & Readonly<{ signal?: AbortSignal; targetManaged?: WorkspaceSyncLocalManagedTarget }>, context?: RpcHandlerContext): Promise<HandoffTargetReplacementPreflightResultV1>;
-  stageConflictResolutionHere(request: WorkspaceSyncTargetConflictStageV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<void>;
-  applyStagedConflictResolutionHere(request: WorkspaceSyncTargetConflictApplyV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<WorkspaceSyncTargetConflictApplyResultV1>;
+  stageConflictResolutionHere(request: WorkspaceSyncTargetConflictStageV1, signal?: AbortSignal): Promise<void>;
+  applyStagedConflictResolutionHere(request: WorkspaceSyncTargetConflictApplyV1, signal?: AbortSignal): Promise<WorkspaceSyncTargetConflictApplyResultV1>;
   discardStagedConflictResolutionHere(request: WorkspaceSyncTargetConflictApplyV1, signal?: AbortSignal): Promise<void>;
   recoverConflictResolutionHere(request: WorkspaceSyncTargetConflictRecoverV1, signal?: AbortSignal,
     context?: WorkspaceSyncConflictRecoveryContext): Promise<WorkspaceSyncTargetConflictRecoverResultV1>;
@@ -235,11 +228,11 @@ export type WorkspaceSyncTargetAuthority = Readonly<{
     admittedWriterRead?: true): Promise<ReadWorkspaceSyncFileResultV1>;
   observeEntryHere(request: WorkspaceSyncTargetEntryObserveV1, signal?: AbortSignal, context?: RpcHandlerContext,
     admittedWriterRead?: true): Promise<WorkspaceSyncEntryExpectationV1>;
-  stageConflictResolutionAtTarget(request: WorkspaceSyncTargetConflictStageV1 & WorkspaceSyncResolutionIngress): Promise<void>;
-  applyStagedConflictResolutionAtTarget(request: WorkspaceSyncTargetConflictApplyV1 & WorkspaceSyncResolutionIngress): Promise<WorkspaceSyncTargetConflictApplyResultV1>;
-  discardStagedConflictResolutionAtTarget(request: WorkspaceSyncTargetConflictApplyV1 & WorkspaceSyncResolutionIngress): Promise<void>;
+  stageConflictResolutionAtTarget(request: WorkspaceSyncTargetConflictStageV1 & Readonly<{ signal?: AbortSignal }>): Promise<void>;
+  applyStagedConflictResolutionAtTarget(request: WorkspaceSyncTargetConflictApplyV1 & Readonly<{ signal?: AbortSignal }>): Promise<WorkspaceSyncTargetConflictApplyResultV1>;
+  discardStagedConflictResolutionAtTarget(request: WorkspaceSyncTargetConflictApplyV1 & Readonly<{ signal?: AbortSignal }>): Promise<void>;
   releaseConflictResolutionCaptureHere(request: WorkspaceSyncConflictCaptureReleaseV1): Promise<void>;
-  releaseConflictResolutionCaptureAtSource(request: WorkspaceSyncConflictCaptureReleaseV1 & Pick<WorkspaceSyncResolutionIngress, 'context'>): Promise<void>;
+  releaseConflictResolutionCaptureAtSource(request: WorkspaceSyncConflictCaptureReleaseV1): Promise<void>;
   readFileAtTarget(request: WorkspaceSyncTargetFileReadRequest): Promise<ReadWorkspaceSyncFileResultV1>;
   observeEntryAtTarget: WorkspaceSyncTargetEntryObserve;
   prepareBootstrapHere(request: WorkspaceSyncTargetBootstrapPrepareV1, signal?: AbortSignal, context?: RpcHandlerContext, admitted?: WorkspaceSyncNativeBootstrapAdmission): Promise<WorkspaceSyncTargetBootstrapPrepareResultV1>;
@@ -268,7 +261,7 @@ export type WorkspaceSyncTargetAuthority = Readonly<{
     payloadSource: TransferPayloadSource;
     onDemandScope: DirectPeerOnDemandTransferScope;
   }>>;
-  prepareConflictResolutionExport(request: WorkspaceSyncTargetConflictStageV1, context?: RpcHandlerContext): ReturnType<typeof createWorkspaceSyncEntryExport>;
+  prepareConflictResolutionExport(request: WorkspaceSyncTargetConflictStageV1): ReturnType<typeof createWorkspaceSyncEntryExport>;
 }>;
 
 /** Same-binary native process port. Host admission contexts never cross this boundary. */
@@ -371,7 +364,7 @@ export type WorkspaceSyncTargetAuthorityDependencies = Readonly<{
     canonicalRoot: string;
     assertCurrentAuthority(): Promise<void>;
   }> | null>;
-  requestResolutionExport?: (request: WorkspaceSyncTargetConflictStageV1 & WorkspaceSyncResolutionIngress) => Promise<Readonly<{
+  requestResolutionExport?: (request: WorkspaceSyncTargetConflictStageV1 & Readonly<{ signal?: AbortSignal }>) => Promise<Readonly<{
     requestPayload(request: Readonly<{ transferId: string; destinationPath: string; expectedSizeBytes?: number; expectedManifestHash?: string }>): Promise<void>;
     release(): Promise<void>;
   }>>;
@@ -1187,7 +1180,7 @@ export function createWorkspaceSyncTargetAuthority(
   };
   const readSourceWriterTargetRouting = async (
     context: RpcHandlerContext | undefined,
-    phase: WorkspaceSyncTargetRoutingV1['phase'],
+    phase: 'prepare' | 'release' | 'inspect' | 'dependencies' | 'remove',
     targetRouting?: Omit<WorkspaceSyncTargetRoutingV1, 'phase'>,
   ): Promise<RetainedSourceWriterTargetRouting | undefined> => {
     const raw = context && 'workspaceSyncSourceWriterTargetRouting' in context
@@ -1983,48 +1976,9 @@ export function createWorkspaceSyncTargetAuthority(
       kind: 'alternative' as const,
     };
   };
-  /**
-   * The link another person made to this computer, as its creation left it here. Their own rows aren't on this computer,
-   * so it stands in for them, and it knows no other link of their set.
-   */
-  const projectRetainedLink = (relationshipId: string, workspaceRefId: string,
-    isAdmitted: (entry: RetainedBootstrap | RetainedNativeBootstrap) => boolean) => {
-    const match = findRetainedTarget({ relationshipId, targetMachineId: localMachineId, targetWorkspaceRefId: workspaceRefId });
-    if (!match || 'kind' in match.entry || !match.entry.readyPublished || !match.entry.sourceRootPath || !isAdmitted(match.entry)) return null;
-    const { authorityKey, entry } = match;
-    const relationship = { ...match.relationship, enabled: true };
-    const refs: readonly WorkspaceRefV1[] = [
-      { id: entry.targetWorkspaceRefId, serverId: localServerId, machineId: entry.targetMachineId,
-        rootPath: entry.targetRootPath, createdAtMs: relationship.createdAtMs },
-      { id: entry.sourceWorkspaceRefId, serverId: localServerId, machineId: entry.sourceMachineId,
-        rootPath: entry.sourceRootPath, createdAtMs: relationship.createdAtMs },
-    ];
-    return { authorityKey, entry, relationship, snapshot: { relationships: [relationship], workspaceRefs: refs } };
-  };
-  type RetainedLink = NonNullable<ReturnType<typeof projectRetainedLink>>;
-  const resolveRoutedResolutionLink = async (request: Readonly<{ relationshipId: string; targetWorkspaceRefId: string }>,
-    context?: RpcHandlerContext): Promise<RetainedLink | null> => {
-    const routing = await readSourceWriterTargetRouting(context, 'resolve');
-    if (!routing) return null;
-    const link = projectRetainedLink(request.relationshipId, request.targetWorkspaceRefId, entry => isAdmittedBySourceWriter(entry, routing));
-    if (!link) throw authorityError('forbidden', 'Workspace Sync conflict does not match retained target custody');
-    return link;
-  };
-  /** The other computer never sends or takes in what the link itself would not. */
-  const assertWithinRetainedLink = async (link: RetainedLink, effect: ReturnType<typeof approvedResolutionEffect>, endpoint: 'source' | 'target') => {
-    const { resolveWorkspaceSyncRelationshipTransferDirection } = await import('./workspaceSyncRelationshipEndpoints');
-    if (endpoint === 'target' && !resolveWorkspaceSyncRelationshipTransferDirection({ relationship: link.relationship,
-      sourceWorkspaceRefId: link.entry.sourceWorkspaceRefId, targetWorkspaceRefId: link.entry.targetWorkspaceRefId })) {
-      throw authorityError('forbidden', 'This Sync link does not write to this computer');
-    }
-    const access = await readRetainedTargetRoot(link.authorityKey, link.entry);
-    await assertWithinContentPolicy(access.canonicalRoot, endpoint === 'source' ? effect.sourcePath : effect.targetPath, link.relationship.contentPolicy);
-    return access;
-  };
   const validateResolutionEndpoint = async (
     request: WorkspaceSyncTargetConflictStageV1 | WorkspaceSyncTargetConflictApplyV1,
     endpoint: 'source' | 'target',
-    link: RetainedLink | null = null,
   ): Promise<Readonly<{
     relationship: WorkspaceSyncRelationshipV1;
     workspace: WorkspaceRefV1;
@@ -2032,7 +1986,6 @@ export function createWorkspaceSyncTargetAuthority(
     assertCurrentAuthority(): Promise<void>;
   }>> => {
     const effect = approvedResolutionEffect(request);
-    const snapshot = link?.snapshot ?? getSnapshot(request.relationshipId);
     if (request.operationId !== deriveWorkspaceSyncConflictOperationId({
         actionReceiptId: request.actionReceiptId,
         kind: effect.kind,
@@ -2040,12 +1993,13 @@ export function createWorkspaceSyncTargetAuthority(
         path: request.path,
         ...(request.alternativeIndex === null ? {} : { alternativeIndex: request.alternativeIndex }),
       })
-      || request.actionInput.controllerMachineId !== (snapshot?.relationships ?? [])
+      || request.actionInput.controllerMachineId !== (getSnapshot(request.relationshipId)?.relationships ?? [])
         .find((relationship) => relationship.relationshipId === request.relationshipId)?.controllerMachineId
       || !request.actionInput.relationshipIds.includes(request.relationshipId)
       || effect.targetPath !== request.path) {
       throw authorityError('approval_stale', 'Reviewed workspace conflict authority changed');
     }
+    const snapshot = getSnapshot(request.relationshipId);
     const relationships = (snapshot?.relationships ?? []).filter((candidate) => candidate.enabled);
     const topology = deriveWorkspaceSyncTopology({
       serverId: localServerId,
@@ -2061,7 +2015,7 @@ export function createWorkspaceSyncTargetAuthority(
       ? request.sourceRelationshipId
       : set?.relationships.find((member) => member.alphaWorkspaceRefId === effect.source.workspaceRefId
         || member.betaWorkspaceRefId === effect.source.workspaceRefId)?.relationshipId;
-    if (!set || !link && JSON.stringify(approvedIds) !== JSON.stringify(currentIds)
+    if (!set || JSON.stringify(approvedIds) !== JSON.stringify(currentIds)
       || !sourceRelationshipId || !currentIds.includes(sourceRelationshipId)) {
       throw authorityError('approval_stale', 'Reviewed workspace conflict linked set changed');
     }
@@ -2076,7 +2030,7 @@ export function createWorkspaceSyncTargetAuthority(
     const endpointRelationshipId = endpoint === 'source' ? sourceRelationshipId : request.relationshipId;
     const { relationship, workspace } = resolveOwnedWorkspace(snapshot, endpointRelationshipId, workspaceRefId, localServerId);
     const approvedTarget = effect.target;
-    const targetPlacement = resolveOwnedWorkspace(snapshot, request.relationshipId, request.targetWorkspaceRefId, localServerId).workspace;
+    const targetPlacement = resolveOwnedWorkspace(getSnapshot(request.relationshipId), request.relationshipId, request.targetWorkspaceRefId, localServerId).workspace;
     if (!approvedTarget || resolveWorkspaceSyncExecutionMachineIdV1(targetPlacement) !== request.targetMachineId
       || ('targetExpected' in request && JSON.stringify(approvedTarget.expected) !== JSON.stringify(request.targetExpected))) {
       throw authorityError('approval_stale', 'Reviewed workspace conflict destination changed');
@@ -2098,7 +2052,6 @@ export function createWorkspaceSyncTargetAuthority(
       throw authorityError('approval_required', 'Workspace conflict Action receipt authority is unavailable');
     }
     await dependencies.assertConflictResolutionAuthorized(request.actionReceiptId, request.actionInput);
-    if (link) return { relationship, workspace, ...await assertWithinRetainedLink(link, effect, endpoint) };
     if (relationship.controllerMachineId === localMachineId && !dependencies.localManagedTarget) {
       const access = await dependencies.resolveLocalResolutionEndpoint?.(relationship.relationshipId, workspace.id);
       if (!access) throw authorityError('workspace_root_ownership_lost', 'Controller does not retain the reviewed workspace endpoint');
@@ -2246,15 +2199,9 @@ export function createWorkspaceSyncTargetAuthority(
   };
   const prepareConflictResolutionExport = async (
     rawRequest: WorkspaceSyncTargetConflictStageV1,
-    context?: RpcHandlerContext,
   ): ReturnType<typeof createWorkspaceSyncEntryExport> => {
     const request = WorkspaceSyncTargetConflictStageV1Schema.parse(rawRequest);
-    // The person who linked this computer to another shared one takes their version from here with their own sign-in.
-    const actorAccountId = context?.machineAdmission?.actorAccountId;
-    const link = actorAccountId === undefined || actorAccountId === dependencies.localAccountId ? null
-      : projectRetainedLink(request.sourceRelationshipId, request.sourceWorkspaceRefId, entry =>
-        entry.sourceWriterTargetRouting?.source.sourceContext.machineAdmission.actorAccountId === actorAccountId);
-    const source = await validateResolutionEndpoint(request, 'source', link);
+    const source = await validateResolutionEndpoint(request, 'source');
     const effect = approvedResolutionEffect(request);
     const cacheKey = capturedResolutionKey(request.actionReceiptId, request.sourceWorkspaceRefId, effect.sourcePath, request.sourceExpected);
     const retained = capturedResolutions.get(cacheKey);
@@ -2326,16 +2273,14 @@ export function createWorkspaceSyncTargetAuthority(
   const stageConflictResolutionHere = async (
     rawRequest: WorkspaceSyncTargetConflictStageV1,
     signal?: AbortSignal,
-    context?: RpcHandlerContext,
   ): Promise<void> => {
     signal?.throwIfAborted();
     const request = WorkspaceSyncTargetConflictStageV1Schema.parse(rawRequest);
-    const link = await resolveRoutedResolutionLink(request, context);
-    const native = link ? null : await nativeExecutionForEndpoint(request.targetWorkspaceRefId, request.relationshipId, request.relationshipId);
+    const native = await nativeExecutionForEndpoint(request.targetWorkspaceRefId, request.relationshipId, request.relationshipId);
     if (native) return await native.stageConflictResolutionHere(request, signal);
-    const target = await validateResolutionEndpoint(request, 'target', link);
+    const target = await validateResolutionEndpoint(request, 'target');
     const effect = approvedResolutionEffect(request);
-    const source = resolveOwnedWorkspace(link?.snapshot ?? getSnapshot(request.sourceRelationshipId), request.sourceRelationshipId, request.sourceWorkspaceRefId, localServerId).workspace;
+    const source = resolveOwnedWorkspace(getSnapshot(request.sourceRelationshipId), request.sourceRelationshipId, request.sourceWorkspaceRefId, localServerId).workspace;
     if (resolveWorkspaceSyncExecutionMachineIdV1(source) !== request.sourceMachineId || request.sourceWorkspaceRefId !== effect.source.workspaceRefId
       || JSON.stringify(request.sourceExpected) !== JSON.stringify(effect.source.expected)) {
       throw authorityError('approval_stale', 'Reviewed workspace conflict source changed');
@@ -2354,7 +2299,7 @@ export function createWorkspaceSyncTargetAuthority(
     try {
       const directory = await requireResolutionDirectory();
       stagingDirectory = await mkdtemp(join(directory, 'stage-'));
-      const exported = await dependencies.requestResolutionExport({ ...request, ...(signal ? { signal } : {}), ...(link && context ? { context } : {}) });
+      const exported = await dependencies.requestResolutionExport({ ...request, ...(signal ? { signal } : {}) });
       remote = exported;
       step = 'materialize';
       const materialPath = await (await import('./workspaceSyncEntryTransfer')).stageWorkspaceSyncEntryExport({
@@ -2406,14 +2351,12 @@ export function createWorkspaceSyncTargetAuthority(
   const applyStagedConflictResolutionHere = async (
     rawRequest: WorkspaceSyncTargetConflictApplyV1,
     signal?: AbortSignal,
-    context?: RpcHandlerContext,
   ): Promise<WorkspaceSyncTargetConflictApplyResultV1> => {
     signal?.throwIfAborted();
     const request = WorkspaceSyncTargetConflictApplyV1Schema.parse(rawRequest);
-    const link = await resolveRoutedResolutionLink(request, context);
-    const native = link ? null : await nativeExecutionForEndpoint(request.targetWorkspaceRefId, request.relationshipId, request.relationshipId);
+    const native = await nativeExecutionForEndpoint(request.targetWorkspaceRefId, request.relationshipId, request.relationshipId);
     if (native) return await native.applyStagedConflictResolutionHere(request, signal);
-    const target = await validateResolutionEndpoint(request, 'target', link);
+    const target = await validateResolutionEndpoint(request, 'target');
     const effect = approvedResolutionEffect(request);
     const stagedKey = stagedResolutionKey(request.operationId, target.workspace.id, request.path);
     const staged = stagedResolutions.get(stagedKey);
@@ -2470,14 +2413,15 @@ export function createWorkspaceSyncTargetAuthority(
     stagedResolutions.delete(stagedKey);
   };
 
-  // Another person's routed request reaches only what the relationship's content policy syncs,
+  // A writer-routed read serves only what the relationship's content policy syncs,
   // decided by the same selection owner as the seed export.
-  const assertWithinContentPolicy = async (root: string, path: string, policy: WorkspaceContentPolicyV1) => {
-    const { isWorkspacePathSelectedForTransfer } = await import('@/scm/workspace/workspaceTransferResolution');
+  const assertWriterReadSelection = async (root: string, path: string, policy: WorkspaceContentPolicyV1) => {
+    const { resolveWorkspaceReplicationSourceInputsWithScmWorkspace } = await import('@/scm/workspace/workspaceTransferResolution');
     const { resolveWorkspaceSyncSeedTransfer } = await import('./workspaceSyncSeedTransfer');
-    if (!await isWorkspacePathSelectedForTransfer({ sourcePath: root, path,
-      workspaceTransfer: resolveWorkspaceSyncSeedTransfer(policy), registry: await dependencies.readScmRegistry?.() })) {
-      throw authorityError('forbidden', 'The file is outside the content policy of this Sync link');
+    const selected = await resolveWorkspaceReplicationSourceInputsWithScmWorkspace({ sourcePath: root,
+      workspaceTransfer: resolveWorkspaceSyncSeedTransfer(policy), registry: await dependencies.readScmRegistry?.() });
+    if (!selected.entries.some(entry => entry.relativePath === path)) {
+      throw authorityError('forbidden', 'Workspace Sync read is outside the target content policy');
     }
   };
 
@@ -2495,7 +2439,7 @@ export function createWorkspaceSyncTargetAuthority(
       if ('kind' in match.entry) return { native: match.entry.execution, admittedWriterRead: true as const };
       if (!match.entry.readyPublished) throw authorityError('relationship_not_ready', 'Workspace Sync target is not ready');
       const access = await readRetainedTargetRoot(match.authorityKey, match.entry);
-      await assertWithinContentPolicy(access.canonicalRoot, request.path, match.relationship.contentPolicy);
+      await assertWriterReadSelection(access.canonicalRoot, request.path, match.relationship.contentPolicy);
       return access;
     }
     const native = await nativeExecutionForEndpoint(request.workspaceRefId, request.relationshipId, request.relationshipId);
@@ -2953,7 +2897,7 @@ export function createWorkspaceSyncTargetAuthority(
     };
   };
   /** The person's own signed review reaches the TARGET as that person, as their link's creation did. */
-  const resolveRequesterTargetSender = async (context: RpcHandlerContext | undefined, phase: 'inspect' | 'resolve',
+  const resolveRequesterTargetSender = async (context: RpcHandlerContext | undefined, phase: 'inspect',
     relationshipId: string, sourceWorkspace: WorkspaceRefV1, targetWorkspace: WorkspaceRefV1) => {
     const callPhase = dependencies.callWorkspaceTargetPhase;
     if (!callPhase || resolveWorkspaceSyncExecutionMachineIdV1(sourceWorkspace) !== localMachineId) return undefined;
@@ -2982,20 +2926,6 @@ export function createWorkspaceSyncTargetAuthority(
     if (send) return input.parse(await send(input.method, input.request, input.signal));
     return await callAtTarget({ machineId: resolveWorkspaceSyncExecutionMachineIdV1(input.workspace), method: input.method,
       request: input.request, signal: input.signal, isLocal, local: input.local, parse: input.parse });
-  };
-
-  /** Settling a conflict goes as the person who asks, where they linked two shared computers; otherwise as before. */
-  const callResolution = async <TResult>(input: Readonly<{ relationshipId: string; workspaceRefId: string; machineId: string;
-    method: WorkspaceSyncTargetPhaseDescriptor['method']; request: unknown; isLocal: boolean; local: () => Promise<TResult>;
-    parse: (raw: unknown) => TResult }> & WorkspaceSyncResolutionIngress) => {
-    const { relationshipId, method, request, signal, context, ...call } = input;
-    const workspace = call.isLocal || !context ? null
-      : resolveWorkspaceRefById(readSnapshot(relationshipId)?.workspaceRefs ?? [], call.workspaceRefId, localServerId);
-    const sourceWorkspace = workspace && findRelationshipSourceWorkspace(relationshipId, workspace);
-    const send = workspace && sourceWorkspace
-      ? await resolveRequesterTargetSender(context, 'resolve', relationshipId, sourceWorkspace, workspace) : undefined;
-    if (send) return call.parse(await send(method, request, signal));
-    return await callAtTarget({ machineId: call.machineId, method, request, signal, isLocal: call.isLocal, local: call.local, parse: call.parse });
   };
 
   const authority: WorkspaceSyncTargetAuthority = {
@@ -3478,42 +3408,36 @@ export function createWorkspaceSyncTargetAuthority(
     recoverConflictResolutionHere,
     readFileHere,
     observeEntryHere,
-    stageConflictResolutionAtTarget: async ({ signal, context, ...wireRequest }) => {
+    stageConflictResolutionAtTarget: async ({ signal, ...wireRequest }) => {
       const parsed = WorkspaceSyncTargetConflictStageV1Schema.parse(wireRequest);
       const workspace = assertOwnedTargetWorkspace(parsed.relationshipId, parsed.targetWorkspaceRefId, parsed.targetMachineId, 'Reviewed workspace conflict target Machine changed');
-      return await callResolution({
-        relationshipId: parsed.relationshipId, workspaceRefId: workspace.id, ...(context ? { context } : {}),
+      return await callAtTarget({
         machineId: resolveWorkspaceSyncExecutionMachineIdV1(workspace), method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE,
         request: parsed, signal, isLocal: isExecutionHere(workspace),
         local: () => stageConflictResolutionHere(parsed, signal), parse: parseVoidOk,
       });
     },
-    applyStagedConflictResolutionAtTarget: async ({ signal, context, ...wireRequest }) => {
+    applyStagedConflictResolutionAtTarget: async ({ signal, ...wireRequest }) => {
       const parsed = WorkspaceSyncTargetConflictApplyV1Schema.parse(wireRequest);
       const workspace = assertOwnedTargetWorkspace(parsed.relationshipId, parsed.targetWorkspaceRefId, parsed.targetMachineId, 'Reviewed workspace conflict target Machine changed');
-      return await callResolution({
-        relationshipId: parsed.relationshipId, workspaceRefId: workspace.id, ...(context ? { context } : {}),
+      return await callAtTarget({
         machineId: resolveWorkspaceSyncExecutionMachineIdV1(workspace), method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_APPLY,
         request: parsed, signal, isLocal: isExecutionHere(workspace),
         local: () => applyStagedConflictResolutionHere(parsed, signal),
         parse: raw => WorkspaceSyncTargetConflictApplyResultV1Schema.parse(raw),
       });
     },
-    discardStagedConflictResolutionAtTarget: async ({ signal, context, ...wireRequest }) => {
+    discardStagedConflictResolutionAtTarget: async ({ signal, ...wireRequest }) => {
       const parsed = WorkspaceSyncTargetConflictApplyV1Schema.parse(wireRequest);
-      return await callResolution({
-        relationshipId: parsed.relationshipId, workspaceRefId: parsed.targetWorkspaceRefId, ...(context ? { context } : {}),
+      return await callAtTarget({
         machineId: parsed.targetMachineId, method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE_DISCARD,
         request: parsed, signal, isLocal: parsed.targetMachineId === localMachineId,
         local: () => discardStagedConflictResolutionHere(parsed, signal), parse: parseVoidOk,
       });
     },
-    releaseConflictResolutionCaptureAtSource: async ({ context, ...wireRequest }) => {
-      const parsed = WorkspaceSyncConflictCaptureReleaseV1Schema.parse(wireRequest);
-      const relationshipId = parsed.actionInput.relationshipIds.find(id => readSnapshot(id)?.relationships.some(link => link.relationshipId === id
-        && (link.alphaWorkspaceRefId === parsed.sourceWorkspaceRefId || link.betaWorkspaceRefId === parsed.sourceWorkspaceRefId)));
-      return await callResolution({
-        relationshipId: relationshipId ?? '', workspaceRefId: parsed.sourceWorkspaceRefId, ...(relationshipId && context ? { context } : {}),
+    releaseConflictResolutionCaptureAtSource: async (request) => {
+      const parsed = WorkspaceSyncConflictCaptureReleaseV1Schema.parse(request);
+      return await callAtTarget({
         machineId: parsed.sourceMachineId, method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_CAPTURE_RELEASE,
         request: parsed, isLocal: parsed.sourceMachineId === localMachineId,
         local: () => releaseConflictResolutionCaptureHere(parsed), parse: parseVoidOk,
