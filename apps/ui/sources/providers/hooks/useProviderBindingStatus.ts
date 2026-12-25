@@ -29,7 +29,7 @@ type ProviderBindingStatusState = Readonly<{
     status: ProviderBindingStatusResult | null;
     error: ProviderErrorV1 | null;
     loading: boolean;
-    /** This read is the first since the Machine came back: nothing there has answered yet. */
+    /** Nothing there has answered since the Machine came back. */
     returning?: true;
 }>;
 
@@ -207,16 +207,12 @@ export function useProviderBindingStatus(input: Readonly<{
             setState({ scopeKey, accountLifetime, status: result, error: null, loading: true });
         } catch (caught) {
             if (generation.current !== requestGeneration || !requestStillCurrent()) return;
-            setState({
-                scopeKey,
-                accountLifetime,
-                status: null,
-                error: providerErrorFromRpcFailure(caught, {
-                    connectionId: input.launchBinding.connectionId,
-                    machineId: input.machineId,
-                }),
-                loading: true,
+            const error = providerErrorFromRpcFailure(caught, {
+                connectionId: input.launchBinding.connectionId,
+                machineId: input.machineId,
             });
+            setState(current => ({ scopeKey, accountLifetime, status: null, error, loading: true,
+                ...(current.returning ? { returning: true as const } : {}) }));
         } finally {
             if (pendingRead.current === controller) pendingRead.current = null;
             if (generation.current === requestGeneration && requestStillCurrent()) {
@@ -277,6 +273,8 @@ export function useProviderBindingStatus(input: Readonly<{
         loading,
         /** The Machine is back and was asked, but hasn't answered yet. */
         awaitingReturn: loading && input.machineReachable === true && stateMatchesScope && state.returning === true,
+        /** The Machine is back, but nothing there has answered since. */
+        unansweredReturn: input.machineReachable === true && stateMatchesScope && state.returning === true,
         refresh,
         pendingApproval,
     };

@@ -1944,7 +1944,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await flushHookEffects();
             expect(queueLine(screen)?.text ?? '').not.toMatch(/settingsProviders|providerBinding|managedWake/);
 
-            // It really doesn't answer: that is said then.
+            // The question can get lost while its connection comes back. That says nothing about the Provider.
             await power(false);
             await flushHookEffects();
             await power(true);
@@ -1952,7 +1952,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(queueLine(screen)).toMatchObject({ text: 'managedWake.starting' });
             await act(async () => { answer({ ok: false, error: 'RPC target disconnected after request submission',
                 errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN }); });
-            await vi.waitFor(() => expect(queueLine(screen)?.text).toMatch(/^settingsProviders\.errors\./));
+            await flushHookEffects();
+            expect(queueLine(screen)?.text ?? '').not.toMatch(/settingsProviders|providerBinding/);
 
             providerBindingAnswer = () => ({ ok: true, result: { status: 'disabled',
                 error: createProviderErrorV1('provider_connection_disabled', { connectionId, machineId: 'm-target' }) } });

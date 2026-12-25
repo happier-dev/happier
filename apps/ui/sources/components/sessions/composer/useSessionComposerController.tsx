@@ -6162,7 +6162,8 @@ export function useSessionComposerController({
                 // Only a running Session is still on the old connection; a stopped one starts on the changed one.
                 // A created computer that sleeps, starts or stops can't answer: that is its own line, not a Provider problem.
                 ?? (bindingBanner?.kind === 'changed' && session.active !== true
-                    || bindingBanner?.kind === 'status-error' && machinePower ? null : bindingBanner);
+                    || bindingBanner?.kind === 'status-error' && (machinePower
+                        || sessionMachineRecord?.managedMachineRef && providerBindingStatus.unansweredReturn) ? null : bindingBanner);
             if (!banner) return null;
             const params = { provider: banner.providerName, connection: banner.connectionName };
             switch (banner.kind) {
@@ -6208,6 +6209,8 @@ export function useSessionComposerController({
             effectiveModelTransitionActionRequired,
             exactConnectedAccountRestart,
             machinePower,
+            sessionMachineRecord?.managedMachineRef,
+            providerBindingStatus.unansweredReturn,
             modelPublicationRequiresRestart,
             providerBindingPresentation?.banner,
             providerLaunchBinding?.displaySnapshot.connectionName,
