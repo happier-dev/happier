@@ -240,13 +240,16 @@ export async function readMachineIdsMadeForOneRunInTx(tx: Tx, machineIds: readon
     return new Set(rows.map(row => row.id));
 }
 
+async function readEffectiveMachineAccessClassesInTx(tx: Tx, machineIds: readonly string[], accountIds: readonly string[]) {
+    const graph = await readMachineRoleGraphForMachinesInTx(tx, machineIds, accountIds);
+    const sources = new Map([...graph].map(([id, row]) => [id, contributions(row)]));
+    return projectEffectiveMachineAccessClasses(graph, projectMachineRoles(graph, accountIds, sources), sources);
+}
+
 export async function resolveEffectiveMachineAccessClassesInTx(
     tx: Tx, machineIds: readonly string[], actorAccountId: string,
 ): Promise<Map<string, MachineAccessClassV1>> {
-    const accounts = [actorAccountId];
-    const graph = await readMachineRoleGraphForMachinesInTx(tx, machineIds, accounts);
-    const sources = new Map([...graph].map(([id, row]) => [id, contributions(row)]));
-    const classes = projectEffectiveMachineAccessClasses(graph, projectMachineRoles(graph, accounts, sources), sources);
+    const classes = await readEffectiveMachineAccessClassesInTx(tx, machineIds, [actorAccountId]);
     return new Map(machineIds.flatMap(id => {
         const accessClass = classes.get(id)?.get(actorAccountId);
         return accessClass ? [[id, accessClass] as const] : [];
@@ -1306,6 +1309,11 @@ export async function resolveMachineAdmissionsForActorsFromFactsInTx(
             }
         }
     }
+    // One read answers for everybody whose kept schedule asks for Full access.
+    const accessClassesByActor = input.requesterStart?.kind === 'kept_workflow' && facts.accessClass === 'full'
+        && [...postQuantumAccountsById?.values() ?? []].some(isPostQuantumAccount)
+        ? (await readEffectiveMachineAccessClassesInTx(tx, [facts.id], foreignRoleActors)).get(facts.id) ?? new Map<string, MachineAccessClassV1>()
+        : undefined;
     const admissions = new Map<string, RequesterStartAdmission | WorkflowMachineAdmission>();
     for (const actorAccountId of actorAccountIds) {
         admissions.set(actorAccountId, await machineAdmissionFromFactsWithRoleInTx(
@@ -1316,6 +1324,7 @@ export async function resolveMachineAdmissionsForActorsFromFactsInTx(
             materials?.get(actorAccountId),
             storedContentMatchesByMachine,
             postQuantumAccountsById,
+            accessClassesByActor,
         ));
     }
     return admissions;
@@ -1346,7 +1355,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
     storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
-    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
+    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>,
+    accessClassesByActor?: ReadonlyMap<string, MachineAccessClassV1>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     const access = row && await accessFromFactsInTx(tx, row, input.actorAccountId, material, role, storedContentMatchesByMachine);
     if (!row || !access) return { kind: 'denied', code: 'access_denied' };
     if (input.purpose === 'workflow' && access.owned) {
@@ -1470,7 +1480,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
                 : custodyMethod === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY;
             const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account,
                 keptWorkflow && isPostQuantumAccount(account) && row.accessClass === 'full'
-                && await resolveEffectiveMachineAccessClassInTx(tx, { machineId: row.id, actorAccountId: input.actorAccountId }) === 'full');
+                && (accessClassesByActor ? accessClassesByActor.get(input.actorAccountId)
+                    : await resolveEffectiveMachineAccessClassInTx(tx, { machineId: row.id, actorAccountId: input.actorAccountId })) === 'full');
             // A schedule was saved with Full access, so without it the access it needs has ended.
             if (denied) return start?.kind === 'kept_workflow' && isPostQuantumAccount(account) ? { kind: 'denied', code: 'access_denied' } : denied;
         }

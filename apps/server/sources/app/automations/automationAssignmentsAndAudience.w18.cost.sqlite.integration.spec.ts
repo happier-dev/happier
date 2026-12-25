@@ -455,7 +455,7 @@ describe("Wave-18 automation assignments & publication audience SQL cost and par
         expect(ungrantedLarge.requests.filter((r) => r.model === "Machine").length).toBe(1);
         expect(ungrantedLarge.requests.length - ungrantedSmall.requests.length).toBe(0);
 
-        // Case 2: K=2 vs K=10 granted PQ-E2EE foreign owners (all granted, all refused by PQ requester custody -> returns false in O(1) SQL!)
+        // Case 2: K=2 vs K=10 granted PQ-E2EE foreign owners (an encrypted Account's schedule runs on a computer shared with it since 441e762c353 -> true in O(1) SQL)
         await db.automationTrigger.deleteMany();
         await db.automationAssignment.deleteMany();
         await db.automation.deleteMany();
@@ -469,9 +469,8 @@ describe("Wave-18 automation assignments & publication audience SQL cost and par
                 installedAccountId: installedAccount.id,
             })),
         );
-        expect(pqSmall.result).toBe(false);
+        expect(pqSmall.result).toBe(true);
         expect(pqSmall.maxConcurrentTxOps).toBe(1);
-        expect(pqSmall.requests.filter((r) => r.model === "Machine").length).toBe(1);
 
         await db.automationTrigger.deleteMany();
         await db.automationAssignment.deleteMany();
@@ -486,9 +485,10 @@ describe("Wave-18 automation assignments & publication audience SQL cost and par
                 installedAccountId: installedAccount.id,
             })),
         );
-        expect(pqLarge.result).toBe(false);
+        expect(pqLarge.result).toBe(true);
         expect(pqLarge.maxConcurrentTxOps).toBe(1);
-        expect(pqLarge.requests.filter((r) => r.model === "Machine").length).toBe(1);
+        expect(pqLarge.requests.filter((r) => r.model === "Machine").length)
+            .toBe(pqSmall.requests.filter((r) => r.model === "Machine").length);
         expect(pqLarge.requests.length - pqSmall.requests.length).toBe(0);
 
         // Case 3: Adding one admitted plain foreign owner flips result to true with maxConcurrentTxOps === 1
@@ -531,7 +531,8 @@ describe("Wave-18 automation assignments & publication audience SQL cost and par
         );
         expect(admittedRun.result).toBe(true);
         expect(admittedRun.maxConcurrentTxOps).toBe(1);
-        expect(admittedRun.requests.filter((r) => r.model === "Machine").length).toBe(1);
+        expect(admittedRun.requests.filter((r) => r.model === "Machine").length)
+            .toBe(pqSmall.requests.filter((r) => r.model === "Machine").length);
     });
 
     it("F4: invalidatePresetsInTx batches T team audiences in O(1) SQL with maxConcurrentTxOps === 1 and exact deduplicated invalidation parity", async () => {
