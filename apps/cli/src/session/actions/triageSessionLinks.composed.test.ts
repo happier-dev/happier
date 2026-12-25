@@ -1,13 +1,9 @@
 import fastify from 'fastify';
-import * as fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
-    PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { expect, it } from 'vitest';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PluginCollectionQueryRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -18,29 +14,9 @@ import { createCliActionExecutorFromCredentials } from './createCliActionExecuto
 import { registerAccountHomeHttp } from './widgetApproval.testkit';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/triage/src/manifest';
 import { CORPUS_SESSION_LINKS_COLLECTION, CORPUS_SOURCE_INSTANCES_COLLECTION } from '../../../../../packages/plugins/triage/src/corpus/collections/definitions';
-import { sourceBuildNodeArgs } from '../../../../../apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs';
-
-const repoRoot = resolve(import.meta.dirname, '../../../../..');
-const manifestAsset = 'apps/cli/assets/bundled-plugin-manifests/triage.json';
-let projectionRoot: string;
-beforeAll(async () => {
-    projectionRoot = await mkdtemp(join(tmpdir(), 'triage-cli-projections-'));
-    await promisify(execFile)(process.execPath, sourceBuildNodeArgs({ repoDir: repoRoot,
-        scriptPath: join(repoRoot, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts'),
-        args: ['--daemon-projections', '--daemon-output-root', projectionRoot],
-    }), { cwd: repoRoot });
-}, 240_000); // Existing composed-lane allowance: invokes the real all-plugin publisher.
-afterAll(async () => {
-    if (projectionRoot) await rm(projectionRoot, { recursive: true, force: true });
-});
 
 it.each(['portable', 'bundled'] as const)('reads Triage Session relationships through the credentialed CLI and %s Account registration', async source => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'triage-cli-links-'));
-    const openSync = fs.openSync;
-    // Filesystem is the boundary: source daemon construction resolves these
-    // exact assets from its private generated projectionRoot, not checkout assets.
-    const projectionRead = vi.spyOn(fs, 'openSync').mockImplementation((path, ...options) =>
-        openSync(String(path) === join(repoRoot, manifestAsset) ? join(projectionRoot, manifestAsset) : path, ...options));
     const app = fastify();
     const paths: string[] = [];
     app.addHook('onRequest', async request => { paths.push(request.url.split('?')[0]!); });
@@ -75,15 +51,6 @@ it.each(['portable', 'bundled'] as const)('reads Triage Session relationships th
         reads.push(body.collectionId);
         return (await collection.http.post(`${serverApiUrl}${PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1}`, JSON.stringify(request.body))).data;
     });
-    let writerClaimed = false;
-    app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'], async request => {
-        const { manifest } = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(request.body);
-        writerClaimed = true;
-        return PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse({ intent: {
-            pluginId: manifest.id, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled',
-            revision: '1', writableCollections: [],
-        } });
-    });
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin: serverApiUrl });
     try {
@@ -99,10 +66,11 @@ it.each(['portable', 'bundled'] as const)('reads Triage Session relationships th
             .toMatchObject({ ok: true, result: { kind: 'complete', links: [] } });
         expect(reads).toContain('source-instances');
         expect(reads).toContain('session-links');
-        expect(writerClaimed).toBe(source === 'bundled');
+        expect(paths.includes(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read']))
+            .toBe(source === 'portable');
+        expect(paths).not.toContain(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim']);
     } finally {
         restore();
-        projectionRead.mockRestore();
         await app.close();
         resetActiveAccountSettingsSnapshotForTests();
         await rm(happyHomeDir, { recursive: true, force: true });
