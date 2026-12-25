@@ -211,7 +211,14 @@ it("claims the pass for a signed-in Cloud Account beside a sponsorship, and says
         expect(new URL(String(failed.headers.location)).searchParams.get("linked")).toBe("error");
         expect(await db.contributorRecord.count()).toBe(0);
 
-        github.mergedPullRequests = 1;
+        // GitHub confirmed this sponsorship; only the search for merged pull requests failed.
+        const sponsor = await createAccount();
+        github = { login: "SponsorOnly", mergedPullRequests: null, sponsoring: true };
+        expect(await claim(app, sponsor)).toBe("sponsor");
+        expect(await readPlan(app, sponsor.headers)).toMatchObject({ contributor: null, supporter: { active: true } });
+        expect(await db.contributorRecord.count()).toBe(0);
+
+        github = { login: "OctoContributor", mergedPullRequests: 1, sponsoring: false };
         expect(await claim(app, contributor)).toBe("contributor");
         const first = (await readPlan(app, contributor.headers)).contributor;
         expect(first).toMatchObject({ number: expect.any(Number) });

@@ -275,13 +275,14 @@ export async function completeSupporterGitHubLink(params: Readonly<{
         const { accessToken } = await githubOAuthProvider.exchangeCodeForAccessToken({ env, code, pkceCodeVerifier });
         const { login, sponsoring } = await readGitHubSponsorship(env, accessToken);
         const contributor = await readMergedHappierPullRequest(env, login, accessToken);
-        if (contributor === null) throw new Error("GitHub contributions could not be read");
+        // A proven sponsorship stands on its own; without one, an unread answer must not become a "no".
+        if (contributor === null && !sponsoring) throw new Error("GitHub contributions could not be read");
         const { proof, recordId, publishGitHubLogin, returnUrl } = attempt;
         const claim: PendingGitHubClaim = {
             proof: proof.kind === "account"
                 ? proof
                 : { kind: "code", codeDigest: createSha256SecretDigest(proof.code).toString("base64url") },
-            recordId, publishGitHubLogin, login, sponsoring, contributor,
+            recordId, publishGitHubLogin, login, sponsoring, contributor: contributor === true,
         };
         const pending = createOAuthPendingKey(GITHUB_CLAIM_PENDING_PURPOSE);
         await db.repeatKey.create({ data: {
