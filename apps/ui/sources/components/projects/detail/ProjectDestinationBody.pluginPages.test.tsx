@@ -47,6 +47,8 @@ const { MainAppTabStateProvider } = await import('@/components/navigation/mobile
 const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { MobileBottomChromeHost } = await import('@/components/navigation/mobile/chrome/MobileBottomChromeHost');
 const { ProjectCockpitTabBar } = await import('@/components/navigation/mobile/chrome/bars/ProjectCockpitTabBar');
+const { DetailPhoneMoreMenu } = await import('@/components/navigation/mobile/chrome/bars/detailPhoneNavigation');
+const { RetainedPanelSurface } = await import('@/components/ui/panels/RetainedPanelSurface');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { ProjectShellHeaderHost } = await import('@/components/projects/shell/ProjectShellHeaderHost');
@@ -280,9 +282,12 @@ describe('external Project page through the real destination host', () => {
             const pageIds = ids.map(id => `plugin:${pluginId}:${id}`);
             expect(screen.findByType(ProjectCockpitTabBar).props.pages.map((page: { id: string }) => page.id))
                 .toEqual(expect.arrayContaining(pageIds));
-            const more = screen.findAllByType(DropdownMenu).find(menu => menu.props.items.some(
-                (item: { id: string }) => item.id === pageIds[0]));
-            expect(more?.props.items.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining(pageIds));
+            const more = () => screen.root.findAllByType(Reflect.get(DetailPhoneMoreMenu, 'type'))
+                .find(menu => menu.props.testIDPrefix === 'project-cockpit')?.findByType(DropdownMenu);
+            // More builds its rows when a person opens it.
+            await act(async () => more()!.props.onOpenChange(true));
+            expect(more()?.props.items.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining(pageIds));
+            await act(async () => more()!.props.onOpenChange(false));
         }
         expect(projectLastActiveRootPathState.read(preferenceKeys.storageKey)).toBe('/offline/repo');
         expect(projectLastActiveWorktreeIdState.read(preferenceKeys.storageKey)).toBe('@root');
@@ -292,7 +297,10 @@ describe('external Project page through the real destination host', () => {
         await screen.update(render('runs/42/page', true, false));
         expect(screen.findHostByTestId('external-project-builds')).not.toBeNull();
         await screen.update(render('runs/42/page', false));
-        expect(screen.findHostByTestId('external-project-builds')).toBeNull();
+        // A hidden live page keeps its host (f8a91835a23) and is no longer presented.
+        const kept = screen.root.findAllByType(Reflect.get(RetainedPanelSurface, 'type'))
+            .filter(surface => surface.findAllByProps({ testID: 'external-project-builds' }).length > 0);
+        expect(kept.some(surface => surface.props.isActive === false)).toBe(true);
         expect(siblingRenders).toBe(0);
         expect(daemon.mock.calls).toHaveLength(0);
         if (width === 390) {
