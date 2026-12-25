@@ -868,7 +868,9 @@ async function readAdmittedWorkflowRunInTx<R extends RunFacts>(
 }
 
 /** The exact read admits the same retained parent row that its caller projects. */
-export async function readWorkflowRunWithKeyProjectionInTx<R extends RunFacts & Readonly<{ account: RecipientReadinessRow & Readonly<{ seq: number }> }>>(
+export async function readWorkflowRunWithKeyProjectionInTx<R extends RunFacts & Readonly<{
+    account: (RecipientReadinessRow & Readonly<{ seq: number }>) | null;
+}>>(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string; runId: string; requireAcceptedSnapshot?: true; authentication?: SessionAccessAuthentication;

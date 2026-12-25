@@ -21,6 +21,7 @@ import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/w
 import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/protocol/actions/externalActionLimits';
 import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WorkflowSkippedReasonV1Schema, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1, type WorkflowSkippedReasonV1, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 export {
@@ -745,7 +746,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
             discussionId: discussionOrigin.discussion.discussionId, runId: params.runId, pattern: params.discussionRoundPattern,
         });
         const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, undefined, false, undefined, {
-            prefetchedRun: row as WorkflowRunMutationRow,
+            prefetchedRun: row,
             skipLifecycleAdmission: true,
         });
         if (machine?.managedResource) {
