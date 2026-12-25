@@ -34,6 +34,7 @@ import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, 
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { settleLazyImports } from '@/testkit/async/settleLazyImports';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
 vi.mock('axios', async (importOriginal) => {
@@ -532,6 +533,7 @@ describe('getSessionStatus awareness acquisition', () => {
         completed.push(timeout);
         return result;
       }));
+      await settleLazyImports();
       await vi.advanceTimersByTimeAsync(100);
       expect(completed).toEqual([100]);
       await vi.advanceTimersByTimeAsync(100);
