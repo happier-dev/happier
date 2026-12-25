@@ -8,6 +8,7 @@ import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/plugin-sdk/s
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
 import { GITHUB_CI_ACTION_IDS_V1 } from './actionIds.js';
 import type { GithubCiInvocationContextV1 } from './operations.js';
+import type { GithubTriageObservationContext } from '../triage/invocation.js';
 
 export { GITHUB_CI_ACTION_IDS_V1 } from './actionIds.js';
 
@@ -21,8 +22,11 @@ export function binding<K extends ForgeCiOperationIdV1>(operation: K, name: stri
     title, description, surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const, placementBindings: [], dangerLevel,
     ...(dangerLevel === 'safe' ? { readOnly: true as const } : {}),
     returnsContent: download ? 'download' as const : media ? 'files' as const : 'none' as const,
+    // On a computer, another chosen account must refresh what is shown. An Account host has no watch: it
+    // already owns the admitted purpose's lifetime.
     ...(operation === 'listRuns' ? { observeRead: ((_input, invalidate, context) =>
-      context.services.connectedAccounts.watch(GITHUB_CONNECTED_ACCOUNT_PURPOSE, invalidate)) satisfies PluginActionReadObserver } : {}),
+      context.services.connectedAccounts.watch?.(GITHUB_CONNECTED_ACCOUNT_PURPOSE, invalidate) ?? { dispose() {} }
+    ) satisfies PluginActionReadObserver<JsonValue, GithubTriageObservationContext> } : {}),
     ...(dangerLevel === 'safe' || confirmation !== undefined ? {} : { confirmationWhen: { presentUserUi: false as const } }),
     ...(dangerLevel === 'safe' ? {} : { confirmation: confirmation ?? { title, body: { key: `plugins.github.ci.${operation}.body`, fallback: description }, confirmLabel: title } }),
     inputSchema: ForgeCiActionInputSchemasV1[operation].jsonSchema,

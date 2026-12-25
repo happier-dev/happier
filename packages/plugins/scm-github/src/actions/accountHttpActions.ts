@@ -4,7 +4,7 @@ import { GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
 import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/plugin-sdk/scm/hosting';
 import { selectGithubHttpCredentialSource } from '../observations/githubHttpInvocation.js';
 import { refuseChosenGithubAccount } from '../observations/githubRefusedSignIn.js';
-import type { GithubTriageInvocationContext } from '../triage/invocation.js';
+import type { GithubTriageInvocationContext, GithubTriageObservationContext } from '../triage/invocation.js';
 import { GITHUB_ACCOUNT_EXECUTION } from '../triage/readActions.js';
 import { githubNativeActionId } from './actionIds.js';
 
@@ -12,7 +12,7 @@ type AccountDeclaration = Extract<PluginActionDeclaration, { execution: { target
 type HttpAction = Omit<AccountDeclaration, 'execution'> & Readonly<{
     run: (input: JsonValue, context: GithubTriageInvocationContext) => Promise<JsonValue | void>;
     nativeRun?: ActionHandler;
-    observeRead?: PluginActionReadObserver;
+    observeRead?: PluginActionReadObserver<JsonValue, GithubTriageObservationContext>;
 }>;
 
 type ActionResults = Readonly<Record<string, JsonValue | void>>;
@@ -70,10 +70,7 @@ export function defineGithubAccountHttpActions<Results extends ActionResults>(
                 const { kind, ...selected } = await select(input, context);
                 return kind === 'native'
                     ? context.services.actions.observe(nativeTarget, input, () => invalidate(), { signal: context.signal })
-                    // On a computer, another chosen account must refresh what is shown. An Account host has no
-                    // watch: it already owns the admitted purpose's lifetime.
-                    : context.services.connectedAccounts.watch === undefined ? { dispose() {} }
-                        : nativeObserver(input, invalidate, { ...context, ...selected });
+                    : nativeObserver(input, invalidate, { ...context, ...selected });
             });
         return [id, { ...declaration, execution: GITHUB_ACCOUNT_EXECUTION, run, observeRead }];
     });
