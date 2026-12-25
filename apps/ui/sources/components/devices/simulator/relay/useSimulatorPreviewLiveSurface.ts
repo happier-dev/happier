@@ -190,6 +190,15 @@ export function useSimulatorPreviewLiveSurface(
         bumpRuntimeFactsVersion();
     }, [nextResource, bumpRuntimeFactsVersion]);
 
+    // A device that is switched off or unplugged ends its picture; the device list says which, and offers Start.
+    const refreshDevices = runtime.actions?.refreshDevices;
+    const refreshDevicesRef = React.useRef(refreshDevices);
+    refreshDevicesRef.current = refreshDevices;
+    const pictureEnded = attachmentPhase === 'stopped' || attachmentPhase === 'error';
+    React.useEffect(() => {
+        if (pictureEnded) void refreshDevicesRef.current?.();
+    }, [pictureEnded]);
+
     // The relay ingestion owns (re)opening the stream, so the preview's open action is its retry.
     const retry = ingestion.retry;
     const runtimeActions = runtime.actions;

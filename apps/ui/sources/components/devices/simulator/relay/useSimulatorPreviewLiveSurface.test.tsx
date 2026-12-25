@@ -340,6 +340,48 @@ describe('useSimulatorPreviewLiveSurface', () => {
         }
     });
 
+    it('lets go of control and shows that the device is off when it is switched off while the person uses it', async () => {
+        const fake = createSocket();
+        const { useSimulatorPreviewLiveSurface } = await import('./useSimulatorPreviewLiveSurface');
+        const off = SimulatorDeviceResourceV1Schema.parse({ ...availableResource, state: 'stopped',
+            supportedDeviceOperations: ['boot'], capture: { status: 'unavailable', reasonCode: 'device_stopped' } });
+        let inventory = [availableResource];
+        network.setRpcResponder(async ({ method, payload }) => {
+            if (method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT) return { protocolVersion: 1, snapshot: { v: 1,
+                machineId: 'daemon_1', generatedAt: Date.now(), refreshState: 'idle', resources: inventory, diagnostics: [] } };
+            if (method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_ACTION) {
+                const { event } = DaemonSimulatorPreviewActionRequestV1Schema.parse(payload);
+                if (event.type !== 'simulator.lease.acquire') throw new Error('Expected taking control');
+                const now = Date.now();
+                return { protocolVersion: 1, result: { v: 1, eventType: event.type, status: 'accepted', diagnostics: [],
+                    lease: { v: 1, streamId: event.streamId, sourceId: 'source_1', leaseId: 'lease_1', holderId: event.viewerId,
+                        expiresAtMs: now + 30_000, acquiredAtMs: now, mode: 'exclusive' } } };
+            }
+            const start = DaemonMachineLiveStreamRelayStartRequestV1Schema.parse(payload);
+            daemonStarts.push(start);
+            return { protocolVersion: 1, result: { ok: true, streamId: start.startRequest.streamId } };
+        });
+        const hook = await renderHook(() => useSimulatorPreviewLiveSurface({
+            runtime: { machineId: 'daemon_1', serverId: home.id, viewerId: 'viewer_1', selectedSimulatorId: 'sim_1' },
+            relay: { socket: fake.socket, createStreamId },
+        }));
+        try {
+            await vi.waitFor(() => expect(daemonStarts).toHaveLength(1));
+            const streamId = daemonStarts[0]!.startRequest.streamId;
+            await act(async () => fake.deliver(imageFrameEnvelope(streamId)));
+            await act(async () => { await hook.getCurrent().actions?.acquireLease?.(); });
+            expect(hook.getCurrent().viewModel?.controls.canControl).toBe(true);
+            inventory = [off];
+            await act(async () => fake.deliver({ v: 1, sourceMachineId: 'daemon_1', targetMachineId: 'daemon_1',
+                viewerSocketId: 'viewer-socket-1', message: { kind: 'control', control: { v: 1, streamId, kind: 'stop',
+                    reasonCode: 'capture_stopped' } } }));
+            expect(hook.getCurrent().viewModel).toMatchObject({ controls: { canControl: false }, lease: { state: expect.not.stringMatching('held-by-me') } });
+            await vi.waitFor(() => expect(hook.getCurrent().viewModel?.devices).toEqual([
+                expect.objectContaining({ simulatorId: 'sim_1', state: 'stopped', canBoot: true })]));
+            expect(daemonStarts).toHaveLength(1);
+        } finally { await hook.unmount(); }
+    });
+
     it('ingests MJPEG frames and retains the same relay authorization across rerenders and subsequent frames', async () => {
         const fake = createSocket();
         const hook = await mount(fake.socket);

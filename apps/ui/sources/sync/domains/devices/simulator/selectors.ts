@@ -324,7 +324,8 @@ export function selectSimulatorPreviewViewModel(input: SimulatorPreviewSelection
         });
     const lease = selectLease({
         resource: selectedResource,
-        activeLease: previewState?.activeLease ?? null,
+        // An ended picture has nothing to steer: held control would cover the stage's Retry or Start.
+        activeLease: stream.phase === 'stopped' || stream.phase === 'error' ? null : previewState?.activeLease ?? null,
         viewerId: input.viewerId,
         nowMs,
     });

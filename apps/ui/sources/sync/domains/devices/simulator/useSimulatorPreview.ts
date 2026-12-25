@@ -156,8 +156,7 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
     const { simulatorId, sourceId, streamId } = sourceAndStream ?? {};
     const { viewerId } = viewModel;
     const { leaseId, expiresAtMs } = viewModel.lease;
-    const leaseIsAttached = viewModel.lease.state === 'held-by-me'
-        && viewModel.stream.phase !== 'stopped' && viewModel.stream.phase !== 'error';
+    const leaseIsAttached = viewModel.lease.state === 'held-by-me';
     const renewLease = input.renewLeaseInBackground ?? input.api?.renewLease;
     const thresholdMs = input.renewLeaseThresholdMs ?? 15_000;
     const renewKeyRef = React.useRef<string | null>(null);
