@@ -164,7 +164,7 @@ test('an error stays the same one on another worker', () => {
   assert.equal(at('/home/one/.happier-stack/run/runs/large-1/')[0][1].file, 'packages/a/src/x.ts');
 });
 
-test('lands generated files, also over an older generated line, but none that somebody changed since', async t => {
+test('lands generated files unless somebody changed them since, and points the ref at the source they were made from', async t => {
   const home = mkdtempSync(join(tmpdir(), 'landed-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const repo = join(home, 'repo');
@@ -194,18 +194,21 @@ test('lands generated files, also over an older generated line, but none that so
   const current = () => [join(home, 'origin'), peer].map(at => execFileSync('git', ['for-each-ref', '--format=%(objectname)', 'refs/p03/generated-current'], { cwd: at, encoding: 'utf8' }).trim());
   const at = (...args) => git('rev-parse', ...args).trim();
   await land({}, sha, home);
-  assert.deepEqual(current(), [sha, sha], 'nothing out of date: the checked commit');
+  const [first] = current();
+  assert.equal(at(`${first}^{tree}`), at(`${sha}^{tree}`), 'nothing out of date: the checked source');
+  await land({}, sha, home);
   await land({ 'a.json': 'broken' }, sha, home);
   await land(patches, sha, home, false);
-  assert.deepEqual(current(), [sha, sha], 'a refused landing leaves it');
+  assert.deepEqual(current(), [first, first], 'the same files again, a patch that does not apply, and a trial leave it');
   assert.match(await land(patches, sha, home), /^2 generated files made at \w+, without 1 that changed since: landed/u);
   assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `origin/v0.3:${path}`)), ['kept\nmade\n', 'by hand\n', 'made\n']);
   assert.match(readFileSync(join(home, 'generated.message'), 'utf8'), /Lane: LANDED-CHECK/u);
   const landed = at('origin/v0.3');
-  assert.deepEqual(current(), [landed, landed], 'the landing');
-  assert.match(execFileSync('git', ['reflog', 'show', 'refs/p03/generated-current'], { cwd: peer, encoding: 'utf8' }), new RegExp(landed.slice(0, 7), 'u'), 'its reader watches the reflog');
-  assert.match(await land({}, sha, home), /current[^\n]*refs\/p03\/generated-current stays: [^\n]*(?:rejected|non-fast-forward)/u);
-  assert.deepEqual(current(), [landed, landed], 'never back');
+  const [made, there] = current();
+  assert.equal(there, made);
+  assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `${made}:${path}`)), ['kept\nmade\n', 'kept\nmade\n', 'made\n'], 'all files as they were made, and nothing that landed since');
+  assert.deepEqual([at(`${made}^1`), at(`${made}^2`)], [sha, first], 'after its source and after the one before, so that Git only moves it forward');
+  assert.match(execFileSync('git', ['reflog', 'show', 'refs/p03/generated-current'], { cwd: peer, encoding: 'utf8' }), new RegExp(made.slice(0, 7), 'u'), 'its reader watches the reflog');
   assert.match(await land({}, landed, home, true, false), /generated-current stays: not every generator ran/u);
 });
 
@@ -406,7 +409,7 @@ test('counts an error at the package its file lives in, and sorts what is open b
   const page = render({ types: { sha: 'new', packages: { 'apps/cli': { sha: 'new', seconds: 900, projects: ['core 3.7 GB 600 s'], worker: 'right' }, 'apps/server': { sha: 'new', seconds: 900 } },
     failures: { a: at('apps/cli/src/a.ts', 'ONE', 3), b: at('apps/cli/src/a.test.ts', 'TWO', 1), c: at('apps/server/sources/s.ts', 'TWO', 1) } } }, { restart: 'R' });
   assert.match(page, /\| apps\/cli \| 1 \(in 3 places\) \| 1 \| 900 \| core 3\.7 GB 600 s, preparing and waiting 300 s, on right \|/u);
-  assert.match(page, /types\*\*: [^\n]*at new, where the generated files were last up to date/u);
+  assert.match(page, /types\*\*: [^\n]*at new, which is a commit of v0\.3 with its generated files/u);
   assert.match(page, /\| apps\/server \| 1 \| 0 \| 900 \|  \|/u);
   const unread = { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': {} }, failures: { c: at('apps/server/sources/s.ts', 'TWO', 1) } };
   assert.match(render({ types: unread }, { restart: 'R' }), /\| apps\/server \|  \|  \|/u, 'what another check found there is not its result');

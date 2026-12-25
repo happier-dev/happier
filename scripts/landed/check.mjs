@@ -34,7 +34,7 @@ const MINUTE = 60_000;
 const LIMIT = [`MemoryMax=${process.env.LANDED_MEMORY || '16G'}`, 'MemorySwapMax=0', 'OOMPolicy=continue', 'OOMScoreAdjust=800', 'Nice=10', 'RuntimeMaxSec=12h'].flatMap(one => ['-p', one]);
 const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NEWEST = 'refs/remotes/origin/v0.3';
-const CURRENT = 'refs/p03/generated-current'; // the newest commit whose generated files are up to date: repo-dev runs it
+const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
 const FILL = 10; // minutes a round goes on, after its slowest package, with those that have no change of their own
@@ -540,7 +540,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     const so = read < packages.length ? `only ${read} of ${packages.length} packages read, ${count ? `${count} failures in those` : 'nothing known about the others'}` : `${count} failures known`;
     // A round's files count only once the follower has seen them arrive.
     const missing = name === 'generated' && entry.landed !== entry.sha && (entry.notLanded ?? `what was out of date at ${entry.sha.slice(0, 11)} is not on v0.3 yet, the next complete round makes it again`);
-    out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? `NOT COMPLETE, ${so}` : count ? `${count} failures` : missing ? 'made' : 'green'} at ${entry.sha.slice(0, 11)}${name === 'types' ? ', where the generated files were last up to date: what landed after it is not in here' : ''}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
+    out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? `NOT COMPLETE, ${so}` : count ? `${count} failures` : missing ? 'made' : 'green'} at ${entry.sha.slice(0, 11)}${name === 'types' ? `, which is ${entry.source ?? 'a commit of v0.3'} with its generated files: what landed after that is not in here` : ''}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
     // Nothing else looks at these files, so what is wrong with them stays here until it is repaired.
     if (name === 'generated') out.push(...[missing, ...Object.values(entry.failures).map(({ text }) => text)].filter(Boolean).map(text => `  - ${text.slice(0, 1500)}`));
     // An error counts where its file lives, whichever package's check came upon it, and once, as in the lists by Lane.
@@ -668,22 +668,41 @@ async function follow(folder) {
     }
   };
   const loops = { generated: () => remote('generated'), tests: () => local('tests', tests, () => git('rev-parse', NEWEST).trim()),
-    types: () => local('types', types, () => git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0]) };
+    types: () => local('types', types, () => {
+      const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
+      state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
+      return sha;
+    }) };
   await Promise.all(steps.map(name => loops[name]()));
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
-/** Moves CURRENT on origin and in the store where repo-dev reads it. Without force Git only moves it forward. */
-async function moveCurrent(commit, complete) {
+/** Points CURRENT, on origin and in the store where repo-dev reads it, at a source with the generated files made from it.
+ *  The landed commit is no such thing: others land source while the files are made. So this makes a commit of its own. The one
+ *  before is its second parent, and without force Git only moves the ref forward. */
+async function moveCurrent(patches, sha, folder, complete) {
   if (!complete) return `; ${CURRENT} stays: not every generator ran`;
   const store = git('config', '--default', root, '--get', 'happier.peercheckout').trim();
-  const run = await sh(`git push -q --no-follow-tags origin ${commit}:${CURRENT} && git -C ${quote(store)} -c core.logAllRefUpdates=always fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance origin ${CURRENT}:${CURRENT}`);
-  return run.code === 0 ? `; ${CURRENT} is at ${commit.slice(0, 11)}` : `; ${CURRENT} stays: ${(run.output.trim() || run.reason).replace(/\s*\n\s*/gu, ' | ').slice(0, 600)}`;
+  const patch = join(folder, 'generated.all.patch');
+  writeFileSync(patch, Object.values(patches).join(''));
+  const run = await sh(`set -e
+    git read-tree ${sha}; [ ! -s ${quote(patch)} ] || git apply --cached ${quote(patch)}; tree=$(git write-tree)
+    before=$(git ls-remote origin ${CURRENT} | cut -f1)
+    if [ -n "$before" ]; then
+      git fetch -q --no-tags --no-write-fetch-head origin ${CURRENT}
+      [ "$(git rev-parse "$before^{tree}")" != "$tree" ] || { echo "$before"; exit 0; }
+    fi
+    made=$(printf 'chore(generated): %s with its generated files\n\nLane: LANDED-CHECK\n' ${sha.slice(0, 11)} | git commit-tree "$tree" -p ${sha} \${before:+-p "$before"})
+    git push -q --no-follow-tags origin "$made:${CURRENT}"
+    git -C ${quote(store)} -c core.logAllRefUpdates=always fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance origin ${CURRENT}:${CURRENT}
+    echo "$made"`, { env: { GIT_INDEX_FILE: join(folder, 'generated.index') } });
+  return run.code === 0 ? `; ${CURRENT} is at ${run.output.trim().slice(-40, -29)}, made of ${sha.slice(0, 11)}` : `; ${CURRENT} stays: ${(run.output.trim() || run.reason).replace(/\s*\n\s*/gu, ' | ').slice(0, 600)}`;
 }
 
 /** Lands the generated files that nobody changed since they were made. The next round makes the others again. */
 export async function land(patches, sha, folder, really = true, complete = true) {
-  if (!Object.keys(patches).length) return `the generated files were current at ${sha.slice(0, 11)}${really ? await moveCurrent(sha, complete) : ''}`;
+  const current = really ? await moveCurrent(patches, sha, folder, complete) : '';
+  if (!Object.keys(patches).length) return `the generated files were current at ${sha.slice(0, 11)}${current}`;
   git('fetch', '-q', '--no-tags', 'origin', `+refs/heads/v0.3:${NEWEST}`);
   const moved = new Set(lines(git('diff', '--no-renames', '--name-only', sha, NEWEST)));
   const [patch, message] = [join(folder, 'generated.patch'), join(folder, 'generated.message')];
@@ -692,11 +711,11 @@ export async function land(patches, sha, folder, really = true, complete = true)
   writeFileSync(patch, own.map(path => patches[path]).join(''));
   const dropped = Object.keys(patches).length - own.length;
   const count = `${own.length} generated files made at ${sha.slice(0, 11)}${dropped ? `, without ${dropped} that changed since` : ''}`;
-  if (!own.length || !really) return `${count}: not landed${own.length ? ', the patch is generated.patch beside this file' : ''}`;
+  if (!own.length || !really) return `${count}: not landed${own.length ? ', the patch is generated.patch beside this file' : ''}${current}`;
   // They were written from everything landed up to that revision, so an older line in them may go.
   const merged = own.map(path => `--merged ${quote(`${path}@${sha}`)}`).join(' ');
   const run = await sh(`node ${quote(join(root, 'scripts/git/commitFromPrivateIndex.mjs'))} --message-file ${quote(message)} ${merged} --patch-file ${quote(patch)}`);
-  return run.code === 0 ? `${count}: landed ${clock(Date.now())}${await moveCurrent(git('rev-parse', /^[0-9a-f]{40}$/mu.exec(run.output)?.[0] ?? '').trim(), complete)}` : `${count}: NOT landed ${clock(Date.now())}, the next round tries again: ${run.output.trim().slice(0, 1500)}`;
+  return run.code === 0 ? `${count}: landed ${clock(Date.now())}${current}` : `${count}: NOT landed ${clock(Date.now())}, the next round tries again: ${run.output.trim().slice(0, 1500)}${current}`;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
