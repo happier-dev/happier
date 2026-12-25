@@ -73,7 +73,7 @@ export function reissueConfirmedActionRequest<Context extends ActionExecutorCont
 const REVIEW_DIGEST = /^[A-Za-z0-9_-]{43}$/u;
 
 /** The exact review a receiving executor carried back with its refusal, if it carried one. */
-function readCarriedReview(result: Extract<ActionExecuteResult, { ok: false }>): Readonly<{ actionArgs: unknown; preview: unknown; reviewDigest: string }> | null {
+export function readCarriedReview(result: Extract<ActionExecuteResult, { ok: false }>): Readonly<{ actionArgs: unknown; preview: unknown; reviewDigest: string }> | null {
     const details = result.details;
     if (!details || typeof details !== 'object') return null;
     const { review, reviewDigest } = details as { review?: unknown; reviewDigest?: unknown };

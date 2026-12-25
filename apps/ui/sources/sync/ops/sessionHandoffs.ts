@@ -1,12 +1,15 @@
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionHandoffStartResponseSchema, SessionHandoffActionResultV1Schema, SessionHandoffStatusSchema, type SessionHandoffStartResponse, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { HandoffTargetReplacementPreflightResultV1Schema, SessionHandoffWorkspaceEndpointsHandbackV1Schema, type HandoffWorkspaceActionV1, type SessionHandoffWorkspaceEndpointsSettledV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import type { SessionHandoffStorageMode } from '@happier-dev/protocol/sessions/control/handoff/handoffTypes';
 import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
-import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { HandoffTargetReplacementApprovalV1Schema, sameHandoffTargetReplacementApproval, type HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { projectExternalActionHandoffAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -20,6 +23,8 @@ import {
     resolveMachineControlTargetForSessionFromState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { captureLazyActionAccountContext } from './actions/actionAccountContext';
+import { readCarriedReview } from './actions/executeMachineActionAtDaemon';
+import { bindPresentUserActionConfirmation } from './actions/presentUserConfirmation';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 
@@ -85,6 +90,24 @@ function unwrap(raw: unknown): unknown {
     return record.ok === true && 'result' in record ? record.result : raw;
 }
 
+/**
+ * Another person's computer asks again before it replaces files in the target folder. The person has just answered
+ * exactly that question here, so the App repeats the answer. Returns the review it answers, or null for any other
+ * question: another folder, a folder that was replaced by a new one, another request, or one thing more.
+ */
+function readAlreadyConfirmedReplacementReview(result: ActionExecuteResult, input: unknown,
+    confirmed: HandoffTargetReplacementApprovalV1 | null | undefined): string | null {
+    if (result.ok || result.errorCode !== 'action_interactive_review_required' || !confirmed) return null;
+    const review = readCarriedReview(result);
+    if (!review) return null;
+    const { actionId, actionArgs, summary: _summary, handoffTargetReplacementApproval, ...anythingElse } = review.preview as Record<string, unknown>;
+    const asked = HandoffTargetReplacementApprovalV1Schema.safeParse(handoffTargetReplacementApproval);
+    return asked.success && sameHandoffTargetReplacementApproval(asked.data, confirmed)
+        && actionId === 'session.handoff' && Object.keys(anythingElse).length === 0
+        && sameStrictJsonValue(actionArgs, input) && sameStrictJsonValue(review.actionArgs, input)
+        ? review.reviewDigest : null;
+}
+
 async function requestCoordinator(options: StartSessionHandoffOptions): Promise<unknown> {
     const serverId = normalizeId(options.serverId);
     const target = serverId ? { sessionId: options.sessionId, serverId } : options.sessionId;
@@ -115,13 +138,26 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
         };
         const account = await captureLazyActionAccountContext(normalizeId(options.serverId) || getActiveServerSnapshot().serverId, options.signal);
         try {
-            const requesterResult = await executeOriginalAccountMachineAction({ account,
+            const send = (invocation?: ReturnType<typeof projectExternalActionRequesterInvocationV1>) => executeOriginalAccountMachineAction({ account,
                 actionId: 'session.handoff', machineId, requestId,
                 input: payload, handoffAdmission: projectExternalActionHandoffAdmissionV1({
                     actionId: 'session.handoff', input: payload, sourceMachineId: machineId }),
-                foreignTargetOnly: true, ...(options.signal ? { signal: options.signal } : {}),
+                foreignTargetOnly: true, ...(invocation ? { invocation } : {}), ...(options.signal ? { signal: options.signal } : {}),
             });
-            if (requesterResult) return requesterResult;
+            const requesterResult = await send();
+            if (requesterResult) {
+                const input = getActionSpec('session.handoff').inputSchema.safeParse(payload);
+                const reviewDigest = input.success
+                    ? readAlreadyConfirmedReplacementReview(requesterResult, input.data, options.handoffTargetReplacementApproval) : null;
+                if (!reviewDigest) return requesterResult;
+                const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    runtimeAccountId: account.accountId, serverId: account.serverId, serverIdentityId: account.serverIdentityId,
+                    actionRequestId: requestId, externalActionTarget: { kind: 'machine', machineId } };
+                const invocation = projectExternalActionRequesterInvocationV1({ actionId: 'session.handoff', account,
+                    target: { kind: 'machine', machineId },
+                    context: bindPresentUserActionConfirmation('session.handoff', input.data, context, reviewDigest) });
+                return invocation ? await send(invocation) ?? requesterResult : requesterResult;
+            }
             return await machineRpcWithServerScope<unknown, unknown>({
                 machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload, requestId,
                 serverId: normalizeId(options.serverId) || null,

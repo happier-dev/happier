@@ -2,6 +2,10 @@ import { createSealingLegacyAccountEncryptionCurrentnessFixture, createPlainAcco
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -25,8 +29,9 @@ const { startSessionHandoff } = await import('./sessionHandoffs');
 describe('human requester handoff transport', () => {
     // An encrypted Account's keys never go to another person's computer, so its direct move stops here; the App moves such a Session by recap.
     // The receiving computer admits only what Home signed, so a move from the person's own computer to a shared one takes the same road.
-    it.each([['plain', 'moves', 'shared source'], ['plain', 'refuses', 'shared source'], ['e2ee', 'moves', 'shared source'], ['plain', 'moves', 'shared target']] as const)('carries the own Session tuple through Home admission for %s when the computer %s on a %s', async (mode, computer, shared) => {
-        const homeId = `srv_fx14-${mode}-${computer}-${shared.replace(' ', '-')}`;
+    it.each([['plain', 'asks the confirmed question', 'shared source'], ['plain', 'asks about a changed folder', 'shared source'],
+        ['plain', 'asks one thing more', 'shared source'], ['plain', 'moves', 'shared source'], ['plain', 'refuses', 'shared source'], ['e2ee', 'moves', 'shared source'], ['plain', 'moves', 'shared target']] as const)('carries the own Session tuple through Home admission for %s when the computer %s on a %s', async (mode, computer, shared) => {
+        const homeId = `srv_fx14-${mode}-${computer.replaceAll(' ', '-')}-${shared.replace(' ', '-')}`;
         const ownSource = shared === 'shared target';
         const alice = { accountId: 'alice', displayName: 'Alice' };
         const serverUrl = `https://${homeId}.example.test`;
@@ -36,7 +41,21 @@ describe('human requester handoff transport', () => {
         expect(await setServerProfileIdentityForUrl(serverUrl, homeId)).not.toBeNull();
         expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: profile.id }, { token,
             ...(mode === 'e2ee' ? { secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') } : {}) })).toBe(true);
-        const installationPublicKey = encodeBase64(nacl.sign.keyPair().publicKey, 'base64');
+        const installation = nacl.sign.keyPair();
+        const installationPublicKey = encodeBase64(installation.publicKey, 'base64');
+        const asks = computer.startsWith('asks');
+        const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const confirmed: HandoffTargetReplacementApprovalV1 = { v: 1, consequences: ['replace_nonempty_workspace_target'], serverId: homeId,
+            machineId: 'target', canonicalRoot: '/target', rootFingerprint: 'a'.repeat(64), operationId: 'human-handoff' };
+        const started: unknown[] = [];
+        // The other computer's real executor; its boundaries are the look into the target folder and the move itself.
+        const otherComputer = createActionExecutor({
+            sessionHandoffTargetReplacementApprovalPreflight: async () => ({ type: 'approval_required', approval: {
+                ...confirmed, rootFingerprint: (computer === 'asks about a changed folder' ? 'b' : 'a').repeat(64) } }),
+            sessionHandoffStart: async request => { started.push(request); return await rawRpc(); },
+            ...(computer === 'asks one thing more' ? { buildApprovalPreview: async ({ defaultPreview }) => ({
+                ...(defaultPreview as object), teamCredentialSources: [{ name: 'Team key' }] }) } : {}),
+        });
         const admissions: unknown[] = [];
         const actions: unknown[] = [];
         const failureCause = { phase: 'rpc.handler', errorClass: 'RpcError', errorCode: 'target_unavailable', httpStatus: null } as const;
@@ -70,6 +89,18 @@ describe('human requester handoff transport', () => {
             if (path === '/v1/actions/session.handoff') {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 actions.push(request);
+                if (asks) {
+                    const invocation = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
+                        purpose: { kind: 'external_action' }, machineId: 'source', installationId: 'source-install', serverIdentityId: homeId,
+                        installationPrivateKey: installation.secretKey, includeInvocation: true })?.invocation
+                        // The receiving computer reads a request without one as the person's own press.
+                        ?? { surface: 'ui' as const, authority: 'present_user' as const, caller: { kind: 'host' as const }, presentUserConfirmation: undefined };
+                    const execution = await otherComputer.execute('session.handoff', request.envelope.input, {
+                        surface: invocation.surface, authority: invocation.authority, actionCaller: invocation.caller, serverId: homeId,
+                        runtimeAccountId: 'bob', actionRequestId: request.envelope.requestId, externalActionTarget: request.envelope.target,
+                        ...(invocation.presentUserConfirmation ? { presentUserConfirmation: invocation.presentUserConfirmation } : {}) });
+                    return Response.json({ v: 1, actionId: 'session.handoff', requestId: request.envelope.requestId, execution });
+                }
                 if (computer === 'refuses') return Response.json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request',
                     code: 'target_unavailable', requestId: request.envelope.requestId, failureCause }), { status: 409 });
                 return Response.json({ v: 1, actionId: 'session.handoff', requestId: request.envelope.requestId,
@@ -79,7 +110,18 @@ describe('human requester handoff transport', () => {
             throw new Error(`Unexpected boundary: ${path}`);
         });
         const result = await startSessionHandoff({ sessionId: 'bob-session', sourceMachineId: 'source',
-            targetMachineId: 'target', serverId: profile.id, actionRequestId: 'human-handoff' });
+            targetMachineId: 'target', serverId: profile.id, actionRequestId: 'human-handoff',
+            ...(asks ? { targetPath: '/target', handoffTargetReplacementApproval: confirmed, workspaceAction: { kind: 'copy_once',
+                contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } : {}) });
+        if (asks) {
+            // The person answered this question a moment ago here; any other one is not answered for them.
+            const same = computer === 'asks the confirmed question';
+            expect(result, JSON.stringify(result)).toMatchObject(same ? { ok: true, result: { handoffId: 'moved' } }
+                : { ok: false, errorCode: 'action_interactive_review_required' });
+            expect(actions).toHaveLength(same ? 2 : 1);
+            expect(started).toEqual(same ? [expect.objectContaining({ handoffTargetReplacementApproval: confirmed })] : []);
+            return;
+        }
         expect(admissions, JSON.stringify(result)).toHaveLength(1);
         expect(admissions[0]).toMatchObject({ handoffAdmission: {
             sessionId: 'bob-session', sourceMachineId: 'source', targetMachineId: 'target' } });
