@@ -149,7 +149,7 @@ describe('acquireAdmittedSessionReferenceCorpusOptions', () => {
         const { a } = await arrangeHomes(false);
         answerPages(a, [[{ id: 's-1', title: 'Release notes' }], [{ id: 's-2', title: 'Harbour list' }], [{ id: 's-3', title: 'Release notes' }]]);
         await expect(resolveReference({ sessionTitle: 'Release notes' })).resolves.toEqual({ kind: 'ambiguous',
-            candidates: ['s-1', 's-3'].map(sessionId => ({ serverId: a, sessionId })) });
+            candidates: ['s-1', 's-3'].map(sessionId => expect.objectContaining({ serverId: a, sessionId, title: 'Release notes' })) });
     });
     it('does not call a name unique beside a row on a later page that cannot be read', async () => {
         const { a } = await arrangeHomes(false);

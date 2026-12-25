@@ -52,7 +52,7 @@ export async function resolveVoiceActionSessionReference(
   if (resolution.kind === 'ambiguous') {
     return {
       kind: 'ambiguous',
-      candidates: resolution.candidates.map((candidate) => candidate.address),
+      candidates: resolution.candidates.map(({ address, id: _id, ...facts }) => ({ ...facts, ...address })),
     };
   }
   return resolution;

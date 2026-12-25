@@ -63,16 +63,24 @@ export function withoutExecutionRunScope(input: unknown): Record<string, unknown
   return request;
 }
 
+/** Which Session is meant is the person's to say, so neither refusal leaves room for a guess or another Action. */
+const sessionReferenceNextStep = {
+  ambiguous: 'Nothing was done, because these Sessions all fit, or the name and the id belong to different ones. Ask the person which one they mean, naming what differs, such as the project or when it was last used, and wait for their answer. Then use its sessionId and serverId without a name.',
+  none: 'Nothing was done, because no Session fits. If the name held more than the name itself, try once with only the name. Otherwise ask the person which Session they mean. Do not start one they did not ask for.',
+};
+
 export function projectSessionReferenceFailure(
   resolution: Exclude<ActionSessionReferenceResolution, Readonly<{ kind: 'unique'; address: ActionSessionAddress }>>,
 ): ActionExecuteFailure {
   if (resolution.kind === 'ambiguous') {
-    return { ok: false, errorCode: 'session_id_ambiguous', error: 'session_id_ambiguous' };
+    return { ok: false, errorCode: 'session_id_ambiguous', error: 'session_id_ambiguous',
+      details: { candidates: resolution.candidates, nextStep: sessionReferenceNextStep.ambiguous } };
   }
   if (resolution.kind === 'incomplete') {
     return { ok: false, errorCode: 'session_lookup_incomplete', error: 'session_lookup_incomplete' };
   }
-  return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
+  return { ok: false, errorCode: 'session_not_found', error: 'session_not_found',
+    details: { nextStep: sessionReferenceNextStep.none } };
 }
 
 export function resolveServerIdForSession(deps: ActionExecutorDeps, ctx: ActionExecutorContext, sessionId: string): string | null {

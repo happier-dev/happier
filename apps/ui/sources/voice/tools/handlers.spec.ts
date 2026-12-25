@@ -2537,6 +2537,34 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).not.toHaveBeenCalled();
   });
 
+  it('tells two Sessions of one name apart for the person, with only what they share with Voice', async () => {
+    state.sessionListRowsByServerId[homeA].s_older = {
+      ...state.sessionListRowsByServerId[homeA].s_matrix,
+      id: 's_older', updatedAt: 1, metadata: { summaryText: 'Session QA Voice Matrix', path: '/work/backend' },
+    };
+    state.sessionListRowsByServerId[homeA].s_matrix.metadata = { summaryText: 'Session QA Voice Matrix', path: '/work/website' };
+    retainVoiceSessionReferenceCorpus({
+      addresses: ['s_matrix', 's_older'].map(sessionId => ({ serverId: homeA, sessionId })), complete: true,
+    });
+
+    const refused = JSON.parse(await createVoiceToolHandlers({ resolveSessionId: () => null })
+      .openSession({ sessionTitle: 'Session QA Voice Matrix' }));
+    const { redactVoiceToolResultForProvider } = await import('@/voice/context/redactVoiceToolResult');
+    const told = (share: boolean) => redactVoiceToolResultForProvider('openSession', refused, {
+      shareSessionSummary: share, shareFilePaths: share, sharePermissionRequests: true });
+
+    expect(told(true)).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous', details: {
+      nextStep: expect.any(String), candidates: [
+        { serverId: homeA, sessionId: 's_matrix', title: 'Session QA Voice Matrix', locationLabel: 'website', updatedAt: expect.any(Number) },
+        { serverId: homeA, sessionId: 's_older', title: 'Session QA Voice Matrix', locationLabel: 'backend', updatedAt: 1 },
+      ] } });
+    expect(told(false)).toMatchObject({ details: { nextStep: refused.details.nextStep } });
+    const withheld = JSON.stringify(told(false));
+    expect(withheld).toContain('s_older');
+    for (const hidden of ['Matrix', 'website', 'backend']) expect(withheld).not.toContain(hidden);
+    expect(routerNavigate).not.toHaveBeenCalled();
+  });
+
   it('acquires an absent Session title corpus while preserving known absence and incomplete coverage', async () => {
     retainVoiceSessionReferenceCorpus({
       addresses: [{ serverId: homeA, sessionId: 's_matrix' }],

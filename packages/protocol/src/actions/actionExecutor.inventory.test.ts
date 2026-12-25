@@ -2312,20 +2312,30 @@ describe('createActionExecutor (inventory/discovery)', () => {
     }, expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: 'server-a', signal, actionRequestId: 'plugin-call-1' }));
   });
 
-  it('does not open a session when the requested title is ambiguous', async () => {
+  it('does not open a session when the requested title is ambiguous, and says which ones it could be', async () => {
     const deps = createDeps();
-    deps.resolveSessionReference = vi.fn(async () => ({
-      kind: 'ambiguous' as const,
-      candidates: [
-        { serverId: 'server-a', sessionId: 'same' },
-        { serverId: 'server-b', sessionId: 'same' },
-      ],
-    }));
+    const candidates = [
+      { serverId: 'server-a', sessionId: 'same', title: 'Target Session', locationLabel: 'website', updatedAt: 2 },
+      { serverId: 'server-b', sessionId: 'same', title: 'Target Session', locationLabel: 'backend', updatedAt: 1 },
+    ];
+    deps.resolveSessionReference = vi.fn(async () => ({ kind: 'ambiguous' as const, candidates }));
     const executor = createActionExecutor(deps);
 
     const res = await executor.execute('session.open', { sessionTitle: 'Target Session' });
 
-    expect(res).toEqual({ ok: false, errorCode: 'session_id_ambiguous', error: 'session_id_ambiguous' });
+    expect(res).toEqual({ ok: false, errorCode: 'session_id_ambiguous', error: 'session_id_ambiguous',
+      details: { candidates, nextStep: expect.any(String) } });
+    expect(deps.sessionOpen).not.toHaveBeenCalled();
+  });
+
+  it('says what to do next when no session has the requested title', async () => {
+    const deps = createDeps();
+    deps.resolveSessionReference = vi.fn(async () => ({ kind: 'none' as const }));
+
+    const res = await createActionExecutor(deps).execute('session.open', { sessionTitle: 'Open target session' });
+
+    expect(res).toEqual({ ok: false, errorCode: 'session_not_found', error: 'session_not_found',
+      details: { nextStep: expect.any(String) } });
     expect(deps.sessionOpen).not.toHaveBeenCalled();
   });
 

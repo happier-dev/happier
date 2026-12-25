@@ -74,6 +74,7 @@ export type VoiceSessionCandidate = Readonly<{
   locationLabel?: string;
   serverId: string;
   serverName?: string;
+  updatedAt?: number;
 }>;
 
 export type VoiceSessionReferenceResolution =
@@ -90,6 +91,7 @@ function rowToCandidate(row: VoiceSessionRow): VoiceSessionCandidate {
     ...(row.locationLabel ? { locationLabel: row.locationLabel } : {}),
     serverId: row.serverId,
     ...(row.serverName ? { serverName: row.serverName } : {}),
+    updatedAt: row.updatedAt,
   };
 }
 

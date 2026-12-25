@@ -433,9 +433,17 @@ export type ActionSessionAddress = Readonly<{
   sessionId: string;
 }>;
 
+/** What tells one Session a natural reference could mean from another, as far as its reader knows it. */
+export type ActionSessionReferenceCandidate = ActionSessionAddress & Readonly<{
+  title?: string;
+  locationLabel?: string;
+  serverName?: string;
+  updatedAt?: number;
+}>;
+
 export type ActionSessionReferenceResolution =
   | Readonly<{ kind: 'unique'; address: ActionSessionAddress }>
-  | Readonly<{ kind: 'ambiguous'; candidates: readonly ActionSessionAddress[] }>
+  | Readonly<{ kind: 'ambiguous'; candidates: readonly ActionSessionReferenceCandidate[] }>
   | Readonly<{ kind: 'none' }>
   | Readonly<{ kind: 'incomplete' }>;
 

@@ -42,8 +42,8 @@ describe('resolveVoiceActionSessionReference', () => {
     await expect(resolveVoiceActionSessionReference({ sessionTitle: 'Release prep' }, corpus())).resolves.toEqual({
       kind: 'ambiguous',
       candidates: [
-        { serverId: 'server-a', sessionId: 'same' },
-        { serverId: 'server-b', sessionId: 'same' },
+        { serverId: 'server-a', sessionId: 'same', title: 'Release prep', serverName: 'Home A', updatedAt: 2 },
+        { serverId: 'server-b', sessionId: 'same', title: 'Release prep', serverName: 'Home B', updatedAt: 1 },
       ],
     });
   });
