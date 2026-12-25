@@ -1082,6 +1082,7 @@ describe('createOpenCodeServerClient', () => {
       code: 'opencode_server_auth_failed',
       status: 401,
       operation: 'skill_catalog',
+      message: expect.stringContaining('needs a password'),
     });
 
     await expect(request).rejects.toBeInstanceOf(OpenCodeServerHttpError);

@@ -341,7 +341,10 @@ async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchRespons
     } catch { /* Older OpenCode servers can return a plain-text 404. */ }
   }
   const bodyPreview = body ? formatOpenCodeServerPromptErrorMessage(body) : null;
-  const statusLine = `${params.prefix}: ${response.status} ${response.statusText ?? ''}`.trim();
+  const status = `${params.prefix}: ${response.status} ${response.statusText ?? ''}`.trim();
+  const statusLine = response.status === 401
+    ? `${status}. This OpenCode server needs a password, and no matching one is available here.`
+    : status;
   return new OpenCodeServerHttpError({
     operation: params.operation,
     status: response.status,

@@ -16270,6 +16270,11 @@ export async function startDaemonSessionControlRuntime(
           }
           if (request.operation.kind === 'managed_server.secret.read') {
             const operation = request.operation;
+            // A password saved on this computer opens its server for the computer's own Account only.
+            // Anybody else attaches without one, and that server says whether it needs it.
+            const forAnotherAccount = runSnapshot?.nativeRequester !== undefined
+              ? runSnapshot.nativeRequester?.requester.accountId !== params.externalActionAccountId
+              : trackedSession !== undefined && isAnotherAccountsSession(trackedSession, params.externalActionAccountId ?? null);
             const resolved = await withRetainedRunnerAgentServiceBinding(
               retainedAgent,
               runner.snapshotIdentity,
@@ -16278,6 +16283,7 @@ export async function startDaemonSessionControlRuntime(
                   happyHomeDir: configuration.happyHomeDir,
                 }),
                 attested,
+                forAnotherAccount,
                 request: {
                   phase: operation.phase,
                   secretId: operation.secretId,

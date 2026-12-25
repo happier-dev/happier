@@ -354,6 +354,45 @@ it.each([
 });
 
 it.each([
+  { starter: "the owner's Session", expected: 'owner-password' },
+  { starter: "the owner's Run", run: 'custodian', expected: 'owner-password' },
+  { starter: "a guest's Session", session: 'guest', expected: null },
+  { starter: "a guest's Run in the owner's Session", run: 'guest', expected: null },
+] as const)('gives $starter the saved OpenCode server password only when its person saved it', async ({ expected, ...person }) => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'opencode', false, undefined,
+    createPluginReloadController(), { ordinaryAccountSession: true });
+  const secretId = 'opencodeServerPassword';
+  const canonicalOrigin = 'http://127.0.0.1:4312';
+  const custody = createDaemonPluginSecretCustodyRouter({
+    paths: resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir }),
+    resolveDeviceLocalSecretStorage: async () => await readOrCreateDeviceLocalSecretStorage({
+      path: join(configuration.happyHomeDir, 'device-local-secret-key.json'),
+    }),
+  }).resolve({ pluginId: h.retainedAgent.pluginId, declaration: {
+    id: secretId, custody: 'daemon', managedServiceOrigin: { endpointSettingId: 'opencodeServerBaseUrl' },
+  } });
+  if (!custody) throw new Error('Missing daemon secret custody');
+  await custody.set({ secretId, canonicalOrigin, value: 'owner-password' });
+  const attribution = (accountId: string) => ({ ...h.requester.bootstrap.attribution, accountId });
+  if ('session' in person) h.tracked.requesterWorkAttributionV1 = attribution(person.session);
+  let snapshotId: string | undefined;
+  if ('run' in person) {
+    const snapshot = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1',
+      backendTarget: { kind: 'backend', backendId: h.retainedAgent.agentId },
+      nativeRequester: { kind: 'isolated', separationRequired: person.run === 'guest', requester: attribution(person.run) } });
+    if (!snapshot.ok || snapshot.result.kind !== 'execution_run.snapshot') throw new Error('Missing admitted Run snapshot');
+    snapshotId = snapshot.result.snapshotId;
+  }
+  const read = async (phase: 'read' | 'revalidate', expectedRevision?: string) => await h.dispatch({ kind: 'managed_server.secret.read',
+    requestId: `password-${phase}`, phase, secretId, canonicalOrigin, ...(expectedRevision ? { expectedRevision } : {}) }, snapshotId);
+  const first = await read('read');
+  expect(first).toMatchObject({ ok: true, result: { kind: 'managed_server.secret', status: 'resolved', value: expected } });
+  if (!first.ok || first.result.kind !== 'managed_server.secret' || first.result.status !== 'resolved') throw new Error('Missing secret answer');
+  expect(await read('revalidate', first.result.revision)).toMatchObject({ ok: true, result: { status: 'current' } });
+  if (snapshotId) await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
+});
+
+it.each([
   { starter: 'a guest', accountId: 'guest', expected: null },
   { starter: 'the owner', accountId: 'custodian', expected: 'owner-default' },
   { starter: "the owner's Agent", accountId: null, expected: 'owner-default' },

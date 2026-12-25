@@ -182,7 +182,7 @@ For fields Happier can represent, forms keep the order, choices, and defaults Op
 
 ### Server credentials and attachment
 
-For a server Happier starts, the host mints a Basic-auth password and injects it into the managed OpenCode server and its runner-local native TUI. For a server configured by URL, Happier uses the **OpenCode server password** setting — do not put credentials in the URL. Connected-account OAuth reaches a Happier-started V2 server through an isolated per-request auth plugin and is never projected into an external URL-configured server.
+For a server Happier starts, the host mints a Basic-auth password and injects it into the managed OpenCode server and its runner-local native TUI. For a server configured by URL, Happier uses the **OpenCode server password** setting — do not put credentials in the URL. A saved password is used only for Sessions of the Account that owns the computer. Another person's Session on that computer connects without it, and a server that asks for a password refuses it. Connected-account OAuth reaches a Happier-started V2 server through an isolated per-request auth plugin and is never projected into an external URL-configured server.
 
 In 0.3 development source, a managed native attachment fails if its server credentials are unavailable rather than substituting ambient credentials. Opening an independent native TUI via standalone attach on a Plain account is not yet supported; restoring the TUI inside its running terminal host reuses runner-local access.
 

@@ -33,6 +33,8 @@ export type RunnerManagedServiceDeclaredSecretResult =
 const UNAVAILABLE: RunnerManagedServiceDeclaredSecretResult =
     Object.freeze({ status: 'unavailable' as const });
 
+const NOT_SAVED = Object.freeze({ value: null, revision: 'not-saved' });
+
 /**
  * Serves one host-private managed-service secret read for a retained runner.
  *
@@ -48,6 +50,8 @@ export async function resolveRunnerManagedServiceDeclaredSecret(
         paths: PluginStorePaths;
         attested: RetainedRunnerAgentServiceBinding;
         request: RunnerManagedServiceDeclaredSecretRequest;
+        /** The conversation runs for somebody other than this computer's Account: nothing is saved here for them. */
+        forAnotherAccount?: boolean;
         signal?: AbortSignal;
     }>,
 ): Promise<RunnerManagedServiceDeclaredSecretResult> {
@@ -86,7 +90,7 @@ export async function resolveRunnerManagedServiceDeclaredSecret(
         registerRawForRedaction: () => {},
     });
     if (!readPort) return UNAVAILABLE;
-    const resolved = await readPort({
+    const resolved = input.forAnotherAccount ? NOT_SAVED : await readPort({
         secretId: input.request.secretId,
         canonicalOrigin: input.request.canonicalOrigin,
         ...(input.signal ? { signal: input.signal } : {}),
