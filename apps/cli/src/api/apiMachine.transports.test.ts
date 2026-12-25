@@ -319,7 +319,10 @@ describe('ApiMachineClient transports', () => {
     vi.useFakeTimers();
     let client: ApiMachineClient | undefined;
     try {
-      const sockets = Array.from({ length: 4 }, () => createApiSessionSocketStub());
+      const createSocket = () => createApiSessionSocketStub();
+      const sockets: [ReturnType<typeof createSocket>, ...ReturnType<typeof createSocket>[]] = [
+        createSocket(), ...Array.from({ length: 3 }, createSocket),
+      ];
       bindApiSessionSocketSequenceMock(mockIo, sockets);
       client = new ApiMachineClient('fake-token', { id: 'test-machine', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
         metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });

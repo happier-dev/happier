@@ -1842,7 +1842,7 @@ describe('admitted requester Action projection', () => {
     { name: 'a new round whose record names the guest’s other Discussion', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-y' }, refused: 'review_key_mismatch' },
     { name: 'a new round of somebody else’s Run', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-other' }, refused: 'review_record_unavailable' },
     { name: 'a new round without a record', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-gone' }, refused: 'review_record_unavailable' },
-  ])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start', input, keyless, refused }) => {
+  ] satisfies { name: string; actionId?: 'review.new_round'; input: unknown; keyless?: boolean; refused: string | null }[])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start', input, keyless, refused }) => {
     const { createArtifactOwnerRecipientFixture } = await import('@/api/artifacts/accountArtifactStore.testkit');
     const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');

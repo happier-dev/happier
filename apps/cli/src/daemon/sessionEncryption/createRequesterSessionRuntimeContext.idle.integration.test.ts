@@ -44,7 +44,8 @@ it('publishes one requester inventory invalidation per Account change and no cur
       dataEncryptionKey: null, share: null,
     }) } };
     if (path === '/v2/changes') {
-      const after = Number(config?.params?.after ?? 0);
+      const params = config?.params;
+      const after = Number(params && typeof params === 'object' && 'after' in params ? params.after : 0);
       return { status: 200, data: { changes: changes.filter(change => change.cursor > after),
         nextCursor: changes.at(-1)?.cursor ?? after } };
     }

@@ -152,7 +152,7 @@ describe('retained Workspace Sync SOURCE writer cleanup admission', () => {
     const creation = { v: 1, sourceWorkspaceRefId: 'source-ref', targetMachineId: target.machineId, targetPath: targetRoot,
       mode: 'mirror_exactly', purpose: 'worker_clean_copy', destinationIntent: 'materialize_from_source_workspace', contentPolicy };
     const sign = (actionId: string, requestId: string,
-      input: Parameters<typeof computeExternalActionRequestEnvelopeDigestV1>[0]['input']) => {
+      input: Extract<Parameters<typeof computeExternalActionRequestEnvelopeDigestV1>[0], { v: 1 }>['input']) => {
       const selected = { kind: 'machine' as const, machineId: source.machineId };
       const envelope = { v: 1 as const, requestId, target: selected, input };
       return { envelope, root: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `signed-${actionId}`, binding: {

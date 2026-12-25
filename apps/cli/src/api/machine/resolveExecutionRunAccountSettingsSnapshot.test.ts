@@ -422,18 +422,19 @@ describe('Machine Execution Run owner account snapshot', () => {
         const machineAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'requester',
             custodianAccountId: 'custodian', machineId: 'machine', installationId: f.installation.installationId,
             role: 'use', encryptionMode: 'e2ee' });
+        const actionId = 'execution.run.start';
         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'sealed-run-root', binding: {
             accountId: machineAdmission.actorAccountId, custodianAccountId: machineAdmission.custodianAccountId,
             authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
             serverIdentityId: 'srv_session_home', machineId: machineAdmission.machineId, installationId: machineAdmission.installationId,
-            actionId: 'execution.run.start', requestId: 'sealed-detached-run', requestEnvelopeDigest: 'a'.repeat(43),
+            actionId, requestId: 'sealed-detached-run', requestEnvelopeDigest: 'a'.repeat(43),
             target: { kind: 'machine', machineId: 'machine' },
         } });
         const purpose = { kind: 'external_action' } as const;
         const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
             credentials: await encodeRequesterCredentials(requester), accountProofKeys: resolveAccountProofKeys(requester), transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
             invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
-                requesterPolicy: { actionId: root.binding.actionId, requestId: root.binding.requestId, approvalRequired: false } },
+                requesterPolicy: { actionId, requestId: root.binding.requestId, approvalRequired: false } },
             installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         let installedCurrent = true;
