@@ -13,6 +13,8 @@ export function createActionAutomationPrivateMatchingV1(options: Readonly<{
   readDefinition(automationId: string, context: ActionExecutorContext): Promise<AutomationDefinitionDetail | null>;
   openTrigger: NonNullable<WorkflowTriggerActionsDependencies['openActionTrigger']>;
   readOwnDefinition?: NonNullable<WorkflowTriggerActionsDependencies['openOwnActionTrigger']>;
+  /** Set on a computer that can't open this Account's rules: the only place its own ones are read from. */
+  readCarriedDefinition?: (reference: ActionAutomationSelectedTriggerV1) => AutomationActionTrigger;
   readSharedDefinition?: NonNullable<WorkflowTriggerActionsDependencies['openSharedActionTrigger']>;
 }>): ActionAutomationPrepareMatchingV1 {
   return async (selection, context) => {
@@ -23,7 +25,7 @@ export function createActionAutomationPrivateMatchingV1(options: Readonly<{
     const openIndexedOwn = (row: ActionAutomationSelectedTriggerV1) =>
       row.ownerAccountId === options.accountId && row.ownDefinitionEnvelope !== undefined && options.readOwnDefinition;
     const sources = new Map(await Promise.all([...new Set(references
-      .filter(row => row.ownerAccountId === options.accountId && !openIndexedOwn(row)).map(row => row.automationId))]
+      .filter(row => row.ownerAccountId === options.accountId && !options.readCarriedDefinition && !openIndexedOwn(row)).map(row => row.automationId))]
       .map(async (automationId): Promise<readonly [string, Source]> => {
         try {
           const row = await options.readDefinition(automationId, context);
@@ -38,7 +40,7 @@ export function createActionAutomationPrivateMatchingV1(options: Readonly<{
         try { return [key(reference), { trigger: await options.readSharedDefinition(reference, context) }]; }
         catch (error) { return [key(reference), { reason: readActionErrorCodeV1(error) ?? 'action_failed' }]; }
       }
-      const openOwn = openIndexedOwn(reference);
+      const openOwn = options.readCarriedDefinition ?? openIndexedOwn(reference);
       if (openOwn) {
         try { return [key(reference), { trigger: await openOwn(reference) }]; }
         catch (error) { return [key(reference), { reason: readActionErrorCodeV1(error) ?? 'action_failed' }]; }

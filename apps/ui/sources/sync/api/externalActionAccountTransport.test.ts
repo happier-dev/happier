@@ -1827,6 +1827,19 @@ describe('captured Account Action response decoding', () => {
         // This person has not saved a default account for any Agent yet.
         homes.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
         homes.answer(serverId, 'POST /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'updated', revision: 1, cursor: 1 } });
+        // Two of this person's rules: one about starting Sessions, one about something else.
+        const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+        const { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } = await import('@happier-dev/protocol/automations/automationActionTriggerV1');
+        const rule = (triggerId: string, ruleActionId: string) => ({ kind: 'action' as const, phase: 'before' as const, mode: 'notify' as const,
+            actionIds: [ruleActionId], filter: { v: 1 as const, all: [{ op: 'eq' as const, field: '/machineId', value: `private ${triggerId}` }] } });
+        const ruleRow = (triggerId: string, ruleActionId: string) => ({ automationId: 'own-rules', triggerId, triggerRevision: 4,
+            workflowId: 'rule-workflow', workflowRevision: 1, ownerAccountId: captured.accountId, actionIds: [ruleActionId], phase: 'before', mode: 'notify',
+            ownDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', randomBytes: getRandomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+                binding: { v: 1, automationId: 'own-rules', triggerId, triggerRevision: 4, triggerKind: 'action' }, definition: rule(triggerId, ruleActionId) }) });
+        homes.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: { v: 1, rows: [
+            ruleRow('before-session', 'session.spawn_new'), ruleRow('before-archive', 'session.archive')] } });
         const requesterDisclosure = { custodianAccountId: custodian.accountId, effectiveAccessClass: 'full' as const };
         const actionPath = `/v1/actions/${actionId}`;
         const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
@@ -1888,6 +1901,10 @@ describe('captured Account Action response decoding', () => {
             accounts: [{ account: { service: ownCodex.service, accountId: 'own-account' },
             content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCodex.revision,
                 payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownCodex.expiry } } } }] });
+        // That computer checks the person's rule before each step's Session, so only that rule's condition goes along.
+        expect(opened.workflowRunBirth.sessionStartRules).toEqual([{ automationId: 'own-rules', triggerId: 'before-session', triggerRevision: 4,
+            trigger: rule('before-session', 'session.spawn_new') }]);
+        expect(JSON.stringify(opened)).not.toContain('private before-archive');
         // One read for the start itself; creating the missing list of defaults needs no Settings.
         expect(homes.requestsFor('/v2/account/settings')).toHaveLength(1);
         const carried = JSON.stringify(opened);

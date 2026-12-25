@@ -262,6 +262,7 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   openActionTrigger?: (automation: AutomationDefinitionDetail,
     trigger: Extract<AutomationDefinitionDetail['triggers'][number], { kind: 'action' }>) => Promise<import('../../automations/automationActionTriggerV1.js').AutomationActionTrigger>;
   openOwnActionTrigger?: (reference: ActionAutomationSelectedTriggerV1) => Promise<import('../../automations/automationActionTriggerV1.js').AutomationActionTrigger>;
+  readCarriedActionTrigger?: (reference: ActionAutomationSelectedTriggerV1) => import('../../automations/automationActionTriggerV1.js').AutomationActionTrigger;
   openSharedActionTrigger?: (reference: ActionAutomationSelectedTriggerV1, caller: Caller)
     => Promise<import('../../automations/automationActionTriggerV1.js').AutomationActionTrigger>;
   openPluginEventTrigger?: (automation: AutomationDefinitionDetail,
@@ -279,6 +280,8 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
 export interface WorkflowTriggerActions {
   /** Host-private selected envelope reader; no editor projection or Workflow resolution. */
   prepareActionMatching(accountId: string): ActionAutomationPrepareMatchingV1;
+  /** This Account's own rules opened for a computer that can't open them. One that doesn't open is left out. */
+  openOwnActionTriggers(references: readonly ActionAutomationSelectedTriggerV1[]): Promise<import('../../automations/automationActionTriggerV1.js').OpenedActionTriggerV1[]>;
   prepareMutation: (args: WorkflowActionExecuteArgs<WorkflowTriggerMutationActionId>)
     => Promise<Pick<Caller, 'workflowTriggerMutationAdmission'>>;
   readActorConsent: (input: WorkflowActorConsentReadSelection & Readonly<{
@@ -1482,12 +1485,20 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     prepareActionMatching: (accountId: string) => createActionAutomationPrivateMatchingV1({ accountId,
       readDefinition: findRetained,
       ...(deps.openOwnActionTrigger ? { readOwnDefinition: deps.openOwnActionTrigger } : {}),
+      ...(deps.readCarriedActionTrigger ? { readCarriedDefinition: deps.readCarriedActionTrigger } : {}),
       ...(deps.openSharedActionTrigger ? { readSharedDefinition: deps.openSharedActionTrigger } : {}),
       openTrigger: async (row, trigger) => {
         if (!deps.openActionTrigger) refuse('target_unavailable');
         return deps.openActionTrigger(row, trigger);
       },
     }),
+    openOwnActionTriggers: async (references: readonly ActionAutomationSelectedTriggerV1[]) => (await Promise.all(references.map(async reference => {
+      const { automationId, triggerId, triggerRevision } = reference;
+      // A rule linked to a shared Workflow lies under that Workflow's key, also for its owner.
+      const open = reference.ownDefinitionEnvelope ? deps.openOwnActionTrigger : deps.openSharedActionTrigger;
+      const trigger = await open?.(reference, {}).catch(() => undefined);
+      return trigger ? [{ automationId, triggerId, triggerRevision, trigger }] : [];
+    }))).flat(),
     prepareMutation: async (args: WorkflowActionExecuteArgs<WorkflowTriggerMutationActionId>) => {
       if (args.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID) {
         const input = parseWorkflowActionInput(WorkflowTriggerAddRequestV1Schema, args.input);

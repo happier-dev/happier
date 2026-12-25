@@ -160,7 +160,9 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   device confirms the start, makes the Run key and seals it to the
   installation's X-Wing key together with the guest's sign-in, start limits and
   the saved Workflows this start uses (`WorkflowRunBirthV1Schema`,
-  `workflowRunSourcesV1.ts`). No Account or recovery key goes along. The
+  `workflowRunSourcesV1.ts`). The conditions of the guest's own Automations for
+  starting a Session go along too (`sessionStartRules`), so that Machine can check
+  them before each step's Session; its owner can read them. No Account or recovery key goes along. The
   requester custody of that one Run keeps the sign-in, the Run key and the
   guest's public key named in the sealed start until the Run ends. A different
   key named by Home later ends the step with `recipient_changed`. The held Run

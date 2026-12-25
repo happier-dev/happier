@@ -109,6 +109,13 @@ export const ActionAutomationTriggerReferenceV1Schema = lazyZodSchema(() => {
   });
 });
 
+/** One rule's private definition at exactly this revision, opened by its owner's device for a computer that can't open it. */
+export const OpenedActionTriggerV1Schema = lazyZodSchema(() => z.strictObject({
+  automationId: z.string(), triggerId: AutomationTriggerIdSchema, triggerRevision: AutomationTriggerRevisionSchema,
+  trigger: AutomationActionTriggerSchema,
+}));
+export type OpenedActionTriggerV1 = Readonly<z.infer<typeof OpenedActionTriggerV1Schema>>;
+
 /** Consent rows refer to the shared trigger; their reviewed facts remain private. */
 export const ActionAutomationConsentReferenceV1Schema = lazyZodSchema(() => {
   const reference = ActionAutomationTriggerReferenceV1Schema.shape;

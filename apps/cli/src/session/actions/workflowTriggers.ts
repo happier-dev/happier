@@ -209,6 +209,8 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
     })),
     randomBytes: getRandomBytes,
     newId: () => randomUUID(),
+    // For a Run held for somebody whose Account key isn't here, its sealed start says what their rules are.
+    ...(params.credentials.heldWorkflowRun ? { carriedActionTriggers: params.credentials.heldWorkflowRun.birth.sessionStartRules ?? [] } : {}),
     ...(params.sessionList ? { sessionList: params.sessionList } : {}),
     ...(params.sessionRead ? { sessionRead: params.sessionRead } : {}),
     ...(params.resolveAgentStartContext ? { resolveAgentStartContext: params.resolveAgentStartContext } : {}),

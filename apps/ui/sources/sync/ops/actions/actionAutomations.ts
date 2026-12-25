@@ -1,5 +1,7 @@
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationChecksV1, createActionAutomationHttpPortV1,
   readActionAutomationIndexUpdateV1, type MatchingActionAutomationPortV1, type WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { ActionAutomationIndexV1Schema, type OpenedActionTriggerV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAutomationJsonOrThrow } from '@/sync/api/automations/apiAutomationHttp';
 import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -105,6 +107,16 @@ export function createUiActionAutomationPortV1(account: LazyActionAccountContext
   indexes.set(key, { token, port, dispose });
   retirement = lifetime.onRetire(dispose);
   return bindWorkflowActionAutomationChecksV1(port, checks);
+}
+
+/** This person's own rules around a Session start, for a computer that starts Sessions for them but can't open their rules. */
+export async function readOwnSessionStartRulesInContext(account: LazyActionAccountContext, signal?: AbortSignal): Promise<OpenedActionTriggerV1[]> {
+  const response = await account.request(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { method: 'GET', ...(signal ? { signal } : {}) },
+    { includeAuth: true, retry: 'none' });
+  const index = ActionAutomationIndexV1Schema.parse(await readAutomationJsonOrThrow(response));
+  const own = index.rows.flatMap(row => 'phase' in row && row.ownerAccountId === account.accountId
+    && row.actionIds.includes(SESSION_SPAWN_NEW_ACTION_ID_V1) ? [row] : []);
+  return own.length === 0 ? [] : await createUiWorkflowAction({ account }).openOwnActionTriggers(own);
 }
 
 /** Existing synced structural upserts are sufficient; no fetch is made for a push. */

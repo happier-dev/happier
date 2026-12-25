@@ -84,6 +84,7 @@ import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaul
 import { SessionSpawnPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { WorkflowMaterializationLaunchFactsSchema } from '../../automations/automationArmedWorkflowMaterialV1.js';
+import { OpenedActionTriggerV1Schema } from '../../automations/automationActionTriggerV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { WorkflowRunSavedSourceV1Schema, type WorkflowRunSavedSourceV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { readsWorkspaceSyncRequestRowsV1, WorkspaceSyncRequestRowsV1Schema, type WorkspaceSyncRequestRowsV1 } from '../../workspaces/workspaceSyncRequestRowsV1.js';
@@ -506,6 +507,8 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   /** The guest's start limits, read on their own device; the other computer can't open their Settings. */
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
   signIns: z.optional(WorkflowRunSignInsV1Schema),
+  /** The guest's own rules before and after a Session starts. Their conditions are sealed for the guest's devices only. */
+  sessionStartRules: z.optional(z.array(OpenedActionTriggerV1Schema)),
 }));
 export type WorkflowRunBirthV1 = Readonly<z.infer<typeof WorkflowRunBirthV1Schema>>;
 

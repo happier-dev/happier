@@ -222,6 +222,7 @@ export type UiWorkflowAction = WorkflowActionExecute
     & ((args: WorkflowActionExecuteArgs, confirmation: WorkflowStartConfirmation) => ReturnType<WorkflowActionExecute>)
     & Readonly<{
     actionAutomationChecks: ReturnType<typeof createWorkflowActorConsentPortV1> & Required<Pick<ActionAutomationPortV1, 'wait' | 'cancel'>>;
+    openOwnActionTriggers: ReturnType<typeof createAccountWorkflowTriggerActions>['openOwnActionTriggers'];
     prepareTriggerMutation: NonNullable<WorkflowActionExecute['prepareTriggerMutation']>;
     checkRetryApproval: NonNullable<WorkflowActionExecute['checkRetryApproval']>;
     /** The start's effective target, including a Project inherited from the origin Session. */
@@ -263,7 +264,8 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const prepareTriggerMutation: UiWorkflowAction['prepareTriggerMutation'] = args => read().prepareTriggerMutation(args);
     const checkRetryApproval: UiWorkflowAction['checkRetryApproval'] = args => read().checkRetryApproval(args);
     const resolveStartContext: UiWorkflowAction['resolveStartContext'] = args => read().resolveStartContext(args);
-    return Object.assign(execute, { actionAutomationChecks, prepareTriggerMutation, checkRetryApproval, resolveStartContext });
+    const openOwnActionTriggers: UiWorkflowAction['openOwnActionTriggers'] = references => read().openOwnActionTriggers(references);
+    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers, prepareTriggerMutation, checkRetryApproval, resolveStartContext });
 }
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
@@ -1153,7 +1155,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             await executeAccount.cancelAutomaticCheck(args);
         },
     };
-    return Object.assign(execute, { actionAutomationChecks,
+    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers: triggers.openOwnActionTriggers,
         resolveStartContext: async (rawArgs: WorkflowActionExecuteArgs<'workflow.run.start'>) => {
             const context = normalizeAccountCallerContext(rawArgs.context);
             const resolved = context ? await resolveStartContext({ ...rawArgs, context }) : context;

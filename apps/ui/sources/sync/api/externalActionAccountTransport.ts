@@ -1182,8 +1182,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     const signIns = await readWorkflowRunSignInsInContext(account, { request: confirmedRun.data, savedSources: workflowRunSources },
                         root.machineId, params.signal);
+                    // Their conditions are sealed for this person's devices, and the rules run before every step's Session.
+                    const { readOwnSessionStartRulesInContext } = await import('@/sync/ops/actions/actionAutomations');
+                    const sessionStartRules = await readOwnSessionStartRulesInContext(account, params.signal);
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,
-                        launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings), ...(signIns ? { signIns } : {}) };
+                        launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings), ...(signIns ? { signIns } : {}),
+                        ...(sessionStartRules.length > 0 ? { sessionStartRules } : {}) };
                     account.assertCurrent();
                 }
             } catch (error) {

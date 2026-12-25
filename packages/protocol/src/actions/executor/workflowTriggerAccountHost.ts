@@ -100,7 +100,7 @@ import {
   SavedHealthTransitionSourceV1Schema,
 } from '../../deployments/healthCheckSourceV1.js';
 import { canonicalizeAutomationSessionLifecycleStructuralConfiguration, projectAutomationSessionLifecycleStructuralConfiguration } from '../../automations/automationSessionLifecycle.js';
-import { AutomationActionTriggerSchema, AutomationActionTriggerDefinitionEnvelopeV1Schema, projectAutomationActionTriggerStructuralV1, type AutomationActionTrigger } from '../../automations/automationActionTriggerV1.js';
+import { AutomationActionTriggerSchema, AutomationActionTriggerDefinitionEnvelopeV1Schema, projectAutomationActionTriggerStructuralV1, type AutomationActionTrigger, type OpenedActionTriggerV1 } from '../../automations/automationActionTriggerV1.js';
 import { unavailableActionAutomationMatchingV1, type ActionAutomationPrivateMatchingV1, type ActionAutomationSelectionV1 } from './actionAutomationAdmission.js';
 import { actionAutomationTriggerKeyV1 } from '../../approvals/approvalAutomaticChecks.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
@@ -168,6 +168,8 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   randomBytes: (length: number) => Uint8Array;
   newId: () => string;
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
+  /** Set on a computer that can't open this Account's rules: those its sealed start brought along. */
+  carriedActionTriggers?: readonly OpenedActionTriggerV1[];
 }> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type RequesterScopeTrigger = Readonly<{
@@ -1389,6 +1391,13 @@ if (trigger.kind === 'sessionLifecycle') {
     prepareBirthTrigger: async (automationId, triggerId, trigger) => preparePrivateTrigger(automationId, triggerId, 0, trigger, await params.resolveEncryption()),
     openActionTrigger: async (row, trigger) => (await storedAction(row, trigger.id, await resolveReadEncryption())).definition,
     openOwnActionTrigger,
+    ...(params.carriedActionTriggers ? { readCarriedActionTrigger: reference => {
+      const carried = params.carriedActionTriggers?.find(rule => rule.automationId === reference.automationId
+        && rule.triggerId === reference.triggerId && rule.triggerRevision === reference.triggerRevision);
+      if (!carried) unavailable();
+      assertStoredActionDefinitionMatches(carried.trigger, reference);
+      return carried.trigger;
+    } } : {}),
     openSharedActionTrigger: async (reference) => {
       if (!reference.sharedDefinitionEnvelope) unavailable();
       const binding = AutomationTriggerDefinitionBindingV1Schema.parse({ v: 1, automationId: reference.automationId,
@@ -1589,6 +1598,7 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
         return match(evidence, selected);
       };
     },
+    openOwnActionTriggers: references => readWithAccountWitness(owner => owner.openOwnActionTriggers(references)),
     list: (raw, caller, options) => readWithAccountWitness(owner => owner.list(raw, caller, options)),
     listSubjects: raw => readWithAccountWitness(owner => owner.listSubjects(raw)),
     saveWorkflowSchedule: (input, caller) => writeWithAccountWitness(owner => owner.saveWorkflowSchedule(input, caller)),
