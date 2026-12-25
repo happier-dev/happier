@@ -106,7 +106,6 @@ export async function readRequesterHomeWithinActionLifetime<T>(read: () => Promi
     signal.throwIfAborted();
     try { return await read(); }
     catch (error) {
-      signal.throwIfAborted();
       try { rethrowRequesterHomeReadFailure(error); }
       catch (classified) {
         if (!isPluginError(classified) || classified.code !== 'project_requester_home_unavailable'
@@ -114,6 +113,8 @@ export async function readRequesterHomeWithinActionLifetime<T>(read: () => Promi
         await delayUnrefAbortable(resolveOfflineReconnectionBackoffDelayMs(++failures), signal);
         continue;
       }
+      // A refusal the Home already gave outlives a later cancellation; an unnamed failure doesn't.
+      signal.throwIfAborted();
       throw error;
     }
   }

@@ -66,6 +66,18 @@ it('paces sustained unavailable preparation reads with the Home policy and cance
   }
 });
 
+it.each([
+  ['a named refusal', { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' }, { errorCode: 'credential_scope_denied' }],
+  ['an unavailable Home', { response: { status: 503 } }, { name: 'AbortError' }],
+  ['an unnamed failure', new Error('aborted read'), { name: 'AbortError' }],
+])('settles %s that the caller cancels right after', async (_name, failure, settled) => {
+  const caller = new AbortController();
+  await expect(readRequesterHomeWithinActionLifetime(async () => {
+    caller.abort();
+    throw failure;
+  }, caller.signal)).rejects.toMatchObject(settled);
+});
+
 it('preserves requester custody across unavailable observations and recovers safe reads inside the caller lifetime', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'requester-currentness-'));
   const channel = await createRequesterCurrentnessSocketHarness();
