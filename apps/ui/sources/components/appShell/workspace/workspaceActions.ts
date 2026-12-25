@@ -497,6 +497,8 @@ export function createWorkspaceActionAdapter(input: Readonly<{
                             ...('groupId' in data && data.groupId ? { groupId: data.groupId } : {}),
                             ...('beforeTabId' in data ? { beforeTabId: data.beforeTabId } : {}),
                             mode, reuseExisting,
+                            // A phone's rail keeps the tab the file was opened from.
+                            ...(input.phone && mode === 'preview' && !tabId && !('replace' in data && data.replace) ? { retainSourceTab: true } : {}),
                             ...('replace' in data ? { replace: data.replace } : {}),
                             ...(measurement ? { availableSizePx: measurement.availableSizePx, minimumFirstSizePx: measurement.minimumExistingSizePx } : {}),
                         })) { cancelFind?.(); return workspaceActionFailure('workspace_destination_unavailable'); }
