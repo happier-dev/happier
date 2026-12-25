@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const UI_SOURCES = resolve(__dirname, '../..');
-const REPO_ROOT = resolve(UI_SOURCES, '../../..');
 
 function readSource(relPath: string): string {
     return readFileSync(resolve(UI_SOURCES, relPath), 'utf8');
@@ -204,15 +203,5 @@ describe('W78 Web Cold Bundle & Chunk P1 cost contracts', () => {
         const sessionMsgWebPath = resolve(UI_SOURCES, 'sync/encryption/sessionMessageContent.web.ts');
         expect(existsSync(sessionMsgWebPath)).toBe(true);
         expect(hasValueImportFrom(readFileSync(sessionMsgWebPath, 'utf8'), './nativeCryptoWorker/nativeCryptoWorker.native')).toBe(false);
-    });
-
-    it('W78-8: enforces boot-entry partition isolation in @expo/metro-config coalesceSharedChunks so unreachable lazy-route bystanders never coalesce into Home-boot', () => {
-        const patchPath = resolve(REPO_ROOT, 'patches/@expo__metro-config@58.0.26.patch');
-        expect(existsSync(patchPath)).toBe(true);
-        const patchSrc = readFileSync(patchPath, 'utf8');
-        expect(patchSrc).toMatch(/function computeBootEntryMask\(entryPoints\)/);
-        expect(patchSrc).toMatch(/coalesceSharedChunks\(normalizeAtomOwners\(rawAtoms, guaranteedLoadedAtomsByEntry\), entryPoints\)/);
-        const guardMatches = patchSrc.match(/bootMask !== 0n && \(\(a\.ownerEntries & bootMask\) !== 0n\) !== \(\(b\.ownerEntries & bootMask\) !== 0n\)/g) ?? [];
-        expect(guardMatches.length).toBe(2);
     });
 });

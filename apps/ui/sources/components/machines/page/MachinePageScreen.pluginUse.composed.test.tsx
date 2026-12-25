@@ -10,7 +10,7 @@ import { DaemonContributionRegistryProjectionDescribeRequestSchema, PluginProjec
 import { normalizePluginUiDestinationBindingV1, computePluginUiArtifactFileSetSha256DigestV1,
     computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createMachineReadBatchResponseFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -66,9 +66,10 @@ afterEach(async () => {
 });
 
 it.each([
-    { title: 'opens the addressed owner installed materialization Machine page for a Use viewer without Account installation census', tab: 'plugin' },
-    { title: 'limits the Machine Overview projection to the tab catalog and its translation resources', tab: 'overview' },
-])('$title', async ({ tab }) => {
+    { title: 'opens the page of a plugin installed on the viewer\'s own Machine without Account installation census', tab: 'plugin', custodianId: 'viewer-b' },
+    { title: 'says where the plugin is instead of running its native page from another person\'s Machine', tab: 'plugin', custodianId: 'owner-a' },
+    { title: 'limits the Machine Overview projection to the tab catalog and its translation resources', tab: 'overview', custodianId: 'owner-a' },
+])('$title', async ({ tab, custodianId }) => {
     boundary.tab = tab;
     if (tab === 'plugin') {
         installReactDomPortalBoundaryForTests();
@@ -85,12 +86,14 @@ it.each([
     await prepareSessionDraftPersistenceStorage();
     const serverIdentityId = 'srv_machine_plugin_use';
     const pluginId = 'acme.machine-use';
+    const own = custodianId === 'viewer-b';
     const machine = createMachineFixture({ id: 'owner-machine', active: true, activeAt: Date.now(), storageMode: 'plain',
-        isShared: true, access: { role: 'use', custodian: { accountId: 'owner-a', displayName: 'Owner A' },
-            resourceMode: 'plain', accessState: 'ready' }, daemonState: pluginArtifactTransferDaemonState });
+        ...(own ? {} : { isShared: true, access: { role: 'use' as const, custodian: { accountId: custodianId, displayName: 'Owner A' },
+            resourceMode: 'plain' as const, accessState: 'ready' as const } }), daemonState: pluginArtifactTransferDaemonState });
     const other = createMachineFixture({ id: 'unopened-machine', active: true, activeAt: Date.now(), storageMode: 'plain', daemonState: pluginArtifactTransferDaemonState });
     const machineRows = new Map([
-        [machine.id, createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: 'owner-a', role: 'use', machine })],
+        [machine.id, own ? createPlainMachineRowFixture({ id: machine.id, accountId: custodianId, machine })
+            : createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: custodianId, role: 'use', machine })],
         [other.id, createPlainSharedMachineRowFixture({ id: other.id, custodianAccountId: 'owner-a', role: 'use', machine: other })],
     ]);
     const machineRowReads: Array<Readonly<{ machineIds: readonly string[]; usesViewerCredentials: boolean }>> = [];
@@ -121,16 +124,15 @@ it.each([
         if (!account.readTransport) throw new Error('Expected captured viewer Machine read transport');
         const machineIds = [machine.id, other.id, 'unknown-machine'];
         const rows = await readMachineRows({ readTransport: account.readTransport, machineIds, fresh: true });
-        expect(rows.get(machine.id)).toMatchObject({ id: machine.id,
-            access: { role: 'use', custodian: { accountId: 'owner-a' } } });
+        expect(rows.get(machine.id)).toMatchObject({ id: machine.id, access: { custodian: { accountId: custodianId } } });
         expect(rows.get(other.id)).toMatchObject({ id: other.id, access: { custodian: { accountId: 'owner-a' } } });
         expect(rows.get('unknown-machine')).toBeNull();
         expect(machineRowReads).toContainEqual({ machineIds, usesViewerCredentials: true });
     } finally { account.dispose(); }
     await sync.refreshMachines();
     storage.setState({ isDataReady: true, isSessionDraftsReady: true, profileScope: lifetime.scope, settingsScope: lifetime.scope });
-    expect(storage.getState().machines[machine.id]).toMatchObject({ id: machine.id, storageMode: 'plain', isShared: true,
-        access: { role: 'use', custodian: { accountId: 'owner-a' } } });
+    expect(storage.getState().machines[machine.id]).toMatchObject({ id: machine.id, storageMode: 'plain',
+        access: { custodian: { accountId: custodianId } } });
     const sourceCustody = { kind: 'development' as const, registeredRootId: 'owner-plugin-root' };
     const origin: PluginMachineExecutionOriginV1 = { serverIdentityId,
         materializationRef: { machineId: machine.id, pluginId, materializationId: 'owner-materialization' } };
@@ -220,6 +222,16 @@ it.each([
         });
         expect(described).toEqual([machine.id]);
         expect(sectionDemands).toEqual([['familiesById.pluginUi', 'resourcesById']]);
+        return;
+    }
+    if (!own) {
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.getTextContent()).toContain('pluginRuntime.codeFromOtherComputer');
+        }, { timeout: 5_000 });
+        expect(new Set(described)).toEqual(new Set([machine.id]));
+        const methods = boundary.rpc.mock.calls.map(([request]) => request.method);
+        expect(methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ || artifacts.handles(method))).toEqual([]);
         return;
     }
     await vi.waitFor(async () => {

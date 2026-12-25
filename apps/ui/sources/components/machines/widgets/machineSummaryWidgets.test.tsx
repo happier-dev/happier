@@ -2472,9 +2472,9 @@ describe('Machines widget presentation', () => {
           if (['reason', 'content', 'off', 'on'].includes(result.event)) expect(result.siblings, result.event).toBe(0);
           else expect(result.siblings, result.event).toBeLessThan(10);
           expect(result.monitoring, result.event).toBeLessThanOrEqual(Math.max(1, result.admits));
-          // A column or window boundary can mount a new meter, which reads its own
-          // passive identity while credentials settle. Surviving demand projects at most the changed target.
-          expect(result.identities, result.event).toBeLessThanOrEqual(1 + result.observers * 2);
+          // Each row that enters the window reads its identity three times: the window's demand, its own meter and
+          // the live stream that it opens. Surviving demand projects at most the changed target.
+          expect(result.identities, result.event).toBeLessThanOrEqual(1 + result.observers * 3);
           expect(result.keys, result.event).toBeLessThanOrEqual(1 + result.observers);
           expect(result.named, result.event).toBeLessThanOrEqual(attentionCount * 2);
         }
