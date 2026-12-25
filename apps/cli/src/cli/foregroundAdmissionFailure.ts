@@ -41,7 +41,7 @@ export function createForegroundAdmissionError(
     const recovery = reason === 'child_required'
       ? 'Open this Project in its Devcontainer child.'
       : reason === 'project_setup_consent_required' || reason === 'project_setup_effect_changed'
-        ? 'Review this Project’s setup before starting the Agent.'
+        ? 'Allow this Project’s setup in Happier, then start the Agent again.'
         : 'Review this Project’s setup and native environment before trying again.';
     return new Error(`Project launch refused (${reason}). ${recovery}`);
   }

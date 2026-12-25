@@ -13,6 +13,9 @@ const execute = vi.fn();
 const resolveMachineTarget = vi.fn();
 const createCliActionExecutorFromCredentials = vi.fn(() => ({ execute, resolveMachineTarget }));
 const readStoredCredentials = vi.hoisted(() => vi.fn());
+// The Home's change socket.
+const observeAccountChanges = vi.hoisted(() => vi.fn<typeof import('@/api/observeAccountChanges').observeAccountChanges>());
+vi.mock('@/api/observeAccountChanges', () => ({ observeAccountChanges }));
 
 vi.mock('@/session/actions/createCliActionExecutorFromCredentials', () => ({
   createCliActionExecutorFromCredentials,
@@ -47,6 +50,7 @@ beforeEach(async () => {
   resolveMachineTarget.mockReset();
   resolveMachineTarget.mockResolvedValue({ ok: true, machineId: 'machine-1' });
   createCliActionExecutorFromCredentials.mockClear();
+  observeAccountChanges.mockReset().mockReturnValue({ dispose: async () => {} });
   readStoredCredentials.mockReset();
   readStoredCredentials.mockResolvedValue({
     token: 'token_test',
@@ -791,6 +795,39 @@ describe('happier session create (action executor)', () => {
     } finally {
       output.restore();
     }
+  });
+
+  it.each([true, false])('says where to allow a Project setup that holds the typed start (waiting: %s)', async waiting => {
+    let finish!: () => void;
+    const answered = new Promise<void>(resolve => { finish = resolve; });
+    let birth!: () => void;
+    observeAccountChanges.mockImplementation((_options, handlers) => { birth = () => handlers.onChange(); birth(); return { dispose: async () => {} }; });
+    const operation = { version: 1, revision: 1, operationId: 'original-startup', actionId: 'session.spawn_new', requestId: 'attempt-9',
+      state: 'running', scope: { accountId: 'account', machineId: 'machine-1' }, title: 'Start Session', createdAt: 1, startedAt: 1, cancellation: 'supported' };
+    let born = false;
+    execute.mockImplementation(async (actionId: string, input: unknown) => {
+      if (actionId === 'session.spawn_new') { born = true; birth(); await answered; return sessionSpawnSuccess('sess-held'); }
+      if (actionId === 'action.operations.list') {
+        expect(input).toMatchObject({ machineId: 'machine-1', requestIdentity: { actionId: 'session.spawn_new', requestId: 'attempt-9' } });
+        return { ok: true, result: { items: born ? [operation] : [], nextCursor: null } };
+      }
+      expect(input).toMatchObject({ operationId: 'original-startup', waitForTerminal: true, includeSetupReview: true });
+      setTimeout(finish, 0);
+      return { ok: true, result: { kind: 'found', operation: waiting ? { ...operation, revision: 2,
+        domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: 'server-1', machineId: 'machine-1', workspaceRefId: 'workspace-1', cwd: '/tmp' },
+        setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required',
+        reviewedEffect: {}, reviewedEffectDigest: 'digest' } } : { ...operation, revision: 2, state: 'succeeded', settledAt: 2 } } };
+    });
+    const output = captureConsoleJsonOutput();
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await handleSessionCommand(['create', '--path', '/tmp', '--spawn-attempt-id', 'attempt-9', '--json'], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: null }),
+      });
+      expect(output.json()).toMatchObject({ ok: true, data: { session: { id: 'sess-held' } } });
+      expect(stderr.mock.calls.flat().join('\n')).toBe(waiting
+        ? 'Setup approval required (project_setup_consent_required). Open the Session in Happier and approve the setup to continue.' : '');
+    } finally { stderr.mockRestore(); output.restore(); }
   });
 
   it('returns the existing operation address when creation is accepted', async () => {

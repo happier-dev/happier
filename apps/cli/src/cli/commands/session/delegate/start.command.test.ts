@@ -226,7 +226,7 @@ describe('happier session delegate start command', () => {
     try {
       await handleSessionCommand(['delegate', 'start', 'sess-delegate', 'Find the file.', '--role', 'scout', '--json'],
         { readCredentialsFn: async () => credentials });
-      expect(execute.mock.calls.map(call => call[0])).toEqual(['subagents.delegate.start']);
+      expect(execute.mock.calls.map(call => call[0])).toEqual(['subagents.delegate.start', 'session.status.get']);
       expect(execute.mock.calls[0]?.[1]).toMatchObject({ roleId: 'scout', instructions: 'Find the file.' });
     } finally {
       output.restore();

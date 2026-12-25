@@ -125,15 +125,23 @@ export async function cmdSessionReviewStart(
     ...(receipt.reviewRound ? { reviewRound: receipt.reviewRound } : {}),
   };
 
+  const printSetupNotice = async () => {
+    // An API token calls only the Actions it was given.
+    if (credentials.credentialProvenance === 'api_token') return;
+    await (await import('@/cli/actions/projectSetupApprovalNotice')).printRunProjectSetupApprovalNotice(
+      (actionId, request) => executor.execute(actionId, request, { defaultSessionId: sessionId }), sessionId);
+  };
   if (json) {
     await printJsonEnvelope({
       ok: true,
       kind: 'session_review_start',
       data,
     });
+    await printSetupNotice();
     return;
   }
 
   console.log(chalk.green('✓'), 'review started');
   await writeJsonStdout(data, { pretty: true });
+  await printSetupNotice();
 }

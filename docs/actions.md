@@ -2342,7 +2342,11 @@ still ask by default through the existing Action approval policy.
 In 0.3 development, Project setup effect review uses the `projects.prepare`
 approval default and its original surface's waiver. Waiving review permits only
 that invocation; it writes no remembered Project trust and grants no agent
-authority to approve setup. Explicit human trust decisions still bind the
+authority to approve setup. A Run or Session start that a person types doesn't
+allow a setup nobody allowed yet: the launch waits, and
+`apps/cli/src/cli/actions/projectSetupApprovalNotice.ts` tells the terminal
+what waits and where to answer. A remembered grant or the `cli` waiver runs it
+without a question. Explicit human trust decisions still bind the
 current Project and effect. Service Move and public-link controls consume the
 same Action policy and read the targeted Home's settings. Service Start/Restart
 effect review also follows the invoking Action's policy; waived review still

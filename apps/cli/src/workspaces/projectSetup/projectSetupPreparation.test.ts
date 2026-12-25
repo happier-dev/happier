@@ -494,6 +494,22 @@ describe('current Project setup effect and preparation admission', () => {
             .toMatchObject({ kind: 'pendingApproval', code: 'project_setup_effect_changed' });
     });
 
+    it.each(['execution.run.start', 'session.spawn_new'])('asks about a setup nobody allowed yet when a person types %s, and not about an allowed one', async actionId => {
+        const { input } = await fixture({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
+        const plan = await reviewed(input);
+        const post = trustTransport(null);
+        const typed = { ...input, approvalContext: { surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+            operationAcceptance: { operationId: 'typed-start', actionId, accept() {} } } };
+        expect(await prepareProjectSetup(typed)).toMatchObject({ kind: 'pendingApproval', code: 'project_setup_consent_required' });
+        expect(await prepareProjectSetup({ ...typed, secretEnvironment: withSavedSecretMaterializer({
+            accountSettings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.prepare': ['cli'] } } }, settingsSecretsReadKeys: [],
+        }) })).toMatchObject({ kind: 'prepared', consent: 'thisTime' });
+        post.mockResolvedValue({ status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: {
+            project: input.projectAssociation.project, reviewedEffectDigest: plan.reviewedEffectDigest, approvedAtMs: 1,
+        } } } });
+        expect(await prepareProjectSetup(typed)).toMatchObject({ kind: 'prepared', consent: 'trusted' });
+    });
+
     it('consumes the exact setup reviewed in an admitted Move without trusting a public parent projection or changed target effects', async () => {
         const { root, input } = await fixture({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
         trustTransport(null);

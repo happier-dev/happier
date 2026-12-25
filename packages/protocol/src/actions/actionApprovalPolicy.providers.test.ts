@@ -103,6 +103,7 @@ describe('Provider Settings present-user approval policy', () => {
     ['lets other people in', 'teams.policy.set'], ['lets other people in', 'teams.restore'], ['lets other people in', 'teams.groups.restore'],
     ['adds a computer to the Account', 'machines.pairing.create'],
     ['is taken only from the App', 'machines.replacement.set'], ['shows what the host found', 'deployments.rollback'], ['shows what the host found', 'plugins.install'],
+    ['shows the repository’s setup commands', 'projects.prepare'],
   ] as const)('still asks about a typed command that %s: %s', async (_reason, actionId) => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');

@@ -101,7 +101,7 @@ describe('happier session review start command', () => {
       );
 
       expect(output.json()).toEqual(expect.objectContaining({ ok: true, kind: 'session_review_start' }));
-      expect(execute).toHaveBeenLastCalledWith('review.start', expect.objectContaining({
+      expect(execute).toHaveBeenCalledWith('review.start', expect.objectContaining({
         reviewers, sourceSession, outputs: ['walkthrough'], scope: 'changes',
       }), { defaultSessionId: 'sess-review-1' });
     } finally {

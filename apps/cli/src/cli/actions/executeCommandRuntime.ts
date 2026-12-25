@@ -745,7 +745,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     ]);
     const pendingSetup = ProjectSetupConsentRequiredV1Schema.safeParse(payload);
     if (pendingSetup.success) {
-      console.error(`Setup approval required (${pendingSetup.data.code}). Approve setup in Happier to continue.`);
+      (await import('./projectSetupApprovalNotice')).printProjectSetupApprovalNotice(pendingSetup.data.code);
       process.exitCode = finiteOutcome.finiteActionExitCode('approval_waiting');
       return;
     }
@@ -872,7 +872,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
             : observedStreamExitCode;
 
         if (settledOp.setupReview) {
-          console.error(`Setup approval required (${settledOp.setupReview.code}). Approve setup in Happier to continue.`);
+          (await import('./projectSetupApprovalNotice')).printProjectSetupApprovalNotice(settledOp.setupReview.code);
           process.exitCode = finiteOutcome.finiteActionExitCode('approval_waiting');
           return;
         }
@@ -951,7 +951,12 @@ export async function runParsedActionCliCommand(params: Readonly<{
   }
   if (presentation?.presentSuccess) {
     try {
-      if (await presentation.presentSuccess(payload, context)) return;
+      if (await presentation.presentSuccess(payload, context)) {
+        if (command.actionId === 'execution.run.start' && !isSessionMcp && followUpExecute && typeof input.sessionId === 'string') {
+          await (await import('./projectSetupApprovalNotice')).printRunProjectSetupApprovalNotice(followUpExecute, input.sessionId);
+        }
+        return;
+      }
     } catch {
       // Presentation is deliberately downstream of the completed Action. A
       // stale or stricter friendly presenter must never reinterpret or replay

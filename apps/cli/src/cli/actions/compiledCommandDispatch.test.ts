@@ -573,7 +573,7 @@ describe('compiled Action CLI command dispatch', () => {
       '--agent', 'agent:happier.agent.codex/codex',
       '--instructions', 'Investigate the failure.',
     ]);
-    expect(executions).toEqual([{
+    expect(executions.filter(({ actionId }) => actionId !== 'session.status.get')).toEqual([{
       actionId: 'execution.run.start',
       input: {
         sessionId: 'session_1',
@@ -631,7 +631,8 @@ describe('compiled Action CLI command dispatch', () => {
       '--input-json', JSON.stringify(canonicalInput),
       '--cwd', '/repo', '--machine', 'machine_7', '--json',
     ]);
-    expect(executions).toEqual([{ actionId: 'execution.run.start', input: { ...canonicalInput, cwd: '/repo' } }]);
+    expect(executions.filter(({ actionId }) => actionId !== 'session.status.get'))
+      .toEqual([{ actionId: 'execution.run.start', input: { ...canonicalInput, cwd: '/repo' } }]);
   });
 
   it('rejects conflicting Machine spellings before authenticating or dispatching', async () => {

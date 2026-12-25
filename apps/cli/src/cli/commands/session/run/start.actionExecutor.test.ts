@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ProjectDefinitionInspectInputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ExecutionRunIntentSchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 
@@ -125,6 +126,29 @@ describe('happier session run start (action executor)', () => {
     }
   });
 
+  it.each([{ kind: 'required', code: 'project_setup_consent_required' }, { kind: 'admitted' }] as const)(
+    'says where to allow a waiting Project setup after a typed start ($kind)', async setupConsent => {
+    const checkout = { serverId: 'srv_home', machineId: 'machine-1', workspaceId: 'workspace-1', rootPath: '/repo' };
+    execute.mockImplementation(async (actionId: string, input: unknown) => {
+      if (actionId === 'execution.run.start') return { ok: true, result: { ok: true, runId: 'run-1', callId: 'call-1', sidechainId: 'sidechain-1' } };
+      if (actionId === 'session.status.get') return { ok: true, result: { acceptedWorkspace: { checkout } } };
+      expect(actionId).toBe('projects.inspect');
+      expect(ProjectDefinitionInspectInputSchema.parse(input)).toMatchObject({ workspace: checkout, reviewSetupConsent: true });
+      return { ok: true, result: { definition: { basis: { kind: 'absent' }, document: null },
+        detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [], setupConsent } };
+    });
+    const { handleSessionCommand } = await import('../handleSessionCommand');
+    const output = captureConsoleJsonOutput();
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await handleSessionCommand(['run', 'start', 'sess-1', '--intent', 'review', '--agent', 'agent:claude', '--json'],
+        { readCredentialsFn: async () => ({ token: 'token_test', encryption: null }) });
+      expect(output.json()).toMatchObject({ ok: true, data: { runId: 'run-1' } });
+      expect(stderr.mock.calls.flat().join('\n')).toBe(setupConsent.kind === 'required'
+        ? 'Setup approval required (project_setup_consent_required). Open the Session in Happier and approve the setup to continue.' : '');
+    } finally { stderr.mockRestore(); output.restore(); execute.mockReset(); }
+  });
+
   it('resolves a qualified external Agent run start target through the catalog', async () => {
     execute.mockResolvedValueOnce({
       ok: true,
@@ -221,7 +245,7 @@ describe('happier session run start (action executor)', () => {
         : [];
       await startWith(['--agent', 'agent:claude', '--intent', intent, '--instructions', 'Do the work.', ...typedInput]);
 
-      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute.mock.calls.filter(([id]) => id === 'execution.run.start')).toHaveLength(1);
       const [actionId, input] = execute.mock.calls[0] as unknown as [string, unknown];
       expect(actionId).toBe('execution.run.start');
       const admitted = ExecutionRunStartRequestSchema.safeParse(input);
@@ -238,7 +262,7 @@ describe('happier session run start (action executor)', () => {
   ])('lets $choice supply the delegate Run permission', async ({ flags, presetId, permissionMode }) => {
     await startWith(['--intent', 'delegate', '--instructions', 'Inspect the release evidence.', ...flags]);
 
-    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls.filter(([id]) => id === 'execution.run.start')).toHaveLength(1);
     const [actionId, input] = execute.mock.calls[0]!;
     expect(actionId).toBe('execution.run.start');
     expect(input).toMatchObject({ sessionId: 'sess-1', intent: 'delegate' });

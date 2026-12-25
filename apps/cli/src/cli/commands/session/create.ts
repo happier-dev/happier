@@ -161,7 +161,7 @@ export async function cmdSessionCreate(
   try {
     const normalizedSpawn = await normalizeSessionCreateSpawnRequest(spawnRequest);
     recordStartupPhase('normalization');
-    actionRes = await executor.execute(
+    const start = () => executor.execute(
       'session.spawn_new',
       normalizedSpawn.input,
       {
@@ -171,6 +171,12 @@ export async function cmdSessionCreate(
         ...(resumeSpawnAttempt ? { resumeActionRequest: true } : {}),
       },
     );
+    const target = normalizedSpawn.input.executionTarget;
+    actionRes = target?.machineId && credentials.credentialProvenance !== 'api_token' ? await (await import('@/cli/actions/projectSetupApprovalNotice')).withSessionStartSetupNotice({
+      execute: (actionId, input, signal) => executor.execute(actionId, input, { surface: 'cli', defaultSessionId: null,
+        actionRequestId: randomUUID(), ...(signal ? { signal } : {}) }),
+      token: credentials.token, serverId: target.serverId, machineId: target.machineId, requestId: effectiveSpawnAttemptId,
+    }, start) : await start();
     recordStartupPhase('spawn_dispatch');
   } catch (error) {
     const actionFailure = normalizeCliActionThrownError(error).failure;
