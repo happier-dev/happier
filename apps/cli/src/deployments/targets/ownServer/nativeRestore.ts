@@ -172,6 +172,16 @@ export function observeOwnServerNativeRestoreDestination(input: NativeRestoreSer
 export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: SqliteTarget }>): Promise<DeploymentRestoreSqliteDestinationV1>;
 export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: MongoTarget }>): Promise<DeploymentRestoreMongoDestinationV1>;
 export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1>;
+/** Whether somebody put anything into the database: relations, functions, types or large
+ * objects made after initdb (their oids start at 16384) that no extension brought along. */
+const POSTGRES_HAS_CONTENT_SQL = `SELECT ${[
+    { catalog: 'pg_class', kind: " AND o.relkind IN ('r','p','v','m','S','f','c')" },
+    { catalog: 'pg_proc', kind: '' },
+    { catalog: 'pg_type', kind: " AND o.typtype IN ('d','e','r')" },
+].map(({ catalog, kind }) => `EXISTS (SELECT 1 FROM pg_catalog.${catalog} o WHERE o.oid >= 16384${kind}`
+    + ` AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.${catalog}'::regclass`
+    + " AND d.objid = o.oid AND d.deptype = 'e'))").join(' OR ')} OR EXISTS (SELECT 1 FROM pg_catalog.pg_largeobject_metadata)`;
+
 export async function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput,
     capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1> {
     const services = restoreServices(input);
@@ -203,27 +213,33 @@ export async function observeOwnServerNativeRestoreDestination(input: NativeRest
                 return createNativeSqliteRestore(input, async () => unsupported()).observe(target, { ...capture, writerServices });
             }
             const target = capture.target;
-            const probeDatabase = async (): Promise<boolean> => {
-                const names = await executeAdmittedServiceCommand(await services.admit(target.service,
-                    ['psql', '-X', '-v', 'ON_ERROR_STOP=1', '--dbname=postgres', '-At', '-c',
-                        'SELECT COALESCE(json_agg(datname),\'[]\'::json) FROM pg_database']));
-                if (names.kind !== 'completed' || names.exitCode !== 0 || names.stdoutTruncated) {
+            const query = async (connection: string, sql: string): Promise<string> => {
+                const answer = await executeAdmittedServiceCommand(await services.admit(target.service,
+                    ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${connection}`, '-At', '-c', sql]));
+                if (answer.kind !== 'completed' || answer.exitCode !== 0 || answer.stdoutTruncated) {
                     throw new PluginError({ code: 'outcome_unknown', message: 'The destination database observation did not settle' });
                 }
-                const databases: unknown = JSON.parse(names.stdout);
+                return answer.stdout;
+            };
+            const probeDatabase = async (): Promise<Readonly<{ exists: boolean; hasContent: boolean }>> => {
+                const databases: unknown = JSON.parse(await query('postgres', 'SELECT COALESCE(json_agg(datname),\'[]\'::json) FROM pg_database'));
                 if (!Array.isArray(databases) || databases.some(value => typeof value !== 'string')) return unsupported();
-                return databases.includes(target.database);
+                if (!databases.includes(target.database)) return { exists: false, hasContent: false };
+                const content = (await query(formatPostgresDatabaseConninfo(target.database), POSTGRES_HAS_CONTENT_SQL)).trim();
+                if (content !== 't' && content !== 'f') return unsupported();
+                return { exists: true, hasContent: content === 't' };
             };
             // Both native reads must settle before the project is released.
             const [database, writers] = await Promise.allSettled([probeDatabase(), readDatabaseWriters(target.service)]);
             if (database.status === 'rejected') throw database.reason;
             if (writers.status === 'rejected') throw writers.reason;
-            // Preserve any existing database, including schema-only data, with
-            // the parent's safety backup. Names fit PostgreSQL's 63-byte limit.
+            // Preserve any database with content, including schema-only data, with
+            // the parent's safety backup. PostgreSQL's image creates its database empty,
+            // so that one alone protects nothing. Names fit PostgreSQL's 63-byte limit.
             const identity = createHash('sha256').update(capture.operationId).digest('base64url');
             return { environmentId: capture.environmentId, revision: capture.revision, ...target,
                 stagingDatabase: `happier_${identity}_stage`, recoveryDatabase: `happier_${identity}_old`,
-                databaseExists: database.value, hasMeaningfulData: database.value, writerServices: writers.value };
+                databaseExists: database.value.exists, hasMeaningfulData: database.value.hasContent, writerServices: writers.value };
         });
     } catch (error) {
         hasPrimaryError = true;

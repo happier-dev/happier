@@ -84,6 +84,22 @@ describe('native restore adapter', () => {
         }, { nativeExecutableIo: true, writerService: true });
     }, 60_000);
 
+    it('sees the empty database a new PostgreSQL service creates as nothing to protect', async () => {
+        await withFiniteComposeFixture(async ({ project, root, source, io }) => {
+            const render = await project.render();
+            const activation = await machineNativeEffectAdmission.run({ operation: { operationId: 'observe-empty-seed', kind: 'deploy' },
+                keys: render.keys, settleNative: project.settleNative }, context => project.activate({ render, context }));
+            await source.commit();
+            await installRestoreBoundary(root, 'emptyDatabase');
+            const observed = await machineNativeEffectAdmission.run({ operation: { operationId: 'observe-empty', kind: 'restore' },
+                keys: render.keys, settleNative: project.settleNative }, context => adapter.observeOwnServerNativeRestoreDestination({
+                    project, render, activation, context, io, readDatabaseUsername: async () => undefined,
+                }, { operationId: 'observe-empty', environmentId: source.environmentId, revision: 1,
+                    target: { service: 'worker', adapter: 'postgres-v1', database } }));
+            expect(observed).toMatchObject({ databaseExists: true, hasMeaningfulData: false });
+        }, { nativeExecutableIo: true });
+    }, 60_000);
+
     it.each([false, true])('starts both volume observations and settles both before cleanup (unknown state: %s)', async unknownState => {
         await withFiniteComposeFixture(async ({ project, source, io }) => {
             const render = await project.render();

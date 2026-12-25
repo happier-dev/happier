@@ -53,7 +53,7 @@ export async function installRestoreBoundary(root: string, mode: string, options
         await writeFile(`${stateFile}.parent.next`, JSON.stringify(state));
         await rename(`${stateFile}.parent.next`, stateFile);
     };
-    await writeRestoreState({ names: mode === 'safety' ? [database] : [], mode, snapshot: nativeSnapshot,
+    await writeRestoreState({ names: mode === 'safety' || mode === 'emptyDatabase' ? [database] : [], mode, snapshot: nativeSnapshot,
         runtimeImageLoaded: options === undefined, archive: Buffer.from(options?.archive ?? archive).toString('base64'),
         ...(options?.repositoryPasswordDigest ? { repositoryPasswordDigest: options.repositoryPasswordDigest } : {}),
         ...(options?.nativePostgresql ? { nativePostgresql: options.nativePostgresql } : {}) });
@@ -432,13 +432,16 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
             });
         } else {
         const sql = argv.at(-1);
+        const databaseArgument = argv.find(arg => arg.startsWith('--dbname=dbname='));
+        const selectedDatabase = /^--dbname=dbname='(.*)'$/.exec(databaseArgument)?.[1]?.replace(/\\(.)/g, '$1');
         if (sql === 'SELECT 1') {
-            const databaseArgument = argv.find(arg => arg.startsWith('--dbname=dbname='));
-            const selectedDatabase = /^--dbname=dbname='(.*)'$/.exec(databaseArgument)?.[1]?.replace(/\\(.)/g, '$1');
             if (!selectedDatabase || !state.names.includes(selectedDatabase) || selectedDatabase.endsWith('-stage')) throw new Error('unexpected_restore_database');
             process.stdout.write('1\n');
         } else if (sql.startsWith('SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension')) {
             process.stdout.write(state.mode === 'amcheckMissing' ? 'f\n' : 't\n');
+        } else if (sql.startsWith('SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class')) {
+            if (selectedDatabase !== state.names[0]) throw new Error('unexpected_restore_database');
+            process.stdout.write(state.mode === 'emptyDatabase' ? 'f\n' : 't\n');
         } else if (sql === 'CREATE EXTENSION IF NOT EXISTS amcheck') {
             if (argv.includes('--username=restore-stage')) throw new Error('restricted_stage_installation');
         } else if (sql.startsWith('SELECT COALESCE(pg_catalog.json_agg(')) {

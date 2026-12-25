@@ -5366,8 +5366,9 @@ receipt reader; it never searches older receipts for a usable backup. Native
 admission observes the exact running generation's destination database and
 writers, then `prepareOwnServerNativeRestore` resolves the ID once before its
 factory acquires backup credentials. Prepare and confirm use that same capture.
-Any existing database receives the parent's safety backup, including schema-only
-data. The native image owner acquires the pinned restic runtime through its
+Any database with content receives the parent's safety backup, including
+schema-only data; the empty one a new PostgreSQL service creates doesn't, so a
+copy can receive its first backup. The native image owner acquires the pinned restic runtime through its
 existing image identity and private public-registry preparation. The image pin
 carries the manifest and configuration digests of each platform, so no registry is
 asked and only a missing image is pulled. A restic container for a local folder runs
