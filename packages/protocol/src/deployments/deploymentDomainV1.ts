@@ -18,6 +18,14 @@ export { DeploymentDomainHeaderV1Schema, DeploymentDomainNetworkExposureV1Schema
     DeploymentDomainProviderPlacementV1Schema, DeploymentDomainStateV1Schema, NativeCaddyRoutePlacementV1Schema,
     type DeploymentDomainHeaderV1, type DeploymentDomainNetworkExposureV1, type DeploymentDomainPlacementV1,
     type NativeCaddyRoutePlacement } from './deploymentDomainHeaderV1.js';
+// These leaves come before the Machine owners, which can load this file again: a star export then reads every name here.
+export { deploymentDomainFailureFactsV1, DeploymentDomainNativeRequiredFactV1Schema,
+    DeploymentDomainCaddyFailureV1Schema, type DeploymentDomainCaddyFailureV1,
+    deploymentDomainCaddyRequiredFactsV1, type DeploymentDomainCaddyRequiredFactV1,
+    DeploymentDomainFailureDetailsV1Schema, type DeploymentDomainFailureStepV1,
+    type DeploymentDomainFailureDetailsV1 } from './deploymentDomainFailureV1.js';
+export { DeploymentDomainCertificateRenewalObservationV1Schema,
+    type DeploymentDomainCertificateRenewalObservationV1 } from './deploymentDomainCertificateRenewalV1.js';
 import { MachineInstallationProofV1Schema, type MachineInstallationProofPayloadV1 } from '../machines/identity/installationIdentity.js';
 import { decodeBase64 } from '../crypto/base64.js';
 import { verifyEd25519Signature } from '../crypto/ed25519.js';
@@ -28,11 +36,6 @@ import { AccessProviderRefV1Schema } from '../plugins/contributions/accessProvid
 import { ArtifactJsonUpdateHttpInputV1Schema } from '../artifacts/artifactMutationHttpV1.js';
 import { DeploymentOwnServerTargetMachinesV1Schema } from './deploymentEnvironmentCreateV1.js';
 import { CloudflareTunnelConnectorsPerMachineV1Schema } from './cloudflareTunnelConnectorsV1.js';
-export { deploymentDomainFailureFactsV1, DeploymentDomainNativeRequiredFactV1Schema,
-    DeploymentDomainCaddyFailureV1Schema, type DeploymentDomainCaddyFailureV1,
-    deploymentDomainCaddyRequiredFactsV1, type DeploymentDomainCaddyRequiredFactV1,
-    DeploymentDomainFailureDetailsV1Schema, type DeploymentDomainFailureStepV1,
-    type DeploymentDomainFailureDetailsV1 } from './deploymentDomainFailureV1.js';
 
 /** Finite installed observations remain inside the private controller-to-target payload. */
 export const DeploymentDomainTelemetryAppV1Schema = lazyZodSchema(() => z.strictObject({
@@ -181,8 +184,6 @@ export const DeploymentDomainAttachedVerifyInputV1Schema = lazyZodSchema(() => z
     projection: z.optional(z.literal('certificateRenewal')),
 }));
 export type DeploymentDomainAttachedVerifyInputV1 = z.infer<typeof DeploymentDomainAttachedVerifyInputV1Schema>;
-export { DeploymentDomainCertificateRenewalObservationV1Schema,
-    type DeploymentDomainCertificateRenewalObservationV1 } from './deploymentDomainCertificateRenewalV1.js';
 /** Private finite draft inspection; no Domain or Artifact is allocated. */
 export const DeploymentDomainPreviewInputV1Schema = lazyZodSchema(() => z.strictObject({
     ...environment, mode: z.literal('preview'), targetLinkId: id, expectedRevision: revision,

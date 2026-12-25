@@ -5,7 +5,6 @@ import { expect, it } from 'vitest';
 async function projectColdSchemas(source: string, metro = true, refresh = false) {
   const { build, transform } = await import('esbuild');
   const { transformAsync } = await import('@babel/core');
-  const { default: metroPlugins } = await import('metro-transform-plugins');
   const { readFile } = await import('node:fs/promises');
   const { dirname, resolve } = await import('node:path');
   const { createRequire } = await import('node:module');
@@ -18,7 +17,8 @@ async function projectColdSchemas(source: string, metro = true, refresh = false)
     plugins: [{ name: 'metro-protocol-imports', setup(builder) {
       builder.onResolve({ filter: /.*/ }, async (args) => {
         if (args.pluginData?.resolved) return;
-        if (!args.path.startsWith('.') && !args.path.startsWith('/') && !args.path.startsWith('@happier-dev/protocol/')) return { path: args.path, external: true };
+        // `#` names a file of this package itself.
+        if (!args.path.startsWith('.') && !args.path.startsWith('#') && !args.path.startsWith('/') && !args.path.startsWith('@happier-dev/protocol/')) return { path: args.path, external: true };
         const result = await builder.resolve(args.path, { resolveDir: args.resolveDir, kind: args.kind, pluginData: { resolved: true } });
         if (result.path.includes('/packages/protocol/src/') && result.path.endsWith('.ts')) {
           return { path: result.path + '.cjs', namespace: 'metro-protocol' };
@@ -27,11 +27,13 @@ async function projectColdSchemas(source: string, metro = true, refresh = false)
       });
       builder.onLoad({ filter: /.*/, namespace: 'metro-protocol' }, async ({ path: virtualPath }) => {
         const path = virtualPath.slice(0, -4);
-        const ts = await transform(await readFile(path, 'utf8'), { loader: 'ts', format: 'esm', target: 'esnext' });
+        // The App's Babel preset replaces import.meta. Left in, esbuild takes the converted file for an ES module and drops its exports.
+        const typescript = (await readFile(path, 'utf8')).replaceAll('import.meta', 'globalThis.__importMeta');
+        const ts = await transform(typescript, { loader: 'ts', format: 'esm', target: 'esnext' });
         if (!metro) return { contents: ts.code, loader: 'js', resolveDir: dirname(path) };
         const js = await transformAsync(ts.code, { babelrc: false, configFile: false,
-          plugins: refresh ? ['@babel/plugin-transform-modules-commonjs']
-            : [[metroPlugins.importExportPlugin, { importAll: 'require', importDefault: 'require' }]],
+          // The App turns off Metro's own import plugin (experimentalImportSupport in apps/ui/metro.config.js).
+          plugins: ['@babel/plugin-transform-modules-commonjs'],
         });
         return { contents: js!.code! + (refresh ? `
 const refresh = require('react-refresh/runtime');
@@ -59,6 +61,8 @@ it('projects every ACTION_IDS input, output and deferred hint through the public
       try {
         const spec = getActionSpec(id);
         if (field === 'inputHints') void spec.inputHints;
+        // Interactive sign-in on this device; it declares no result to return.
+        else if (id === 'supporter.github.link' && field === 'outputSchema') continue;
         else zodSchemaToJsonSchemaObject(spec[field]);
       } catch (error) { failures.push({ id, field, code: error.code, reason: error.message }); }
     }
@@ -110,6 +114,8 @@ it.each([
       try {
         const spec = getActionSpec(id);
         if (field === 'inputHints') void spec.inputHints;
+        // Interactive sign-in on this device; it declares no result to return.
+        else if (id === 'supporter.github.link' && field === 'outputSchema') continue;
         else zodSchemaToJsonSchemaObject(spec[field]);
       } catch (error) { failures.push({ id, field, code: error.code, reason: error.message }); }
     }
