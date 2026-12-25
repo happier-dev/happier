@@ -268,7 +268,7 @@ function createMachineConnectionActionSpecs() {
   {
     id: MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, returnsContent: 'none', title: 'Read Machine Doctor',
     description: 'Read the fresh Machine Doctor snapshot for one Machine. Shared Machine Use omits private inventory and Account identity.',
-    approvalPolicy: { agentDefault: 'authority' }, approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority', directSurfaces: ['mcp'] }, approval: { result: 'required' },
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'machine', placements: [],
     surfaces: clientSurfaces,
     bindings: { mcpToolName: 'machines_doctor_snapshot', rpcMethod: RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT },
@@ -282,7 +282,7 @@ function createMachineConnectionActionSpecs() {
   {
     id: MACHINE_ACTIVITY_LIST_ACTION_ID, returnsContent: 'none', title: 'List Fleet Activity',
     description: 'Read a page of deployment receipts and Machine operations visible to this Account.',
-    approvalPolicy: { agentDefault: 'authority' }, approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority', directSurfaces: ['mcp'] }, approval: { result: 'required' },
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'account', placements: [],
     surfaces: clientSurfaces, bindings: { mcpToolName: 'machines_activity_list' },
     cli: { commands: [{ path: ['machines', 'activity', 'list'], visibility: 'canonical' }] },
@@ -453,7 +453,7 @@ function createMachineConnectionActionSpecs() {
       { path: 'purpose', title: 'Relay repair only', widget: 'text' }] },
   },
   {
-    id: 'machines.add.local.cancel', approval: { result: 'required' }, approvalPolicy: { agentDefault: 'authority' }, title: 'Cancel this computer setup',
+    id: 'machines.add.local.cancel', approval: { result: 'required' }, approvalPolicy: { agentDefault: 'authority', directSurfaces: ['mcp'] }, title: 'Cancel this computer setup',
     description: 'Cancel a retained local enrollment, relay repair, or command-line change. Omit taskId to cancel a pending Add setup start.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: clientSurfaces, cli: { commands: [] },
     bindings: { mcpToolName: 'machines_add_local_cancel' },
@@ -596,7 +596,7 @@ function createMachineConnectionActionSpecs() {
       fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true }] },
   },
   {
-    id: MACHINE_PAIRING_CANCEL_ACTION_ID_V1, approval: { result: 'required' }, approvalPolicy: { agentDefault: 'authority' },
+    id: MACHINE_PAIRING_CANCEL_ACTION_ID_V1, approval: { result: 'required' }, approvalPolicy: { agentDefault: 'authority', directSurfaces: ['mcp'] },
     title: 'Cancel pairing link', description: 'Cancel a live pairing link on the app that issued it, using its pairing reference.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: clientSurfaces, cli: { commands: [] },
     bindings: { mcpToolName: 'machines_pairing_cancel' }, inputSchema: MachinePairingCancelInputSchema, outputSchema: MachinePairingCancelOutputSchema,

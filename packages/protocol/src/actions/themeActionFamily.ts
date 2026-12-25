@@ -225,7 +225,9 @@ function createThemeActionSpecs() {
     approval: { result: 'required' },
     approvalPolicy: id === THEME_ACTION_IDS.delete || id === THEME_ACTION_IDS.uninstall || id === THEME_ACTION_IDS.sharePlugin
       || id === THEME_ACTION_IDS.setCustomCss
-      ? { agentDefault: 'authority', uiConfirmation: 'direct' }
+      ? { agentDefault: 'authority', uiConfirmation: 'direct',
+        // Installing the theme again brings it back.
+        ...(id === THEME_ACTION_IDS.uninstall ? { directSurfaces: ['mcp'] as const } : {}) }
       : id === THEME_ACTION_IDS.install
         ? { uiConfirmation: 'direct' }
         : { uiConfirmation: 'direct',

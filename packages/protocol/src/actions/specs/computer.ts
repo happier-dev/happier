@@ -198,15 +198,15 @@ export const COMPUTER_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
   approvalPolicies: {
     ...computerRecording.approvalPolicies,
     'computer.clipboard.read': { agentDefault: 'egress', requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] },
-    'computer.clipboard.write': { agentDefault: 'authority', requiredSurfaces: ['agent', 'plugin', 'api'], directSurfaces: ['mcp'] },
+    'computer.clipboard.write': { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] },
     'computer.target.close': { agentDefault: 'authority', requiredSurfaces: ['agent', 'plugin', 'api'], directSurfaces: ['mcp'] },
     'computer.targets.list': { agentDefault: 'egress' },
     'computer.capture': { agentDefault: 'egress', shareConsent: true },
     'computer.query': { agentDefault: 'egress', shareConsent: true },
     'computer.input': { shareConsent: true },
-    'computer.permissions.openSettings': { agentDefault: 'authority' },
+    'computer.permissions.openSettings': { agentDefault: 'authority', directSurfaces: ['mcp'] },
     'computer.target.select': { agentDefault: 'authority' },
-    'computer.control.interrupt': { agentDefault: 'authority' },
+    'computer.control.interrupt': { agentDefault: 'authority', directSurfaces: ['mcp'] },
     'computer.control.handBack': { agentDefault: 'authority' },
   },
   titles: {

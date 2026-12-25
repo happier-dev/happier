@@ -756,7 +756,7 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.bridge.attachTab': { agentDefault: 'authority' },
     'browser.bridge.captureToTarget': { agentDefault: 'egress' },
     'browser.profile.logins.import': { agentDefault: 'authority' },
-    'browser.view.openDevtools': { agentDefault: 'authority' },
+    'browser.view.openDevtools': { agentDefault: 'authority', directSurfaces: ['mcp'] },
     // Every step in the shared tab. A tap or key that would send a form is stopped before it and gets the form's review
     // (`payload.reviewForm`); the click is that review's own send. Another tab is not part of the share.
     'browser.automation.navigate': { shareConsent: true },
@@ -771,7 +771,7 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.automation.scroll': { shareConsent: true },
     'browser.workspace.open': { uiConfirmation: 'direct' },
     'browser.view.open': { uiConfirmation: 'direct' },
-    'browser.view.setViewport': { uiConfirmation: 'direct', agentDefault: 'authority' },
+    'browser.view.setViewport': { uiConfirmation: 'direct', agentDefault: 'authority', directSurfaces: ['mcp'] },
     'browser.automation.cancelActive': { agentDefault: 'authority', requiredSurfaces: ['agent', 'plugin', 'api', 'voice'], directSurfaces: ['mcp'] },
     'browser.control.takeControl': { agentDefault: 'authority' },
     'browser.control.handBack': { agentDefault: 'authority' },
@@ -780,8 +780,8 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.context.captureSelectedElement': { agentDefault: 'egress' },
     'browser.context.captureNetworkSummary': { agentDefault: 'egress' },
     'browser.context.captureConsoleSummary': { agentDefault: 'egress' },
-    'browser.context.annotation.attachDraft': { agentDefault: 'egress' },
-    'browser.context.attachToComposer': { agentDefault: 'egress' },
+    'browser.context.annotation.attachDraft': { agentDefault: 'egress', directSurfaces: ['mcp'] },
+    'browser.context.attachToComposer': { agentDefault: 'egress', directSurfaces: ['mcp'] },
     'browser.context.attachToAgentTurn': { agentDefault: 'egress' },
   },
   approvalTechnicalInputPaths: BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS,

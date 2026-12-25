@@ -157,13 +157,13 @@ it('creates and updates the same read Workflow through CLI and MCP while retaini
 });
 
 it.each(['cli', 'mcp', 'bound MCP'] as const)(
-  'reads Home Run membership and summary, returns a missing Run, and retains cancellation through %s', async surface => {
+  'reads Home Run membership and summary, returns a missing Run, and cancels it at once through %s', async surface => {
     const runId = '18888888-8888-4888-8888-888888888888';
     const missingRunId = '19999999-9999-4999-8999-999999999999';
     const automationId = '1aaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const machineId = 'retained-workflow-machine';
     const store = createWorkflowRunStorageTestkit({ runId, machineId, accountId, origin: { kind: 'automation', automationId } });
-    await withActionHome(async ({ cli, invokeCli, invokeMcp }) => {
+    await withActionHome(async ({ invokeCli, invokeMcp }) => {
       const invoke = surface === 'cli' ? invokeCli : invokeMcp;
       const list = () => invoke('workflow.run.list', { projection: 'membership' });
       expect(await list()).toMatchObject({ isError: false, result: { projection: 'membership',
@@ -174,18 +174,7 @@ it.each(['cli', 'mcp', 'bound MCP'] as const)(
       });
       const requested = await invoke('workflow.run.cancel', { runId, expectedRevision: 0 });
       const cancelled = { intent: 'cancelled', run: { id: runId, machineId, state: 'cancelled', revision: 1 } };
-      if (surface === 'cli') {
-        expect(requested).toMatchObject({ isError: false, result: cancelled });
-      } else {
-        expect(requested.isError).toBe(false);
-        const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(requested.result);
-        expect(await list()).toMatchObject({ isError: false, result: {
-          runs: [{ id: runId, machineId, state: 'queued', revision: 0 }],
-        } });
-        const decided = await cli.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'approve' },
-          { surface: 'cli', authority: 'present_user', runtimeAccountId: accountId });
-        expect(decided).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: cancelled } } });
-      }
+      expect(requested).toMatchObject({ isError: false, result: cancelled });
       expect(await list()).toMatchObject({ isError: false, result: {
         runs: [{ id: runId, machineId, state: 'cancelled', revision: 1 }],
       } });

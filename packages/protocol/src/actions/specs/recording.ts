@@ -37,7 +37,7 @@ export function createRecordingActionSpecFamily<const I extends Record<Operation
     }),
     approvalPolicies: byId(input.ids, {
       start: input.subject === 'computer' ? { agentDefault: 'egress' as const, shareConsent: true as const } : {},
-      attachToComposer: { agentDefault: 'egress' as const },
+      attachToComposer: { agentDefault: 'egress' as const, directSurfaces: ['mcp'] as const },
       stop: {}, cancel: {}, status: {}, list: {}, discard: {}, cleanupExpired: {},
     }),
     confirmationFacts: byId(input.ids, { start: {}, stop: {}, cancel: {}, status: {}, list: {}, cleanupExpired: {}, attachToComposer: {},

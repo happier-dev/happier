@@ -47,7 +47,7 @@ it('elicits each revision in the owner’s format rather than confusing definiti
     .toMatchObject({ widget: 'text', required: true });
 });
 
-it("defaults mutating Workflow Run control actions to user-waivable agent/MCP approval while keeping UI and CLI direct", () => {
+it("asks by default before an Agent pauses or cancels a Run, before a connected assistant only where the person chose so, and never in the UI and CLI", () => {
   const emptySettings = ActionsSettingsV1Schema.parse({ v: 1 });
   const runId = "11111111-1111-4111-8111-111111111111";
 
@@ -55,7 +55,9 @@ it("defaults mutating Workflow Run control actions to user-waivable agent/MCP ap
     const waived = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ["agent", "mcp"] } });
     expect(isAgentInitiatedApprovalRequiredByDefault(actionId)).toBe(true);
     expect(isApprovalRequiredByActionsSettings(actionId, emptySettings, { surface: "agent", authority: "account_automation" })).toBe(true);
-    expect(isApprovalRequiredByActionsSettings(actionId, emptySettings, { surface: "mcp", authority: "account_automation" })).toBe(true);
+    expect(isApprovalRequiredByActionsSettings(actionId, emptySettings, { surface: "mcp", authority: "account_automation" })).toBe(false);
+    const chosenAsk = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ["mcp"] } } });
+    expect(isApprovalRequiredByActionsSettings(actionId, chosenAsk, { surface: "mcp", authority: "account_automation" })).toBe(true);
     expect(isApprovalRequiredByActionsSettings(actionId, waived, { surface: "agent", authority: "account_automation" })).toBe(false);
     expect(isApprovalRequiredByActionsSettings(actionId, waived, { surface: "mcp", authority: "account_automation" })).toBe(false);
     expect(isApprovalRequiredByActionsSettings(actionId, emptySettings, { surface: "ui", authority: "present_user" })).toBe(false);

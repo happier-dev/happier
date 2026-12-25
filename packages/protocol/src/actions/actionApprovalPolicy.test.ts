@@ -588,7 +588,13 @@ const DIRECT_FOR_CONNECTED_ASSISTANT = [
   ['screenCapture.addToDraft', true], ['screenCapture.recent.list', true], ['machines.metadata.update', true],
   ['machines.storage.protected.remove', true], ['machines.roles.set', true], ['machines.guard.sessionCeiling.set', true],
   ['ui.voice_global.watch.start', true], ['pet.import', true], ['browser.automation.cancelActive', true],
-  ['computer.clipboard.write', true], ['computer.target.close', true], ['teams.directory.sources.remove.preview', true],
+  ['computer.target.close', true], ['teams.directory.sources.remove.preview', true],
+  ['workflow.run.pause', true], ['workflow.run.cancel', true], ['machines.add.local.cancel', true],
+  ['machines.pairing.cancel', true], ['computer.control.interrupt', true],
+  ['inbox.notice.reminder.set', true], ['appearance.themes.uninstall', true],
+  ['browser.view.openDevtools', true], ['browser.view.setViewport', true], ['browser.context.attachToComposer', true],
+  ['browser.context.annotation.attachDraft', true], ['computer.recording.attachToComposer', true], ['browser.recording.attachToComposer', true],
+  ['computer.permissions.openSettings', true], ['machines.doctor.snapshot', true], ['machines.activity.list', true],
 ] as const satisfies readonly (readonly [ActionId, boolean])[];
 const isDirectForConnectedAssistant = (actionId: ActionId) => DIRECT_FOR_CONNECTED_ASSISTANT.some(([direct]) => direct === actionId);
 
@@ -6058,6 +6064,15 @@ describe('a connected assistant, which the person connected themselves', () => {
     'machines.isolation.set', 'machines.agentIsolation.set', 'machines.setup.adminAccess.set', 'machines.resources.policy.set',
     'session.approval_profile.set', 'session.permission.respond', 'pet.delete', 'screenCapture.send', 'screenCapture.start',
     'screenCapture.copy', 'screenCapture.targets.list', 'screenCapture.windowText.read', 'computer.clipboard.read',
+    // These run only with the consent, the sign-in or the connection that the person's yes adds.
+    'computer.clipboard.write', 'machines.maintenance.set', 'review.apply', 'home.mtls.test',
+    'session.pending.edit', 'browser.control.takeControl',
+    'plans.reset.redeem', 'machines.driveReach.set', 'account.machineDriveReach.set', 'computer.target.select', 'browser.control.handBack',
+    'computer.control.handBack', 'workflow.run.invocations.complete_review', 'localServices.publicPreview.copyUrl',
+    'localServices.publicPreview.status', 'appearance.themes.delete', 'appearance.themes.sharePlugin', 'appearance.themes.customCss.set',
+    'links.openExternal', 'browser.context.attachToAgentTurn', 'browser.bridge.captureToTarget', 'artifact.public_link.comments.list',
+    'artifact.public_link.audit', 'deployments.environments.analytics.export', 'browser.context.captureScreenshot', 'computer.capture',
+    'computer.query', 'computer.targets.list', 'computer.recording.start',
   ] as const)('is still asked before %s', actionId => {
     expect(required(actionId, 'mcp')).toBe(true);
   });

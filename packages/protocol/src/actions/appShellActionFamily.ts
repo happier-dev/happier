@@ -335,7 +335,7 @@ function createAppShellActionSpecs() {
   { ...sideChatActionSpec('switch'), id: 'ui.side_chat.switch' as const, inputSchema: AppShellActionInputSchemas['ui.side_chat.switch'], outputSchema: AppShellActionOutputSchemas['ui.side_chat.switch'] },
   { ...sideChatActionSpec('list'), id: 'ui.side_chat.list' as const, inputSchema: AppShellActionInputSchemas['ui.side_chat.list'], outputSchema: AppShellActionOutputSchemas['ui.side_chat.list'] },
   {
-    id: INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1, approval: { result: 'required' }, approvalPolicy: { agentDefault: 'authority' },
+    id: INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1, approval: { result: 'required' }, approvalPolicy: { agentDefault: 'authority', directSurfaces: ['mcp'] },
     title: 'Set an Inbox reminder',
     description: 'Set or clear the reminder on a private Inbox notice in the invoking Account.',
     safety: 'safe', sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation', executionPlacement: 'account',

@@ -271,7 +271,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       ...(actionId === 'workflow.run.invocations.complete_review'
         ? { agentDefault: 'authority' as const, requiredSurfaces: ['voice'] as const } : {}),
       ...(actionId === 'workflow.run.pause' || actionId === 'workflow.run.cancel'
-        ? { agentDefault: 'authority' as const } : {}),
+        ? { agentDefault: 'authority' as const, directSurfaces: ['mcp'] as const } : {}),
       ...(actionId === 'workflow.run.resume'
         ? { agentDefaultForInput: (input: unknown) => readRecord(input).mode === 'recover' } : {}),
       ...(isTriggerWrite ? { uiConfirmationForInput: (input: unknown) =>
