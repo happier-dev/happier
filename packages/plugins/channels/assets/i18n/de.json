@@ -254,6 +254,8 @@
   "plugins.channels.surface.connectionTransferring": "Wird übertragen…",
   "plugins.channels.surface.connectionTransferConfirm": "Übertragung bestätigen",
   "plugins.channels.surface.connectionTransferUnavailableTitle": "Die Übertragung der Verbindung ist nicht verfügbar",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "Wähle, wie Nachrichten bisher ankommen",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "Diese App schickt ihre Nachrichten weiterhin an eine Webadresse. Übertrage noch einmal und wähle diesen Weg. Um ihn zu ändern, lösche die Verbindung und verbinde die App neu.",
   "plugins.channels.surface.connectionTransferUnavailableDescription": "Aktualisiere die Verbindungsdetails und triff eine neue Anbieterauswahl, bevor du es erneut versuchst.",
   "plugins.channels.surface.connectionTransferFailedTitle": "Die Verbindung konnte nicht übertragen werden",
   "plugins.channels.surface.connectionTransferResultFailedDescription": "Der Anbieter hat diesen Ersatz nicht akzeptiert. Aktualisiere die Verbindungsdetails und triff eine neue Anbieterauswahl, bevor du es erneut versuchst.",

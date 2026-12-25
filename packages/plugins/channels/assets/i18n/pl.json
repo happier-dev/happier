@@ -254,6 +254,8 @@
   "plugins.channels.surface.connectionTransferring": "Przenoszenie…",
   "plugins.channels.surface.connectionTransferConfirm": "Potwierdzenie przeniesienia",
   "plugins.channels.surface.connectionTransferUnavailableTitle": "Przenoszenie połączenia jest niedostępne",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "Wybierz sposób, w jaki wiadomości przychodzą teraz",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "Ta aplikacja nadal wysyła wiadomości na adres internetowy. Przenieś ponownie i wybierz ten sposób. Aby go zmienić, usuń połączenie i połącz aplikację od nowa.",
   "plugins.channels.surface.connectionTransferUnavailableDescription": "Odśwież szczegóły połączenia i wpisz nowe wybór dostawcy przed ponownym próbą.",
   "plugins.channels.surface.connectionTransferFailedTitle": "Nie udało się przeprowadzić przeniesienia połączenia",
   "plugins.channels.surface.connectionTransferResultFailedDescription": "Dostawca nie zaakceptował tego zastąpienia. Odśwież szczegóły połączenia i wybierz nowego dostawcę przed ponowną próbą.",

@@ -254,6 +254,8 @@
   "plugins.channels.surface.connectionTransferring": "Передача…",
   "plugins.channels.surface.connectionTransferConfirm": "Подтвердите передачу",
   "plugins.channels.surface.connectionTransferUnavailableTitle": "Передача соединения недоступна",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "Выберите способ, которым сообщения приходят сейчас",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "Это приложение по-прежнему отправляет сообщения на веб-адрес. Перенесите ещё раз и выберите этот способ. Чтобы изменить его, удалите подключение и подключите приложение заново.",
   "plugins.channels.surface.connectionTransferUnavailableDescription": "Перезагрузите сведения о соединении и выберите новый поставщик перед повторной попыткой.",
   "plugins.channels.surface.connectionTransferFailedTitle": "Не удалось передать соединение",
   "plugins.channels.surface.connectionTransferResultFailedDescription": "Поставщик не принял этот заменитель. Перезагрузите сведения о соединении и выберите новый поставщик перед повторной попыткой.",

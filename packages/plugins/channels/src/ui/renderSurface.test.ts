@@ -824,6 +824,11 @@ async function chooseFieldOption(fieldLabel: string, optionLabel: string): Promi
   await act(async () => { option.click(); });
 }
 
+/** How messages arrive, in the transfer's review. */
+function transferArrival(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-testid="channels-connection-transfer-transport"]');
+}
+
 /** The current value a closed field Select states on its trigger. */
 function expectFieldValue(fieldLabel: string, optionLabel: string): void {
   const trigger = Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find((candidate) => (
@@ -8618,7 +8623,7 @@ describe('Channels connection lifecycle actions', () => {
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: createChannelsSurfaceContext(),
-      adapter: createChannelsSemanticAdapter(),
+      adapter: createChannelsSemanticAdapter(undefined, undefined, { overlays: true }),
       handlers: {
         selectActionInput,
         executeAction,
@@ -8646,21 +8651,11 @@ describe('Channels connection lifecycle actions', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer with Integration provider' }));
       await expect(fixture.getByText('Operations account')).resolves.toBeDefined();
       await expect(fixture.getByText('Office workstation')).resolves.toBeDefined();
-      await expect(fixture.getByRole('radio', {
-        name: 'Receives messages even while this machine is offline',
-        state: { checked: false },
-      })).resolves.toBeDefined();
-      await fixture.press(await fixture.getByRole('radio', {
-        name: 'Receives messages while this machine is online',
-        state: { checked: false },
-      }));
+      await chooseFieldOption('How messages arrive', 'Receives messages while this machine is online');
       await fixture.press(await fixture.getByRole('button', { name: 'Back' }));
       await expect(fixture.queryByRole('button', { name: 'Confirm transfer' })).resolves.toBeUndefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer with Integration provider' }));
-      await expect(fixture.getByRole('radio', {
-        name: 'Receives messages while this machine is online',
-        state: { checked: true },
-      })).resolves.toBeDefined();
+      await vi.waitFor(() => expect(transferArrival()?.textContent).toContain('Receives messages while this machine is online'));
       await fixture.press(await fixture.getByRole('button', { name: 'Confirm transfer' }));
 
       await vi.waitFor(() => {
@@ -8855,7 +8850,7 @@ describe('Channels connection lifecycle actions', () => {
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: createChannelsSurfaceContext(),
-      adapter: createChannelsSemanticAdapter(),
+      adapter: createChannelsSemanticAdapter(undefined, undefined, { overlays: true }),
       handlers: {
         selectActionInput: async () => submittedProviderSetup,
         executeAction,
@@ -8867,10 +8862,7 @@ describe('Channels connection lifecycle actions', () => {
       await pressButtonWithAccessibleLabelFragment('Example conversation');
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer connection' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer with Integration provider' }));
-      await fixture.press(await fixture.getByRole('radio', {
-        name: 'Receives messages even while this machine is offline',
-        state: { checked: false },
-      }));
+      await chooseFieldOption('How messages arrive', 'Receives messages even while this machine is offline');
       await fixture.press(await fixture.getByRole('button', { name: 'Confirm transfer' }));
       await vi.waitFor(() => expect(executeAction.mock.calls.map(([request]) => request.action)).toEqual([
         CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare,
@@ -8999,7 +8991,7 @@ describe('Channels connection lifecycle actions', () => {
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: createChannelsSurfaceContext(),
-      adapter: createChannelsSemanticAdapter(),
+      adapter: createChannelsSemanticAdapter(undefined, undefined, { overlays: true }),
       handlers: {
         selectActionInput: async () => submittedProviderSetup,
         executeAction,
@@ -9011,10 +9003,7 @@ describe('Channels connection lifecycle actions', () => {
       await pressButtonWithAccessibleLabelFragment('Example conversation');
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer connection' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer with Integration provider' }));
-      await fixture.press(await fixture.getByRole('radio', {
-        name: 'Receives messages even while this machine is offline',
-        state: { checked: false },
-      }));
+      await chooseFieldOption('How messages arrive', 'Receives messages even while this machine is offline');
       await fixture.press(await fixture.getByRole('button', { name: 'Confirm transfer' }));
       await vi.waitFor(() => {
         expect(executeAction.mock.calls.map(([request]) => request.action)).toEqual([
@@ -9038,10 +9027,8 @@ describe('Channels connection lifecycle actions', () => {
         name: 'Transfer with Integration provider',
         state: { disabled: true },
       })).resolves.toBeDefined();
-      await expect(fixture.getByRole('radio', {
-        name: 'Receives messages even while this machine is offline',
-        state: { checked: true, disabled: true },
-      })).resolves.toBeDefined();
+      expect(transferArrival()?.textContent).toContain('Receives messages even while this machine is offline');
+      expect(transferArrival()?.outerHTML).toContain('aria-disabled="true"');
       await expect(fixture.getByRole('button', {
         name: 'Confirm transfer',
       })).resolves.toBeDefined();
@@ -9110,6 +9097,66 @@ describe('Channels connection lifecycle actions', () => {
     }
   });
 
+  it.each([
+    { app: 'has one way for messages to arrive', prepared: 'ready' },
+    { app: 'still sends its messages the way it did before', prepared: 'requiresRemediation' },
+  ])('transfers to a setup whose app $app', async ({ prepared }) => {
+    const transferred: unknown[] = [];
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: `fixture-instance-transfer-${prepared}`, mountNonce: `fixture-mount-transfer-${prepared}` },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({
+          kind: 'submitted' as const,
+          action: providerSetupOperation.action,
+          input: { repository: 'happier-dev/happier' },
+          selection: {
+            target: {
+              pluginId: 'happier.channels',
+              sourceCustody: { kind: 'development', registeredRootId: 'channels-target-root-a' } as const,
+            },
+            point: providerSetupOperation.point,
+            contributor: providerPortableContributor(),
+          },
+          connectedAccount: { kind: 'none' as const },
+          presentation: { connectedAccountLabel: null, machineDisplayName: null },
+        }),
+        executeAction: async ({ action, input }) => {
+          if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare) {
+            return prepared === 'requiresRemediation' ? { kind: prepared } : {
+              kind: 'ready', supportedTransports: ['durablePush'], recommendedTransport: 'durablePush',
+              overlapSafety: 'safe', replayContinuity: 'none', outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
+            };
+          }
+          transferred.push(input);
+          return { kind: 'transferred', connectionId: 'connection-1', revision: 2, authorityEpoch: 2 };
+        },
+        readResource: async ({ resource }) => resourceFixtureLocalId(resource) === BINDINGS_RESOURCE.localId
+          ? bindingsResource : connectionsResource,
+      },
+    });
+    try {
+      await pressButtonWithAccessibleLabelFragment('Example conversation');
+      await fixture.press(await fixture.getByRole('button', { name: 'Transfer connection' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Transfer with Integration provider' }));
+      if (prepared === 'requiresRemediation') {
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connection-transfer-arrival-differs"]')).not.toBeNull());
+        await expect(fixture.queryByRole('button', { name: 'Confirm transfer' })).resolves.toBeUndefined();
+        return;
+      }
+      // Stated, not offered: there is nothing to choose.
+      await vi.waitFor(() => expect(transferArrival()?.textContent).toContain('Receives messages even while this machine is offline'));
+      expect(transferArrival()?.querySelector('[aria-haspopup]')).toBeNull();
+      await fixture.press(await fixture.getByRole('button', { name: 'Confirm transfer' }));
+      await vi.waitFor(() => expect(transferred).toEqual([expect.objectContaining({ selectedTransport: 'durablePush' })]));
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('offers a durable-push connection transfer that preserves its transport', async () => {
     const submittedProviderSetup = {
       kind: 'submitted' as const,
@@ -9158,14 +9205,7 @@ describe('Channels connection lifecycle actions', () => {
       await expect(fixture.getByRole('button', { name: 'Transfer connection' })).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer connection' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer with Integration provider' }));
-      await vi.waitFor(() => {
-        expect(document.querySelector('[data-testid="channels-connection-transfer-transport"]'))
-          .not.toBeNull();
-      });
-      await expect(fixture.getByRole('radio', {
-        name: 'Receives messages even while this machine is offline',
-        state: { checked: true },
-      })).resolves.toBeDefined();
+      await vi.waitFor(() => expect(transferArrival()?.textContent).toContain('Receives messages even while this machine is offline'));
     } finally {
       await fixture.dispose();
     }

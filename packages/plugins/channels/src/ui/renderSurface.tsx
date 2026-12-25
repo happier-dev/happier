@@ -111,7 +111,6 @@ import {
 import {
   CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
-  CONVERSATION_CONNECTION_SELECTABLE_TRANSPORTS_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_ID_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_VERSION_V1,
@@ -1225,6 +1224,51 @@ function ConnectionPreparationReview(props: Readonly<{
         <ConversationPrivacyNote accountEncryptionMode={props.accountEncryptionMode} t={props.t} />
       </ContentInset>
     </Stack>
+  );
+}
+
+/** How messages arrive, in the review: chosen when the app offers several ways, stated when it has one. */
+function ConnectionTransportRow(props: Readonly<{
+  testID: string;
+  transports: readonly ConnectionCreateTransport[];
+  selected: ConnectionCreateTransport;
+  onSelect: (transport: string) => void;
+  disabled: boolean;
+  focusTarget?: ReturnType<typeof usePluginUiFocusTarget>;
+  t: Translate;
+}>): React.ReactElement {
+  const title = props.t('plugins.channels.surface.transport', 'How messages arrive');
+  if (props.transports.length <= 1) {
+    return <Item testID={props.testID} title={title} detail={transportOutcomeLabel(props.selected, props.t)} />;
+  }
+  return (
+    <Item
+      title={title}
+      subtitle={props.t(
+        'plugins.channels.surface.providerSetupTransportDescription',
+        'Choose how Happier will receive conversation updates from this provider.',
+      )}
+      fieldAccessory
+      accessoryOutsidePressable
+      accessory={(
+        <Form.Select
+          testID={props.testID}
+          presentation="field"
+          label={title}
+          options={props.transports.map((transport) => ({
+            value: transport,
+            label: transportOutcomeLabel(transport, props.t),
+            testID: `${props.testID}-${transport}`,
+          }))}
+          value={props.selected}
+          onChange={(next) => {
+            if (typeof next === 'string') props.onSelect(next);
+          }}
+          disabled={props.disabled}
+          {...(props.focusTarget === undefined ? {} : { focusTarget: props.focusTarget })}
+        />
+      )}
+    />
   );
 }
 
@@ -11140,10 +11184,11 @@ function ConnectionTransferControls(props: Readonly<{
       ? props.connection.selectedTransport
       : 'checkpointedPull',
   );
-  const [selectionUnavailable, setSelectionUnavailable] = React.useState<boolean | Readonly<{
+  const [selectionUnavailable, setSelectionUnavailable] = React.useState<boolean | 'arrivalDiffers' | Readonly<{
     refusal: ProviderSelectionRefusal;
     operation: ProviderSetupOperation;
   }>>(false);
+  const [supportedTransports, setSupportedTransports] = React.useState<readonly ConnectionCreateTransport[]>([]);
   const [preparedPresentation, setPreparedPresentation] = React.useState<PreparedConnectionPresentation | undefined>();
   const [transferFailed, setTransferFailed] = React.useState(false);
   const [endpointSetupRequired, setEndpointSetupRequired] = React.useState<EndpointSetupPresentation | undefined>();
@@ -11204,7 +11249,6 @@ function ConnectionTransferControls(props: Readonly<{
   const defaultTransport = isConversationConnectionSelectableTransportV1(props.connection.selectedTransport)
     ? props.connection.selectedTransport
     : 'checkpointedPull';
-  const transferTransports = CONVERSATION_CONNECTION_SELECTABLE_TRANSPORTS_V1;
 
   const openTransfer = React.useCallback(() => {
     if (actionUnavailable) return;
@@ -11361,11 +11405,16 @@ function ConnectionTransferControls(props: Readonly<{
         return;
       }
       const prepared = ConversationConnectionPrepareResultV1Schema.safeParse(preparedSettlement.result);
-      if (!prepared.success || prepared.data.kind !== 'ready') {
+      const recommendedTransport = prepared.success && prepared.data.kind === 'ready' ? prepared.data.recommendedTransport : undefined;
+      if (!prepared.success || prepared.data.kind !== 'ready' || recommendedTransport === undefined) {
         retireSelectedProviderSetup();
-        setSelectionUnavailable(true);
+        // The app is still set up for the way its messages arrive today, not for the one just picked.
+        setSelectionUnavailable(prepared.success && prepared.data.kind === 'requiresRemediation' ? 'arrivalDiffers' : true);
         return;
       }
+      const offered = prepared.data.supportedTransports;
+      setSupportedTransports(offered);
+      setSelectedTransport((current) => offered.includes(current) ? current : recommendedTransport);
       setPreparedPresentation({
         providerDisplayName: resolveProviderDisplayName(operation.contributor.pluginId)
           ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider'),
@@ -11605,35 +11654,32 @@ function ConnectionTransferControls(props: Readonly<{
                 <ConnectionPreparationReview
                   presentation={preparedPresentation}
                   accountEncryptionMode={surface.accountEncryptionMode}
+                  transport={(
+                    <ConnectionTransportRow
+                      testID="channels-connection-transfer-transport"
+                      transports={supportedTransports}
+                      selected={selectedTransport}
+                      onSelect={(next) => {
+                        if (isConversationConnectionSelectableTransportV1(next)) setSelectedTransport(next);
+                      }}
+                      disabled={transferIdentityUnavailable}
+                      focusTarget={transportPhaseFocusTarget}
+                      t={props.t}
+                    />
+                  )}
                   testID="channels-connection-transfer-review"
                   t={props.t}
                 />
               )}
               <Button
                 testID="channels-connection-transfer-back"
+                {...(supportedTransports.length > 1 ? {} : { focusTarget: transportPhaseFocusTarget })}
                 title={props.t('plugins.channels.surface.back', 'Back')}
                 variant="plain"
                 disabled={selectionPending
                   || transferAction.execution.status === 'pending'
                   || transferOutcomeUnknown}
                 onPress={backToProviderSelection}
-              />
-              <Form.Select
-                testID="channels-connection-transfer-transport"
-                label={props.t('plugins.channels.surface.transport', 'How messages arrive')}
-                options={transferTransports.map((transport) => ({
-                  value: transport,
-                  label: transportOutcomeLabel(transport, props.t),
-                }))}
-                value={selectedTransport}
-                disabled={transferIdentityUnavailable}
-                focusTarget={transportPhaseFocusTarget}
-                onChange={(next) => {
-                  if (!transferIdentityUnavailable
-                    && isConversationConnectionSelectableTransportV1(next)) {
-                    setSelectedTransport(next);
-                  }
-                }}
               />
               {intakeOff === null ? null : <ConnectIntakeNotice intakeOff={intakeOff} t={props.t} />}
               <Button
@@ -11670,6 +11716,16 @@ function ConnectionTransferControls(props: Readonly<{
               onRetry={() => selectProvider(selectionUnavailable.operation)}
               onRefresh={props.onRefresh}
               t={props.t}
+            />
+          ) : selectionUnavailable === 'arrivalDiffers' ? (
+            <Banner
+              testID="channels-connection-transfer-arrival-differs"
+              tone="warning"
+              title={props.t('plugins.channels.surface.connectionTransferArrivalDiffersTitle', 'Choose the way messages arrive today')}
+              description={props.t(
+                'plugins.channels.surface.connectionTransferArrivalDiffersDescription',
+                'This app still sends its messages to a web address. Transfer again and pick that way. To change it, delete the connection and connect the app again.',
+              )}
             />
           ) : selectionUnavailable ? (
             <Banner
@@ -13971,39 +14027,14 @@ function ProviderSetupPicker(props: Readonly<{
             presentation={preparedConnection.presentation}
             accountEncryptionMode={surface.accountEncryptionMode}
             testID="channels-provider-setup-review"
-            // An app with one way to receive messages states it; there is nothing to choose.
-            transport={preparedConnection.supportedTransports.length > 1 ? (
-              <Item
-                title={props.t('plugins.channels.surface.transport', 'How messages arrive')}
-                subtitle={props.t(
-                  'plugins.channels.surface.providerSetupTransportDescription',
-                  'Choose how Happier will receive conversation updates from this provider.',
-                )}
-                fieldAccessory
-                accessoryOutsidePressable
-                accessory={(
-                  <Form.Select
-                    testID="channels-provider-setup-transport"
-                    presentation="field"
-                    label={props.t('plugins.channels.surface.transport', 'How messages arrive')}
-                    options={preparedConnection.supportedTransports.map((transport) => ({
-                      value: transport,
-                      label: transportOutcomeLabel(transport, props.t),
-                      testID: `channels-provider-setup-transport-${transport}`,
-                    }))}
-                    value={preparedConnection.selectedTransport}
-                    onChange={(next) => {
-                      if (typeof next === 'string') selectTransport(next);
-                    }}
-                    disabled={actionUnavailable}
-                  />
-                )}
-              />
-            ) : (
-              <Item
+            transport={(
+              <ConnectionTransportRow
                 testID="channels-provider-setup-transport"
-                title={props.t('plugins.channels.surface.transport', 'How messages arrive')}
-                detail={transportOutcomeLabel(preparedConnection.selectedTransport, props.t)}
+                transports={preparedConnection.supportedTransports}
+                selected={preparedConnection.selectedTransport}
+                onSelect={selectTransport}
+                disabled={actionUnavailable}
+                t={props.t}
               />
             )}
             t={props.t}

@@ -254,6 +254,8 @@
   "plugins.channels.surface.connectionTransferring": "Transferint...",
   "plugins.channels.surface.connectionTransferConfirm": "Confirma la transferència",
   "plugins.channels.surface.connectionTransferUnavailableTitle": "La transferència de connexió no està disponible",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "Tria la manera com arriben els missatges ara",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "Aquesta app encara envia els missatges a una adreça web. Transfereix-la de nou i tria aquesta manera. Per canviar-la, elimina la connexió i torna a connectar l’app.",
   "plugins.channels.surface.connectionTransferUnavailableDescription": "Reinicia els detalls de la connexió i fes una nova selecció de proveïdor abans de provar-ho de nou.",
   "plugins.channels.surface.connectionTransferFailedTitle": "No es pot transferir la connexió",
   "plugins.channels.surface.connectionTransferResultFailedDescription": "El proveïdor no ha acceptat aquesta substitució. Reinicia els detalls de la connexió i fes una nova selecció de proveïdor abans de provar-ho de nou.",

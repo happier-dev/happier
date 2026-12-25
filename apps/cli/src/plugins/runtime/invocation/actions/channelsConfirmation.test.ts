@@ -39,6 +39,8 @@ describe('Channels management confirmation through the host policy owner', () =>
         ['binding/update-v1', { enabled: false }],
         ['connection/update-v1', { enabled: false }],
         ['connection/update-v1', { enabled: true }],
+        // "Confirm transfer" on the page is the person's yes.
+        ['connection/transfer-v1', { selectedTransport: 'durablePush' }],
         ['binding/update-v1', { enabled: true }],
         ['binding/set-enabled-v1', { bindingId: 'binding-1', expectedRevision: 1, enabled: true }],
     ] as const)('saves %s without a second own-UI decision (%j)', (id, input) => {
@@ -91,10 +93,7 @@ describe('Channels management confirmation through the host policy owner', () =>
             .toBe(requiresConfirmation);
     });
 
-    it.each([
-        'connection/delete-v1',
-        'connection/transfer-v1',
-    ])('retains a person’s confirmation for irreversible %s', (id) => {
-        expect(pluginActionRequiresPresentUserIntent(declaredAction(id), 'ui', undefined, 'present_user')).toBe(true);
+    it('retains a person’s confirmation for an irreversible delete', () => {
+        expect(pluginActionRequiresPresentUserIntent(declaredAction('connection/delete-v1'), 'ui', undefined, 'present_user')).toBe(true);
     });
 });

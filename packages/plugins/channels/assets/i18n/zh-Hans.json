@@ -254,6 +254,8 @@
   "plugins.channels.surface.connectionTransferring": "转移中...",
   "plugins.channels.surface.connectionTransferConfirm": "确认转移",
   "plugins.channels.surface.connectionTransferUnavailableTitle": "连接转移不可用",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "请选择消息目前的到达方式",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "此应用仍在向一个网址发送消息。请再次转移并选择该方式。如需更改，请删除连接后重新连接应用。",
   "plugins.channels.surface.connectionTransferUnavailableDescription": "刷新连接详细信息并做出新的提供程序选择后再试",
   "plugins.channels.surface.connectionTransferFailedTitle": "无法转移连接",
   "plugins.channels.surface.connectionTransferResultFailedDescription": "提供程序没有接受此替换。在再次尝试之前，请刷新连接详细信息并做出新的提供程序选择",

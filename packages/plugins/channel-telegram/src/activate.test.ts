@@ -94,12 +94,15 @@ function coreContext(services: Readonly<{
 }
 
 describe('Telegram Channel plugin activation', () => {
-  it('registers the webhook on the press that creates the connection, and asks everybody else', () => {
-    const register = PluginActionContributionV2Schema.parse(
-      PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister));
-    expect(pluginActionRequiresPresentUserIntent(register, 'ui', undefined, 'present_user')).toBe(false);
-    expect(pluginActionRequiresPresentUserIntent(register, 'ui', undefined, 'account_automation')).toBe(true);
-    expect(pluginActionRequiresPresentUserIntent(register, 'agent')).toBe(true);
+  it.each([
+    ['registers the webhook on the press that creates the connection', TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister],
+    ['removes the webhook on the press of "Remove webhook"', TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation],
+  ])('%s, and asks everybody else', (_name, actionId) => {
+    const action = PluginActionContributionV2Schema.parse(
+      PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === actionId));
+    expect(pluginActionRequiresPresentUserIntent(action, 'ui', undefined, 'present_user')).toBe(false);
+    expect(pluginActionRequiresPresentUserIntent(action, 'ui', undefined, 'account_automation')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(action, 'agent')).toBe(true);
   });
 
   it('publishes the BotFather guide before setup or Connected Account materialization', () => {

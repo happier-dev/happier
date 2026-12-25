@@ -938,6 +938,8 @@ function createChannelsPlugin(): ChannelsPlugin {
         placementBindings: ['primary'],
         // Replaces credentials and transport and can leave a history gap.
         dangerLevel: 'destructive',
+        // The page's review and "Confirm transfer" are the person's approval, as for a new connection.
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.channels.text.transferConversationConnectionQuestion', fallback: 'Transfer conversation connection?' },
           body: { key: 'plugins.channels.text.thisReplacesTheSavedProviderSetupAnd', fallback: 'This replaces the saved setup and lets the computer it now runs on take in messages. Linked conversations stay.' },

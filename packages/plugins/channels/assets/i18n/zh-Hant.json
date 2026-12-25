@@ -254,6 +254,8 @@
   "plugins.channels.surface.connectionTransferring": "传输中……",
   "plugins.channels.surface.connectionTransferConfirm": "确认传输",
   "plugins.channels.surface.connectionTransferUnavailableTitle": "连接传输不可用",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "請選擇訊息目前的送達方式",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "此應用程式仍在向一個網址傳送訊息。請再次轉移並選擇該方式。如需變更，請刪除連線後重新連接應用程式。",
   "plugins.channels.surface.connectionTransferUnavailableDescription": "请刷新连接详细信息并做出新的提供者选择，然后重试。",
   "plugins.channels.surface.connectionTransferFailedTitle": "无法传输连接",
   "plugins.channels.surface.connectionTransferResultFailedDescription": "提供者未接受此替代。请刷新连接详细信息并做出新的提供者选择，然后重试。",

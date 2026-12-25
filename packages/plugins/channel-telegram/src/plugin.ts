@@ -287,6 +287,8 @@ function createTelegramPluginDefinition() {
         purpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE,
       }],
       dangerLevel: providers.operations.setupRemediation.declaration.dangerLevel,
+      // The form's "Remove webhook" press answers for it.
+      confirmationWhen: { presentUserUi: false },
       changesAccount: true,
       confirmation: {
         title: { key: 'plugins.channelTelegram.text.removeTelegramWebhookQuestion', fallback: 'Remove Telegram webhook?' },

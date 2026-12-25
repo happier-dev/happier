@@ -254,6 +254,8 @@
   "plugins.channels.surface.connectionTransferring": "Trasferimento...",
   "plugins.channels.surface.connectionTransferConfirm": "Conferma il trasferimento",
   "plugins.channels.surface.connectionTransferUnavailableTitle": "Il trasferimento della connessione non è disponibile",
+  "plugins.channels.surface.connectionTransferArrivalDiffersTitle": "Scegli il modo in cui i messaggi arrivano ora",
+  "plugins.channels.surface.connectionTransferArrivalDiffersDescription": "Questa app invia ancora i suoi messaggi a un indirizzo web. Trasferisci di nuovo e scegli quel modo. Per cambiarlo, elimina la connessione e ricollega l’app.",
   "plugins.channels.surface.connectionTransferUnavailableDescription": "Ricarica i dettagli della connessione e seleziona un nuovo fornitore prima di riprovare.",
   "plugins.channels.surface.connectionTransferFailedTitle": "Impossibile trasferire la connessione",
   "plugins.channels.surface.connectionTransferResultFailedDescription": "Il fornitore non ha accettato questa sostituzione. Ricarica i dettagli della connessione e seleziona un nuovo fornitore prima di riprovare.",
