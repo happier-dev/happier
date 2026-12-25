@@ -380,7 +380,7 @@ export function useTemporaryComputerLaunch(input: Readonly<{
             const next = input.existingPublicRef
                 ? await input.client.read(input.existingPublicRef.activationId, refreshAbortController.signal)
                 : await input.client.readByDraft(input.draftId, refreshAbortController.signal);
-            acceptProjection(next);
+            if (!refreshAbortController.signal.aborted) acceptProjection(next);
         } catch (caught) {
             if (!mountedRef.current || refreshAbortController.signal.aborted) return;
             if (
@@ -540,7 +540,15 @@ export function useTemporaryComputerLaunch(input: Readonly<{
             if (result.result.activationId !== projection.activationId) {
                 throw new RunnerActivationClientError('malformed_response', 502, true);
             }
-            await refresh();
+            refreshAbortControllerRef.current?.abort(new Error('runner_activation_projection_read_superseded'));
+            acceptProjection({
+                ...projection,
+                state: 'materialized',
+                materialization: {
+                    sessionId: result.result.sessionId,
+                    machineId: result.result.machineId,
+                },
+            });
         }).catch((caught) => {
             if (!mountedRef.current) return;
             setError(caught);
@@ -550,7 +558,7 @@ export function useTemporaryComputerLaunch(input: Readonly<{
         }).finally(() => {
             materializingActivationIdsRef.current.delete(projection.activationId);
         });
-    }, [claimRetirementRevision, input.materialize !== undefined, input.onClaimed !== undefined, projection, refresh]);
+    }, [acceptProjection, claimRetirementRevision, input.materialize !== undefined, input.onClaimed !== undefined, projection, refresh]);
 
     const start = React.useCallback(async () => {
         if (!input.client) {

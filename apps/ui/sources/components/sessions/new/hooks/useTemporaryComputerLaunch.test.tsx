@@ -756,37 +756,66 @@ describe('useTemporaryComputerLaunch', () => {
         await vi.waitFor(() => expect(materialize).toHaveBeenCalledWith(consented));
     });
 
-    it('materializes only after exact reviewed readiness is present', async () => {
-        const consented = projection('consented', { reviewed: true, ready: true });
-        const materialized = projection('materialized');
-        const materialize = vi.fn(async () => ({
-            status: 'materialized',
-            result: {
-                v: 1,
-                activationId: '00000000-0000-4000-8000-000000000001',
-                sessionId: 'session-1',
-                machineId: 'machine-1',
-            },
-        } as const));
-        const readByDraft = vi.fn()
-            .mockResolvedValueOnce(consented)
-            .mockResolvedValueOnce(materialized);
-        const onMaterialized = vi.fn(async () => undefined);
-        const hook = await renderHook(() => useTemporaryComputerLaunch({
-            serverId: 'server-1',
-            client: { readByDraft } as unknown as RunnerActivationClient,
-            draftId: 'draft-materialize',
-            existingPublicRef: null,
-            prepareActivation: vi.fn(),
-            persistPublicRef: vi.fn(),
-            materialize,
-            onMaterialized,
-        }));
+    it.each(['no refresh', 'failed refresh', 'stale refresh'])(
+        'presents the materialized session with %s',
+        async (refresh) => {
+            const consented = projection('consented', { reviewed: true, ready: true });
+            const overlappingRead = createDeferred<RunnerActivationProjectionV1>();
+            const unavailable = new RunnerActivationClientError('request_failed', 503, true);
+            const materialization = createDeferred<void>();
+            const materialize = vi.fn(async () => {
+                await materialization.promise;
+                return {
+                    status: 'materialized',
+                    result: {
+                        v: 1,
+                        activationId: consented.activationId,
+                        sessionId: 'session-1',
+                        machineId: 'machine-1',
+                    },
+                } as const;
+            });
+            const readByDraft = vi.fn()
+                .mockResolvedValueOnce(consented)
+                .mockImplementationOnce(() => refresh === 'no refresh' ? Promise.reject(unavailable) : overlappingRead.promise)
+                .mockRejectedValue(unavailable);
+            const onMaterialized = vi.fn(async () => undefined);
+            const hook = await renderHook(() => useTemporaryComputerLaunch({
+                serverId: 'server-1',
+                client: { readByDraft } as unknown as RunnerActivationClient,
+                draftId: 'draft-materialize',
+                existingPublicRef: null,
+                prepareActivation: vi.fn(),
+                persistPublicRef: vi.fn(),
+                materialize,
+                onMaterialized,
+            }));
 
-        await vi.waitFor(() => expect(materialize).toHaveBeenCalledWith(consented));
-        await vi.waitFor(() => expect(onMaterialized).toHaveBeenCalledWith('session-1', materialized));
-        expect(readByDraft).toHaveBeenCalledTimes(2);
-    });
+            await vi.waitFor(() => expect(materialize).toHaveBeenCalledWith(consented));
+            let pendingRead: Promise<void> | undefined;
+            if (refresh !== 'no refresh') {
+                act(() => { pendingRead = hook.getCurrent().refresh(); });
+            }
+            await act(async () => { materialization.resolve(); });
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('succeeded'));
+            if (pendingRead) {
+                await act(async () => {
+                    if (refresh === 'failed refresh') overlappingRead.reject(unavailable);
+                    else overlappingRead.resolve(consented);
+                    await pendingRead;
+                });
+            }
+            expect(onMaterialized).toHaveBeenCalledOnce();
+            expect(onMaterialized).toHaveBeenCalledWith('session-1', {
+                ...consented,
+                state: 'materialized',
+                materialization: { sessionId: 'session-1', machineId: 'machine-1' },
+            });
+            expect(hook.getCurrent().status).toBe('succeeded');
+            expect(hook.getCurrent().error).toBeNull();
+            expect(readByDraft).toHaveBeenCalledTimes(refresh === 'no refresh' ? 1 : 2);
+        },
+    );
 
     it('does not retry a definitive materialization conflict as a transient transport failure', async () => {
         const consented = projection('consented', { reviewed: true, ready: true });
