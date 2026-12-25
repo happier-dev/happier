@@ -153,8 +153,11 @@ it.each([
                     error: 'Machine transport unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE }), 'notSent');
                 return { status: 'unavailable', code: 'plugin_targeted_contributions_unavailable' };
             }
-            return DaemonPluginUiTargetedContributionsReadResponseSchema.parse({ status: 'sourceDeclarations',
-                pluginId, sourceDeclarations: [source] });
+            // The Machine answers about the plugin it was asked for: the caller's sources, then the chosen source itself.
+            const asked = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.request).pluginId;
+            return DaemonPluginUiTargetedContributionsReadResponseSchema.parse({ status: 'sourceDeclarations', pluginId: asked,
+                sourceDeclarations: [asked === pluginId ? source : { ...source, manifest: { ...source.manifest,
+                    contributes: { ...source.manifest.contributes, targetedPluginContributions: [] } } }] });
         }
         if (outcome === 'notSent') throw markRpcRequestDisposition(createRpcCallError({
             error: 'Machine transport unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE }), 'notSent');
@@ -216,8 +219,9 @@ it.each([
             expect(request.machineId).toBe('selected-machine');
             expect(request.requireCurrentMachine).toBe(true);
             if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
-                expect(DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.request))
-                    .toMatchObject({ pluginId, readMode: 'sourceDeclarations' });
+                const read = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.request);
+                expect(read.readMode).toBe('sourceDeclarations');
+                expect([pluginId, manifest.id]).toContain(read.pluginId);
             } else {
                 expect(request.method).toBe(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
                 const input = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.request);

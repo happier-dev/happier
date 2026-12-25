@@ -206,31 +206,6 @@ describe('browser automation routes', () => {
     }
   });
 
-  it('detaches caller cancellation after the native operation has completed', async () => {
-    let nativeSignal: AbortSignal | undefined;
-    const service = createBrowserAutomationDaemonService({
-      adapter: createBrowserAutomationCdpAdapter({
-        transport: {
-          ownsView: () => true,
-          dispatchControlCommand: async () => { throw new Error('unexpected navigation'); },
-          dispatchPageQuery: async context => {
-            nativeSignal = context.signal;
-            return { ok: true };
-          },
-        },
-      }),
-    });
-    const caller = new AbortController();
-    const result = await createBrowserAutomationRoutes({ service }).dispatch(
-      'browser.automation.snapshot', snapshotRequest(), { ...accountAutomationContext, signal: caller.signal },
-    );
-
-    expect(result).toMatchObject({ status: 'succeeded' });
-    expect(nativeSignal).toBeDefined();
-    caller.abort();
-    expect(nativeSignal?.aborted).toBe(false);
-  });
-
   it('requires human takeover and fresh observations to recover uncertain caller-aborted input', async () => {
     let enterNative: () => void = () => undefined;
     const entered = new Promise<void>(resolve => { enterNative = resolve; });

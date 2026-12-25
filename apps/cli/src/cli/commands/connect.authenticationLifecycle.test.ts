@@ -3,7 +3,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
-import type { ResolvedConnectedAccountDescriptorContribution } from '@/plugins/projection/registry/types';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
 import { parseConnectArgs } from './connect/parseConnectArgs';
@@ -50,9 +49,27 @@ it('shows the typed provider refusal and repair from the settled Connect attempt
   expect(authenticate).not.toHaveBeenCalledWith(expect.objectContaining({ operation: 'cancel' }));
 });
 
+type ConnectJourney = Parameters<typeof import('./connect')['continueConnectedAccountAuthentication']>[0];
+
+/** Follows a started sign-in as `happier connect` does; only the computer's answers are supplied. */
+async function followSignIn(input: Readonly<{
+  mode: ConnectJourney['described']['descriptor']['authentication']['modes'][number]; initial: ConnectJourney['initial'];
+  answer: ConnectJourney['client']['authenticate']; args: string[]; signal?: AbortSignal;
+}>) {
+  const { continueConnectedAccountAuthentication } = await import('./connect');
+  return continueConnectedAccountAuthentication({
+    client: { authenticate: input.answer, control: vi.fn(), readContributions: vi.fn(), listAccounts: vi.fn(), dispose: vi.fn() },
+    described: { status: 'described', service: signInService, accounts: [], occurrenceId: 'occurrence-test',
+      sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-test', installSource: 'archive' }, operationTransport: { kind: 'v4' },
+      descriptor: { id: signInService.localId, title: 'Provider', authentication: { defaultModeId: input.mode.id, modes: [input.mode] } } },
+    intent: { kind: 'connect', service: signInService, modeId: input.mode.id },
+    initial: input.initial, options: parseConnectArgs(input.args).options, ...(input.signal ? { signal: input.signal } : {}),
+  });
+}
+const signInService = { pluginId: 'acme.accounts', localId: 'provider' };
+
 describe('connect authentication consumer lifetime', () => {
   let taskDirectory: string;
-  let contribution: ResolvedConnectedAccountDescriptorContribution;
   let handleConnectCommand: typeof import('./connect')['handleConnectCommand'];
   let transactions: ReturnType<typeof createConnectedAccountAttemptTransactionApiBoundary>;
   beforeEach(() => {
@@ -107,11 +124,6 @@ describe('connect authentication consumer lifetime', () => {
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
       return Response.json({ error: 'not_found' }, { status: 404 });
     }));
-    const catalog = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
-    const registry = await catalog.resolveMergedContributionRegistry({ happyHomeDir: taskDirectory });
-    const found = (registry.connectedAccountDescriptors ?? []).find((entry) => entry.pluginId === 'happier.scm.forge.github');
-    if (!found) throw new Error('Canonical GitHub connected-account contribution is unavailable');
-    contribution = found;
     handleConnectCommand = (await import('./connect')).handleConnectCommand;
   }, 120_000);
   afterAll(async () => {
@@ -198,39 +210,21 @@ describe('connect authentication consumer lifetime', () => {
     { name: 'code with another attempt state', pasted: 'synthetic-code#another-attempt', allowRaw: true, authorizationState: 'current-attempt', succeeds: false, code: '' },
     { name: 'provider denial with code and state', pasted: 'https://provider.example.test/callback?error=access_denied&code=synthetic-code&state=current-attempt', allowRaw: true, authorizationState: 'current-attempt', succeeds: false, code: '' },
   ])('consumes provider-declared OAuth paste policy: $name', async ({ pasted, allowRaw, authorizationState, succeeds, code, issuer, openBrowser }) => {
-    const registry = await (await import('@/plugins/projection/registry/createResolvedContributionRegistry')).resolveMergedContributionRegistry({ happyHomeDir: taskDirectory });
-    const codex = registry.connectedAccountDescriptors?.find((entry) => entry.pluginId === 'happier.agent.codex');
-    if (!codex) throw new Error('Canonical Codex contribution is unavailable');
-    const service = { pluginId: codex.pluginId, localId: codex.definition.id };
-    const descriptor = {
-      ...codex.definition,
-      authentication: {
-        defaultModeId: 'oauth',
-        modes: [{ id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'https://provider.example.test/callback', pkce: 'required', outcomeReconciliation: 'none', allowRawAuthorizationCode: allowRaw }],
-      },
-    };
     const commands: unknown[] = [];
     const authorizationUrl = `https://provider.example.test/authorize${authorizationState ? `?state=${authorizationState}` : ''}`;
     boundary.openBrowser.mockClear();
     boundary.prompt.mockResolvedValueOnce(pasted);
-    boundary.rpc.mockImplementation(async ({ request }: { request: { command: { operation: string } } }) => {
-      const command = request.command;
-      commands.push(command);
-      if (command.operation === 'describeService') return {
-        status: 'described', service, descriptor, accounts: [], occurrenceId: 'occurrence-test',
-        sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-test', installSource: 'archive' }, operationTransport: { kind: 'v4' },
-      };
-      if (command.operation === 'beginConnect') return {
-        status: 'awaitingOAuth', attemptId: 'attempt-paste',
-        authorizationUrl, callbackUrl: 'https://provider.example.test/callback',
-      };
-      if (command.operation === 'completeOAuth') return { status: 'connected', attemptId: 'attempt-paste', account: { service, accountId: 'selected-account' } };
-      if (command.operation === 'cancel') return { status: 'cancelled', attemptId: 'attempt-paste' };
-      throw new Error(`Unexpected command ${command.operation}`);
-    });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      const execution = handleConnectCommand(['openai-codex', '--oauth', ...(openBrowser ? [] : ['--no-open'])]);
+      const execution = followSignIn({ args: ['--oauth', ...(openBrowser ? [] : ['--no-open'])],
+        mode: { id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'https://provider.example.test/callback', pkce: 'required',
+          outcomeReconciliation: 'none', allowRawAuthorizationCode: allowRaw },
+        initial: { status: 'awaitingOAuth', attemptId: 'attempt-paste', authorizationUrl, callbackUrl: 'https://provider.example.test/callback' },
+        answer: async command => {
+          commands.push(command);
+          if (command.operation !== 'completeOAuth') throw new Error(`Unexpected command ${command.operation}`);
+          return { status: 'connected', attemptId: 'attempt-paste', account: { service: signInService, accountId: 'selected-account' } };
+        } });
       if (succeeds) {
         await execution;
         // The CLI returns callback facts only; the daemon keeps PKCE custody (no verifier).
@@ -241,12 +235,11 @@ describe('connect authentication consumer lifetime', () => {
         if (openBrowser) expect(boundary.openBrowser).toHaveBeenCalledWith(authorizationUrl);
         else expect(boundary.openBrowser).not.toHaveBeenCalled();
       } else {
-        await expect(execution).rejects.toThrow();
-        expect(commands).not.toContainEqual(expect.objectContaining({ operation: 'completeOAuth' }));
+        await expect(execution).rejects.toThrow(/OAuth callback/u);
+        expect(commands).toEqual([]);
       }
     } finally {
       log.mockRestore();
-      boundary.rpc.mockReset();
       boundary.prompt.mockReset();
     }
   });
@@ -254,64 +247,43 @@ describe('connect authentication consumer lifetime', () => {
   // A terminal reply settles the attempt. A cancel after it is a reviewed Action
   // that --yes cannot answer, so it would block a finished Connect on approval.
   it.each(['connected', 'rejected', 'lostReply'] as const)('ends a %s journey without cancelling its settled attempt', async (outcome) => {
-    const service = { pluginId: 'happier.scm.forge.github', localId: contribution.definition.id };
     const commands: unknown[] = [];
-    boundary.rpc.mockImplementation(async ({ request }: { request: { command: { operation: string } } }) => {
-      const command = request.command;
-      commands.push(command);
-      if (command.operation === 'describeService') return {
-        status: 'described', service, descriptor: contribution.definition, accounts: [],
-        occurrenceId: 'occurrence-test', sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-test', installSource: 'archive' },
-        operationTransport: { kind: 'v4' },
-      };
-      if (command.operation === 'beginConnect') return { status: 'awaitingManual', attemptId: 'attempt-1' };
-      if (command.operation === 'submitManual') {
-        if (outcome === 'lostReply') throw new Error('machine reply lost');
-        return outcome === 'connected'
-          ? { status: 'connected', attemptId: 'attempt-1', account: { service, accountId: 'account-1' } }
-          : { status: 'rejected', attemptId: 'attempt-1', code: 'key_rejected' };
-      }
-      if (command.operation === 'cancel') return { status: 'cancelled', attemptId: 'attempt-1' };
-      throw new Error(`Unexpected command ${command.operation}`);
-    });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      const execution = handleConnectCommand(['github', '--token']);
+      const execution = followSignIn({ args: ['--token'],
+        mode: { id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+          fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }] },
+        initial: { status: 'awaitingManual', attemptId: 'attempt-1' },
+        answer: async command => {
+          commands.push(command);
+          if (command.operation !== 'submitManual') throw new Error(`Unexpected command ${command.operation}`);
+          if (outcome === 'lostReply') throw new Error('machine reply lost');
+          return outcome === 'connected'
+            ? { status: 'connected', attemptId: 'attempt-1', account: { service: signInService, accountId: 'account-1' } }
+            : { status: 'rejected', attemptId: 'attempt-1', code: 'key_rejected' };
+        } });
       if (outcome === 'connected') await execution;
       else await expect(execution).rejects.toThrow(outcome === 'lostReply' ? 'machine reply lost' : 'key_rejected');
-      // Manual fields travel only through the machine-owned attempt, and the PAT is never echoed.
-      expect(commands).toContainEqual({ operation: 'beginConnect', service, modeId: 'fine-grained-pat' });
-      expect(commands).toContainEqual({ operation: 'submitManual', attemptId: 'attempt-1', fields: { token: 'github_pat_secret' } });
+      // Manual fields travel only through the started attempt, and the token is never echoed.
+      expect(commands).toEqual([{ operation: 'submitManual', attemptId: 'attempt-1', fields: { token: 'github_pat_secret' } }]);
       expect(log.mock.calls.flat().join('\n')).not.toContain('github_pat_secret');
-      expect(commands).not.toContainEqual(expect.objectContaining({ operation: 'cancel' }));
-    } finally {
-      log.mockRestore();
-      boundary.rpc.mockReset();
-    }
+    } finally { log.mockRestore(); }
   });
 
   it('cancels the daemon attempt when the user interrupts the OAuth paste prompt', async () => {
     const controller = new AbortController();
-    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const commands: unknown[] = [];
     boundary.prompt.mockImplementationOnce(async () => { controller.abort(); throw new DOMException('Interrupted', 'AbortError'); });
-    boundary.rpc.mockImplementation(async ({ request }: { request: { command: { operation: string } } }) => {
-      commands.push(request.command);
-      if (request.command.operation === 'describeService') return { status: 'described', service,
-        descriptor: { id: 'openai-codex', title: 'Codex', authentication: { defaultModeId: 'oauth', modes: [
-          { id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'https://provider.example.test/callback',
-            pkce: 'required', outcomeReconciliation: 'none' },
-        ] } }, accounts: [], occurrenceId: 'occurrence-test',
-        sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-test', installSource: 'archive' }, operationTransport: { kind: 'v4' } };
-      if (request.command.operation === 'beginConnect') return { status: 'awaitingOAuth', attemptId: 'interrupted-attempt',
-        authorizationUrl: 'https://provider.example.test/authorize?state=interrupted-attempt.nonce', callbackUrl: 'https://provider.example.test/callback' };
-      if (request.command.operation === 'cancel') return { status: 'cancelled', attemptId: 'interrupted-attempt' };
-      throw new Error('Unexpected OAuth command');
-    });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      await expect(handleConnectCommand(['openai-codex', '--oauth', '--no-open'], controller.signal)).rejects.toThrow('Interrupted');
-      expect(commands).toContainEqual({ operation: 'cancel', attemptId: 'interrupted-attempt' });
-    } finally { log.mockRestore(); boundary.rpc.mockReset(); boundary.prompt.mockReset(); }
+      await expect(followSignIn({ args: ['--oauth', '--no-open'], signal: controller.signal,
+        mode: { id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'https://provider.example.test/callback', pkce: 'required',
+          outcomeReconciliation: 'none' },
+        initial: { status: 'awaitingOAuth', attemptId: 'interrupted-attempt',
+          authorizationUrl: 'https://provider.example.test/authorize?state=interrupted-attempt.nonce', callbackUrl: 'https://provider.example.test/callback' },
+        answer: async command => { commands.push(command); return { status: 'cancelled', attemptId: 'interrupted-attempt' }; },
+      })).rejects.toThrow('Interrupted');
+      expect(commands).toEqual([{ operation: 'cancel', attemptId: 'interrupted-attempt' }]);
+    } finally { log.mockRestore(); boundary.prompt.mockReset(); }
   });
 });

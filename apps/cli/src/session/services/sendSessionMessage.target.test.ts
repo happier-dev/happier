@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import nacl from 'tweetnacl';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, ExecutionRunPublicStateSchema, FeaturesResponseSchema, createActionExecutor, deriveSessionCreationTagV1, deriveAccountMachineKeyFromRecoverySecret,
   sealEncryptedDataKeyEnvelopeV1, SessionPendingEnqueueByMachineRequestV1Schema, SessionMessageSendResultV1Schema,
   withParticipantRecipientV1 } from '@happier-dev/protocol';
@@ -472,6 +472,13 @@ describe('target Session input authoring through HTTP', () => {
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: 'token-send', target, input }),
       accountEncryptionMode: 'plain',
     } });
+    // The Home says whether an Automation of the person runs before the message; the signed request asks it.
+    const signedAuthorization = { ...authorization, requesterHttpProjection: { accountId: 'requester', serverId: 'home', serverIdentityId: 'home',
+      serverHttpBaseUrl: configuration.apiServerUrl, accountEncryptionMode: 'plain' as const, isCurrent: async () => true,
+      createRequestHeaders: async () => ({ 'x-test-root': 'signed' }) } };
+    const read = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (...args: unknown[]) => new URL(String(args[0])).pathname === AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1
+      ? { status: 200, data: { status: 'ready' } } : read(...args));
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({
       features: { workflows: { enabled: true } }, capabilities: { session: { pendingInput: { protocolVersion: 3 } } },
@@ -490,7 +497,7 @@ describe('target Session input authoring through HTTP', () => {
     const executor = createActionExecutor({ ...deps, readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({
       v: 1, ...context.actionsSettings, approvalWaivedSurfaces: { 'session.message.send': Object.keys(ActionSurfaceSchema.shape) } }) });
     expect(await executor.execute('session.message.send', input, { surface: 'api', authority: 'account_automation',
-      externalActionTarget: target, externalActionExecutionAuthorization: authorization, externalActionCredential,
+      externalActionTarget: target, externalActionExecutionAuthorization: signedAuthorization, externalActionCredential,
     })).toMatchObject({ ok: true, result });
     // The computer never reads its owner's Run for another person.
     if (custodianAccountId === 'machine-owner') expect(rpc.callSessionRpc).not.toHaveBeenCalled();

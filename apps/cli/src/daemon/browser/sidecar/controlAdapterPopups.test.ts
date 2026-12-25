@@ -117,7 +117,8 @@ describe('browser sidecar popup adoption', () => {
             url: 'https://example.test/next' })).toMatchObject({ status: 'dispatched' });
         expect(await h.adapter.dispatchCommand({ kind: 'closeView', commandId: 'close-child', browserSessionId: 'browser', viewId: opened.viewId })).toMatchObject({ status: 'dispatched' });
         expect(h.adapter.resolvePageHandle(opened)).toBeNull();
-        expect(routes.listViews('browser').some(view => view.viewId === opened.viewId)).toBe(false);
+        // A closed view stays listed as closed, so a reader learns why it is gone.
+        expect(routes.listViews('browser').find(view => view.viewId === opened.viewId)?.events.map(event => event.kind)).toEqual(['viewClosed']);
         expect(h.lifecycle).toContainEqual({ type: 'unbound', browserSessionId: 'browser', viewId: opened.viewId, sourceDestroyed: true });
         h.adapter.dispose();
     });

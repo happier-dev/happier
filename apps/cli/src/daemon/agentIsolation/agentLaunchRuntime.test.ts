@@ -263,7 +263,7 @@ describe.skipIf(process.platform !== 'linux')('finite native operation runtime',
         const native = await prepareRequesterNativeOperation({ requesterIdentity: identity,
           readMaterial: () => ({ materializationKey: 'same-operation', environment: {}, selectedMaterials: [] }), signal: new AbortController().signal }, {
           machine: { managedHappierBinaryPath: preparation.effects.installedCli,
-            read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'unavailable', code: 'metadata_unavailable' }, workspaceRoots: [] }),
+            read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'unavailable', code: 'provisioning_unavailable' }, workspaceRoots: [] }),
             async readMember(input) {
               const identity = await readAgentIsolationMemberLaunchIdentity({ ...input,
                 activeServerDir: agentHome }, preparation.effects.backend);

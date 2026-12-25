@@ -244,9 +244,9 @@ describe('issue observer through real Account storage', () => {
         await adapter.save({ ...input, checkpoint: baseline.checkpoint });
         expect(boundary.retainedRowCount()).toBe(257);
         expect(boundary.capturedMutationRequests).toHaveLength(3);
-        // One finite save admission covers the whole set. Collection CAS and
-        // request admission remain authoritative for each actual batch.
-        expect(sourceReads - sourceReadsBeforeSave).toBe(1);
+        // The cycle read its source once, before the scan (210f791dfd0). Collection CAS
+        // and request admission remain authoritative for each actual batch.
+        expect(sourceReads - sourceReadsBeforeSave).toBe(0);
         for (let repeat = 0; repeat < 3; repeat++) {
             boundary.capturedReadPaths.length = 0;
             const unchanged = await adapter.observe(input);
@@ -272,7 +272,6 @@ describe('issue observer through real Account storage', () => {
             const scansBeforeNextCycle = scanRequests;
             const readsBeforeNextCycle = boundary.capturedReadPaths.length;
             expect(await adapter.observe(input)).toMatchObject({ observations: [], complete: false, nextEligibleAt: null });
-            await adapter.save({ ...input, checkpoint: changed.checkpoint });
             expect(scanRequests).toBe(scansBeforeNextCycle);
             expect(boundary.capturedReadPaths).toHaveLength(readsBeforeNextCycle);
             expect(notices).toHaveLength(0);

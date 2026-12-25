@@ -328,7 +328,7 @@ describe('happier session list (action executor)', () => {
       });
 
       expect(readCredentialsFn).not.toHaveBeenCalled();
-      expect(getServerProfileFn).toHaveBeenCalledWith('home-b-profile');
+      expect(getServerProfileFn).toHaveBeenCalledWith('home-b-profile', { includeVerifiedHomeIdentity: true });
       expect(readCredentialsForServerIdFn).toHaveBeenCalledWith('home-b-profile');
       expect(createServerFeaturesSnapshotStoreFn).toHaveBeenCalledWith({
         serverUrl: 'http://127.0.0.1:43100',

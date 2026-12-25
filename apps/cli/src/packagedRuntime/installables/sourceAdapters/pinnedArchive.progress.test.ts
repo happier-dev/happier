@@ -58,7 +58,6 @@ afterEach(async () => {
   servers.length = 0;
   await Promise.all(homes.map((home) => rm(home, { recursive: true, force: true })));
   homes.length = 0;
-  vi.resetModules();
 });
 
 describe('pinned archive acquisition progress and cancellation', () => {

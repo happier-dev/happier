@@ -99,7 +99,7 @@ describe.skipIf(process.platform !== 'linux')('Agent launch initiating diagnosti
     expect(diagnostic).not.toContain(JSON.stringify(secret).slice(1, -1));
   });
 
-  it.each(['plain', 'JSON-escaped'] as const)('carries a real early child exit and its redacted %s stderr tail into the runtime issue', async representation => {
+  it.each(['plain', 'JSON-escaped'] as const)('keeps a real early child exit and its redacted %s stderr tail in the launch log and out of the runtime issue', async representation => {
     const secret = 'synthetic-private\nprovider-"key"\\雪🔐';
     const payload = await launch(['-e', `
       const fs = require('node:fs');
@@ -123,21 +123,21 @@ describe.skipIf(process.platform !== 'linux')('Agent launch initiating diagnosti
     const issue = sanitizeSessionRuntimeIssueV1({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
       code: 'agent_startup_transport_failed', source: 'agent_session_error', agentId: 'codex',
       failureCause: readCodexAppServerFailureCause(failure) });
-    const message = issue?.failureCause?.providerErrorMessage;
     const classified = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', error: failure });
-    for (const preview of [diagnostic, message, classified.sanitizedPreview, classified.failureCause?.providerErrorMessage]) {
-      expect(preview).toContain(`EACCES ${payload.environment.CODEX_HOME}`);
-      expect(preview).toContain(`missing ${payload.environment.CODEX_SQLITE_HOME}`);
-      expect(preview).toContain('native-startup-refused [REDACTED]');
-      expect(preview).not.toContain(secret);
-      expect(preview).not.toContain(JSON.stringify(secret).slice(1, -1));
-      expect(Buffer.byteLength(preview!)).toBeLessThanOrEqual(SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
+    expect(diagnostic).toContain(`EACCES ${payload.environment.CODEX_HOME}`);
+    expect(diagnostic).toContain(`missing ${payload.environment.CODEX_SQLITE_HOME}`);
+    expect(diagnostic).toContain('stage=child_exit');
+    expect(diagnostic).toContain('exitCode=23');
+    expect(diagnostic).toContain('native-startup-refused [REDACTED]');
+    expect(diagnostic).not.toContain(secret);
+    expect(diagnostic).not.toContain(JSON.stringify(secret).slice(1, -1));
+    expect(diagnostic).not.toContain('private-native-token');
+    expect(Buffer.byteLength(diagnostic)).toBeLessThanOrEqual(SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
+    // Native paths and stderr stay in the launch log; the Session gets only the closed startup category.
+    for (const failureCause of [issue?.failureCause, classified.failureCause]) {
+      expect(failureCause).toMatchObject({ phase: 'client_start', code: 'agent_startup_transport_failed' });
     }
-    expect(message).toContain('stage=child_exit');
-    expect(message).toContain('exitCode=23');
-    expect(message).toContain('native-startup-refused [REDACTED]');
-    expect(message).not.toContain('private-native-token');
-    expect(message!.length).toBeLessThanOrEqual(SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
+    expect(JSON.stringify({ issue, classified })).not.toMatch(/codex-home|native-startup-refused/);
     expect(JSON.stringify({ error, issue })).not.toContain(secret);
   });
 
@@ -214,17 +214,20 @@ describe.skipIf(process.platform !== 'linux')('Agent launch initiating diagnosti
       maxStderrBytes: SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH });
     try {
       const result = await supervised.handle.wait();
+      const diagnostic = Buffer.from(result.stderr).toString();
       const error = createPluginExecClientExitError({ exitCode: result.termination.observed.kind === 'exit'
-        ? result.termination.observed.exitCode : null, signal: null }, Buffer.from(result.stderr).toString());
+        ? result.termination.observed.exitCode : null, signal: null }, diagnostic);
       const failure = createCodexAppServerTurnFailure({ phase: 'client_start', value: error });
       const cause = readCodexAppServerFailureCause(failure);
       const stage = { child_exit: 'stage=child_exit', 'inaccessible cwd': 'stage=exec errno=EACCES',
         'unusable cache': 'stage=prepare code=agent_launch_material_invalid' }[kind];
-      expect(cause.providerErrorMessage).toContain(stage);
-      if (kind === 'child_exit') expect(cause.providerErrorMessage).toContain('native-startup-refused [REDACTED]');
-      expect(cause.providerErrorMessage).not.toContain(payload.environment.PROVIDER_API_KEY);
+      expect(diagnostic).toContain(stage);
+      if (kind === 'child_exit') expect(diagnostic).toContain('native-startup-refused [REDACTED]');
+      expect(diagnostic).not.toContain(payload.environment.PROVIDER_API_KEY);
+      expect(cause).toMatchObject({ phase: 'client_start', code: 'agent_startup_transport_failed' });
       const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', error: failure });
-      expect(issue.sanitizedPreview).toContain(kind === 'child_exit' ? 'native-startup-refused [REDACTED]' : stage);
+      expect(issue.code).toBe('agent_startup_transport_failed');
+      expect(JSON.stringify({ cause, issue })).not.toContain('native-startup-refused');
     } finally {
       await supervised.dispose();
       if (kind === 'inaccessible cwd') await chmod(privateDirectory, 0o700);

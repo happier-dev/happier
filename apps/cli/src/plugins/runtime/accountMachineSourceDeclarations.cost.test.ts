@@ -74,9 +74,13 @@ it.each(['direct', 'targeted'] as const)('conditionally reuses admitted Machine 
             await setImmediate();
             const query = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.request);
             return query.knownSourceRevision === 'fixture-revision'
-                ? { status: 'sourceDeclarationsUnchanged', pluginId, sourceRevision: 'fixture-revision' }
-                : JSON.parse(JSON.stringify({ ...body, sourceRevision: 'fixture-revision',
-                    sourceDeclarations: body.sourceDeclarations.filter(row => !query.sourcePluginId || row.manifest.id === query.sourcePluginId) }));
+                ? { status: 'sourceDeclarationsUnchanged', pluginId: query.pluginId, sourceRevision: 'fixture-revision' }
+                : JSON.parse(JSON.stringify({ ...body, pluginId: query.pluginId, sourceRevision: 'fixture-revision',
+                    sourceDeclarations: body.sourceDeclarations.filter(row => !query.sourcePluginId || row.manifest.id === query.sourcePluginId)
+                        // A source names only what it contributes to the plugin that was asked for.
+                        .map(row => ({ ...row, manifest: { ...row.manifest, contributes: { ...row.manifest.contributes,
+                            targetedPluginContributions: row.manifest.contributes.targetedPluginContributions
+                                .filter(entry => entry.target.pluginId === query.pluginId) } } })) }));
         }
         providerEffects++;
         return { ok: true, result: { key: 'provider', machine: true } };

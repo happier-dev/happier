@@ -307,7 +307,7 @@ describe('language intelligence composed host', () => {
                     { rootPath, path: 'a.ts', operation: { kind: 'rename', files: preview.files } });
                 expect(outcome).toMatchObject(changedAt === 'disk'
                     ? { ok: true, results: [{ path: 'a.ts', status: 'skipped', reason: 'edit_set_aborted' }, { path: 'b.ts', status: 'changed' }] }
-                    : { status: 'error', errorCode: 'unsaved_editor_changes' });
+                    : { ok: false, errorCode: 'unsaved_editor_changes' });
                 expect(await readFile(join(rootPath, 'a.ts'), 'utf8')).toBe('old');
                 expect(await readFile(join(rootPath, 'b.ts'), 'utf8')).toBe(changedAt === 'disk' ? 'agent edit' : 'old');
                 expect(await f.query('hover', 'a.ts', { position: { line: 0, character: 0 } }))

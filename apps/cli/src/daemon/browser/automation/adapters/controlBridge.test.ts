@@ -36,7 +36,12 @@ import { createActionExecutorBoundaryFixture } from '../../../../../../../packag
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createBrowserDaemonRuntimeActionExecutor } from '../../actions/runtimeActionExecutor';
 import { createConfidentialSecretFillExecutor } from '../../../surfaces/confidentialSecretFill';
-import { AccountSettingsSchema, encryptSecretStringV1 } from '@happier-dev/protocol';
+import axios from 'axios';
+import * as persistence from '@/persistence';
+import { AccountSettingsSchema } from '@happier-dev/protocol';
+import { formatSavedSecretCatalogFingerprintV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 function controlAdapter(overrides: Partial<BrowserDaemonControlAdapter> = {}): BrowserDaemonControlAdapter {
@@ -862,27 +867,33 @@ describe('control adapter automation transport bridge', () => {
     await target.finish();
   });
 
-  it.each(['plain', 'e2ee'] as const)('admits one fill in %s mode with zero downstream authority decisions and proves the target at delivery', async mode => {
+  it('admits one fill with zero downstream authority decisions and proves the target at delivery', async () => {
     const boundary = confidentialBoundary('not_observable');
     const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: boundary.bridge }) });
     const routes = createBrowserAutomationRoutes({ service });
-    const key = new Uint8Array(32).fill(7);
     const value = 'fixture-acquired-material';
-    const publish = (version: number, material: string) => setActiveAccountSettingsSnapshot({
-      source: 'network', scopeKey: 'd26-scope', loadedAtMs: 1, settingsVersion: version,
-      settingsSecretsReadKeys: mode === 'plain' ? [] : [key],
-      settings: AccountSettingsSchema.parse({ secrets: [{ id: 'personal', name: 'Password', kind: 'password', createdAt: 1, updatedAt: version,
-        encryptedValue: mode === 'plain' ? { _isSecretValue: true, value: material }
-          : { _isSecretValue: true, encryptedValue: encryptSecretStringV1(material, key, length => new Uint8Array(length).fill(3)) },
-      }] }),
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.fixture`;
+    const signedIn = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
+    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const row = (revision: number, material: string) => homeSavedSecretFixture({ resourceId: 'personal', name: 'Password', value: material, revision });
+    let homeMaterials = row(1, value).materials;
+    // The Home answers with the row as it is at that moment; encrypted rows are covered by confidentialSecretFill.test.ts.
+    const homeReads = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (!String(url).includes('/v1/account/saved-secrets/resources/materials')) throw new Error(`Unexpected Home read: ${String(url)}`);
+      return { status: 200, data: homeMaterials };
     });
+    const publish = (version: number, material: string) => {
+      homeMaterials = row(version, material).materials;
+      setActiveAccountSettingsSnapshot({ source: 'network', scopeKey, loadedAtMs: 1, settingsVersion: version,
+        settingsSecretsReadKeys: [], settings: AccountSettingsSchema.parse({}) });
+    };
     publish(1, value);
     let admissions = 0;
     let authorityRechecks = 0;
     let modeReads = 0;
     let prepared = false;
-    const execute = createConfidentialSecretFillExecutor({ expectedScopeKey: 'd26-scope', expectedAccountId: 'owner', serverId: 'home', machineId: 'machine',
-      readAccountMode: async () => { modeReads += 1; return mode; },
+    const execute = createConfidentialSecretFillExecutor({ expectedScopeKey: scopeKey, expectedAccountId: 'owner', serverId: 'home', machineId: 'machine',
+      readAccountMode: async () => { modeReads += 1; return 'plain'; },
       prepareTarget: async ({ request, context }) => {
         const target = await routes.prepareConfidentialFill(request, context);
         prepared = true;
@@ -897,8 +908,9 @@ describe('control adapter automation transport bridge', () => {
       }
     };
     const args = { actionId: 'browser.automation.secret.fill' as const, request: confidentialRequest,
-      choice: { kind: 'saved' as const, ref: 'personal', fingerprint: 'personal:personal:1', revision: null }, submit: false,
-      accountEncryptionMode: mode, context: {
+      choice: { kind: 'saved' as const, ref: row(1, value).ref, revision: 1,
+        fingerprint: formatSavedSecretCatalogFingerprintV1({ ref: row(1, value).ref, source: 'shared_resource', revision: 1 })! }, submit: false,
+      accountEncryptionMode: 'plain' as const, context: {
         // This private operand has already passed human-choice admission. Count any
         // downstream attempt to decide that same authority again.
         get authority() { authorityRechecks += 1; return 'present_user' as const; },
@@ -917,7 +929,7 @@ describe('control adapter automation transport bridge', () => {
       expect(service.getStatus(view).confidentialityHeld).toBe(true);
       expect(await execute(args)).toEqual({ status: 'refused', code: 'saved_secret_changed' });
       expect(boundary.calls.filter(call => call.method === 'Input.insertText')).toHaveLength(1);
-    } finally { service.dispose(); resetActiveAccountSettingsSnapshotForTests(); }
+    } finally { homeReads.mockRestore(); signedIn.mockRestore(); service.dispose(); resetActiveAccountSettingsSnapshotForTests(); }
   });
 
   it.each(['tab', 'frame', 'document', 'origin', 'field', 'unfocusable', 'navigation'] as const)('refuses changed %s before confidential delivery', async changed => {

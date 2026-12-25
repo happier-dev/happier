@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, stat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { AgentSessionSendRequestV1Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -24,10 +25,9 @@ import { configuration } from '@/configuration';
 import { createDiscussionActionDeps } from './discussionActionDeps';
 import { materializeDiscussionInputAttachments } from './materializeDiscussionInputAttachments';
 
-const http = vi.hoisted(() => ({ request: vi.fn() }));
 // Only the Home HTTP boundary is replaced; resource crypto, cutoff
 // selection, Session transfer/issuance and provider projection stay real.
-vi.mock('axios', () => ({ default: http }));
+const http = { request: vi.spyOn(axios, 'request') };
 
 describe('Discussion source at actual provider preparation', () => {
   it.each([
@@ -69,9 +69,9 @@ describe('Discussion source at actual provider preparation', () => {
     let revoked = false;
     let revokeAfterFirstByteRead = false;
     const demanded: string[] = [];
-    http.request.mockImplementation(async (request: { url: string }) => {
+    http.request.mockImplementation(async request => {
       if (revoked) return { status: 403, data: { error: 'discussion_read_denied' } };
-      const url = new URL(request.url);
+      const url = new URL(String(request.url));
       if (url.pathname.endsWith('/messages')) return { status: 200, data: {
         messages: messages.filter(message => message.id === url.searchParams.get('messageId') && message.seq <= Number(url.searchParams.get('throughSeq'))),
         messageSeq: 2, hasMoreOlder: false,
@@ -127,7 +127,7 @@ describe('Discussion source at actual provider preparation', () => {
           watch: () => ({ dispose() {} }), dispose() {},
         };
         const lifetime = new AbortController();
-        const contribution = createExternalContributionFixtures('acme.answerer');
+        const contribution = createExternalContributionFixtures('answerer');
         const services = createUnavailablePluginServices();
         const context = createAcpSessionRuntimeContextFixture({ agent: contribution.agent.richDefinition.definition,
           pluginId: contribution.agent.pluginId, sessionId, directory: workspace, signal: lifetime.signal, services,
