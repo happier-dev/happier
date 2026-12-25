@@ -1654,7 +1654,7 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       words: () => t('localServices.publicPreview.temporary.cloudflareSetup'), offersOther: true },
     { route: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false }, refusal: 'temporary_domain_origin_unavailable',
       words: () => t('projects.deployments.editors.domainTemporaryServiceNotRunning', { service: 'web', port: 3000 }), offersOther: false },
-  ] as const)('reviews $route.provider on the workload and adds through ordinary Domain Add', async ({ route, refusal, words, offersOther }) => {
+  ] as const)('checks $route.provider on the workload and adds in one press, and keeps the form when it is refused', async ({ route, refusal, words, offersOther }) => {
     const detail = createDeploymentEnvironmentDetailV1();
     const receipt = createDeploymentReceiptDetailV1();
     detail.environment.controllerMachineId = 'controller-a';
@@ -1677,12 +1677,11 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       expect(offerTemporaryDomainAddress).not.toHaveBeenCalled();
       expect(screen.findByTestId(`${id}.host`)).toBeNull();
       expect(screen.findByTestId(`${id}.advanced.header`)).toBeNull();
-      await screen.pressByTestIdAsync(`${id}.save`);
-      expect(actions.addDomain).not.toHaveBeenCalled();
       const content = { hostname: null, target: { service: 'web', containerPort: 3000 },
         ingress: { provider, config: { machineId }, credentialRefs: [] } };
-      await screen.pressByTestIdAsync(`${id}.temporary.check`);
+      await screen.pressByTestIdAsync(`${id}.save`);
       expect(await settle(`${id}.temporary.unavailable`)).not.toBeNull();
+      expect(actions.addDomain).not.toHaveBeenCalled();
       expect(offerTemporaryDomainAddress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'preview', content }));
       // The cause is said in words; the other provider is offered only when it could do better.
       expect(screen.getTextContent()).toContain(words());
@@ -1690,13 +1689,45 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       expect(screen.getTextContent().includes(t('projects.deployments.editors.domainTryProvider', {
         provider: temporaryAddressProviderLabel(other) }))).toBe(offersOther);
       await screen.pressByTestIdAsync(`${id}.save`);
-      expect(actions.addDomain).not.toHaveBeenCalled();
-      await screen.pressByTestIdAsync(`${id}.temporary.check`);
-      expect(await settle(`${id}.temporary.ready`)).not.toBeNull();
-      expect(screen.getTextContent()).toContain(t(route.testOnly
-        ? 'localServices.publicPreview.temporary.publicTest' : 'localServices.publicPreview.temporary.tailnet'));
-      await screen.pressByTestIdAsync(`${id}.save`);
       await vi.waitFor(() => expect(actions.addDomain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content })));
+      expect(offerTemporaryDomainAddress).toHaveBeenCalledTimes(2);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each(['another port', 'Cancel'] as const)('adds nothing when the person chose %s while the check ran', async meanwhile => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    const receipt = createDeploymentReceiptDetailV1();
+    detail.environment.controllerMachineId = 'controller-a';
+    const link = detail.targetLinks[0]!.targetLink;
+    link.activeDeploymentId = receipt.deployment.id;
+    const available = { status: 'available', lifetime: 'temporary', audience: 'tailnet', testOnly: false,
+      provider: { kind: 'builtin', id: 'tailscaleServe' }, machineId: link.machines[0]! };
+    let answer!: (offer: typeof available) => void;
+    const offerTemporaryDomainAddress = vi.fn().mockResolvedValue(available)
+      .mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const actions = { ...domainActions(detail), offerTemporaryDomainAddress };
+    const { screen, controller, settle } = await renderDomains(detail, [], actions, false, receipt);
+    const checking = t('projects.deployments.addChecking');
+    try {
+      await settle(id);
+      await screen.pressByTestIdAsync(id);
+      await screen.pressByTestIdAsync(`${id}.choice:tailscaleServe`);
+      await act(async () => {
+        screen.changeTextByTestId(`${id}.service`, 'web');
+        screen.changeTextByTestId(`${id}.port`, '3000');
+      });
+      expect(screen.getTextContent()).not.toContain(checking);
+      await screen.pressByTestIdAsync(`${id}.save`);
+      expect(screen.getTextContent()).toContain(checking);
+      if (meanwhile === 'Cancel') await screen.pressByTestIdAsync(`${id}.cancel`);
+      else await act(async () => { screen.changeTextByTestId(`${id}.port`, '4000'); });
+      expect(screen.getTextContent()).not.toContain(checking);
+      await act(async () => { answer(available); });
+      expect(actions.addDomain).not.toHaveBeenCalled();
+      if (meanwhile === 'Cancel') return;
+      await screen.pressByTestIdAsync(`${id}.save`);
+      await vi.waitFor(() => expect(actions.addDomain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        content: expect.objectContaining({ target: { service: 'web', containerPort: 4000 } }) })));
     } finally { await screen.unmount(); controller.retire(); }
   });
 

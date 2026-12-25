@@ -57,7 +57,7 @@ import { Modal } from '@/modal';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DomainDnsComparison } from './DomainDnsComparison';
-import { temporaryAddressAudienceLabel, temporaryAddressProviderLabel, temporaryAddressReach } from '@/sync/domains/local/services/publicPreview/presentation';
+import { temporaryAddressAudienceLabel, temporaryAddressProviderLabel } from '@/sync/domains/local/services/publicPreview/presentation';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { resolveLocalServicePublicPreviewPolicyReasonText } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -689,13 +689,24 @@ function DomainAddForm(
     && (temporaryOffer.reason === 'origin_unreachable' || temporaryOffer.reason === 'temporary_domain_origin_unavailable');
   const otherProvider = temporaryProvider && !originRefused
     ? LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1.find(id => id !== temporaryProvider) : undefined;
-  const checkTemporary = async () => {
+  const checkingTemporary = currentTemporaryInspection?.offer === null;
+  // What the open form says now: a check answers later, and must not add what the person changed or cancelled meanwhile.
+  const current = React.useRef<Readonly<{ key: string | null; onAdd: typeof props.onAdd }> | null>(null);
+  React.useLayoutEffect(() => {
+    current.current = { key: temporaryKey, onAdd: props.onAdd };
+    return () => { current.current = null; };
+  });
+  const latestCheck = React.useRef(0);
+  /** One press: the address is added only once its provider can serve it; a refusal keeps the form and says why. */
+  const checkAndAddTemporary = async () => {
     if (!offerTemporaryAddress || !temporaryDraft || !temporaryKey) return;
+    const check = ++latestCheck.current;
     setTemporaryInspection({ key: temporaryKey, offer: null });
-    const settle = (offer: TemporaryDomainOffer) => setTemporaryInspection(current => current?.key === temporaryKey
-      ? { key: temporaryKey, offer } : current);
-    try { settle(await offerTemporaryAddress(temporaryDraft)); }
-    catch (error) { settle({ status: 'unavailable', reason: readDiagnosticCode(error) }); }
+    const offer = await offerTemporaryAddress(temporaryDraft)
+      .catch((error: unknown): TemporaryDomainOffer => ({ status: 'unavailable', reason: readDiagnosticCode(error) }));
+    if (check !== latestCheck.current) return;
+    setTemporaryInspection(offer.status === 'available' ? undefined : { key: temporaryKey, offer });
+    if (offer.status === 'available' && current.current?.key === temporaryKey) void current.current.onAdd(temporaryDraft);
   };
   const routePath = path.trim();
   // The outside check is optional: left empty, the Domain owner checks / and accepts any answer below 500.
@@ -708,7 +719,7 @@ function DomainAddForm(
   const pathValid = routePath === '' || routePath.startsWith('/');
   const redirect = redirectTo.trim();
   const user = basicAuthUser.trim();
-  const ready = !props.busy && (temporaryProvider ? temporaryOffer?.status === 'available' : assigned
+  const ready = !props.busy && (temporaryProvider ? temporaryDraft !== null && !checkingTemporary : assigned
     || host.length > 0 && !duplicate && (provider ? !needsZone || !!zone
       : service.trim().length > 0 && portValid && pathValid && checkValid && (!needsSelection || !!ingress)));
   // A disabled Add domain names the first field it still needs (zone and tunnel choices say so in their own rows).
@@ -763,11 +774,13 @@ function DomainAddForm(
       expandedContainerStyle={{ paddingHorizontal: sectionInset }}
       onCancel={props.onCancel}
       onSave={() => {
+        if (temporaryProvider) return void (ready && checkAndAddTemporary());
         const content = draft();
         if (ready && content) void props.onAdd(content);
       }}
       saveDisabled={!ready}
-      saving={props.busy}
+      saving={props.busy || checkingTemporary}
+      savingLabel={checkingTemporary ? t('projects.deployments.addChecking') : undefined}
       cancelLabel={t('common.cancel')}
       saveLabel={t('projects.deployments.editors.addAddress')}
       saveTestID="project-deployments.environment.domains.add.save"
@@ -862,8 +875,6 @@ function DomainAddForm(
               label={t('projects.deployments.domainTemporaryWorkload')} placeholder={t('common.choose')}
               items={workloads} selectedId={workload?.id ?? null} onSelect={setTemporaryMachine} disabled={props.busy} />
           </FieldItem> : null}
-          {temporaryOffer?.status === 'available' ? <SurfaceStateCard testID={`${TEMPORARY_AT}.ready`} size="line" kind="success"
-            title={temporaryAddressAudienceLabel(temporaryOffer)} reason={temporaryAddressReach(temporaryOffer)} /> : null}
           {temporaryOffer?.status === 'unavailable' ? <SurfaceStateCard testID={`${TEMPORARY_AT}.unavailable`} size="line" kind="unavailable"
             title={temporaryOffer.reason === 'origin_unreachable' ? t('projects.deployments.domainTemporaryOriginUnreachable')
               : temporaryOffer.reason === 'temporary_domain_origin_unavailable'
@@ -874,10 +885,6 @@ function DomainAddForm(
             action={approvalUrl ? { label: t('common.open'), onPress: () => props.onProviderApproval(approvalUrl) }
               : otherProvider ? { label: t('projects.deployments.editors.domainTryProvider', {
                 provider: temporaryAddressProviderLabel(otherProvider) }), onPress: () => setChoice(otherProvider) } : undefined} /> : null}
-          {!temporaryOffer || temporaryOffer.status === 'unavailable' ? <View style={styles.leading}><RoundButton testID={`${TEMPORARY_AT}.check`} size="small" display="secondary"
-            title={t(currentTemporaryInspection ? 'projects.deployments.domainCheckAgain' : 'projects.deployments.domainCheckAvailability')}
-            loading={currentTemporaryInspection?.offer === null}
-            disabled={props.busy || !temporaryDraft || currentTemporaryInspection?.offer === null} onPress={() => void checkTemporary()} /></View> : null}
         </> : null}
         {offerAddress ? <>
           {chosen === 'wildcard' ? <FieldItem label={t('projects.deployments.editors.domainWildcardSuffix')}>

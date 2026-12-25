@@ -21925,7 +21925,6 @@ settingsSession: {
       domainRoutedOn: ({ machines }: { machines: string }) => `auf ${machines}`,
             domainExists: "Diese Adresse gehört schon zu dieser Umgebung",
             domainCheckAgain: "Erneut prüfen",
-            domainCheckAvailability: "Verfügbarkeit prüfen",
             domainTemporaryWorkload: "Rechner, auf dem der Dienst läuft",
             domainTemporaryOriginUnreachable: "Der Anbieter konnte diesen Dienst nicht erreichen.",
             domainTemporaryOriginStopped: "Der Link wurde beendet, als der Dienst gestoppt wurde.",

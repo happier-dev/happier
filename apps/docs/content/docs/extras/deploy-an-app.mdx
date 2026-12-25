@@ -691,11 +691,12 @@ connect an AWS access key whose IAM user allows `route53:ListHostedZones`,
 name, Happier leaves it alone and tells you what to change.
 
 For a temporary address restricted to your tailnet, choose **Tailscale Serve**
-in the same Domain form. Check the selected Machine and service before adding
-the Domain. When HTTPS port 443 of the Machine's tailnet name is taken, for example by
-the Happier Home itself, Happier uses a free port between 24430 and 24449 and shows it in
-the address. Existing Tailscale Serve routes stay as they are. If all of these ports are
-taken, choose another eligible Machine or provider.
+in the same Domain form. **Add an address** first checks that the Machine can serve
+it. If it can't, the form keeps your choices and says why. When HTTPS port 443 of the
+Machine's tailnet name is taken, for example by the Happier Home itself, Happier uses a
+free port between 24430 and 24449 and shows it in the address. Existing Tailscale Serve
+routes stay as they are. If all of these ports are taken, choose another eligible
+Machine or provider.
 
 Use **Check again** to inspect the recorded Domain checks. Confirm the address
 from outside the Machine before treating it as public.

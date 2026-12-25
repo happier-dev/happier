@@ -16339,7 +16339,6 @@ settingsSession: {
             domainFieldHost: "網域",
             domainAddressCustom: "自訂網域",
             domainAddressAssigned: "由供應商指派",
-            domainCheckAvailability: "檢查是否可用",
             domainTemporaryWorkload: "執行此服務的機器",
             domainTemporaryOriginUnreachable: "供應商無法存取此服務。",
             domainTemporaryOriginStopped: "服務停止時，連結也已停止。",

@@ -28,6 +28,8 @@ export interface InlineAddExpanderProps {
     saveDisabled?: boolean;
     /** The save is in flight: the save button shows it working until the owner settles. */
     saving?: boolean;
+    /** What the save does while it runs, when that is not what its own label says (Checking…). */
+    savingLabel?: string;
 
     cancelLabel: string;
     saveLabel: string;
@@ -53,6 +55,7 @@ export function InlineAddExpander({
     onSave,
     saveDisabled = false,
     saving = false,
+    savingLabel,
     cancelLabel,
     saveLabel,
     cancelTestID,
@@ -94,7 +97,7 @@ export function InlineAddExpander({
                     {/* A form's one primary, then a quiet Cancel: the shared action row and button family. */}
                     <View style={styles.actions}>
                         <InlineFormActions saveLabel={saveLabel} cancelLabel={cancelLabel} onSave={onSave} onCancel={onCancel}
-                            saveDisabled={saveDisabled} saving={saving} saveTestID={saveTestID} cancelTestID={cancelTestID}
+                            saveDisabled={saveDisabled} saving={saving} savingLabel={savingLabel} saveTestID={saveTestID} cancelTestID={cancelTestID}
                             extraActions={extraActions} />
                     </View>
                 </View>
@@ -117,6 +120,8 @@ export function InlineFormActions(props: Readonly<{
     /** Cancel follows the same fact as Save: with nothing to save there is nothing to cancel. */
     cancelDisabled?: boolean;
     saving?: boolean;
+    /** What the save does while it runs, when that is not what its own label says (Checking…). */
+    savingLabel?: string;
     saveTestID?: string;
     cancelTestID?: string;
     extraActions?: React.ReactNode;
@@ -124,11 +129,12 @@ export function InlineFormActions(props: Readonly<{
     footnote?: string | null;
     footnoteTestID?: string;
 }>) {
+    const saveLabel = props.saving && props.savingLabel ? props.savingLabel : props.saveLabel;
     return (
         <RoundButtonSizeScope size="normal" presentation="uniform">
             <SectionButtonRow footnote={props.footnote} footnoteTone="danger" footnoteTestID={props.footnoteTestID}>
-                <RoundButton testID={props.saveTestID} title={props.saveLabel} accessibilityLabel={props.saveLabel} onPress={props.onSave}
-                    disabled={props.saveDisabled === true} loading={props.saving === true} />
+                <RoundButton testID={props.saveTestID} title={saveLabel} accessibilityLabel={saveLabel} onPress={props.onSave}
+                    disabled={props.saveDisabled === true} loading={props.saving === true} busyKeepsTitle={props.savingLabel !== undefined} />
                 {props.extraActions}
                 <RoundButton testID={props.cancelTestID} display="secondary" title={props.cancelLabel} accessibilityLabel={props.cancelLabel}
                     onPress={props.onCancel} disabled={props.cancelDisabled === true} />

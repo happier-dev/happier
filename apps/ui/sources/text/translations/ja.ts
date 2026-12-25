@@ -21735,7 +21735,6 @@ settingsSession: {
       domainRoutedOn: ({ machines }: { machines: string }) => `${machines} 上`,
         domainExists: "このアドレスはすでにこの環境にあります",
         domainCheckAgain: "もう一度確認",
-        domainCheckAvailability: "利用可否を確認",
         domainTemporaryWorkload: "このサービスを実行しているマシン",
         domainTemporaryOriginUnreachable: "プロバイダーはこのサービスに接続できませんでした。",
         domainTemporaryOriginStopped: "サービスの停止に伴い、リンクが停止しました。",

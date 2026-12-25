@@ -21446,7 +21446,6 @@ settingsSession: {
       domainRoutedOn: ({ machines }: { machines: string }) => `在 ${machines} 上`,
         domainExists: "此地址已在该环境中",
         domainCheckAgain: "重新检查",
-        domainCheckAvailability: "检查是否可用",
         domainTemporaryWorkload: "运行此服务的机器",
         domainTemporaryOriginUnreachable: "提供方无法访问此服务。",
         domainTemporaryOriginStopped: "服务停止时，链接也已停止。",

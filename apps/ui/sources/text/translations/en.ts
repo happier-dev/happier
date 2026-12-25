@@ -24231,7 +24231,6 @@ const enProjects = {
       domainRoutedOn: ({ machines }: { machines: string }) => `on ${machines}`,
       domainExists: "This address is already on this environment",
       domainCheckAgain: "Check again",
-      domainCheckAvailability: "Check availability",
       domainTemporaryWorkload: "Machine running this service",
       domainTemporaryOriginUnreachable: "The provider could not reach this service.",
       domainTemporaryOriginStopped: "Link stopped when the service stopped.",
