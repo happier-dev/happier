@@ -2314,15 +2314,19 @@ describe('requester Session lifecycle custody', () => {
     expect(await recover()).toBeNull();
   });
 
-  it.each(['protected', 'legacy', 'missing'] as const)('resolves %s existing-Session custody through the real local resume registration and refuses revoked or substituted ownership', async custodyKind => {
+  it.each(['protected', 'legacy', 'missing', 'missing_sent', 'missing_encrypted', 'missing_old_refused', 'missing_other_record'] as const)('resolves %s existing-Session custody through the real local resume registration and refuses revoked or substituted ownership', async custodyKind => {
     const sessionId = 'caaaaaaaaaaaaaaaaaaaaaaaa';
-    const host = await home({ sessionId, sessionSeq: 17, requesterReadsOnly: true, serveSignedSessionOpen: true });
+    const missing = custodyKind.startsWith('missing');
+    const accountSecret = new Uint8Array(32).fill(31);
+    const accountMode = custodyKind === 'missing_encrypted' ? 'e2ee' as const : 'plain' as const;
+    const host = await home({ sessionId, sessionSeq: 17, requesterReadsOnly: true, serveSignedSessionOpen: true,
+      ...(accountMode === 'e2ee' ? { encryptionSecret: accountSecret } : {}) });
     if (custodyKind === 'protected') await createRequesterSessionCredentialCustody({ happyHomeDir: directory!, sessionId, attribution, credentials,
       homeServerIdentityId: 'srv_original_home' });
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId,
       serverHttpBaseUrl: origin, boundary: host.boundary });
     const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
-      installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const };
+      installationId: 'installation', role: 'use' as const, encryptionMode: accountMode };
     const launched: SpawnSessionOptions[] = [];
     let localAdmission: Awaited<ReturnType<typeof authorizeMachineRpcRequest>> | undefined;
     const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {},
@@ -2346,7 +2350,9 @@ describe('requester Session lifecycle custody', () => {
     const resolve = async (sessionId: string, expected?: typeof attribution) => {
       const bootstrap = await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: directory!, sessionId,
         serverId: attribution.serverId, expectedAttribution: expected ?? attribution, serverHttpBaseUrl: origin,
-        machineAdmissionBoundary: host.boundary, legacyOwnerCredentials: custodyKind === 'legacy'
+        machineAdmissionBoundary: custodyKind === 'missing_other_record'
+          ? { ...host.boundary, getObservedServerIdentityId: () => 'srv_portable_bob_home' } : host.boundary,
+        legacyOwnerCredentials: custodyKind === 'legacy'
           ? bindRequesterSessionCredentialScope({ ...credentials }, { serverId: attribution.serverId, serverHttpBaseUrl: origin,
             requesterSession: { sessionId, attribution, homeServerIdentityId: 'srv_original_home' } }) : credentials });
       if (!bootstrap) return null;
@@ -2376,6 +2382,8 @@ describe('requester Session lifecycle custody', () => {
         stopSession: async () => { throw new Error('An opened fixture runner must not be retired'); },
       }),
       requesterSessionRuntime: { serverId: attribution.serverId, resolve, release: runtime => runtime.dispose() },
+      requesterBootstrapBoundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+        getObservedServerIdentityId: () => 'srv_portable_bob_home' },
     });
     const input = { type: 'resume-session' as const, sessionId, directory: '/workspace',
       backendTarget: { kind: 'backend' as const, backendId: 'codex', sourceKind: 'built_in' as const }, resume: 'same-native-session',
@@ -2385,20 +2393,111 @@ describe('requester Session lifecycle custody', () => {
     const resumeAdmission = { machineAdmission, verifyMachineAdmissionCurrent: current, callerInputConstraints: constraints };
     const options = { rpcContext: { ...resumeAdmission, callerAuthority: 'account_automation' as const } };
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
-      serverId: attribution.serverId, serverIdentityId: 'portable-bob-home', serverHttpBaseUrl: origin,
+      serverId: attribution.serverId, serverIdentityId: 'srv_portable_bob_home', serverHttpBaseUrl: origin,
       machineActionDirectTargetTransport: { machineId: 'machine', invoke: (method, request, localOptions) =>
         rpc.invokeLocal(method, request, { ...localOptions, ...options }) },
     });
     if (!deps.sessionOpen) throw new Error('Missing canonical Session open owner');
     // The caller names another person, so it must carry that person's own admitted custody; without it the shared transport
     // refuses before any Machine call (56ed2b52213). Missing custody has none to carry.
-    const callerCustody = custodyKind === 'missing' ? null : (await resolve(sessionId))?.bootstrap ?? null;
+    const callerCustody = missing ? null : (await resolve(sessionId))?.bootstrap ?? null;
     const resumeContext = { ...resumeAdmission, ...(callerCustody ? { requesterSessionBootstrap: callerCustody } : {}),
       surface: 'cli' as const, authority: options.rpcContext.callerAuthority };
     const resume = () => runWithServerHttpBaseUrl(origin, () => deps.sessionOpen!({ sessionId,
-      serverId: 'portable-bob-home', intent: 'resume', resumeRequest: input }, resumeContext));
+      serverId: 'srv_portable_bob_home', intent: 'resume', resumeRequest: input }, resumeContext));
+    const openInput = { serverId: 'srv_portable_bob_home', sessionId, intent: 'resume', resumeRequest: input };
+    let beforeReopening: (() => void) | undefined;
+    const pressThroughHome = async (authority: 'present_user' | 'account_automation', requestId: string,
+      actionId: 'session.open' | 'session.message.send' = 'session.open') => {
+      const accountPrincipal = { accountId: 'bob', authority,
+        authentication: { kind: 'account' as const, tokenEpoch: 1 } };
+      const target = actionId === 'session.open' ? { kind: 'machine' as const, machineId: 'machine' } : { kind: 'session' as const, sessionId };
+      const actionInput = actionId === 'session.open' ? openInput
+        : { sessionId, message: 'Go on', localId: `${requestId}-message`, reply: 'none' };
+      const transportMaterial = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(accountSecret) };
+      const envelope = accountMode === 'e2ee' ? sealExternalActionRequestV2({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material: transportMaterial, input: actionInput,
+        binding: { serverIdentityId: 'srv_portable_bob_home', accountId: 'bob', authentication: accountPrincipal.authentication,
+          actionId, requestId, target }, randomBytes: tweetnacl.randomBytes })
+        : { v: 1 as const, requestId, target, input: actionInput };
+      const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-resume-root',
+        binding: { accountId: 'bob', custodianAccountId: 'alice', authentication: accountPrincipal.authentication,
+          accountEncryptionMode: accountMode, serverIdentityId: 'srv_portable_bob_home', machineId: 'machine', installationId: 'installation',
+          actionId, requestId: envelope.requestId, target,
+          ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
+        credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
+        ...(accountMode === 'e2ee' ? { transportMaterial,
+          invocation: { caller: { kind: 'host' }, surface: 'ui', authority, requesterPolicy: { actionId, requestId, approvalRequired: false } } } : {}),
+        installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
+      host.setSessionActionAuthorization(authorization);
+      const result = await executeExternalAction({ actionId, envelope, principal: accountPrincipal,
+        currentMachineId: 'machine', currentServerId: attribution.serverId, currentInstallationId: 'installation',
+        executionAuthorization: authorization, externalActionMachineRequestPrivateKey: host.keyPair.secretKey,
+        verifyExecutionAuthorization: current,
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-daemon', encryption: null }, serverApiUrl: origin }),
+        executor: createActionExecutor(deps),
+        prepareRequesterAccountContext: async request => {
+          let resolveTarget: ReturnType<typeof createDaemonExternalActionTargetResolver> | undefined;
+          const prepared = await prepareRequesterAccountActionContext({ ...request, purpose: { kind: 'external_action' },
+            machineId: 'machine', installationId: 'installation', installationPrivateKey: host.keyPair.secretKey,
+            serverId: attribution.serverId, serverIdentityId: 'srv_portable_bob_home', serverHttpBaseUrl: origin, isCurrent: current,
+            createExecutor: requester => {
+              resolveTarget = createDaemonExternalActionTargetResolver({ credentials: requester.credentials,
+                serverApiUrl: requester.serverHttpBaseUrl });
+              const executor = createActionExecutor(createCliActionDeps({ token: requester.credentials.token,
+              credentials: requester.credentials, sessionId: '', mode: 'plain', ctx: null, serverId: attribution.serverId,
+              serverIdentityId: 'srv_portable_bob_home', serverHttpBaseUrl: requester.serverHttpBaseUrl,
+              externalActionMachineRequestPrivateKey: host.keyPair.secretKey, externalActionMachineInstallationId: 'installation',
+              machineActionDirectTargetTransport: { machineId: 'machine', invoke: (method, request, localOptions) => {
+                beforeReopening?.();
+                // The live ingress hands the opened request, with the person's own sign-in, to the receiving handler.
+                return rpc.invokeLocal(method, request, { ...localOptions, rpcContext: { ...options.rpcContext, callerAuthority: authority,
+                  callerInputAuthorization: localOptions?.localActionContext?.externalActionExecutionAuthorization } });
+              } },
+              // The Home keeps the message; here only the reopening that follows it matters.
+              machineAdmissionTransport: async raw => ({ status: 'accepted',
+                localId: SessionPendingEnqueueByMachineRequestV1Schema.parse(raw).localId }),
+              }));
+              return { execute: (actionId, actionInput, context) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl,
+                () => executor.execute(actionId, actionInput, context)) };
+            },
+          });
+          return prepared && resolveTarget ? { ...prepared, resolveTarget } : null;
+        },
+      });
+      if (result.kind !== 'response') return result;
+      return result.prepared.response.v === 2 && envelope.v === 2
+        ? openExternalActionResponseV2({ request: envelope, envelope: result.prepared.response, material: transportMaterial,
+          binding: { serverIdentityId: 'srv_portable_bob_home', accountId: 'bob', authentication: accountPrincipal.authentication,
+            actionId, requestId, target } })
+        : result.response.v === 1 ? result.response.execution : null;
+    };
+    const custodyPath = requesterCredentialOwner.requesterSessionCredentialPath({ happyHomeDir: directory!, sessionId, attribution });
+    if (custodyKind === 'missing_old_refused') {
+      // The computer was off at the withdrawal: the sign-in the Home refuses now still lies there.
+      await createRequesterSessionCredentialCustody({ happyHomeDir: directory!, sessionId, attribution,
+        credentials: { token: 'bob-refused-sign-in', encryption: null }, homeServerIdentityId: 'srv_portable_bob_home' });
+      await pressThroughHome('present_user', 'person-resume');
+      expect(launched).toHaveLength(1);
+      expect(launched[0]?.requesterSessionBootstrap?.credentials.token).toBe(credentials.token);
+      expect(await readFile(custodyPath, 'utf8')).not.toContain('bob-refused-sign-in');
+      return;
+    }
+    if (custodyKind === 'missing_other_record') {
+      // A record with other facts still lies there. It is never overwritten, and the person reads the ordinary refusal.
+      await createRequesterSessionCredentialCustody({ happyHomeDir: directory!, sessionId, attribution,
+        credentials: { token: 'bob-refused-sign-in', encryption: null }, homeServerIdentityId: 'srv_other_home' });
+      const kept = await readFile(custodyPath, 'utf8');
+      const refusal = await pressThroughHome('present_user', 'person-resume');
+      expect(refusal, JSON.stringify(refusal)).toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable' });
+      expect(launched).toHaveLength(0);
+      expect(await readFile(custodyPath, 'utf8')).toBe(kept);
+      return;
+    }
     const resumed = await resume();
-    if (custodyKind === 'missing') {
+    if (missing) {
       // A caller whose local custody is missing receives the same typed refusal as the receiving Machine.
       expect(resumed).toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable' });
       // A caller that skips the guard still meets the receiving Machine's own refusal.
@@ -2406,6 +2505,34 @@ describe('requester Session lifecycle custody', () => {
         type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
         errorDetail: { kind: 'launch_error', code: 'requester_session_custody_unavailable' } });
       expect(launched).toHaveLength(0);
+      // Nobody pressed anything: the saved sign-in was withdrawn, and only the person brings it again.
+      if (accountMode === 'e2ee') {
+        // An encrypted guest's Session has its own start and its own Resume; this road neither opens it nor keeps anything.
+        await expect(pressThroughHome('present_user', 'person-resume')).resolves.toMatchObject({ ok: false, errorCode: 'target_not_local' });
+        expect(launched).toHaveLength(0);
+        await expect(access(custodyPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        return;
+      }
+      const actionId = custodyKind === 'missing_sent' ? 'session.message.send' as const : 'session.open' as const;
+      let reopenings = 0;
+      beforeReopening = () => { reopenings += 1; };
+      await pressThroughHome('account_automation', 'automatic-resume', actionId);
+      expect(reopenings).toBeGreaterThan(0);
+      expect(launched).toHaveLength(0);
+      // Somebody who may only look into another person's Session leaves no sign-in there.
+      reopenings = 0;
+      beforeReopening = () => { reopenings += 1; host.setSessionRole('view'); };
+      await pressThroughHome('present_user', 'visitor-resume', actionId);
+      expect(reopenings).toBeGreaterThan(0);
+      expect(launched).toHaveLength(0);
+      await expect(access(custodyPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      beforeReopening = undefined;
+      host.setSessionRole('owner');
+      const pressed = await pressThroughHome('present_user', 'person-resume', actionId);
+      expect(pressed, JSON.stringify(pressed)).toMatchObject({ ok: true, result: { status: actionId === 'session.open' ? 'opened' : 'accepted' } });
+      expect(launched).toHaveLength(1);
+      expect(launched[0]?.requesterSessionBootstrap?.getBoundSessionId()).toBe(sessionId);
+      await expect(access(custodyPath)).resolves.toBeUndefined();
       return;
     }
     expect(resumed, JSON.stringify({ admission: localAdmission?.ok === false ? localAdmission.admissionPredicate : localAdmission?.ok,
@@ -2418,52 +2545,10 @@ describe('requester Session lifecycle custody', () => {
     expect(launched[0]?.requesterSessionBootstrap?.credentials.token).toBe(credentials.token);
     expect(launched[0]?.requesterSessionBootstrap?.getBoundSessionId()).toBe(sessionId);
     await expect(runWithServerHttpBaseUrl(origin, () => deps.sessionOpen!({ sessionId,
-      serverId: 'portable-bob-home', intent: 'resume', resumeRequest: { ...input, sessionId: 'cbbbbbbbbbbbbbbbbbbbbbbbb' } }, resumeContext)))
+      serverId: 'srv_portable_bob_home', intent: 'resume', resumeRequest: { ...input, sessionId: 'cbbbbbbbbbbbbbbbbbbbbbbbb' } }, resumeContext)))
       .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
-    const accountPrincipal = { accountId: 'bob', authority: 'account_automation' as const,
-      authentication: { kind: 'account' as const, tokenEpoch: 1 } };
-    const target = { kind: 'machine' as const, machineId: 'machine' };
-    const envelope = { v: 1 as const, requestId: 'resume-ingress', target,
-      input: { serverId: 'portable-bob-home', sessionId, intent: 'resume', resumeRequest: input } };
-    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-resume-root',
-      binding: { accountId: 'bob', custodianAccountId: 'alice', authentication: accountPrincipal.authentication,
-        accountEncryptionMode: 'plain', serverIdentityId: 'portable-bob-home', machineId: 'machine', installationId: 'installation',
-        actionId: 'session.open', requestId: envelope.requestId, target,
-        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
-      credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
-      installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
-    host.setSessionActionAuthorization(authorization);
-    const admitted = await executeExternalAction({ actionId: 'session.open', envelope, principal: accountPrincipal,
-      currentMachineId: 'machine', currentServerId: attribution.serverId, currentInstallationId: 'installation',
-      executionAuthorization: authorization, externalActionMachineRequestPrivateKey: host.keyPair.secretKey,
-      verifyExecutionAuthorization: current,
-      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-daemon', encryption: null }, serverApiUrl: origin }),
-      executor: createActionExecutor(deps),
-      prepareRequesterAccountContext: async request => {
-        let resolveTarget: ReturnType<typeof createDaemonExternalActionTargetResolver> | undefined;
-        const prepared = await prepareRequesterAccountActionContext({ ...request, purpose: { kind: 'external_action' },
-          machineId: 'machine', installationId: 'installation', installationPrivateKey: host.keyPair.secretKey,
-          serverId: attribution.serverId, serverIdentityId: 'portable-bob-home', serverHttpBaseUrl: origin, isCurrent: current,
-          createExecutor: requester => {
-            resolveTarget = createDaemonExternalActionTargetResolver({ credentials: requester.credentials,
-              serverApiUrl: requester.serverHttpBaseUrl });
-            const executor = createActionExecutor(createCliActionDeps({ token: requester.credentials.token,
-            credentials: requester.credentials, sessionId: '', mode: 'plain', ctx: null, serverId: attribution.serverId,
-            serverIdentityId: 'portable-bob-home', serverHttpBaseUrl: requester.serverHttpBaseUrl,
-            externalActionMachineRequestPrivateKey: host.keyPair.secretKey, externalActionMachineInstallationId: 'installation',
-            machineActionDirectTargetTransport: { machineId: 'machine', invoke: (method, request, localOptions) =>
-              rpc.invokeLocal(method, request, { ...localOptions, ...options }) },
-            }));
-            return { execute: (actionId, actionInput, context) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl,
-              () => executor.execute(actionId, actionInput, context)) };
-          },
-        });
-        return prepared && resolveTarget ? { ...prepared, resolveTarget } : null;
-      },
-    });
-    expect(admitted, JSON.stringify(admitted)).toMatchObject({ kind: 'response', response: {
-      execution: { ok: true, result: { status: 'opened', sessionId } },
-    } });
+    const admitted = await pressThroughHome('account_automation', 'resume-ingress');
+    expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, result: { status: 'opened', sessionId } });
     expect(host.requests.some(request => request.path.startsWith('/v2/sessions/') && request.sessionActionAuthorized)).toBe(true);
     expect(host.requests.filter(request => request.path.startsWith('/v2/sessions/'))
       .every(request => request.bearer === `Bearer ${credentials.token}` || request.sessionActionAuthorized)).toBe(true);
@@ -2471,20 +2556,20 @@ describe('requester Session lifecycle custody', () => {
     // deciding caller has selected the executor. Resume must not use that
     // caller's broader closure in place of the original permission ceiling.
     const originalContext: RpcActionExecutorContext = { ...resumeAdmission, requesterSessionBootstrap: callerCustody!, surface: 'ui',
-      authority: 'account_automation', serverId: 'portable-bob-home' };
+      authority: 'account_automation', serverId: 'srv_portable_bob_home' };
     const contextualExecutor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
-      serverId: attribution.serverId, serverIdentityId: 'portable-bob-home', serverHttpBaseUrl: origin,
+      serverId: attribution.serverId, serverIdentityId: 'srv_portable_bob_home', serverHttpBaseUrl: origin,
       machineActionDirectTargetTransport: { machineId: 'machine', invoke: (method, request, localOptions) => {
         const delivered: RpcActionExecutorContext | undefined = localOptions?.localActionContext;
         return rpc.invokeLocal(method, request, { ...localOptions, rpcContext: { ...options.rpcContext,
           callerAuthority: delivered?.authority ?? 'present_user', callerInputConstraints: delivered?.callerInputConstraints } });
       } },
     }));
-    const resumedWithOrigin = await runWithServerHttpBaseUrl(origin, () => contextualExecutor.execute('session.open', envelope.input, originalContext));
+    const resumedWithOrigin = await runWithServerHttpBaseUrl(origin, () => contextualExecutor.execute('session.open', openInput, originalContext));
     expect(resumedWithOrigin, JSON.stringify(resumedWithOrigin)).toMatchObject({ ok: true, result: { status: 'opened', sessionId } });
     expect(launched.at(-1)?.callerInputConstraints).toEqual(constraints);
     const resumedFromMetadata = await runWithServerHttpBaseUrl(origin, () => contextualExecutor.execute('session.open', {
-      serverId: 'portable-bob-home', sessionId, intent: 'resume',
+      serverId: 'srv_portable_bob_home', sessionId, intent: 'resume',
     }, originalContext));
     expect(resumedFromMetadata, JSON.stringify(resumedFromMetadata)).toMatchObject({ ok: true, result: { status: 'opened', sessionId } });
     expect(launched.at(-1)?.callerInputConstraints).toEqual(constraints);

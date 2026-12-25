@@ -41,7 +41,7 @@ import { REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS, type RequesterSessionRuntim
 import type { CurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import { captureRequesterCurrentnessRefusal, readRequesterSessionCustodyRefusalCode,
     type RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
-import { admitRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { admitRequesterSessionBootstrap, prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createMachineSessionDirectTargetTransport, createMachineSessionTargetPreparation } from './sessionServerStartLifecycleAdapter';
 import type { MachineWorkspaceSyncRpcService } from '@/api/machine/rpcHandlers.workspaceSync';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -91,19 +91,49 @@ type RequesterSessionRuntimeOwner = Readonly<{
 }>;
 
 
+/**
+ * A withdrawal removes the sign-in this Machine kept for the person's Session. Once they are let in again, their own
+ * press (Resume, a message) brings it along as their first start did. What an Agent, a program or an API key sends never does.
+ */
+async function saveBroughtRequesterSignIn(context: RpcHandlerContext, sessionId: string,
+    boundary: SessionHandoffRequesterBootstrapBoundary): Promise<boolean> {
+    const requester = readRequesterAccountActionContext(context.callerInputAuthorization);
+    const admission = context.machineAdmission;
+    const verify = context.verifyMachineAdmissionCurrent;
+    const binding = context.callerInputAuthorization?.binding;
+    if (!requester || !admission || !verify || !binding || context.callerAuthority !== 'present_user'
+        || !('authentication' in binding) || binding.accountId !== admission.actorAccountId) return false;
+    const prepared = await prepareRequesterSessionBootstrap({ credentials: requester.credentials,
+        ownRequestEvidence: { kind: 'admitted' }, machineAdmission: admission,
+        attribution: { serverId: boundary.serverId, accountId: admission.actorAccountId,
+            machineId: admission.machineId, installationId: admission.installationId },
+        homeServerIdentityId: binding.serverIdentityId, boundary, verifyMachineAdmissionCurrent: verify,
+        preparedSessionId: sessionId, boundSessionId: sessionId, signal: context.signal });
+    if (!prepared) return false;
+    try { return await prepared.admitted.bindExistingSession(sessionId) !== null; }
+    catch (error) {
+        // A record with other facts stays as it is; the refusal already found for it is what the person reads.
+        if (error instanceof Error && error.message === 'requester_session_custody_mismatch') return false;
+        throw error;
+    } finally { await prepared.admitted.dispose(); }
+}
+
 async function withRequesterSessionRuntime(input: unknown, context: RpcHandlerContext,
     sessionId: string, owner: RequesterSessionRuntimeOwner | undefined,
     handler: (input: unknown, context?: RpcHandlerContext) => Promise<unknown>,
     refused: (reason: RequesterSessionRuntimeRefusalCode, custodyRefusal?: RequesterSessionCustodyRefusalCode) => unknown =
-        reason => sessionControlUnavailable('session.lifecycle.requester_runtime', reason)): Promise<unknown> {
+        reason => sessionControlUnavailable('session.lifecycle.requester_runtime', reason),
+    reopening?: SessionHandoffRequesterBootstrapBoundary): Promise<unknown> {
     if (!owner) return refused('requester_session_runtime_owner_unavailable');
     if (!context.verifyMachineAdmissionCurrent || !await context.verifyMachineAdmissionCurrent()) {
         return refused('requester_machine_admission_unavailable');
     }
     const admission = context.machineAdmission;
-    const { value: runtime, branch } = await captureRequesterCurrentnessRefusal(() => owner.resolve(sessionId,
+    const resolveSaved = () => captureRequesterCurrentnessRefusal(() => owner.resolve(sessionId,
         admission ? { serverId: owner.serverId, accountId: admission.actorAccountId,
             machineId: admission.machineId, installationId: admission.installationId } : undefined));
+    let { value: runtime, branch } = await resolveSaved();
+    if (!runtime && reopening && await saveBroughtRequesterSignIn(context, sessionId, reopening)) ({ value: runtime, branch } = await resolveSaved());
     if (!runtime) return refused('requester_session_custody_unavailable', readRequesterSessionCustodyRefusalCode(branch));
     // Admitted once here, held until this handler settles: a handoff's own Stop exits the
     // runner that lent this custody, and its later steps still consume it.
@@ -847,7 +877,7 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
                 errorDetail: reason === 'requester_session_custody_unavailable'
                     ? projectRequesterSessionCustodyLaunchError(REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS[reason], custodyRefusal)
                     : { kind: 'launch_error', code: reason, message: REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS[reason] },
-            }))
+            }), boundary)
             : await params.spawnLifecycleHandler(admittedSpawnData, resumeContext);
         if (binding?.handoffContinuation && !launchAccepted && response && typeof response === 'object'
             && Reflect.get(response, 'type') === 'success') {

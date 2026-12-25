@@ -532,8 +532,8 @@ it('keeps explicit Queue input pending without reopening a stopped scoped Sessio
   expect(await fetchAllMessages(baseUrl, token, sessionId)).not.toContainEqual(expect.objectContaining({ localId }));
 });
 
-it.each(['plain', 'encrypted'] as const)('tells a guest that their access ended, and leaves that Session readable when they have it again (%s)', async (mode) => {
-  const { accept, accountIdOf, fixture, machine, member, owner, shareFull, start } = await shareMachineWithMember(undefined, { plain: mode === 'plain' });
+it.each(['plain', 'encrypted'] as const)('tells a guest that their access ended, and lets them go on in that Session when they have it again (%s)', async (mode) => {
+  const { accept, accountIdOf, fixture, machine, member, owner, shareFull, start, vendor } = await shareMachineWithMember(undefined, { plain: mode === 'plain' });
   await shareFull();
   const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Full-share Start'));
   if (started.type !== 'success') throw new Error(`Full-share Start returned ${started.type}`);
@@ -549,29 +549,34 @@ it.each(['plain', 'encrypted'] as const)('tells a guest that their access ended,
     }
   });
   const send = async (message: string) => accept(member.executeAsPerson('session.message.send', { sessionId, message, reply: 'none' }), message);
+  const answered = async (message: string) => waitFor(async () => {
+    const session = await readSession();
+    return session.active && session.pendingCount === 0 && session.latestTurnStatus === 'completed'
+      && (await readFakeClaudeLogEvents(vendor.logPath)).some(event => JSON.stringify(event).includes(message));
+  }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: `the Agent answers: ${message}` });
   await send('First message');
-  await waitFor(async () => (await readSession()).latestTurnStatus === 'completed',
-    { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'the first turn ends' });
+  await answered('First message');
 
-  await accept(owner.executeAsPerson('machines.access.grant.remove', { ...machine.target,
-    principal: { kind: 'account', accountId: accountIdOf(member) } }), 'Access removal');
-  await waitFor(async () => !(await readSession()).active,
-    { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the guest Session ends after the removal' });
-  // The runner's last write reaches the Home, though its person has no access any more.
-  await waitFor(async () => (await member.readSessionMetadata(sessionId)).lifecycleStateReason === 'machine_access_withdrawn',
-    { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the guest reads why the Session ended' });
+  // With access again the guest goes on in the same Session, with Resume or with a message alone.
+  for (const road of ['Resume', 'a message']) {
+    await accept(owner.executeAsPerson('machines.access.grant.remove', { ...machine.target,
+      principal: { kind: 'account', accountId: accountIdOf(member) } }), 'Access removal');
+    await waitFor(async () => !(await readSession()).active,
+      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the guest Session ends after the removal' });
+    // The runner's last write reaches the Home, though its person has no access any more.
+    await waitFor(async () => (await member.readSessionMetadata(sessionId)).lifecycleStateReason === 'machine_access_withdrawn',
+      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the guest reads why the Session ended' });
+    // The computer keeps no sign-in of somebody who has no access.
+    await waitFor(async () => !(await readdir(machine.homeDir, { recursive: true })).some(path => path.includes('requester-session-credentials') && path.includes(sessionId)),
+      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the saved sign-in is gone' });
 
-  // The computer forgot this start on purpose. With access again the guest starts anew and can still read the old Session.
-  await shareFull();
-  const next = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Start after access came back'));
-  expect(next).toMatchObject({ type: 'success' });
-  expect(next.type === 'success' && next.sessionId).not.toBe(sessionId);
-  expect((await readSession()).active).toBe(false);
-  expect(await member.readSessionMetadata(sessionId)).toMatchObject({ lifecycleStateReason: 'machine_access_withdrawn' });
-  const transcript = await fetchJson<{ messages?: unknown[] }>(`${fixture.server.baseUrl}/v1/sessions/${sessionId}/messages`,
-    { headers: { Authorization: `Bearer ${member.auth.token}` } });
-  expect(transcript.status).toBe(200);
-  expect(transcript.data?.messages?.length).toBeGreaterThan(0);
+    await shareFull();
+    if (road === 'Resume') await accept(member.executeAsPerson('session.open', { sessionId, intent: 'resume' }), 'Resume after access came back');
+    await send(`Go on with ${road}`);
+    await answered(`Go on with ${road}`);
+  }
+  const processes = (await readFakeClaudeLogEvents(vendor.logPath)).filter(({ type, mode: kind }) => type === 'invocation' && kind === 'sdk');
+  expect(processes).toHaveLength(3);
 });
 
 it('uses a Session on another person\'s Machine without ever handing over a post-quantum Account\'s sign-in', async () => {
