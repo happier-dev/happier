@@ -117,7 +117,8 @@ describe.runIf(process.platform !== 'win32')('configured package-runner MCP comp
     const actual = join(root, 'actual');
     let materialized: Awaited<ReturnType<typeof materializeFixture>> | undefined;
     try {
-      await mkdir(directory); await mkdir(join(actual, 'deep'), { recursive: true });
+      // This folder also holds the private launch files, so it must be the user's alone whatever the umask.
+      await mkdir(directory, { mode: 0o700 }); await mkdir(join(actual, 'deep'), { recursive: true });
       await symlink(join(actual, 'deep'), join(directory, 'link'), 'dir');
       const args = ['exec', 'fixture'];
       const command = await fixtureRunner(root, 'pnpm', args);

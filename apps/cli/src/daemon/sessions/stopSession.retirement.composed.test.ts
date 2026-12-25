@@ -238,7 +238,7 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
     });
 
     it.each(['bound', 'bound-active-turn', 'bound-terminal-turn', 'missing-retirement-binding', 'replacement-runner'] as const)(
-        'makes a stopped managed Session deletable only with %s', async wiring => {
+        'offers Delete for a stopped managed Session and retires only its own runner with %s', async wiring => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
         const machineId = randomUUID();
@@ -388,7 +388,8 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
                 expect(retirementFailure).toBeNull();
                 expect(callback.mock.calls).toEqual([[{ ok: true, result: { status: 'stopped' } }]]);
             }
-            expect(actionTarget.canDelete).toBe(isBound);
+            // None of these Sessions has terminal evidence that a runner still holds it.
+            expect(actionTarget.canDelete).toBe(true);
             if (isBound) {
                 expect(raw.active).toBe(false);
                 expect(createSessionTerminalMetadataSchema(z, 'owner').parse(owner?.terminal).controlServiceabilityV1?.retired).toBe(true);

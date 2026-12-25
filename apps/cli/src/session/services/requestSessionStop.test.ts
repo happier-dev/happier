@@ -111,8 +111,9 @@ describe('requestSessionStop', () => {
         throw new Error(`Unexpected Stop fixture HTTP read: ${String(url)}`);
       }
       return { status: 200, data: AccountEncryptionCurrentnessResponseSchema.parse({
-        mode: 'plain', version: 1, updatedAt: 1,
-        signingKeyFingerprint: null, contentKeyFingerprint: null,
+        // Every sign-in below holds encryption keys, so its Home reports an encrypted Account.
+        mode: 'e2ee', version: 1, updatedAt: 1,
+        signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content',
       }) };
     });
     persistedMetadata.current = {};
@@ -408,6 +409,7 @@ describe('requestSessionStop', () => {
     isPidSafeHappySessionProcessMock.mockResolvedValue(true);
     vi.spyOn(process, 'kill').mockImplementation(() => true as never);
     listSessionMarkersMock.mockResolvedValue([{
+      trackingKey: legacyPidSessionTrackingKey(12350),
       pid: 12350,
       happySessionId: input.sessionId,
       startedBy: 'daemon',
@@ -457,6 +459,7 @@ describe('requestSessionStop', () => {
     }
     waitForTrackedRunnerProcessesExitMock.mockResolvedValue(true);
     listSessionMarkersMock.mockResolvedValue([{
+      trackingKey: legacyPidSessionTrackingKey(12351),
       pid: 12351,
       happySessionId: input.sessionId,
       startedBy: 'daemon',
@@ -694,7 +697,7 @@ describe('requestSessionStop', () => {
         reason: 'terminal_control_serviceability_retirement_failed',
       },
       failureCause: { phase: 'terminal_host.disposition.retirement', errorClass: 'Error',
-        errorCode: 'account_encryption_currentness_unavailable', httpStatus: null },
+        errorCode: null, httpStatus: null },
     });
     expect(disposeTerminalHostMock).toHaveBeenCalledTimes(1);
   });

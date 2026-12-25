@@ -34,7 +34,7 @@ import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvir
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
 import { readRetainedMcpServerCatalogSourceV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { resolvePackagedRuntimeEntrypoint } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
-import { resolveCliTsxTsconfigPath, resolveTsxImportHookPath } from '@/utils/spawnHappyCLI';
+import { resolveCliSourceRuntimeFlags, resolveCliTsxTsconfigPath, resolveTsxImportHookPath } from '@/utils/spawnHappyCLI';
 import {
   createSavedSecretMaterializerV1,
   type SavedSecretCatalogResourceInputV1,
@@ -742,8 +742,7 @@ describe('materializeMcpServerConfigRecord', () => {
           ? [
               '--no-warnings',
               '--no-deprecation',
-              '--import',
-              tsxHookPath,
+              ...resolveCliSourceRuntimeFlags(),
               sourceEntrypoint,
             ]
           : ['--no-warnings', '--no-deprecation', packagedEntrypoint];

@@ -132,7 +132,7 @@ describe('MCP registry update tracker', () => {
       try {
         await fixture.tracker.record(changes);
         expect(fixture.writes()).toBe(1);
-        expect(fixture.reads()).toBe(2); // admission plus the existing post-write publication owner
+        expect(fixture.reads()).toBe(1); // admission only: the acknowledged write itself is published
         expect(publications).toBe(1);
         expect(fixture.catalog().servers.slice(0, 3).map(entry => entry.origin)).toEqual(changes.map(() => ({
           ...first.origin, upstream, upstreamObservedAt: expect.any(Number),
@@ -140,7 +140,7 @@ describe('MCP registry update tracker', () => {
         const settled = fixture.catalog();
         await fixture.tracker.record(changes);
         expect(fixture.writes()).toBe(1);
-        expect(fixture.reads()).toBe(3);
+        expect(fixture.reads()).toBe(2);
         expect(publications).toBe(1);
         expect(fixture.catalog()).toBe(settled);
         await fixture.tracker.record([{ key: 'second', upstream: { state: 'removed_from_source' } }]);
