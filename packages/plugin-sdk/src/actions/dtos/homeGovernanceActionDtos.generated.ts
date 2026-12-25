@@ -566,6 +566,7 @@ export type HomeGovernanceActionResultById = {
             size: 'large' | 'small' | 'standard' | 'xlarge';
             status: 'deleting' | 'running' | 'starting' | 'stopping';
             since: number;
+            teamName?: string | undefined;
         }[];
         nextCursor: null | string;
     };
