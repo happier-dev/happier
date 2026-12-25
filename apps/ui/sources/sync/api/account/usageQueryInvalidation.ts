@@ -9,12 +9,14 @@ import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { readConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 import { isProviderAccountUsageChangeEntityIdV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { resolveMachineReachability, readMachineRequestReachabilityRevision, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { createProjectScopeKeyLookupV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { getConnectedServiceRegistrySnapshot, readConnectedServiceDeclaredCapabilities, subscribeConnectedServiceRegistry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { countConfirmedUsagePlans, projectUsageQuotaAccountSources } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { resolveUsageQueryPeriod, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -297,18 +299,26 @@ function changedQuotaSourceKeys(before: readonly QuotaAccount[], after: readonly
         !sameStrictJsonValue(previous.get(key), current.get(key)));
 }
 
-export type UsageQueryStateInvalidation = 'quota-inputs' | 'quota-pool-inputs' | 'quota-projection-inputs' | 'material-inputs' | 'projection-inputs' | 'session-evidence';
+/** The members of a Home's named Projects, the only fact of the Project rows that a Usage read consumes. */
+export function readUsageProjectScopeKeys(serverId: string, projectKeys: readonly string[],
+    refs: ReturnType<typeof readProjectAccountWorkspaceRefs>) {
+    return createProjectScopeKeyLookupV1(serverId, projectKeys, refs, resolveServerProfileScopeIdForIdentifier);
+}
+
+export type UsageQueryStateInvalidation = 'project-members' | 'quota-inputs' | 'quota-pool-inputs' | 'quota-projection-inputs' | 'material-inputs' | 'projection-inputs' | 'session-evidence';
 
 /** State invalidation for the Account-owned Usage Resource; not a second data reader. */
-export function subscribeUsageQueryStateInvalidation(invalidate: (input: UsageQueryStateInvalidation, quotaSourceKeys?: readonly string[]) => void,
+export function subscribeUsageQueryStateInvalidation(invalidate: (input: UsageQueryStateInvalidation, changedKeys?: readonly string[]) => void,
     readMachineConsumers: (machines: Readonly<Record<string, Machine>>) => UsageQueryMachineConsumers = () => NO_MACHINE_CONSUMERS,
-    observe: (attach: () => () => void) => () => void = attach => attach()): ((() => void) & Readonly<{ reconcile(): void }>) | null {
+    observe: (attach: () => () => void) => () => void = attach => attach(),
+    readFilteredProjects: () => readonly string[] = () => []): ((() => void) & Readonly<{ reconcile(): void }>) | null {
     const readInputs = () => {
         const state = readRegisteredStorageState();
         return [state?.profileScope, state?.profile.connectedAccountsV4, state?.profile.connectedAccountGroupsV4,
             state?.machines, state?.settingsScope,
             state?.settings.experiments, state?.settings.featureToggles, state?.settings.usagePacingTargetsV1,
-            state?.settings.usageCoachPreferencesV1, state?.settings.usageNightHoursV1, state?.settings.usageModelPriceOverridesV1] as const;
+            state?.settings.usageCoachPreferencesV1, state?.settings.usageNightHoursV1, state?.settings.usageModelPriceOverridesV1,
+            state ? readProjectAccountWorkspaceRefs(state) : undefined] as const;
     };
     // Credential activity does not change quota facts or their admission. The
     // persisted Usage change signal separately wakes new provider observations.
@@ -336,9 +346,16 @@ export function subscribeUsageQueryStateInvalidation(invalidate: (input: UsageQu
         // A newly opened pool/Session must not itself look like a machine change
         // on the next unrelated store notification. Retained facts also preserve
         // the old request reachability after its canonical observation changes.
-        const changedInputs = inputs.map((input, index) => index !== 3 && input !== observedInputs[index]
+        const changedInputs = inputs.map((input, index) => index !== 3 && index !== 11 && input !== observedInputs[index]
             && (index === 1 ? !sameStrictJsonValue(readAccountInputs(inputs[1]), readAccountInputs(observedInputs[1]))
                 : !sameStrictJsonValue(input, observedInputs[index])));
+        // Project rows also carry names, order and last activity. Only a changed
+        // member of a filtered Project changes what its query asks for.
+        const projects = inputs[11] !== observedInputs[11] ? [...new Set(readFilteredProjects())] : [];
+        const serverId = inputs[0]?.serverId ?? '';
+        const members = readUsageProjectScopeKeys(serverId, projects, inputs[11]);
+        const previousMembers = readUsageProjectScopeKeys(serverId, projects, observedInputs[11]);
+        const changedProjects = projects.filter(key => !sameStrictJsonValue([...members(key)], [...previousMembers(key)]));
         const consumers = !machineFactsCurrent ? readMachineConsumers(inputs[3] ?? {}) : undefined;
         const previousConsumers = !machineFactsCurrent && !sameMachineRows ? readMachineConsumers(observedInputs[3] ?? {}) : consumers;
         let machineNamesChanged = false;
@@ -362,6 +379,7 @@ export function subscribeUsageQueryStateInvalidation(invalidate: (input: UsageQu
         // A synchronous Resource invalidation can re-enter admission. Those
         // reads already consume these facts, including this request revision.
         observedReachabilityRevision = reachabilityRevision;
+        if (changedProjects.length) invalidate('project-members', changedProjects);
         if (scopeChanged) invalidate('material-inputs');
         else if (workMachineChanged && (quotaPoolInputsChanged || presentationInputsChanged)) invalidate('material-inputs', quotaSourceKeys ?? []);
         else if (workMachineChanged) invalidate('session-evidence');
@@ -373,7 +391,7 @@ export function subscribeUsageQueryStateInvalidation(invalidate: (input: UsageQu
         // Detect observations missed while no view was subscribed.
         reconcileMissedInputs();
         const unwatchState = subscribeRegisteredStorageState(() => reconcile(), {
-            profileScope: true, profile: ['connectedAccountsV4', 'connectedAccountGroupsV4'], machines: true, settingsScope: true,
+            profileScope: true, profile: ['connectedAccountsV4', 'connectedAccountGroupsV4'], machines: true, projectAccountRows: true, settingsScope: true,
             settings: ['experiments', 'featureToggles', 'usagePacingTargetsV1', 'usageCoachPreferencesV1', 'usageNightHoursV1', 'usageModelPriceOverridesV1'],
         });
         const unwatchReachability = subscribeMachineRequestReachability(change => {

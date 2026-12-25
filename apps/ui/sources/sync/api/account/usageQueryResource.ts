@@ -40,8 +40,7 @@ import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { captureServerCredentialAccountScopeLifetime, readBoundServerCredentials, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getServerProfileById, areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { createProjectScopeKeyLookupV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import { getServerProfileById, areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { getStorage } from '@/sync/domains/state/storage';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
@@ -90,7 +89,7 @@ import { isTransientConnectivityError, RetryableServerResponseError } from '@/sy
 import { UsageModelPriceCatalogSchema, type UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { HappyError } from '@/utils/errors/errors';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
-import { getUsageQueryMachineInvalidationKey, getUsageQueryPoolMachineSelection, isUsagePresentationHomeAccountChange, isUsageQuotaHomeAccountChange, isUsageProjectionHomeAccountChange, readUsageAccountingChangeScope, readUsageQuotaAccountProjection, readUsageQuotaBindingServiceKeys, readUsageQuotaChangedRecordIds, usageQuotaRecordChangeAffects, subscribeUsageQueryStateInvalidation, usageAccountingChangeAffectsQueries, type UsageQueryStateInvalidation } from './usageQueryInvalidation';
+import { getUsageQueryMachineInvalidationKey, getUsageQueryPoolMachineSelection, isUsagePresentationHomeAccountChange, isUsageQuotaHomeAccountChange, isUsageProjectionHomeAccountChange, readUsageAccountingChangeScope, readUsageProjectScopeKeys, readUsageQuotaAccountProjection, readUsageQuotaBindingServiceKeys, readUsageQuotaChangedRecordIds, usageQuotaRecordChangeAffects, subscribeUsageQueryStateInvalidation, usageAccountingChangeAffectsQueries, type UsageQueryStateInvalidation } from './usageQueryInvalidation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ProviderAccountUsageProjectionDocuments, ProviderAccountUsageQuotaViewDemand } from './apiProviderAccountUsage';
 import type { ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
@@ -1922,8 +1921,7 @@ function createUsageQueryAccountContext(credentials: AuthCredentials, accountLif
 /** Capture Project membership from the current opened census for this accounting demand. */
 function usageProjectScopeKeys(serverId: string, projectKeys: readonly string[]) {
     if (projectKeys.length === 0) return undefined;
-    const refs = readProjectAccountWorkspaceRefs(getStorage().getState());
-    return createProjectScopeKeyLookupV1(serverId, projectKeys, refs, resolveServerProfileScopeIdForIdentifier);
+    return readUsageProjectScopeKeys(serverId, projectKeys, readProjectAccountWorkspaceRefs(getStorage().getState()));
 }
 
 function resolveUsageAccountingDemand(query: UsageQuery, period: ReturnType<typeof resolveUsageQueryPeriod>,
@@ -2623,6 +2621,10 @@ function isAllowanceOnlyUsageInvalidation(change: UsageQueryInvalidation | undef
         || typeof change === 'object' && isUsageQuotaHomeAccountChange(change);
 }
 
+function usageQueryFiltersProjects(query: UsageQuery, projectKeys: readonly string[] | undefined): boolean {
+    return query.includeAccounting && query.projects.some(key => projectKeys?.includes(key));
+}
+
 function usageQueriesReadAllowance(queries: readonly UsageQuery[]): boolean {
     return queries.some(query => query.includeQuota !== false);
 }
@@ -2823,7 +2825,7 @@ type UsageAccountingAnswer = {
     /** Protocol validates the prepared operand, cost basis and overrides before reuse. */
     prepared?: PreparedUsageAccountingSnapshot;
 };
-type AccountResourceOwner = Readonly<{ store: UsageQueryResourceStore; invalidate(event?: UsageQueryInvalidation, quotaRecordIds?: readonly string[], quotaSourceKeys?: readonly string[]): void; readSessionInput: SessionInputReader;
+type AccountResourceOwner = Readonly<{ store: UsageQueryResourceStore; invalidate(event?: UsageQueryInvalidation, quotaRecordIds?: readonly string[], changedKeys?: readonly string[]): void; readSessionInput: SessionInputReader;
     withdrawSessionAccess(query: UsageQuery, refusal: UsageAccountingSliceRefusal, origin?: string): void;
     sessionInputs: ReturnType<typeof createUsageQuerySessionInputs>;
     withdrawSessionWork(sessionIds: ReadonlySet<string>): (content: ResourceContent) => ResourceContent;
@@ -3070,7 +3072,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         assertCurrent: () => requireCurrent(sharedContext, evidenceAbort.signal),
         onRefusal: replaceRefusedEvidence,
         onRetentionChanged: syncRetainedHomeObserver });
-    const listeners = new Map<(event: ResourceSubscriptionEvent, change?: UsageQueryInvalidation, quotaRecordIds?: readonly string[], quotaSourceKeys?: readonly string[]) => void, Readonly<{
+    const listeners = new Map<(event: ResourceSubscriptionEvent, change?: UsageQueryInvalidation, quotaRecordIds?: readonly string[], changedKeys?: readonly string[]) => void, Readonly<{
         reference: Parameters<PluginUiResourceStore['getEntry']>[0];
         takeReadDemand(): UsageQueryReadDemand;
         isAllowanceReadPending(): boolean;
@@ -4198,7 +4200,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     return true;
                 };
                 const observe = (event: ResourceSubscriptionEvent, change?: UsageQueryInvalidation,
-                    quotaRecordIds?: readonly string[], quotaSourceKeys?: readonly string[]) => {
+                    quotaRecordIds?: readonly string[], changedKeys?: readonly string[]) => {
                     retryFailuresOnly = false;
                     const accountModeChanged = takeAccountModeChange();
                     if (accountModeChanged) replaceAccountInputs();
@@ -4206,6 +4208,8 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         && change.changesCatchUp === true && !readNeedsRecovery(reference)) return;
                     if (!accountModeChanged && typeof change === 'object' && isUsagePresentationHomeAccountChange(change)) return;
                     if (!accountModeChanged && change === 'session-evidence' && !privateEvidence) return;
+                    if (!accountModeChanged && change === 'project-members'
+                        && !queries.some(query => usageQueryFiltersProjects(query, changedKeys))) return;
                     if (!accountModeChanged && change === 'quota-inputs' && quotaRecordIds !== undefined
                         && !readQuotaRecordIds().some(id => usageQuotaRecordChangeAffects(id, quotaRecordIds))) return;
                     if (!accountModeChanged && !readsAllowance && isAllowanceOnlyUsageInvalidation(change)) return;
@@ -4230,8 +4234,8 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         const dayChange = typeof change === 'object' ? change.providerAccountUsageDayChange : undefined;
                         const scopedDay = dayChange && changedIds?.includes(dayChange.recordId) ? dayChange : undefined;
                         allowanceDayChange = allowanceReadDemand === true ? joinAllowanceDayChanges(allowanceDayChange, scopedDay) : scopedDay;
-                        const targets = !accountModeChanged && (changedIds !== undefined || quotaSourceKeys !== undefined || bindingServiceKeys !== undefined)
-                            ? { recordIds: changedIds ?? [], sourceKeys: quotaSourceKeys ?? [], bindingServiceKeys } : undefined;
+                        const targets = !accountModeChanged && (changedIds !== undefined || changedKeys !== undefined || bindingServiceKeys !== undefined)
+                            ? { recordIds: changedIds ?? [], sourceKeys: changedKeys ?? [], bindingServiceKeys } : undefined;
                         allowanceTargets = allowanceReadDemand === true ? joinAllowanceReadTargets(allowanceTargets, targets) : targets;
                     }
                     allowanceReadDemand = allowanceReadDemand === true || allowanceChanged;
@@ -4424,7 +4428,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             const active = entryReads.get(resourceKey(reference));
             return active?.signal?.aborted ? undefined : active;
         }),
-        invalidate(homeChange, quotaRecordIds, quotaSourceKeys) {
+        invalidate(homeChange, quotaRecordIds, changedKeys) {
             if (!lifetime.isCurrent()) return;
             // A replacement demanded by this wake must not join pre-wake accounting.
             // Existing borrowers retain their own publication and Account fences.
@@ -4467,9 +4471,16 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 }
             }
             if (homeChange === 'session-evidence') sessionEvidenceInputs = {};
+            else if (homeChange === 'project-members') {
+                // The filter now names other keys, so its answer is another request. The instant
+                // stays: a read that already asked for these members keeps its admitted answer.
+                for (const [key, input] of accountingInputs) {
+                    if (usageQueryFiltersProjects(input.query, changedKeys)) accountingInputs.set(key, { ...input, identity: {} });
+                }
+            }
             else if (quotaChange || typeof homeChange === 'string') replaceResourceInputs(homeChange === 'projection-inputs' ? [] : homeChange === 'quota-inputs' ? quotaRecordIds
                 : typeof homeChange === 'object' ? readUsageQuotaChangedRecordIds(homeChange) : undefined, isAllowanceOnlyUsageInvalidation(homeChange));
-            for (const listener of [...listeners.keys()]) listener({ version: 1, subscriptionId: 'usage-query', kind: 'invalidated', digest: INVALIDATION_DIGEST }, homeChange, quotaRecordIds, quotaSourceKeys);
+            for (const listener of [...listeners.keys()]) listener({ version: 1, subscriptionId: 'usage-query', kind: 'invalidated', digest: INVALIDATION_DIGEST }, homeChange, quotaRecordIds, changedKeys);
         },
     };
     accountStores.set(lifetime, owner);
@@ -4588,9 +4599,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         if (changed) { syncQualifiedSubscriptions(); owner.invalidate('quota-inputs'); }
     };
     const unwatchFeatures = whileDemanded(() => { reconcileFeatures(); return subscribeServerFeaturesSnapshot(reconcileFeatures); }, true);
-    const unwatchState = subscribeUsageQueryStateInvalidation((input, quotaSourceKeys) => {
+    const unwatchState = subscribeUsageQueryStateInvalidation((input, changedKeys) => {
         syncQualifiedSubscriptions();
-        owner.invalidate(input, undefined, quotaSourceKeys);
+        owner.invalidate(input, undefined, changedKeys);
     }, () => {
         const opened = readOpenedQuotaScope(sharedContext);
         const poolMachineFilters: (readonly string[])[] = [];
@@ -4611,7 +4622,8 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         }
         if (!opened) return { includeMachineNames, poolMachineFilters, sessionMachineIds: [] };
         return { includeMachineNames, poolMachineFilters, sessionMachineIds: [...sessionMachineIds] };
-    }, whileDemanded);
+    // Closed queries keep their answer, so their Projects count here too.
+    }, whileDemanded, () => [...accountingInputs.values()].flatMap(input => input.query.projects));
     const readEnteredPrices = () => {
         const scope = readOpenedQuotaScope(sharedContext);
         if (!scope || readQuotaFeatureDecision(sharedContext, scope)?.state !== 'enabled') return undefined;

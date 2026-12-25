@@ -13575,6 +13575,11 @@ checked at their existing boundaries. Negotiated predecessor V2/V3 transport
 retains its acquisition cadence because the 0.2 usage writer does not publish
 these usage changes; its finite manual-refresh catch-up also remains.
 
+The same owner watches the opened Project rows for the Projects that a Usage query
+filters by. A member that joined or left one of them starts one accounting read;
+names, order and last activity start none. The breakdown by Project places its
+rows from the live Project rows and needs no read.
+
 In 0.3 development, daemon qualified-account health and quota work share the
 existing quota scheduling loop when both are active. Health-only operation
 retains the refresh loop. After initial health discovery, unchanged healthy

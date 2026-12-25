@@ -457,6 +457,74 @@ describe('usage query captured Resource adapter', () => {
     expect.soft(anchorReads, 'moving a checkout affects the very next batch').toBe(4);
   });
 
+  it('reads an open Project filter again only when the members of that Project change', async () => {
+    const batches: (readonly string[])[][] = [];
+    const captured = await context(request => {
+      if (request.path !== '/v2/usage/query' && request.path !== '/v2/usage/query-batch') return undefined;
+      const queries = request.path === '/v2/usage/query' ? [UsageAnalyticsQueryRequestSchema.parse(request.body)]
+        : UsageAnalyticsQueryBatchRequestSchema.parse(request.body).queries;
+      batches.push(queries.map(query => [...(query.filters?.projectKeys ?? [])].sort()));
+      const answer = (query: typeof queries[number]): UsageAnalyticsQueryResponse => ({ ...value,
+        totals: { ...value.totals, eventCount: query.filters?.projectKeys?.length ?? 100 } });
+      return Response.json(request.path === '/v2/usage/query' ? answer(queries[0]!)
+        : { v: 1, results: queries.map(query => ({ query, value: answer(query) })) });
+    });
+    const rows = { anchor: { label: 'First', opened: 1 }, moved: 'beta', unrelated: 'other' };
+    const publish = (change: Partial<typeof rows> = {}) => {
+      Object.assign(rows, change);
+      const ref = (id: string, projectKey: string) => ({ id, projectKey, serverId: captured.accountLifetime.scope.serverId,
+        machineId: 'runner', rootPath: `/${id}`, createdAtMs: 1 });
+      applyProjectAccountRowsFixture(storage, { workspaceRefs: [
+        { ...ref('alpha', 'alpha'), label: rows.anchor.label, lastOpenedAtMs: rows.anchor.opened },
+        ref('moved', rows.moved), ref('unrelated', rows.unrelated),
+      ] });
+    };
+    publish();
+    const store = getUsageQueryResourceStore(captured);
+    const open = (projects: string[]) => store.getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [
+      normalizeUsageQuery({ period: { startMs: 10_000, endMs: 11_000 }, projects, includeComparison: false, includeQuota: false,
+        includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false })] }) });
+    const filtered = open(['alpha']);
+    const everything = open([]);
+    const shown = (entry: typeof filtered) => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.accounting?.totals.eventCount;
+    const settle = async () => {
+      // A wake admits its read on a microtask; give an unwanted one the time to reach the server.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await expect.poll(() => [filtered, everything].map(entry => entry.getSnapshot().pending)).toEqual(['idle', 'idle']);
+    };
+    let releaseFiltered = filtered.subscribe(() => {}, true);
+    const releaseEverything = everything.subscribe(() => {}, true);
+    try {
+      await filtered.refresh({ supersede: false });
+      await everything.refresh({ supersede: false });
+      await settle();
+      expect([shown(filtered), shown(everything)]).toEqual([1, 100]);
+      batches.length = 0;
+
+      publish({ anchor: { label: 'Renamed', opened: 2 } });
+      await settle();
+      expect(batches, 'a name and a last activity are not members').toEqual([]);
+      publish({ unrelated: 'beta' });
+      await settle();
+      expect(batches, 'another Project changed').toEqual([]);
+
+      publish({ moved: 'alpha' });
+      await expect.poll(() => shown(filtered)).toBe(2);
+      await settle();
+      expect(batches, 'only the filtered view reads, once').toEqual([[['alpha', 'moved']]]);
+
+      batches.length = 0;
+      releaseFiltered();
+      publish({ unrelated: 'alpha' });
+      await settle();
+      expect(batches, 'a closed view starts no read').toEqual([]);
+      releaseFiltered = filtered.subscribe(() => {}, true);
+      await expect.poll(() => shown(filtered)).toBe(3);
+      await settle();
+      expect(batches, 'a reopened view learns of the member that joined meanwhile').toEqual([[['alpha', 'moved', 'unrelated']]]);
+    } finally { releaseFiltered(); releaseEverything(); }
+  });
+
   it('reads the same Project through a Home switch and a newer Project row revision', async () => {
     const homeA = { key: 'a', serverUrl: 'https://usage-project-a.test', serverIdentityId: 'srv_usage_project_a',
       accountId: 'usage-project-a', currentAccount: true };
