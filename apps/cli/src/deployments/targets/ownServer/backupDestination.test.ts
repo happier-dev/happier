@@ -372,6 +372,7 @@ it.each(['first-party', 'external'] as const)('prepares selected sources through
             const undeployed = { engine: 'postgres', service: 'database-2', logicalBackup: { adapter: 'postgres-v1', database: 'ABSENT' } } as const;
             const partial = await prepareRun({ ...operands, data: [undeployed, data], configuration: { ...configuration, sources: [
                 { kind: 'dump', sourceId: 'added', service: 'database-2', consistency: 'logical' }, ...configuration.sources] } });
+            if (!('data' in partial)) throw new Error('Expected backup run operands');
             try {
                 expect(partial.data.map((row: { service: string }) => row.service)).toEqual(['database-2', 'postgres']);
                 expect(partial.destinations.map((row: { service: string }) => row.service)).toEqual(['postgres']);

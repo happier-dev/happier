@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { ManagedServiceLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createOwnServerExpectedDownPublisher, createOwnServerExpectedStops } from './expectedDown';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
@@ -54,7 +55,9 @@ it('marks only the services a backup stops, and ends the mark after a fresh read
     const service = (composeService: string, environmentId = 'environment', homeServerIdentityId = 'home') => ({
         kind: 'environment' as const, machineId: 'machine', homeServerIdentityId, environmentId, composeService,
         expectNativeStop: () => { events.push(`expect ${environmentId}/${composeService}`); return () => { events.push(`end ${composeService}`); }; },
-        inspectCurrentOccurrence: async (options?: Readonly<{ refresh?: true }>) => { events.push(`${options?.refresh ? 'refresh' : 'read'} ${composeService}`); if (composeService === 'worker') throw new Error('retired'); },
+        inspectCurrentOccurrence: async (options?: Readonly<{ refresh?: true }>) => { events.push(`${options?.refresh ? 'refresh' : 'read'} ${composeService}`); if (composeService === 'worker') throw new Error('retired');
+            return { id: ManagedServiceLocalIdSchema.parse(composeService), state: 'running' as const, mode: 'attach' as const, baseUrl: null,
+                startedAtMs: null, lastHealthyAtMs: null, diagnostics: [], diagnosticsTruncated: false }; },
     });
     const stops = createOwnServerExpectedStops({ homeServerIdentityId: 'home', machineId: 'machine', environmentId: 'environment',
         owner: { listProjectServices: () => [service('db'), service('web'), service('worker'), service('db', 'other'), service('db', 'environment', 'elsewhere')] } });

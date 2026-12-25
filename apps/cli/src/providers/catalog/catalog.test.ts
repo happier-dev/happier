@@ -356,7 +356,7 @@ describe('provider catalog host assembly', () => {
       return { purpose: { consumer: implementationIdentity, purpose }, target: { kind: 'account' as const,
         account: { service: family.service, accountId: purpose } } };
     });
-    const connection: ResolvedProviderConnectionRecord = { ...initial,
+    const connection: ResolvedProviderConnectionRecord = { ...initial, endpoints: [],
       source: { ...initial.source, pluginId: implementationIdentity.pluginId, definition },
       deployment: { ...initial.deployment, implementationIdentity, managedRuntime,
         purposeBindingIntents: { v: 1, bindings } } };

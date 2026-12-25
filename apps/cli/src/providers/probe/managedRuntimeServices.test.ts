@@ -27,6 +27,7 @@ import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/co
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import type { ProviderProbeTransportRequest } from './client';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 
 import {
@@ -460,7 +461,7 @@ describe('managed Provider catalog runtime composition', () => {
       materializeHeaders: input => input.subject.bindingAuthority?.materializeHeaders(input) ?? unavailable(),
       refreshAfterAuthFailure: unavailable, reportQuotaFailure: unavailable,
     });
-    const upstreamTransport = vi.fn(async (request: Parameters<NonNullable<Parameters<typeof createProviderProbeHttpClient>[0]['transport']>>[0]) => {
+    const upstreamTransport = vi.fn(async (request: ProviderProbeTransportRequest) => {
       expect(request.url).toBe('https://api.example.test/models/user');
       expect(request.headers.authorization).toBe('Bearer fixture-upstream');
       return { status: 200, headers: { 'content-type': 'application/json' },

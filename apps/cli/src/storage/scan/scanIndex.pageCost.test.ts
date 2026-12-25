@@ -87,10 +87,10 @@ it('reads admitted metadata once per synchronous ingest batch rather than once p
         const statement = prepare.call(this, sql);
         if (sql === 'SELECT value FROM meta WHERE key=?') {
             const get = statement.get;
-            statement.get = function (...args: Parameters<typeof get>) {
+            Object.defineProperty(statement, 'get', { value: (...args: unknown[]) => {
                 if (args[0] === 'state') stateReads++;
                 return Reflect.apply(get, statement, args);
-            };
+            } });
         }
         return statement;
     });

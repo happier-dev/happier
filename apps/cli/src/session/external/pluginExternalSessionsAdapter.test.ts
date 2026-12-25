@@ -3217,7 +3217,7 @@ describe('createPluginExternalSessionsAdapter', () => {
       resolveProviderOps: async () => ({
         validateSource: async () => ({ ok: true as const, source }),
         listCandidates: async () => ({ candidates: [], nextCursor: null }),
-        pageTranscript: async () => ({ items: [], nextCursor: null }),
+        pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: null, hasMore: false, truncated: false }),
         readAfterTranscript: async () => ({
           outcome: 'advanced' as const,
           items: [],

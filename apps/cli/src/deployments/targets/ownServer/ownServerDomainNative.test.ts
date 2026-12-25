@@ -306,9 +306,9 @@ it.each([
         upstreams: { kind: 'replicas', containerNames: ['retired-generation-web-42'], ...(collectorTopology ? { containerPort: 4318 } : {}) },
         privateSourceRanges: collectorTopology === 'boundAdd' ? [...network.sourceRanges] : [],
         ...(collectorTopology && !userspaceAdd ? { telemetryPrivateHosts: [binding.exposure.hostAddress] } : {}) });
-    const foreign = { '@id': 'foreign-app', match: [{ host: ['other.example.test'] }], handle: [{ handler: 'static_response', status_code: 204 }] };
+    const foreign = { '@id': 'foreign-app', match: [{ host: ['other.example.test'] }], handle: [{ handler: 'static_response' as const, status_code: 204 }] };
     // What Happier's Caddy answers while it serves no address.
-    const seed = { '@id': 'seed', handle: [{ handler: 'static_response', status_code: 404 }], terminal: true };
+    const seed = { '@id': 'seed', handle: [{ handler: 'static_response' as const, status_code: 404 }], terminal: true };
     const nativeServer = { listen: [publicListener ? ':443' : collectorTopology ? `:${privatePort.containerPort}` : ':9381'], automatic_https: { disable: !publicListener },
         ...(material.tls ? { tls_connection_policies: [material.tls.connectionPolicy] } : {}),
         routes: missingEngine || mismatchedEngine ? [foreign] : firewall === 'closedListener' ? [seed]

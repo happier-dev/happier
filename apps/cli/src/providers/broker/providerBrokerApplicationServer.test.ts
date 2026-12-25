@@ -331,9 +331,12 @@ describe('Provider broker target application integration', () => {
       quotaTelemetry: ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION).quotaTelemetry,
       request: async () => {
         upstreamRequests += 1;
+        const quotaErrorHeaders: Record<string, string> = { 'content-type': 'application/json' };
+        const streamHeaders: Record<string, string> = { 'X-RateLimit-Remaining': '733', 'x-gpt-reserve-primary-used-percent': '82',
+          'x-codex-turn-state': 'turn-state', 'content-type': 'text/event-stream' };
         if (responseKind === 'http_quota_error') return {
           ok: false, status: 429, statusText: 'Too Many Requests',
-          headers: { 'content-type': 'application/json' },
+          headers: quotaErrorHeaders,
           body: new Response(JSON.stringify({ error: quotaError })).body,
         };
         const terminal = responseKind === 'stream_quota_error'
@@ -341,8 +344,7 @@ describe('Provider broker target application integration', () => {
           : '{"type":"response.completed"}';
         return {
           ok: true, status: 200, statusText: 'OK',
-          headers: { 'X-RateLimit-Remaining': '733', 'x-gpt-reserve-primary-used-percent': '82',
-            'x-codex-turn-state': 'turn-state', 'content-type': 'text/event-stream' },
+          headers: streamHeaders,
           body: new ReadableStream({ start(controller) {
             controller.enqueue(Buffer.from('event: message\r\ndata: {"type":"codex.rate_limits",\r'));
             controller.enqueue(Buffer.from('\ndata: "remaining":7894321}\r\n\r'));

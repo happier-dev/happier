@@ -158,7 +158,7 @@ it.each(['controller', 'alternate'] as const)('serves Environment alert-defaults
             }, { signal: new AbortController().signal, callerAuthority: 'present_user',
                 transportRequestId: '42aca621-e56b-4d68-be25-4b7a97feb6f3',
                 machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId,
-                    installationId: materializationRef.machineInstallationId, role: 'manage', encryptionMode: 'plain' },
+                    installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
                 verifyMachineAdmissionCurrent: async () => true });
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { mode: 'preview',
                 sourceConfig: { subject: { kind: 'environment', environmentId: environment.id },

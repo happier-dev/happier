@@ -121,7 +121,9 @@ it('resumes a stopped Session while an inactive native control still owns its ad
             if (!prepared.ok) throw new Error('Resume admission refused');
             resume = prepared;
             expect(resume.materializationKey).toBe(materialization.id);
-            expect(resume.auth?.materializationPurposeLease?.isCurrent()).toBe(true);
+            const lease = resume.auth?.materializationPurposeLease;
+            if (!lease || !('isCurrent' in lease) || typeof lease.isCurrent !== 'function') throw new Error('Expected the purpose lease');
+            expect(lease.isCurrent()).toBe(true);
             // A short native control cannot reserve the live Session's binding.
             const canonical = account.owner.activateSessionPurposeBindings({ sessionId: 'stopped-session',
                 purposes: resume.qualifiedPurposeBindingSnapshot!.purposes, bindings: resume.qualifiedPurposeBindingSnapshot!.bindings });

@@ -238,7 +238,7 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     }, workerCopySnapshot(source, target, false));
     const authority = createWorkspaceSyncTargetAuthority({
       localMachineId: 'machine_target', localServerId: 'server_a',
-      getProjectSnapshot: () => ({ ...parseProjectAccountSnapshotV1(harness.read()), source: 'network',
+      getProjectSnapshot: () => ({ ...parseProjectAccountSnapshotV1(harness.read()), source: 'network', accountMode: 'plain',
         organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'scope' }),
       callMachineRpc: async () => { throw new Error('unexpected transport'); },
       assertCommittedCopyRemovalAuthorized: async (receiptId) => {

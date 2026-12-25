@@ -110,7 +110,7 @@ describe('createCliActionDeps previewHead projection', () => {
       });
       const baseReceipt = createDeploymentReceiptDetailV1();
       const receiptDetail = createDeploymentReceiptDetailV1({
-        deployment: receiptHeader,
+        deployment: { ...receiptHeader, contentArtifactId: 'art-dep-serving' },
         content: {
           ...baseReceipt.content,
           sourceIntent: {

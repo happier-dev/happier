@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 import { runManagedMachineEnrollment, type ManagedNativeBootstrapIO } from './enrollment';
 import { createLinuxGuestEnvironment } from '../../../../../packages/plugin-sdk/src/testing/linuxGuestEnvironment';
@@ -36,7 +36,7 @@ describe('retained guest QA payload replacement', () => {
         const guestEnvironment = createLinuxGuestEnvironment(guestHome);
         const resource = { contributionRef: { pluginId: 'test.provisioner', localId: 'vm' }, schemaVersion: 1,
             value: { nativeId: 'retained-instance' } };
-        const retained = ManagedMachineV1Schema.parse({
+        const retained = ManagedMachineFullV1Schema.parse({
             id: 'managed', homeId: 'srv_payload', custodianAccountId: 'owner', enrolledMachineId: 'retained-machine',
             launch: { provider: resource.contributionRef, schemaVersion: 1, name: 'Retained', choices: {} },
             controller: { machineId: 'controller', installationId: 'controller-installation' }, resource,

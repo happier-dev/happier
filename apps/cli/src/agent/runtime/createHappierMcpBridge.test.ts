@@ -91,6 +91,7 @@ describe('createHappierMcpBridge', () => {
         cwd: '/run',
         signal: new AbortController().signal,
         isCurrent: () => true,
+        managedMcp: { kind: 'withheld' },
         readActiveTurnAdmissionWitness: () => null,
         readCurrentRunOccurrence: () => null,
       },

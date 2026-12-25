@@ -2,6 +2,7 @@ import axios from 'axios';
 import { x25519 } from '@noble/curves/ed25519';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createActionAutomationPrivateMatchingV1 } from '@happier-dev/protocol/actions/executor/actionAutomationPrivateMatching';
+import { StoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { AutomationActionTriggerSchema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerDefinitionStoredPayloadV1Schema, AutomationTriggerDefinitionBindingV1Schema } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -43,8 +44,8 @@ it.each(['plain', 'e2ee'] as const)('evaluates a shared filtered check with the 
   const triggerBinding = AutomationTriggerDefinitionBindingV1Schema.parse({ v: 1, automationId: 'source', triggerId: 'source-trigger', triggerRevision: 1, triggerKind: 'action' });
   const definition = AutomationActionTriggerSchema.parse({ kind: 'action', phase: 'after', actionIds: ['notifications.notify_me'],
     filter: { v: 1, all: [{ field: '/requestId', op: 'eq', value: 'private-filter-match' }] } });
-  const sharedDefinitionEnvelope = authored.sealAssociatedContent({ ...binding,
-    value: AutomationTriggerDefinitionStoredPayloadV1Schema.parse({ v: 1, binding: triggerBinding, definition }) });
+  const sharedDefinitionEnvelope = StoredContentEnvelopeV1Schema.parse(authored.sealAssociatedContent({ ...binding,
+    value: AutomationTriggerDefinitionStoredPayloadV1Schema.parse({ v: 1, binding: triggerBinding, definition }) }));
   if (mode === 'e2ee') expect(JSON.stringify(sharedDefinitionEnvelope)).not.toContain('private-filter-match');
   else expect(sharedDefinitionEnvelope.t).toBe('plain');
   const reference = { automationId: 'source', triggerId: triggerBinding.triggerId, triggerRevision: 1, workflowId: artifactId,

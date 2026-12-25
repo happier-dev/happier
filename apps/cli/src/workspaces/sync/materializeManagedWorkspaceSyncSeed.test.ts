@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
+import { computeWorkspaceSyncPolicyDigest, type WorkspaceContentPolicyV1 } from '@happier-dev/protocol';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectSessionTargetLaunchFailure } from '@/daemon/spawn/prepareSessionTargetPlacement';
@@ -21,6 +22,12 @@ import type { ActionOperationProgressUpdate } from '@/daemon/actionOperations/ac
 import { materializeManagedWorkspaceSyncSeed, type ManagedWorkspaceSyncSeedTarget } from './materializeManagedWorkspaceSyncSeed';
 
 const execFile = promisify(execFileCallback);
+
+function createContentPolicy(fields: Pick<WorkspaceContentPolicyV1, 'extraIgnorePatterns' | 'contentOnly'>): WorkspaceContentPolicyV1 {
+  const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIncludePatterns: [], ...fields };
+  return { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
+}
+
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 
@@ -115,12 +122,7 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
       sourcePath: f.source,
       activeServerDir: f.root,
       registry: createScmBackendRegistry([]),
-      contentPolicy: {
-        selection: 'default',
-        extraIncludePatterns: [],
-        extraIgnorePatterns: ['ignored.log'],
-        contentOnly: false,
-      },
+      contentPolicy: createContentPolicy({ extraIgnorePatterns: ['ignored.log'] }),
     });
 
     expect({ commands, streams, sawTempStagingDir }).toEqual({ commands: 1, streams: 1, sawTempStagingDir: false });
@@ -150,12 +152,9 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
       sourcePath: f.source,
       activeServerDir: f.root,
       registry: createScmBackendRegistry([]),
-      contentPolicy: {
-        selection: 'default',
-        extraIncludePatterns: [],
-        extraIgnorePatterns: ['excluded.tar', 'out-of-manifest.txt', 'out-of-manifest-link'],
-        contentOnly: true,
-      },
+      contentPolicy: createContentPolicy({
+        extraIgnorePatterns: ['excluded.tar', 'out-of-manifest.txt', 'out-of-manifest-link'], contentOnly: true,
+      }),
     });
 
     expect(await readFile(join(result.targetRoot, '@excluded.tar'), 'utf8')).toBe('literal-at-file-contents');

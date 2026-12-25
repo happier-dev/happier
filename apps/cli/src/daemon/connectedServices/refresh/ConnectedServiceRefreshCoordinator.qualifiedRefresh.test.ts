@@ -289,9 +289,9 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
   it('writes V4 credential bytes with the switched Account policy after refresh', async () => {
     const harness = await createBuiltInQualifiedRefreshHarness({ accountMode: 'e2ee' });
     createdRegistries.push(harness);
-    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
-      accountEncryptionMode: 'e2ee', material: harness.credentials.encryption,
-    });
+    const material = harness.credentials.encryption;
+    if (!material || material.type === 'rotatedContent') throw new Error('Expected predecessor encryption material');
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint);
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       expect(url).toEqual(expect.stringContaining('/v1/account/encryption/currentness'));

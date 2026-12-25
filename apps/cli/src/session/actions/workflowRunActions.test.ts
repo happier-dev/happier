@@ -1148,9 +1148,9 @@ describe('workflow Run Actions', () => {
       { kind: 'inline' as const, definition: { ...selected, inputs: [...selected.inputs], blocks: [...selected.blocks] } },
       { kind: 'saved' as const, definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 } },
     ]) {
-      await expect(owner.execute({ actionId: 'workflow.run.start', input: {
+      await expect(owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({
         runId: '22222222-2222-4222-8222-222222222222', source,
-      }, context })).rejects.toMatchObject({ code: 'definition_exceeds_authority', details: {
+      }), context })).rejects.toMatchObject({ code: 'definition_exceeds_authority', details: {
         cause: { code: 'policy_denied_field' } } });
     }
     expect(execute.mock.calls.every(([operation]) => operation.operation === 'get')).toBe(true);

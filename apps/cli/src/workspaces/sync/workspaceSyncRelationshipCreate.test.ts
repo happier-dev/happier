@@ -76,7 +76,7 @@ function createHarness(options: Readonly<{
     if (failReadAfterNextWrite) {
       failReadAfterNextWrite = false;
       failRead = true;
-      return { status: 'outcomeUnknown', lastKnownVersion: 1 };
+      return { status: 'outcomeUnknown', lastKnownVersion: 1 } satisfies ProjectAccountSnapshotMutationResult;
     }
     return { status: 'applied', version: 1, snapshot } satisfies ProjectAccountSnapshotMutationResult;
   });

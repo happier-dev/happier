@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { VerifiedEphemeralSessionRunnerPrincipal } from '@happier-dev/protocol/ephemeralRunner/principal';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { createMockSession } from '@/testkit/backends/sessionFixtures';
@@ -123,7 +124,9 @@ describe('restricted ephemeral Runner Session API', () => {
 
     expect(context.machineId).toBe('machine_1');
     expect(context.api.push()).toBeNull();
-    await expect(context.api.getOrCreateSession({} as never)).rejects.toBeInstanceOf(
+    const createSession = readCapturedField(context.api, 'getOrCreateSession');
+    if (typeof createSession !== 'function') throw new Error('Expected the refusing Session creation');
+    await expect(createSession({})).rejects.toBeInstanceOf(
       EphemeralRunnerMaterializedSessionRequiredError,
     );
   });

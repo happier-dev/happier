@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PluginAgentContributionV2 } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, type PluginAgentContributionV2 } from '@happier-dev/protocol';
 
 const runtimeLeaseMocks = vi.hoisted(() => ({
     acquireAuthoritativePluginRuntimeRegistryLease: vi.fn(async () => null),
@@ -134,8 +134,9 @@ describe('external-session provider-session follow target host operation', () =>
     });
 
     it('uses the bound follow admission without a second Connected Services Account-revision decision', async () => {
-        const definition = CODEX_PLUGIN_MANIFEST.contributes?.agents?.find(entry => entry.id === 'codex');
-        if (!definition) throw new Error('Expected the authored Codex declaration');
+        const authored = CODEX_PLUGIN_MANIFEST.contributes?.agents?.find(entry => entry.id === 'codex');
+        if (!authored) throw new Error('Expected the authored Codex declaration');
+        const definition = PluginAgentContributionV2Schema.parse(authored);
         const externalSession = definition.surfaces?.externalSession;
         if (!externalSession) throw new Error('Expected authored Codex external sources');
         const sources = externalSession.sources.map(source => ({

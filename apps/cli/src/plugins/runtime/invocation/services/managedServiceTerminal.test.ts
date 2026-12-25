@@ -38,8 +38,10 @@ describe.skipIf(process.platform === 'win32' || !resolvePythonPtyRelayExecutable
             expect(sessions.list()).toHaveLength(1);
             const terminal = sessions.list()[0]!;
             expect(sessions.getCustody(terminal.terminalId)).toEqual(custody);
-            await expect.poll(() => sessions.read({ terminalId: terminal.terminalId, cursor: 0, maxBytes: 1000, maxEvents: 10 }))
-                .toMatchObject({ ok: true, events: expect.arrayContaining([expect.objectContaining({ t: 'data', data: expect.stringContaining('SERVICE_READY') })]) });
+            await expect.poll(() => {
+                const output = sessions.readBytes({ terminalId: terminal.terminalId, byteOffset: 0, maxBytes: 1000, maxChunks: 10 });
+                return output.ok ? Buffer.concat(output.chunks.map(chunk => chunk.bytes)).toString('utf8') : output.errorCode;
+            }).toContain('SERVICE_READY');
             expect(service.terminalView).toMatchObject({ terminalId: terminal.terminalId, terminalKey: 'service-fixture', interactive: true });
             expect(await service.readNativeLogs?.()).toMatchObject({ kind: 'page', page: { text: expect.stringContaining('SERVICE_READY') } });
             expect(sessions.close({ terminalId: terminal.terminalId })).toMatchObject({ ok: false, errorCode: 'terminal_busy' });
@@ -49,7 +51,7 @@ describe.skipIf(process.platform === 'win32' || !resolvePythonPtyRelayExecutable
             expect(await sessions.input({ terminalId: terminal.terminalId, data: '\u0003' })).toEqual({ ok: true });
             await expect.poll(() => service.snapshot().state).toBe('stopped');
             expect(sessions.list()).toMatchObject([{ terminalId: terminal.terminalId, ended: true }]);
-            expect(sessions.read({ terminalId: terminal.terminalId, cursor: 0, maxBytes: 1000, maxEvents: 10 })).toMatchObject({ ok: true, done: true });
+            expect(sessions.readBytes({ terminalId: terminal.terminalId, byteOffset: 0, maxBytes: 1000, maxChunks: 10 })).toMatchObject({ ok: true, done: true });
         } finally { await service.dispose(); sessions.dispose(); }
     });
 });

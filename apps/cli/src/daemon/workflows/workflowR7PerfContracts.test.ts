@@ -563,10 +563,8 @@ describe('W05: step progress preview reuse and exact changed ordinals', () => {
     await store.refreshStepProgress();
     const callsBefore = storage.calls.length;
     await store.commitFact({ key: stepKey, lifecycle: 'running' });
-    const factCall = storage.calls.slice(callsBefore).find(
-      (call): call is Extract<WorkflowRunStorageOperation, { operation: 'invocations.fact' }> => call.operation === 'invocations.fact',
-    );
-    expect(factCall?.rootProgress?.destinationWrites?.map((w) => w.ordinal)).toEqual([2]);
+    const factCall = storage.calls.slice(callsBefore).find((call) => call.operation === 'invocations.fact');
+    expect(factCall).toMatchObject({ rootProgress: { destinationWrites: [expect.objectContaining({ ordinal: 2 })] } });
 
     // Verify authenticated snapshot digest opens cleanly.
     const rootRow = storage.rowById(rootId)!;

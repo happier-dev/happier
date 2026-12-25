@@ -313,8 +313,7 @@ describe('real Claude fixture provider spawn environment isolation', () => {
     });
     const attempt = createProviderSpawnAuthorizationAttempt({
       initial: authorization(),
-      isCurrent: () => false,
-      resolveCredential: () => ({ ok: true as const, credential: { kind: 'apiKey' as const, value: 'must-not-resolve' } }),
+      resolveCredential: () => ({ ok: false as const, error: refusal }),
       materialize: async (): Promise<AgentProviderBindingMaterializationV1> => {
         materializeCalls += 1;
         return { v: 1, kind: 'spawnEnv', env: [] };

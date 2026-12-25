@@ -222,10 +222,10 @@ describe.skipIf(process.platform === 'win32')('finite FIFO with real Project pro
       }
       const firstAttachment = operations.store.get(scope, 'process-1')?.domainRef;
       if (firstAttachment?.kind !== 'projectCommand' || !firstAttachment.terminalId) throw new Error('Missing retained output attachment');
-      const firstOutput = installedSessions.read({ terminalId: firstAttachment.terminalId, cursor: 0, maxBytes: 1000000, maxEvents: 1000 });
+      const firstOutput = installedSessions.readBytes({ terminalId: firstAttachment.terminalId, byteOffset: 0, maxBytes: 1000000, maxChunks: 1000 });
       expect(firstOutput).toMatchObject({ ok: true, done: true });
       if (!firstOutput.ok) throw new Error(firstOutput.errorCode);
-      expect(firstOutput.events.some(event => event.t === 'data' && event.data.includes('finite-ready'))).toBe(true);
+      expect(Buffer.concat(firstOutput.chunks.map(chunk => chunk.bytes)).toString('utf8')).toContain('finite-ready');
       expect(await invoke('third')).toMatchObject({ ok: true, result: { operation: { operationId: 'process-3', state: 'accepted' } } });
       let retired = false;
       const retirement = registration.dispose().then(() => { retired = true; });

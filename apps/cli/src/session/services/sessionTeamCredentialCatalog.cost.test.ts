@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1, type ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import {
     TeamCredentialResourceDiscoverInputV1Schema,
     TeamCredentialResourceReadInputV1Schema,
@@ -76,8 +77,8 @@ describe('sessionTeamCredentialCatalog cost contract', () => {
         const releases: Array<() => void> = [];
         const startedOrder: string[] = [];
 
-        const homeDomainAction = vi.fn(async (req: { actionId: string; input: { application?: ProviderBrokerApplicationBindingV1 } }) => {
-            startedOrder.push(req.input.application?.endpointTemplateId ?? 'generic');
+        const homeDomainAction = vi.fn(async (req: { input: unknown }) => {
+            startedOrder.push(String(readCapturedField(readCapturedField(req.input, 'application'), 'endpointTemplateId') ?? 'generic'));
             inFlight += 1;
             maxConcurrency = Math.max(maxConcurrency, inFlight);
             await new Promise<void>((resolve) => {

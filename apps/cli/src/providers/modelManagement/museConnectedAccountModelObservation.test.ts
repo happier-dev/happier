@@ -6,6 +6,7 @@ import { resolveMergedContributionRegistry } from '@/plugins/projection/registry
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { projectConnectedAccountCatalog, readConnectedAccountModelCatalog } from './connectedAccountCatalog';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
+import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createConnectedAccountModelObserver, type InvokeConnectedAccountNativeModels } from './connectedAccountModelObservation';
@@ -78,8 +79,8 @@ it('observes native Muse models through its published managed account declaratio
       readModelProjection: async request => {
         const projection = await projectConnectedAccountCatalog({ registry, observeModels,
           resolveSelection: purposes.resolveBindingIntentSelection, request });
-        return projection.error ? { status: 'error', error: projection.error }
-          : { status: 'success', agentTargetKey: request.agentTargetKey, groups: projection.groups };
+        return DaemonProviderModelProjectionResponseV1Schema.parse(projection.error ? { status: 'error', error: projection.error }
+          : { status: 'success', agentTargetKey: request.agentTargetKey, groups: projection.groups });
       },
     });
     expect.soft(launchCatalog.groups.map(group => group.rows.map(row => row.descriptor.id)))

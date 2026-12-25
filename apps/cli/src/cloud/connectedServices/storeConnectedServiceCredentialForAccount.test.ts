@@ -55,6 +55,7 @@ async function withHome<T>(options: Options, run: (fixture: Readonly<{
   let features: unknown = options.features ?? currentFeatures;
   let stored = options.credential;
   const material = auth.encryption;
+  if (material?.type === 'rotatedContent') throw new Error('Expected predecessor encryption material');
   const contentKeyFingerprint = material ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
     createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
       ...(material.type === 'dataKey' ? { dataKeyPublicKey: material.publicKey } : {}) }).contentPublicKeyFingerprint,
