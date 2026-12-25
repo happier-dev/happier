@@ -61,6 +61,7 @@ import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/callerInputConstraintsV1';
 
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
@@ -379,6 +380,17 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
+    async launchWithTokenLimits(callerInputConstraints: CallerInputConstraintsV1) {
+      const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true,
+        requester: { bootstrap: f.bootstrap, isCurrent: requesterIsCurrent }, ingress: { ...ingress, callerInputConstraints },
+        resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context) });
+      onTestFinished(() => run.disposeProjectAgentLaunch());
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
+        prepareAgentNativeLaunch: run.prepareAgentNativeLaunch });
+      return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
+        { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
+    },
     async launchScopedSession() {
       const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, scopedSession: { accountId: 'guest' },
         resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
@@ -430,6 +442,13 @@ it('refuses shared Machine launch without requester custody before using the ins
   const h = await harness();
   await expect(h.launchWithUnboundMachineAdmission()).rejects.toMatchObject({ code: 'project_requester_credentials_unavailable' });
   expect(h.nativeEffects()).toBe(0);
+});
+
+it("opens a person's own Run whose API token limits its models and permissions", async () => {
+  const h = await harness({ boundRequester: true });
+  const launch = await h.launchWithTokenLimits({ models: null, permissionModes: ['read-only'] });
+  try { expect(launch.env.NATIVE).toBe('active'); }
+  finally { await launch.release(); }
 });
 
 async function openRetainedProjectRun(session: AgentSessionRuntime, cwd: string) {

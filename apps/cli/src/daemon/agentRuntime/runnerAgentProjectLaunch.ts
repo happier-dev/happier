@@ -140,8 +140,12 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
         if (input.requester && !await observe('requester_currentness', () => input.requester!.isCurrent())) unavailable('project_requester_credentials_unavailable', 'requester_not_current');
         input.signal.throwIfAborted();
     };
-    const ingress: RpcHandlerContext = input.ingress ?? { signal: input.signal,
+    const callerIngress: RpcHandlerContext = input.ingress ?? { signal: input.signal,
         ...(input.requester ? { requesterSessionBootstrap: input.requester.bootstrap } : {}) };
+    // A token's model and permission limits bind the Run itself, which its start already checked. They name no other caller,
+    // so opening the Run's own Project ignores them. A signed request keeps them with its own custody.
+    const { callerInputConstraints: _runLimits, ...ownIngress } = callerIngress;
+    const ingress: RpcHandlerContext = callerIngress.callerInputAuthorization ? callerIngress : ownIngress;
     let accountId = input.scopedSession?.accountId;
     const resolveLaunchGitIdentity = async (own?: Pick<AgentLaunchGitIdentity, 'person' | 'isCustodian'>): Promise<AgentLaunchGitIdentity | undefined> => {
         const request = await input.readRunRequest?.();
