@@ -376,6 +376,7 @@ describe('createCliActionDeps External Session bindings', () => {
         sessionId: 'session-1',
         targetStorageMode: 'external-linked',
       },
+      accountAdmission: expect.objectContaining({ credentials }),
     });
   });
 });
