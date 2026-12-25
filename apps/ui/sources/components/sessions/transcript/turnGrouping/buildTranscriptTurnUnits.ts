@@ -6,6 +6,7 @@ import type { WorkflowTranscriptTurnItem } from './workflowTranscriptTurns';
 import { resolveToolCallsGroupPresentation } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation';
 import { resolveTranscriptMessageItemId } from '@/components/sessions/transcript/events/contextCompactionLifecycleProjection';
 import { isThinkingTranscriptMessage } from '@/components/sessions/transcript/thinking/isThinkingTranscriptMessage';
+import { isRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
 import type { TranscriptPlanStep, TranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
 import type { TranscriptTurn, TranscriptTurnContent } from './buildTranscriptTurns';
 
@@ -415,7 +416,7 @@ function collectContentMessageIds(contents: readonly TranscriptTurnContent[]): R
     return { members, tools };
 }
 
-/** The turn's last answer; thinking is not one. Its id names the row that offers the turn's hidden steps. */
+/** The turn's last answer; thinking and a failure notice (which has no message menu) are not one. Its id names the row that offers the turn's hidden steps. */
 function findLastAnswerMessageId(
     contents: readonly TranscriptTurnContent[],
     getMessageById: (messageId: string) => Message | null,
@@ -424,7 +425,8 @@ function findLastAnswerMessageId(
         const content = contents[index]!;
         if (content.kind !== 'message') continue;
         const message = getMessageById(content.messageId);
-        if (message?.kind === 'agent-text' && !isThinkingTranscriptMessage(message)) return content.messageId;
+        if (message?.kind === 'agent-text' && !isThinkingTranscriptMessage(message)
+            && !isRuntimeIssueMessageMeta(message.meta)) return content.messageId;
     }
     return undefined;
 }
