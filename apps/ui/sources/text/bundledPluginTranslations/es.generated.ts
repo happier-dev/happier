@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "Exportar 1 fila seleccionada…",
   "plugins.database.failure.analytics_view_invalid": "Esta vista no se puede guardar así. Revisa su configuración.",
   "plugins.database.failure.analytics_view_invalid_source_result": "El resultado de la consulta no encaja con esta vista.",
-  "plugins.database.failure.collection_unavailable": "Ahora mismo no se pueden leer las consultas guardadas.",
+  "plugins.database.failure.collection_unavailable": "Esto no está disponible para ti. Puede que se haya eliminado o que ya no se comparta contigo.",
   "plugins.database.failure.database_cancelled": "La solicitud se canceló: vuelve a iniciarla si aún la necesitas.",
   "plugins.database.failure.database_connection_already_shared": "Esta conexión ya está compartida. Comprueba quién puede usarla antes de volver a compartirla.",
   "plugins.database.failure.database_connection_refused": "La base de datos ha rechazado la conexión: comprueba las credenciales y el nombre de la base de datos de esta conexión antes de reintentar.",

@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "Exportar 1 linha selecionada…",
   "plugins.database.failure.analytics_view_invalid": "Não é possível salvar esta visualização assim. Confira as configurações.",
   "plugins.database.failure.analytics_view_invalid_source_result": "O resultado da consulta não se encaixa nesta visualização.",
-  "plugins.database.failure.collection_unavailable": "Não é possível ler as consultas salvas agora.",
+  "plugins.database.failure.collection_unavailable": "Isto não está disponível para você. Pode ter sido excluído ou não ser mais compartilhado com você.",
   "plugins.database.failure.database_cancelled": "A solicitação foi cancelada, então inicie-a novamente se ainda precisar dela.",
   "plugins.database.failure.database_connection_already_shared": "Esta conexão já está compartilhada. Confira quem pode usá-la antes de compartilhá-la de novo.",
   "plugins.database.failure.database_connection_refused": "O banco de dados recusou a conexão, então confira o login e o nome do banco desta conexão antes de tentar novamente.",

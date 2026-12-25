@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "Eksportuj 1 zaznaczony wiersz…",
   "plugins.database.failure.analytics_view_invalid": "Tego widoku nie można zapisać w tej postaci. Sprawdź jego ustawienia.",
   "plugins.database.failure.analytics_view_invalid_source_result": "Wynik zapytania nie pasuje do tego widoku.",
-  "plugins.database.failure.collection_unavailable": "Nie można teraz odczytać zapisanych zapytań.",
+  "plugins.database.failure.collection_unavailable": "Ten element nie jest dla Ciebie dostępny. Mógł zostać usunięty lub nie jest już Ci udostępniany.",
   "plugins.database.failure.database_cancelled": "Żądanie zostało anulowane, więc uruchom je ponownie, jeśli nadal go potrzebujesz.",
   "plugins.database.failure.database_connection_already_shared": "To połączenie jest już udostępnione. Zanim udostępnisz je ponownie, sprawdź, kto może z niego korzystać.",
   "plugins.database.failure.database_connection_refused": "Baza danych odrzuciła połączenie, więc przed ponowną próbą sprawdź dane logowania i nazwę bazy w tym połączeniu.",

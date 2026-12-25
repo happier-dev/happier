@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "匯出選取的 1 筆…",
   "plugins.database.failure.analytics_view_invalid": "此檢視無法依目前設定儲存。請檢查其設定。",
   "plugins.database.failure.analytics_view_invalid_source_result": "查詢結果與此檢視不相符。",
-  "plugins.database.failure.collection_unavailable": "目前無法讀取已儲存的查詢。",
+  "plugins.database.failure.collection_unavailable": "你無法使用此內容。它可能已被刪除，或不再與你共享。",
   "plugins.database.failure.database_cancelled": "資料庫要求已取消，如仍需要，請重新發起。",
   "plugins.database.failure.database_connection_already_shared": "此連線已共用。再次共用之前，請查看誰可以使用它。",
   "plugins.database.failure.database_connection_refused": "資料庫拒絕了連線，請檢查此連線的登入資訊和資料庫名稱後再試。",

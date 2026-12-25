@@ -2520,7 +2520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.export.titleSelectedOne": "Export 1 selected…",
   "plugins.database.failure.analytics_view_invalid": "This view can’t be saved like this. Check its settings.",
   "plugins.database.failure.analytics_view_invalid_source_result": "The query’s result doesn’t fit this view.",
-  "plugins.database.failure.collection_unavailable": "Saved queries can’t be read right now.",
+  "plugins.database.failure.collection_unavailable": "This isn’t available to you. It may have been deleted, or it’s no longer shared with you.",
   "plugins.database.failure.database_cancelled": "The database request was canceled, so start it again if you still need it.",
   "plugins.database.failure.database_connection_already_shared": "This connection is already shared. Check who can use it before you share it again.",
   "plugins.database.failure.database_connection_refused": "The database refused the connection, so check the connection’s login and database name before trying again.",
