@@ -21,7 +21,7 @@ import type { CliAccountServiceSetupEntryInput } from '@/auth/accountService/cli
 const { validateStoredAuthTokenAgainstActiveServerMock } = vi.hoisted(() => ({
   validateStoredAuthTokenAgainstActiveServerMock: vi.fn<
     (token: string) => Promise<ActiveServerStoredTokenValidationResult>
-  >(async () => ({ state: 'valid', httpStatus: 200 })),
+  >(async () => ({ state: 'valid', httpStatus: 200, accountId: 'account-1' })),
 }));
 
 vi.mock('@/auth/validateStoredAuthTokenAgainstActiveServer', () => ({
@@ -121,7 +121,7 @@ function withoutAgentCliPathOverrides(): () => void {
     output.restore();
     output = captureConsoleLogAndMuteStdout();
     validateStoredAuthTokenAgainstActiveServerMock.mockReset();
-    validateStoredAuthTokenAgainstActiveServerMock.mockResolvedValue({ state: 'valid', httpStatus: 200 });
+    validateStoredAuthTokenAgainstActiveServerMock.mockResolvedValue({ state: 'valid', httpStatus: 200, accountId: 'account-1' });
     process.exitCode = undefined;
   });
 

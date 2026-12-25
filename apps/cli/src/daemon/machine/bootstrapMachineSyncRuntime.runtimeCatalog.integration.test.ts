@@ -201,7 +201,7 @@ function createVoiceInferenceWorkerHandle(): VoiceInferenceWorkerHandle {
         synthesizeTts: vi.fn(async () => ({
             requestId: 'tts-1',
             output: { codec: 'wav', mimeType: 'audio/wav' } as const,
-            filePath: '/tmp/fake.wav',
+            bytes: new Uint8Array(4),
             sizeBytes: 4,
             name: 'fake.wav',
         })),
@@ -450,6 +450,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 updateDaemonState: vi.fn(async () => 'published' as const), updateMachineMetadata: vi.fn(async () => 'published' as const),
             };
             const runtime = await bootstrapMachineSyncRuntime({ cliVersion: 'test', machineId,
+                spawnSessionForInternalResume: async () => { throw new Error('Unexpected internal resume'); },
                 machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
                 credentials, preferredHost: 'host', happyHomeDir: homeDir, happyLibDir: homeDir,
                 filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false,
@@ -542,7 +543,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 expect(request).toMatchObject({ sessionId, reply: { mode: 'return', discussion: addressing },
                     requestedAction: { v: 1, kind: 'enqueue' } });
                 // It keeps its turn behind waiting messages; only a Session it may start is asked for beside it.
-                expect(request.resumeWhenAvailable).toBe(state === 'accepted' || state === 'denied' || retryStorage ? true : undefined);
+                expect('resumeWhenAvailable' in request ? request.resumeWhenAvailable : undefined).toBe(state === 'accepted' || state === 'denied' || retryStorage ? true : undefined);
                 effects.push('pending');
                 if (retryStorage && enqueue.mock.calls.length === 1) return state === 'storage_retry'
                     ? { status: 'rejected', code: 'session_input_storage_unavailable' }

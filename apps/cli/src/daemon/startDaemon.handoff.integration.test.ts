@@ -787,11 +787,6 @@ vi.mock('./connectedServices/quotas/ConnectedServiceQuotasCoordinator', async (i
     ConnectedServiceQuotasCoordinator: vi.fn(),
 }));
 
-vi.mock('./connectedServices/quotas/createConnectedServiceQuotaFetchers', async (importOriginal) => ({
-    ...await importOriginal<typeof import('./connectedServices/quotas/createConnectedServiceQuotaFetchers')>(),
-    createConnectedServiceQuotaFetchers: vi.fn(() => ({})),
-}));
-
 vi.mock('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions', async (importOriginal) => ({
     ...await importOriginal<typeof import('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions')>(),
     resolveConnectedServiceQuotasDaemonOptions: vi.fn(() => ({

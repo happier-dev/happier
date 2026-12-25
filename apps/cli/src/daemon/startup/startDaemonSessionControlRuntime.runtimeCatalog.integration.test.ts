@@ -623,7 +623,9 @@ const CODEX_QUALIFIED_SERVICE_KEY = buildQualifiedPluginContributionKey(CODEX_QU
 const connectedAccountRequestAuthServiceDependenciesCapture = vi.hoisted(() => ({
     current: null as ConnectedAccountRequestAuthServiceDependencies | null,
 }));
-const sendSessionMessageMock = vi.hoisted(() => vi.fn(async (): Promise<unknown> => undefined));
+const sendSessionMessageMock = vi.hoisted(() => vi.fn<
+    (input: Parameters<typeof import('@/session/services/sendSessionMessage').sendSessionMessage>[0]) => Promise<unknown>
+>(async () => undefined));
 const createCliActionExecutorFromCredentialsMock = vi.hoisted(() => vi.fn());
 const handleConnectedServiceRuntimeAuthFailureForSessionMock = vi.hoisted(() => vi.fn<(_input: unknown) => Promise<unknown>>(async (_input) => ({
     handled: false,
@@ -648,7 +650,7 @@ type FetchSessionByIdCompatMockResult = {
     ownerMetadata?: SessionOwnerMetadataEnvelopeV1;
     dataEncryptionKey?: string;
 } | null;
-const fetchSessionByIdMock = vi.hoisted(() => vi.fn(async () => ({
+const fetchSessionByIdMock = vi.hoisted(() => vi.fn(async (): Promise<{ id: string; encryptionMode: string } | null> => ({
     id: 'sess-runtime',
     encryptionMode: 'plain',
 })));
@@ -2257,6 +2259,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 source: 'network', loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
                 settings: AccountSettingsSchema.parse(rawSettings), rawSettings });
         }
+        if (bob.encryption?.type === 'rotatedContent') throw new Error('Expected Account key material from before a key change');
         const material = bob.encryption ? { type: 'dataKey' as const, machineKey: bob.encryption.type === 'legacy'
             ? deriveAccountMachineKeyFromRecoverySecret(bob.encryption.secret) : bob.encryption.machineKey } : null;
         const installation = await readOrCreateInstallationIdentity();
@@ -2870,6 +2873,7 @@ describe('startDaemonSessionControlRuntime', () => {
             return;
         }
         if (finiteWake) {
+            if (!enrolled.controller) throw new Error('The enrolled guest has no controller');
             const wakeTarget = { homeId, managedId: enrolled.id, enrolledMachineId: enrolled.enrolledMachineId!,
                 expectedIntentRevision: enrolled.intentRevision, controller: enrolled.controller,
                 origin: { kind: 'finite-command' as const, actionRequestId: 'private-finite' }, reason: 'admitted-work' as const };
@@ -8394,9 +8398,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
                     accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
                         revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })) }),
-                setActiveAccount: async ({ mutation }) => { active = mutation.connectedAccountId; generation += 1; return await readGroup(); },
+                setActiveAccount: async ({ mutation }) => {
+                    if (!('connectedAccountId' in mutation)) throw new Error('Unexpected Team member');
+                    active = mutation.connectedAccountId; generation += 1; return await readGroup(); },
                 updateRuntimeState: async ({ patch }) => {
-                    for (const member of patch.runtimeState.memberStates ?? []) memberStates.set(member.connectedAccountId, member.state);
+                    for (const member of patch.runtimeState.memberStates ?? []) {
+                        if (!('connectedAccountId' in member)) throw new Error('Unexpected Team member');
+                        memberStates.set(member.connectedAccountId, member.state);
+                    }
                     runtimeStateRevision += 1;
                     return await readGroup();
                 },
@@ -9372,7 +9381,7 @@ describe('startDaemonSessionControlRuntime', () => {
     };
     const noBrowserAdapter = { status: 'failed', error: { code: 'adapter_unavailable' } };
 
-    const createBrowserCapsSidecarAdapterFactory = (dispatchCommand: ReturnType<typeof vi.fn>) => vi.fn(() => ({
+    const createBrowserCapsSidecarAdapterFactory = <TDispatch>(dispatchCommand: TDispatch) => vi.fn(() => ({
         ok: true as const,
         contextCapture: {
             // The fixture's already-bound native page carries the same Session/profile facts
@@ -20509,9 +20518,9 @@ describe('startDaemonSessionControlRuntime', () => {
         const realSignal = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal')>('../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal');
         requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(realSignal.requestConnectedServiceSessionRestartSignal);
         vi.mocked(executeSpawnSessionRequest).mockClear();
-        fetchSessionByIdCompatMock.mockResolvedValue(createSessionRecordFixture({
+        fetchSessionByIdCompatMock.mockResolvedValue({ ...createSessionRecordFixture({
             id: tracked.happySessionId!, encryptionMode: 'plain', metadata: JSON.stringify({}),
-        }));
+        }), encryptionMode: 'plain' });
         const runtime = await startDaemonSessionControlRuntime({ machineId: 'machine-1', externalActionAccountId: 'owner-refresh',
             serverId: 'server-refresh', serverBaseUrl: 'http://localhost:3000',
             credentials: { token: 'token-daemon', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
@@ -21725,7 +21734,6 @@ describe('startDaemonSessionControlRuntime', () => {
             sessionId: 'sess-claude-repair',
             agentId: 'claude',
             connectedServices,
-            vendorResumeId: 'claude-vendor-session-1',
         });
 
         expect(repair?.identity).toEqual(expect.objectContaining({
@@ -24788,7 +24796,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     ['happier.agent.gemini/gemini-account']: { source: 'connected', selection: 'profile', profileId: 'gemini-work' },
                 },
             },
-        });
+        }, new AbortController().signal);
         expect(switched, JSON.stringify(switched)).toMatchObject({
             ok: true,
             action: 'restart_requested',
@@ -24890,7 +24898,7 @@ describe('startDaemonSessionControlRuntime', () => {
             accountSettingsVersionHint: 42,
         } as Parameters<NonNullable<NonNullable<typeof controlServerInput>['handleSessionConnectedServiceAuthSwitch']>>[0] & {
             accountSettingsVersionHint: number;
-        });
+        }, new AbortController().signal);
         expect(switched, JSON.stringify(switched)).toMatchObject({
             ok: true,
             action: 'restart_requested',
@@ -24928,7 +24936,7 @@ describe('startDaemonSessionControlRuntime', () => {
         let latestTurn: Record<string, unknown> = { id: sessionId, encryptionMode: 'plain', metadataVersion: 1, latestTurnId: 'stopped', latestTurnStatus: 'failed', lastRuntimeIssue };
         let metadata: Record<string, unknown> = { flavor: 'gemini', machineId: 'machine-1', path: '/tmp/project', connectedServices: chosen('gemini-primary') };
         let replacedComputers: readonly unknown[] | null = [];
-        const readSession = async () => ({ ...latestTurn, metadata: JSON.stringify(metadata) });
+        const readSession = async () => ({ id: sessionId, encryptionMode: 'plain', metadataVersion: 1, ...latestTurn, metadata: JSON.stringify(metadata) });
         fetchSessionByIdCompatMock.mockImplementation(readSession);
         onTestFinished(resetFetchSessionByIdCompatMock);
         const readExactSession = fetchSessionByIdMock.getMockImplementation()!;
@@ -25043,6 +25051,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(sendSessionMessageMock).toHaveBeenCalledOnce();
 
         // Neither a new daemon nor the old account's reset finds the wait again.
+        if (!(recovery instanceof RuntimeAuthRecoveryScheduler)) throw new Error('Expected the daemon\'s own recovery scheduler');
         expect([...recovery.hydrate().map(({ status }) => status), runtime.readTemporaryThrottleRecovery(sessionId)?.status ?? 'cancelled'])
             .not.toContain('waiting');
         await reachReset();
@@ -25185,7 +25194,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     ['happier.agent.gemini/gemini-account']: { source: 'connected', selection: 'profile', profileId: 'gemini-backup' },
                 },
             },
-        });
+        }, new AbortController().signal);
         expect(switched, JSON.stringify(switched)).toMatchObject({
             ok: true,
             action: 'metadata_updated',

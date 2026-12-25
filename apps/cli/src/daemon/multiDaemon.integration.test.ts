@@ -387,7 +387,7 @@ describe('multi-daemon helpers', () => {
         await stopAllDaemonsBestEffort({ stopSessions: true });
 
         expect(JSON.parse(String(observed[0]?.body ?? ''))).toEqual({ stopSessions: true });
-        const headers = new Headers(observed[0]?.headers as HeadersInit);
+        const headers = new Headers(observed[0]?.headers as ConstructorParameters<typeof Headers>[0]);
         expect(headers.get('x-happier-daemon-token')).toBe('test-token');
         expect(await waitForProcessExit(sleepy.pid, { timeoutMs: 3_000 })).toBe(true);
         expect(existsSync(statePath)).toBe(false);
