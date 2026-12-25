@@ -363,7 +363,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
 
   let connectedAccountModel: RestrictedSessionStartValuesV1['connectedAccountModel'];
   if (model && 'source' in model && model.source === 'connected_account') {
-    const listed = await input.readConnectedAccountModels?.(model, connectedServices ?? spawnInput.connectedServices);
+    const listed = await input.readConnectedAccountModels?.(model, connectedServices ?? spawnInput.connectedServices ?? undefined);
     if (listed?.status === 'error') return refuse(listed.error.code, listed.error.code, listed.error);
     for (const { connectedAccountTarget: source, rows } of listed?.groups ?? []) {
       const offered = rows.find(({ ref }) => 'source' in ref && areConnectedAccountSessionModelRefsEqual(ref, model));

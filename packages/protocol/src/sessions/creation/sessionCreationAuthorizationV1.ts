@@ -28,6 +28,7 @@ import type { QualifiedConnectedAccountCredentialPayloadV1 } from '../../connect
 import { projectConnectedAccountLendableMaterialV1, type ConnectedAccountExportDeclarationV1, type ConnectedAccountLendableMaterialV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import type { JsonValue } from '../../json/strictJsonValue.js';
 import { readTeamCredentialRefusalCodeV1, teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 
@@ -249,7 +250,7 @@ export function projectConnectedServiceSessionGrantContentV1(input: ConnectedAcc
   credentialRevision: ConnectedServiceCredentialRevisionV1;
   credential: QualifiedConnectedAccountCredentialPayloadV1;
   /** The account's own settings, or null where it has none. They travel sealed like the credential, secret ones only with a whole key. */
-  configuration: Readonly<{ values: Readonly<Record<string, unknown>>; secretValues?: Readonly<Record<string, string>> }> | null;
+  configuration: Readonly<{ values: Readonly<Record<string, JsonValue>>; secretValues?: Readonly<Record<string, string>> }> | null;
   nowMs: number;
 }>): Readonly<{ ok: true; content: Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }> }>
   | Extract<ConnectedAccountLendableMaterialV1, { ok: false }> {

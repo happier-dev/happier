@@ -246,7 +246,7 @@ function parsePresetRecipientCensus(
 /** A fresh preset ciphertext has a fresh DEK, so every canonical recipient needs a fresh envelope. */
 function toManagedPresetRecipientEnvelopes(
   prepared: Awaited<ReturnType<typeof sealSavedSecretResourceRecipientEnvelopesV1>>,
-): ManagedMachinePresetRecipientsV1 {
+): ManagedMachinePresetRecipientV1[] {
   return ManagedMachinePresetRecipientsV1Schema.parse(prepared.map(({ recipientAccountId, ...envelope }) =>
     ({ accountId: recipientAccountId, envelope })));
 }
