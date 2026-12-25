@@ -1243,6 +1243,17 @@ it('says a limit already reset instead of a bare time that reads as still to com
   expect(screen.findHostByTestId('capacity.account.max')?.props.accessibilityLabel).toContain(passed);
 });
 
+// Seen live 12-25: the headline still said "resets 1:10 AM" over rows that said the same window had already reset.
+it('says the headline window already reset, as its row does', async () => {
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const fixture = pooledLimitsSlice({ max: { used: 45, limit: 100, resetAfterMs: -360_000 }, pro: { used: 39, limit: 100, resetAfterMs: -360_000 } });
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <UsageCapacityWidget id="usage_capacity" {...fixture} serverId="home" testID="capacity" />
+  </InjectedAuthProvider>);
+  expect(screen.getTextContent()).toContain(t('usage.board.plans.resetPassed'));
+  expect(screen.getTextContent()).not.toMatch(/capacityResets|\bresets \d/);
+});
+
 it('says a failed Limits card with its failure and retry alone, and tints a row at risk from one tone (U7b D-3, D-4)', async () => {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});

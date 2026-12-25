@@ -481,7 +481,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const heroPercent = tightest ? Math.round(tightest.window.remainingFraction! * 100) : null;
   const shownReset = tightest?.window.resetAtMs ?? null;
   // A used-up allowance always answers "until when", also when the provider gave no time.
-  const heroReset = shownReset !== null ? t('usage.board.plans.capacityResets', { time: formatMoment(shownReset, nowMs) })
+  const heroReset = shownReset !== null ? shownReset <= nowMs ? t('usage.board.plans.resetPassed')
+    : t('usage.board.plans.capacityResets', { time: formatMoment(shownReset, nowMs) })
     : heroPercent === 0 ? t('usage.board.plans.resetNotGiven') : null;
   // Beside other widgets one line under the meter says the rest: the reset (or, when every reading is old, only how old
   // it is: a reset read days ago is the hover's detail), then the other accounts (82D Limits: one line, not three).
