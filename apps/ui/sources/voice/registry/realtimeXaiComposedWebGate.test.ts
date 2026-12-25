@@ -460,10 +460,14 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       const socket = FakeWebSocket.instances[0]!;
       expect(voiceSessionBindingStore.getState().getByControlSessionId(call.address.sessionId)).toMatchObject({
         conversationSessionId: XAI_HISTORY_SESSION_ID, targetSessionAddress: call.address });
-      socket.emit('message', { data: JSON.stringify({ type: 'input_audio_buffer.committed', event_id: 'spoken', item_id: 'heard-item' }) });
-      socket.emit('message', { data: JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed',
-        event_id: 'heard', item_id: 'heard-item', transcript: 'my own private question' }) });
-      await waitForTestEvent(environment.subscribeNetwork, () => expect(call.messages.length).toBeGreaterThan(0));
+      const say = async (id: string, transcript: string) => {
+        const heard = call.messages.length;
+        socket.emit('message', { data: JSON.stringify({ type: 'input_audio_buffer.committed', event_id: `${id}-spoken`, item_id: id }) });
+        socket.emit('message', { data: JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed',
+          event_id: `${id}-heard`, item_id: id, transcript }) });
+        await waitForTestEvent(environment.subscribeNetwork, () => expect(call.messages.length).toBeGreaterThan(heard));
+      };
+      await say('heard-item', 'my own private question');
       expect(call.messages.map(message => message.path)).toEqual([`/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`]);
       const useTool = async (name: string, input: Readonly<Record<string, unknown>>, id = name) => {
         socket.emit('message', { data: JSON.stringify({ type: 'response.created', event_id: `${id}-created`,
@@ -479,6 +483,14 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       const { address } = call;
       const { localId: _first, ...sent } = await useTool('sendSessionMessage', { message: 'Add a test' });
       expect(storage.getState().sessionPending[address.sessionId]?.messages).toEqual([expect.objectContaining({ text: 'Add a test' })]);
+      // The App said itself how that ended and asked for no reply, so the next send needs the person's next words.
+      // Two sends asked for in one breath but made in two steps are not covered here: the second is still lost.
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(socket.sent.map(value => JSON.parse(value)))
+        .toContainEqual(expect.objectContaining({ item: expect.objectContaining({ type: 'force_message' }) })));
+      for (const [type, status] of [['response.created', 'in_progress'], ['response.done', 'cancelled']]) {
+        socket.emit('message', { data: JSON.stringify({ type, event_id: `app-sentence-${status}`, response: { id: 'app-sentence', status } }) });
+      }
+      await say('next-item', 'Tell it to check the van too');
       // Asking for the answer too sends the same way.
       expect(await useTool('sendSessionMessage', { message: 'Check the van', reply: 'wait' }, 'send-and-wait'))
         .toEqual({ ...sent, ok: true, localId: expect.any(String) });
@@ -487,7 +499,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(await useTool('getSessionRecentMessages', { sessionId: address.sessionId })).toMatchObject({ ok: true });
       expect(await useTool('listSessions', {})).toMatchObject({ ok: true, sessions: [{ address, title: 'Fix the login page' }] });
       expect(await useTool('openSession', { sessionId: address.sessionId })).toMatchObject({ ok: true, status: 'opened', address });
-      expect(call.messages).toHaveLength(1);
+      expect(call.messages.map(message => message.path)).toEqual(Array(2).fill(`/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`));
     } finally { await call.dispose(); }
   });
 
