@@ -1,11 +1,13 @@
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { AutonomousExchangeRootV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
+import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 
 let resolvedStoredReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
 function getStoredReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
@@ -29,6 +31,14 @@ function getStoredAddressingSchema(): typeof DiscussionMessageAddressingV1Schema
         ) as typeof DiscussionMessageAddressingV1Schema;
     }
     return resolvedStoredAddressingSchema;
+}
+
+let resolvedStoredReplyProgressSchema: typeof SessionMessageReplyProgressV1Schema | null = null;
+function getStoredReplyProgressSchema(): typeof SessionMessageReplyProgressV1Schema {
+    if (resolvedStoredReplyProgressSchema === null) {
+        resolvedStoredReplyProgressSchema = createStoredReadSchema(SessionMessageReplyProgressV1Schema) as typeof SessionMessageReplyProgressV1Schema;
+    }
+    return resolvedStoredReplyProgressSchema;
 }
 
 const LATEST_PERSON_SCAN_PAGE_SIZE = 32;
@@ -68,9 +78,14 @@ export function isAutonomousExchangeRootReceiptForAccount(value: unknown, accoun
     return readAutonomousExchangeRootReceiptForAccount(value, accountId, sessionId) !== null;
 }
 
-export function isDirectAutonomousExchangeRootReceipt(receipt: SessionInputAdmissionReceiptV1 | null): boolean {
+/**
+ * A Workflow step's input is its own cause, also when its result goes to a Discussion. Only the input that delivers a
+ * Discussion question, which admission holds to its derived id, takes its cause from that question.
+ */
+export function isDirectAutonomousExchangeRootReceipt(receipt: SessionInputAdmissionReceiptV1 | null, localId: string | null): boolean {
     return receipt !== null && !receipt.followDeliveryV1 && !receipt.followSources && !receipt.followRelations
-        && (receipt.issuer === 'authenticatedAccount' || !receipt.discussionAddressing);
+        && (receipt.issuer === 'authenticatedAccount' || !receipt.discussionAddressing
+            || localId !== deriveDiscussionFollowInputLocalIdV1(receipt.discussionAddressing));
 }
 
 /** A person-message wake can run before the source's provider acceptance arrives. */
@@ -85,7 +100,7 @@ export async function readCommittedPersonFollowRootInTx(tx: Tx, input: Readonly<
         select: { inputAdmissionReceipt: true },
     });
     const receipt = readAutonomousExchangeRootReceiptForAccount(message?.inputAdmissionReceipt, accountId, sourceSessionId);
-    if (isDirectAutonomousExchangeRootReceipt(receipt)) return { sessionId: sourceSessionId, localId: sourceMessage.localId };
+    if (isDirectAutonomousExchangeRootReceipt(receipt, sourceMessage.localId)) return { sessionId: sourceSessionId, localId: sourceMessage.localId };
 }
 
 /** Foreign causes join the receiver's current local input/root, not the sender's private lineage. */
@@ -110,7 +125,7 @@ export async function readReceiverAutonomousExchangeRootInTx(tx: Tx, input: Read
             for (const candidate of candidates) {
                 const receipt = receiptSchema.safeParse(candidate.inputAdmissionReceipt);
                 if (candidate.localId && receipt.success && receipt.data.issuer === 'authenticatedAccount'
-                    && receipt.data.actorAccountId === input.accountId && isDirectAutonomousExchangeRootReceipt(receipt.data)) {
+                    && receipt.data.actorAccountId === input.accountId && isDirectAutonomousExchangeRootReceipt(receipt.data, candidate.localId)) {
                     return { sessionId: input.sessionId, localId: candidate.localId };
                 }
             }
@@ -153,8 +168,16 @@ function isColleagueInput(value: unknown, accountId: string): boolean {
     return receipt.success && receipt.data.issuer === 'authenticatedAccount' && receipt.data.actorAccountId !== accountId;
 }
 
+/** Whether another person is behind an input they didn't write: through a Discussion, a Workflow, or a Session that worked for them. */
+function isAskedForByColleague(row: Readonly<{ inputAdmissionReceipt: unknown; replyProgress: unknown }>, accountId: string): boolean {
+    const receipt = getStoredReceiptSchema().safeParse(row.inputAdmissionReceipt).data;
+    if (receipt?.followSetByAnotherPerson || receipt?.sentByEmbedVisitor) return true;
+    return row.replyProgress !== null
+        && isFromAnotherPersonV1(getStoredReplyProgressSchema().safeParse(row.replyProgress).data?.actionRequestAttributionV1, accountId);
+}
+
 /**
- * Whether another person wrote an input of the work that the Account's own Session reports: of this turn or, for an
+ * Whether another person wrote or asked for an input of the work that the Account's own Session reports: of this turn or, for an
  * update without a queued input, of anything it reports. Then the report isn't the owner's request alone.
  */
 export async function isOwnWorkAskedByColleagueInTx(tx: Tx, input: OwnReportedWork & Readonly<{ accountId: string }>): Promise<boolean> {
@@ -179,9 +202,10 @@ export async function readOwnWorkAskedByColleagueInTx<Report extends OwnReported
                     ...(reported ? [{ acceptedTurnId: { not: null }, seq: { gt: reported.afterSeq, lte: reported.throughSeq } }] : []),
                 ],
             })) },
-            select: { sessionId: true, seq: true, acceptedTurnId: true, inputAdmissionReceipt: true },
+            select: { sessionId: true, seq: true, acceptedTurnId: true, inputAdmissionReceipt: true, replyProgress: true },
         });
-        const byColleague = inputs.filter(row => isColleagueInput(row.inputAdmissionReceipt, input.accountId));
+        const byColleague = inputs.filter(row => isColleagueInput(row.inputAdmissionReceipt, input.accountId)
+            || isAskedForByColleague(row, input.accountId));
         for (const report of chunk) {
             const { sourceSessionId, turnId, reported } = report;
             if (byColleague.some(row => row.sessionId === sourceSessionId && (turnId !== undefined && row.acceptedTurnId === turnId
@@ -255,7 +279,7 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
         // Protected CLI originals use Machine admission too. Their accepted,
         // exact Account/Session receipt is already an owned root; this does not
         // turn a Follow or Discussion carrier into a new person input.
-        const directOriginal = isDirectAutonomousExchangeRootReceipt(receipt);
+        const directOriginal = isDirectAutonomousExchangeRootReceipt(receipt, sourceInput.localId);
         const candidate = inheritedSessionId && inheritedLocalId
             ? { sessionId: inheritedSessionId, localId: inheritedLocalId }
             : directOriginal && sourceInput.localId

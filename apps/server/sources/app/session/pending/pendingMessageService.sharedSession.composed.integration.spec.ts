@@ -3829,8 +3829,17 @@ describe("pendingMessageService (shared sessions)", () => {
             where: { sessionId_localId: { sessionId, localId } } })).inputAdmissionReceipt;
         expect(await readReceipt(steered.localId)).toMatchObject({ followSetByAnotherPerson: true });
         expect(await readReceipt(refusedStart.localId)).not.toHaveProperty('followSetByAnotherPerson');
-        await accept(second, steered.localId, 'newTurn');
+        const reportTurnId = await accept(second, steered.localId, 'newTurn');
+        // The receiver's own report about that turn, one Session further, is still the colleague's work.
+        const lead = await register(await createSession(owner.id));
+        await follow(second, lead);
+        const secondReport = await delivery(second, lead, reportTurnId);
+        expect(secondReport.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(await readReceipt(secondReport.localId, lead.sessionId)).toMatchObject({ followSetByAnotherPerson: true });
+        await accept(lead, secondReport.localId, 'newTurn');
         // Work a colleague asked for may message the Sessions its own Session leads; that message arrives too.
+        // The owner writes first, so the check-in of the turns above doesn't hold it.
+        await person(second);
         const directLocalId = `colleague-direct-${randomUUID()}`;
         expect(await enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sessionId: second.sessionId, localId: directLocalId,
             sourceMachineId: worker.publisherAuthority.machineId, targetMachineId: second.publisherAuthority.machineId,
@@ -3841,7 +3850,10 @@ describe("pendingMessageService (shared sessions)", () => {
             finalContent: { t: 'encrypted', c: 'agent-final' }, validation: { autonomousCheckIn: { afterTurns: 5 },
                 sourceSession: { sourceSessionId: worker.sessionId, sourceTurnId: steeredTurnId, via: 'action' } } } }))
             .toMatchObject({ ok: true, result: { status: 'accepted' } });
-        await accept(second, directLocalId, 'newTurn');
+        const directTurnId = await accept(second, directLocalId, 'newTurn');
+        const directReport = await delivery(second, lead, directTurnId);
+        expect(directReport.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(await readReceipt(directReport.localId, lead.sessionId)).toMatchObject({ followSetByAnotherPerson: true });
         // The owner writing into the same turn doesn't make what the colleague asked the owner's request.
         await db.sessionMessage.create({ data: { sessionId: worker.sessionId, seq: 1_000, localId: 'owner-steers', messageRole: 'user',
             content: { t: 'encrypted', c: 'owner-input' }, acceptedTurnId: steeredTurnId, acceptedTurnKind: 'followUp',

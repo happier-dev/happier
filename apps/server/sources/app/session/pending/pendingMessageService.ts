@@ -2526,7 +2526,9 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
 }>): Promise<
     | Readonly<{ ok: true; exchangeRoot?: { sessionId: string; localId: string };
         exchangeCause?: 'agent_session' | 'returned_answer';
-        exchangeRootState?: ReturnType<typeof createAutonomousExchangeStateV1> }>
+        exchangeRootState?: ReturnType<typeof createAutonomousExchangeStateV1>;
+        /** Another person's Session sent this input, or the Account's own Session while it worked for another person. */
+        askedByAnotherPerson?: true }>
     | Readonly<{ ok: false; exchangeRoot?: { sessionId: string; localId: string };
         rejectionCode?: SessionInputAdmissionRejectionCodeV1;
         holdReason?: 'autonomous_check_in' | 'session_input_target_unavailable';
@@ -2592,6 +2594,7 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
             sourceInputId: undefined } : undefined
         : params.validation?.sourceSession;
     let exchangeRoot: { sessionId: string; localId: string } | undefined;
+    let askedByAnotherPerson = false;
     if (params.targetExecutionRunId === null && followOriginal && 'sourceMessage' in followOriginal
         && followDelivery && 'event' in followDelivery && followDelivery.event.kind === 'person_wrote') {
         exchangeRoot = await readCommittedPersonFollowRootInTx(params.tx, {
@@ -2626,6 +2629,10 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
             if (!sourceTurn) return { ok: false };
             sourceTurnInitiator = sourceTurn.initiator;
         }
+        // A Follow delivery got this fact when it was admitted. The receiver's own reports read it from its receipt.
+        askedByAnotherPerson = params.targetExecutionRunId === null && !followDelivery && (source.accountId !== params.accountId
+            || await isOwnWorkAskedByColleagueInTx(params.tx, { accountId: params.accountId,
+                sourceSessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId }));
         // Foreign causes use only the receiving side's existing facts. In
         // particular a private source Run need not manufacture a SessionTurn.
         // Exact Run targets have their own lifecycle and no Session allowance.
@@ -2786,6 +2793,7 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
     }
     return { ok: true, ...(exchangeRoot ? { exchangeRoot } : {}),
         ...(exchangeRootState ? { exchangeRootState } : {}),
+        ...(askedByAnotherPerson ? { askedByAnotherPerson } : {}),
         ...(returnedAnswer ? { exchangeCause: 'returned_answer' as const }
             : exchangeRoot ? { exchangeCause: 'agent_session' as const } : {}) };
 }
@@ -3410,6 +3418,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 ? deriveAccountEncryptedRequestDigest({ content: requestContent, requestedAction: requestedAction.data })
                 : undefined;
             const retainedEquality = existingEquality?.data ?? accountEncryptedRequestDigest;
+            const settledReceipt = admissionReceipt && domainValidation.ok && domainValidation.askedByAnotherPerson
+                ? { ...admissionReceipt, followSetByAnotherPerson: true as const } : admissionReceipt;
             const committed = await createSessionMessageFromPending(tx, {
                 sessionId,
                 sessionEncryptionMode,
@@ -3421,7 +3431,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 usageTimingV1: decision.usageTimingV1,
                 messageRole: "user",
                 pendingRequestedAction: requestedAction.data,
-                ...(admissionReceipt ? { inputAdmissionReceipt: admissionReceipt } : {}),
+                ...(settledReceipt ? { inputAdmissionReceipt: settledReceipt } : {}),
                 ...(retainedEquality ? { requestEqualityEvidenceV1: retainedEquality } : {}),
             });
             if (!committed.ok) return { ok: false, error: "conflict" } as const;
@@ -3472,6 +3482,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 where: { sessionId_localId: { sessionId, localId } },
                 data: {
                     content: finalContent,
+                    ...(settledReceipt && settledReceipt !== admissionReceipt ? { inputAdmissionReceipt: settledReceipt } : {}),
                     ...(requestContent.t === "plain" ? {
                         requestEqualityEvidenceV1: derivePlainRequestEqualityEvidence({ content: requestContent, requestedAction: requestedAction.data }),
                     } : accountEncryptedRequestDigest ? { requestEqualityEvidenceV1: accountEncryptedRequestDigest } : {}),

@@ -121,7 +121,7 @@ function selectFifoCandidate(ordered: readonly PendingInvocationCandidate[]): Pe
         if (row.deliveryState != null) break;
         if (row.messageRole !== 'user') continue;
         const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
-        if (receipt?.issuer === 'authenticatedAccount' && isDirectAutonomousExchangeRootReceipt(receipt)) return row;
+        if (receipt?.issuer === 'authenticatedAccount' && isDirectAutonomousExchangeRootReceipt(receipt, row.localId)) return row;
     }
     return head;
 }

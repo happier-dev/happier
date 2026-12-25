@@ -659,6 +659,8 @@ describe('SessionFollowEdge service', () => {
         { inputs: 'a Turn of the owner after an unreported one of a colleague', turns: [['colleague'], ['owner']], expected: true },
         { inputs: 'a Turn of a colleague that the owner steered', turns: [['colleague', 'owner']], expected: true },
         { inputs: 'only Turns of the owner', turns: [['owner'], ['owner']], expected: false },
+        { inputs: 'a Turn that a colleague asked for in a Discussion', turns: [['colleague in a Discussion']], expected: true },
+        { inputs: 'a Turn that the owner asked for in a Discussion', turns: [['owner in a Discussion']], expected: false },
     ])('names the work of another person in an update with $inputs', async ({ turns, expected }) => {
         const owner = await createAccount();
         const colleague = await createAccount();
@@ -671,10 +673,16 @@ describe('SessionFollowEdge service', () => {
             const turnId = `turn-${index}`;
             for (const writer of writers) {
                 seq += 1;
+                const discussion = { discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: source.id };
+                const inDiscussion = writer.endsWith('in a Discussion');
                 await db.sessionMessage.create({ data: { sessionId: source.id, seq, localId: `input-${seq}`, messageRole: 'user',
                     content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'work' } } }, acceptedTurnId: turnId,
-                    acceptedTurnKind: 'newTurn', inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
-                        ...(writer === 'owner' ? { actorAccountId: owner.id, sessionRelationship: 'owner' as const }
+                    ...(inDiscussion ? { replyProgress: { v: 1, mode: 'return', disposition: 'returned', discussion, actionRequestAttributionV1: {
+                        requestRef: 'question', requester: { serverId: 'home', accountId: writer.startsWith('owner') ? owner.id : colleague.id },
+                        persona: { serverId: 'home', sessionId: source.id }, origin: null } } } : {}),
+                    acceptedTurnKind: 'newTurn', inputAdmissionReceipt: inDiscussion ? { v: 1, issuer: 'authenticatedMachine', discussionAddressing: discussion,
+                        admittedTarget: { homeId: 'home', accountId: owner.id, sessionId: source.id, machineId: 'machine', installationId: 'installation' } }
+                        : { v: 1, issuer: 'authenticatedAccount', ...(writer === 'owner' ? { actorAccountId: owner.id, sessionRelationship: 'owner' as const }
                             : { actorAccountId: colleague.id, sessionRelationship: 'sharedEditor' as const }) } } });
             }
             await db.sessionTurn.create({ data: { sessionId: source.id, turnId, status: 'completed', startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
@@ -869,7 +877,9 @@ describe('SessionFollowEdge service', () => {
     // `colleague`: another person, who may steer the owner's source Session, wrote its input.
     it.each([{ crossAccount: false, discussion: false, colleague: false }, { crossAccount: true, discussion: false, colleague: false },
         { crossAccount: false, discussion: true, colleague: false }, { crossAccount: false, discussion: false, colleague: true },
-    ])('admits a Follow wake only while its Account-local root has check-in capacity (%j)', async ({ crossAccount, discussion, colleague }) => {
+        // A Discussion pattern asks through a Workflow step: its input names the Discussion and is no Follow delivery of the question.
+        { crossAccount: false, discussion: true, colleague: false, step: true },
+    ])('admits a Follow wake only while its Account-local root has check-in capacity (%j)', async ({ crossAccount, discussion, colleague, step }) => {
         const owner = await createAccount();
         const sourceOwner = crossAccount ? await createAccount() : owner;
         const source = await createSession(sourceOwner.id);
@@ -891,13 +901,13 @@ describe('SessionFollowEdge service', () => {
                 : { v: 1, issuer: 'authenticatedAccount', ...(colleague
                     ? { actorAccountId: (await createAccount()).id, sessionRelationship: 'sharedEditor' }
                     : { actorAccountId: sourceOwner.id, sessionRelationship: 'owner' }) },
-            ...(discussion ? { autonomousExchangeRootSessionId: source.id, autonomousExchangeRootLocalId: originalLocalId } : {}),
+            ...(discussion && !step ? { autonomousExchangeRootSessionId: source.id, autonomousExchangeRootLocalId: originalLocalId } : {}),
             acceptedTurnId: sourceTurnId, acceptedTurnKind: 'newTurn',
             turnStartWitnessId: sourceTurnId,
         } });
         await db.sessionTurn.create({ data: { sessionId: source.id, turnId: sourceTurnId,
             status: 'completed', startedAt: 1n, updatedAt: 1n } });
-        if (discussion) {
+        if (discussion && !step) {
             // The current source input has no Discussion; only its inherited,
             // exact root receipt identifies the originating Discussion.
             await db.sessionMessage.create({ data: { sessionId: source.id, localId: 'later-follow-input', seq: 2,
@@ -907,7 +917,7 @@ describe('SessionFollowEdge service', () => {
                     machineId: 'machine', installationId: 'installation' } },
                 autonomousExchangeRootSessionId: source.id, autonomousExchangeRootLocalId: originalLocalId } });
         }
-        await db.session.update({ where: { id: source.id }, data: { seq: discussion ? 2 : 1,
+        await db.session.update({ where: { id: source.id }, data: { seq: discussion && !step ? 2 : 1,
             latestTurnId: sourceTurnId, latestTurnStatus: 'completed' } });
         const rootSessionId = crossAccount || colleague ? destination.id : source.id;
         if (crossAccount || colleague) {
