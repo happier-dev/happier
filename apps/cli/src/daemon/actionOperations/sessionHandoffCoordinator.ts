@@ -341,6 +341,8 @@ export async function coordinateTrackedSessionHandoff(
         ? await input.workspaceSyncAdapter.prepare(workspaceInput, undefined, input.workspaceSyncContext)
         : await input.workspaceSyncAdapter.prepare(workspaceInput);
     } catch (error) {
+      // Stopped by the person: settled as cancelled below, whatever the interrupted call answered.
+      input.signal.throwIfAborted();
       return readThrownFailure(error, 'workspace_sync_prepare_failed');
     }
   }
@@ -348,11 +350,13 @@ export async function coordinateTrackedSessionHandoff(
   publishPhase(input.publishOwnerUpdate, 'packaging_session_state', 'Preparing session state');
   const startedAction = await input.start();
   if (!startedAction.ok) {
+    input.signal.throwIfAborted();
     await abortWorkspace();
     return withWorkspaceAbortFailure(startedAction);
   }
   const startedFailure = readFailure(startedAction.result, 'session_handoff_start_failed');
   if (startedFailure) {
+    input.signal.throwIfAborted();
     await abortWorkspace();
     return withWorkspaceAbortFailure(startedFailure);
   }

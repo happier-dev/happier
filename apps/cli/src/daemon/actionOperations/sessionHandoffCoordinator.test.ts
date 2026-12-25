@@ -838,6 +838,36 @@ describe('tracked session handoff coordinator', () => {
     expect(deps.abort).not.toHaveBeenCalled();
   });
 
+  it.each(['copying the workspace', 'preparing the source'] as const)('is cancelled, not failed, when the person stops it while %s', async (step) => {
+    const controller = new AbortController();
+    // The interrupted call answers with its transport's own refusal, it doesn't throw the signal's reason.
+    const interrupted = async () => await new Promise<never>((_resolve, reject) => {
+      controller.signal.addEventListener('abort', () => reject(Object.assign(new Error('Socket RPC was aborted by the caller'),
+        { rpcErrorCode: 'SOCKET_RPC_ABORTED' })), { once: true });
+    });
+    const prepared = async (input: { operationId: string; action: { kind: 'copy_once' } }) => ({
+      kind: input.action.kind, operationId: input.operationId, action: input.action });
+    const workspaceSyncAdapter = {
+      prepare: vi.fn(step === 'copying the workspace' ? interrupted : prepared),
+      finalize: vi.fn(), commit: vi.fn(), abort: vi.fn(async () => undefined),
+    };
+    const start = vi.fn(async () => await interrupted().catch((error: Error & { rpcErrorCode: string }) => ({
+      ok: false as const, errorCode: error.rpcErrorCode, error: error.message })));
+    const { deps } = createDeps({ workspaceSyncAdapter, start });
+    const operation = coordinateTrackedSessionHandoff({
+      input: { operationId: 'action-request-stopped', sessionId: 'session-1', targetMachineId: 'target-machine',
+        workspaceAction: { kind: 'copy_once', contentPolicy: allFilesContentPolicy },
+        workspaceSyncSourceRootPath: '/source/repo', workspaceSyncTargetRootPath: '/target/repo',
+        workspaceSyncSourceWorkspaceRefId: 'source-ref', workspaceSyncTargetWorkspaceRefId: 'target-ref' },
+      signal: controller.signal, ...deps,
+    });
+    await vi.waitFor(() => expect(step === 'copying the workspace' ? workspaceSyncAdapter.prepare : start).toHaveBeenCalledOnce());
+    controller.abort(new Error('cancel'));
+
+    await expect(operation).resolves.toEqual({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
+    expect(workspaceSyncAdapter.abort).toHaveBeenCalledTimes(step === 'copying the workspace' ? 0 : 1);
+  });
+
   it('acknowledges cancellation only after both handoff owners report aborted', async () => {
     const controller = new AbortController();
     const { deps } = createDeps({
