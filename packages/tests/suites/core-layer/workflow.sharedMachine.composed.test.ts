@@ -13,10 +13,16 @@ import {
     sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
     openWorkflowAcceptedSnapshotStoredEnvelopeV1, WorkflowRunRecipientCensusResponseV1Schema,
-    resolveWorkflowRunDataKeyV1, createAccountScopedCryptoMaterialSnapshotV1,
+    resolveWorkflowRunDataKeyV1, createAccountScopedCryptoMaterialSnapshotV1, WorkflowRunStartRequestV1Schema, encodeBase64,
 } from '@happier-dev/protocol';
-import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import type { WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { SessionTurnsProjectionV1Schema, buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { createWorkflowRunActionOwner } from '../../../../apps/cli/src/session/actions/workflowRunActions';
 import { createAutomationClaimClient } from '../../../../apps/cli/src/daemon/automation/automationClaimClient';
@@ -26,13 +32,9 @@ import { createCliWorkflowTriggerActions } from '../../../../apps/cli/src/sessio
 import { createWorkflowRequesterCustody, listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope,
     retainWorkflowRequesterCredentials } from '../../../../apps/cli/src/daemon/workflows/requesterCustody';
 import { getAutomationDefinition } from '../../../../apps/cli/src/api/automations';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
-import { createUnavailableActionTransportDeps } from '../../../../apps/cli/src/testkit/actionTransportDeps';
 import { createWorkflowRunStorageClient } from '../../../../apps/cli/src/daemon/workflows/workflowRunStorageClient';
-import { createProductionWorkflowRunCoordinator } from '../../../../apps/cli/src/daemon/workflows/production';
-import { createProductionDaemonWorkflowRuntime, createWorkflowAcceptedAuthorizationCurrentness } from '../../../../apps/cli/src/daemon/workflows/daemonRuntime';
-import { resolveWorkflowSessionConversation } from '../../../../apps/cli/src/daemon/workflows/invocationRecoveryObserver';
+import { createProductionDaemonWorkflowRuntime } from '../../../../apps/cli/src/daemon/workflows/daemonRuntime';
 import { prepareWorkflowSessionRequester, runObservedWorkflowSessionStartup } from '../../../../apps/cli/src/daemon/workflows/workflowSessionStartup';
 import { createWorkflowRunMachineTransport } from '../../../../apps/cli/src/daemon/workflows/workflowMachineTransport';
 import { pluginReloadController } from '../../../../apps/cli/src/plugins/runtime/reload/singleton';
@@ -47,9 +49,13 @@ import { buildCommittedLaunchMetadata } from '../../../../apps/cli/src/agent/run
 import { createInitialHostRuntimeActivityMutation } from '../../../../apps/cli/src/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { createTestMetadata } from '../../../../apps/cli/src/testkit/backends/sessionMetadata';
 import { createApiSessionSocketStub } from '../../../../apps/cli/src/testkit/backends/apiSessionSocketHarness';
-import { createGitWorkflowWorkspaceTestDependencies } from '../../../../apps/cli/src/daemon/workflows/workflowWorkspace.testkit';
 import { ApiClient } from '../../../../apps/cli/src/api/api';
+import { resolveExternalActionServerRequestHeaders } from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
 import { ApiMachineClient } from '../../../../apps/cli/src/api/apiMachine';
+import { authorizeMachineRpcRequest, readMachineRpcAdmissionCurrent } from '../../../../apps/cli/src/api/machine/machineRpcAuthorization';
+import { createFilesystemEffectAdmission } from '../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { registerDaemonContributionRegistryProjectionHandler } from '../../../../apps/cli/src/rpc/handlers/daemonContributionRegistryProjection';
+import { registerSessionCreationTargetPreparationRpc } from '../../../../apps/cli/src/session/creation/registerSessionCreationTargetPreparationRpc';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import type { TranscriptMessageLookupResult } from '../../../../apps/cli/src/api/session/transcriptMessageLookup';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '../../../../apps/cli/src/api/session/transcriptMessageLookup';
@@ -76,7 +82,8 @@ interface SharedServer {
     readonly token: string;
     readonly homeId: string;
     readonly baseUrl: string;
-    readonly guest: { accountId: string; token: string; currentness: AutomationAccountCurrentnessWitnessV1 };
+    readonly guest: { accountId: string; token: string; currentness: AutomationAccountCurrentnessWitnessV1;
+        encryption: Extract<NonNullable<StoredCredentials['encryption']>, { type: 'dataKey' }> | null };
     readonly currentness: AutomationAccountCurrentnessWitnessV1;
     readonly foreign: { accountId: string; token: string };
     readonly machines: readonly Machine[];
@@ -102,12 +109,13 @@ afterEach(async () => {
 });
 afterAll(async () => { await pluginReloadController.shutdown(); });
 
-it('settles a scheduled occurrence whose pre-save custody retired during reconnect before the late save committed', async () => {
+it('keeps a guest sign-in through a reconnect during its late save, and settles a scheduled occurrence once the computer lost it', async () => {
     const f = await fixture();
     const { home, serverId } = await prepareDaemonHome(f);
     const attribution = { serverId, accountId: f.server.guest.accountId,
         machineId: f.machine.id, installationId: f.machine.installationId };
     const order: string[] = [];
+    let retainedPath = '';
     const actions = createCliWorkflowTriggerActions({ credentials: f.credentials, serverHttpBaseUrl: f.server.baseUrl,
         resolveWorkflow: async () => ({ definition: f.definition }),
         workflowRequesterCustody: {
@@ -115,16 +123,16 @@ it('settles a scheduled occurrence whose pre-save custody retired during reconne
                 if (!automationId) throw new Error('scheduled_custody_association_missing');
                 const retained = await retainWorkflowRequesterCredentials({ happyHomeDir: home, scopeId, automationId,
                     credentials: f.credentials, attribution, homeServerIdentityId: f.server.homeId });
+                retainedPath = retained.path;
                 await access(retained.path);
                 order.push('custody-retained');
                 expect(await runWithServerHttpBaseUrl(f.server.baseUrl, () => getAutomationDefinition({
                     token: f.credentials.token, automationId }))).toBeNull();
                 await reconcileWorkflowRequesterCredentialScope({ ...attribution, happyHomeDir: home, scopeId,
                     homeServerIdentityId: f.server.homeId, serverHttpBaseUrl: f.server.baseUrl });
-                await expect(access(retained.path)).rejects.toMatchObject({ code: 'ENOENT' });
-                expect(await listWorkflowRequesterCredentialScopes({ ...attribution, happyHomeDir: home }))
-                    .toMatchObject({ status: 'ready', bindings: [] });
-                order.push('reconnect-retired-custody');
+                // Home doesn't know this trigger yet, so the reconnect can't tell a running save from a deleted trigger.
+                await access(retained.path);
+                order.push('reconnect-kept-custody');
             },
             retire: async () => { throw new Error('late_save_must_not_request_retirement'); },
         } });
@@ -132,6 +140,9 @@ it('settles a scheduled occurrence whose pre-save custody retired during reconne
         project: { machineId: f.machine.id, directory: f.directory }, trigger: { kind: 'schedule', enabled: true,
             schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } } });
     order.push('late-save-committed');
+    await rm(retainedPath);
+    expect(await listWorkflowRequesterCredentialScopes({ ...attribution, happyHomeDir: home }))
+        .toMatchObject({ status: 'ready', bindings: [] });
     const automation = await runWithServerHttpBaseUrl(f.server.baseUrl, () => getAutomationDefinition({
         token: f.credentials.token, automationId: saved.set.automationId }));
     const schedule = automation?.triggers.find(trigger => trigger.id === saved.triggerId && trigger.kind === 'schedule');
@@ -161,7 +172,7 @@ it('settles a scheduled occurrence whose pre-save custody retired during reconne
         await expect.poll(() => requests.find(request => request.path.endsWith('/runs/claim')))
             .toMatchObject({ response: { run: null } });
         requests.length = 0;
-        const machine = new ApiMachineClient(f.server.token, { id: f.machine.id, encryptionMode: 'plain', metadata: null,
+        const machine = new ApiMachineClient(f.machine.token, { id: f.machine.id, encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' });
         cleanups.push(() => machine.shutdown());
         const wakes: unknown[] = [];
@@ -192,7 +203,7 @@ it('settles a scheduled occurrence whose pre-save custody retired during reconne
         worker.stop();
         await machine.shutdown();
     });
-    expect(order).toEqual(['custody-retained', 'reconnect-retired-custody', 'late-save-committed', 'scheduled-occurrence-admitted']);
+    expect(order).toEqual(['custody-retained', 'reconnect-kept-custody', 'late-save-committed', 'scheduled-occurrence-admitted']);
     expect(requests).toEqual([{ path: `/v3/automations/runs/${runId}/requester-custody-unavailable`,
         body: { machineId: f.machine.id }, response: { recorded: true } }]);
     expect(JSON.stringify(requests)).not.toContain('SHARED_MACHINE_PRIVATE_PROMPT');
@@ -257,7 +268,7 @@ it('keeps encrypted requester content and recipient keys private in both Account
     expect(JSON.stringify(opened)).toContain('SHARED_MACHINE_PRIVATE_PROMPT');
     const unrelatedKey = tweetnacl.box.keyPair();
     const unrelatedMaterial = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-        material: { type: 'dataKey', machineKey: unrelatedKey.secretKey }, dataKeyPublicKey: unrelatedKey.publicKey });
+        material: { type: 'dataKey', machineKey: unrelatedKey.secretKey, contentRoot: tweetnacl.randomBytes(32) }, dataKeyPublicKey: unrelatedKey.publicKey });
     expect(await resolveWorkflowRunDataKeyV1({ encryption: { witness: { mode: 'e2ee' }, material: unrelatedMaterial }, census }))
         .toEqual({ kind: 'unavailable', reason: 'waiting_for_keys' });
     for (const token of [f.server.token, f.server.foreign.token]) {
@@ -278,15 +289,13 @@ it('keeps encrypted requester content and recipient keys private in both Account
 });
 
 async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
-    const keys = mode === 'e2ee' ? tweetnacl.box.keyPair() : null;
-    const module = await import(serverTestkitPath) as { startWorkflowSharedMachineServer(input?: { contentPublicKey?: Uint8Array }): Promise<SharedServer> };
-    const server = await module.startWorkflowSharedMachineServer(keys ? { contentPublicKey: keys.publicKey } : {});
+    const module = await import(serverTestkitPath) as { startWorkflowSharedMachineServer(input?: { encryptedGuest?: true }): Promise<SharedServer> };
+    const server = await module.startWorkflowSharedMachineServer(mode === 'e2ee' ? { encryptedGuest: true } : {});
     cleanups.push(() => server.close());
     const directory = await mkdtemp(join(tmpdir(), 'workflow-shared-machine-'));
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
     const machine = server.machines[0]!;
-    const credentials: StoredCredentials = { token: server.guest.token, encryption: keys
-        ? { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey } : null };
+    const credentials: StoredCredentials = { token: server.guest.token, encryption: server.guest.encryption };
     const encryption = await runWithServerHttpBaseUrl(server.baseUrl, () => resolveAutomationWorkerAccountEncryption({
         token: credentials.token, credentials }));
     if (encryption.kind !== 'available') throw new Error('guest_account_encryption_unavailable');
@@ -303,7 +312,7 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
         text: 'SHARED_MACHINE_PRIVATE_PROMPT', references: [], attachments: [],
     }, input: [], result: { kind: 'text' } }],
     finalOutput: { kind: 'result', producer: { blockId: 'private-step', scope: { kind: 'current' } }, path: [] } } satisfies WorkflowDefinitionV1;
-    const makeOwner = (accountId: string, selectedStorage: typeof storage, selectedEncryption: AvailableAutomationAccountEncryptionV1,
+    const makeOwner = (accountId: string, selectedStorage: typeof storage, selectedEncryption: WorkflowRunAccountEncryptionV1,
         workflowRequesterCustody?: Parameters<typeof createWorkflowRunActionOwner>[0]['workflowRequesterCustody']) => createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: selectedStorage,
         ...(workflowRequesterCustody ? { workflowRequesterCustody } : {}),
         definitions: createWorkflowDefinitionActions({ encodeListCursor: () => { throw new Error('inline_workflow_has_no_saved_source'); }, artifactStore: {
@@ -319,7 +328,6 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
             project: { machineId: machine.id, directory, checkoutRootPath: directory },
         } }),
     });
-    const owner = makeOwner(server.guest.accountId, storage, encryption);
     const custodianStorage = createWorkflowRunStorageClient({ token: server.token, machineId: machine.id,
         serverHttpBaseUrl: server.baseUrl,
         createPublisherHeader: async ({ path, body }) => server.publisherHeader({ machineId: machine.id, path, body }) });
@@ -327,17 +335,55 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
         token: server.token, credentials: { token: server.token, encryption: null } }));
     if (custodianEncryption.kind !== 'available') throw new Error('custodian_account_encryption_unavailable');
     const custodianOwner = makeOwner(server.accountId, custodianStorage, custodianEncryption);
-    const admitWith = (selectedOwner: typeof owner) => runWithServerHttpBaseUrl(server.baseUrl, () => selectedOwner.execute({ actionId: 'workflow.run.start', input: {
-        runId: randomUUID(), source: { kind: 'inline', definition },
-    }, context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-        callerPermissionMode: 'safe-yolo', externalActionTarget: { kind: 'machine', machineId: machine.id,
-            project: { machineId: machine.id, directory } } } }));
+    const target = { kind: 'machine' as const, machineId: machine.id, project: { machineId: machine.id, directory } };
+    const admitWith = (selectedOwner: ReturnType<typeof makeOwner>, runId: string = randomUUID()) => runWithServerHttpBaseUrl(server.baseUrl, () => selectedOwner.execute({
+        actionId: 'workflow.run.start', input: { runId, source: { kind: 'inline', definition } },
+        context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+            callerPermissionMode: 'safe-yolo', externalActionTarget: target } }));
+    /** The guest's own device asks Home for this start; the shared computer then admits the Run with Home's answer and its own signature. */
+    const prepareGuestStart = async (workflowRequesterCustody?: Parameters<typeof makeOwner>[3]) => {
+        const actionId = 'workflow.run.start' as const;
+        const runId = randomUUID();
+        const requestId = randomUUID();
+        const input = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition } });
+        const envelope = mode === 'plain' ? { v: 1 as const, requestId, target, input } : sealExternalActionRequestV2({
+            writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) }, randomBytes: tweetnacl.randomBytes, input,
+            binding: { serverIdentityId: server.homeId, accountId: server.guest.accountId,
+                authentication: { kind: 'account', tokenEpoch: 0 }, actionId, requestId, target } });
+        const minted = await axios.post<unknown>(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`, {
+            v: 1, machineId: machine.id, envelope, workflowRequesterConfirmation: { runId,
+                inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+                requesterDisclosure: { custodianAccountId: server.accountId, effectiveAccessClass: 'full' } } },
+        { headers: { Authorization: `Bearer ${server.guest.token}` } });
+        const { sessionSpawnInstallation: _installation, ...authorization } = ExternalActionExecutionAuthorizationV1Schema.parse(minted.data);
+        const guestStorage = createWorkflowRunStorageClient({ token: credentials.token, machineId: machine.id, serverHttpBaseUrl: server.baseUrl,
+            createPublisherHeader: async ({ path, body }) => server.publisherHeader({ machineId: machine.id, path, body }),
+            resolveAuthorizationHeaders: ({ method, path, body }) => {
+                const signed = resolveExternalActionServerRequestHeaders({ context: { surface: 'cli', authority: 'present_user',
+                    externalActionExecutionAuthorization: authorization, externalActionTarget: target }, effectActionId: actionId,
+                    method, path, body, daemonToken: machine.token, serverIdentityId: server.homeId,
+                    privateKey: machine.keys.secretKey, installationId: machine.installationId });
+                if (!signed.ok) throw new Error(signed.errorCode);
+                return signed.headers;
+            } });
+        // The shared computer never holds an encrypted guest's Account keys, only the key of this one Run.
+        const runDataKey = tweetnacl.randomBytes(32);
+        const guestEncryption: WorkflowRunAccountEncryptionV1 = encryption.witness.mode === 'e2ee' && server.guest.encryption?.contentRoot
+            ? { kind: 'available', witness: encryption.witness, heldRun: { runId, birth: { runDataKey: encodeBase64(runDataKey),
+                dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run',
+                    contentRoot: server.guest.encryption.contentRoot, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes })),
+                launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+                    allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } } } : encryption;
+        const owner = makeOwner(server.guest.accountId, guestStorage, guestEncryption, workflowRequesterCustody);
+        return () => admitWith(owner, runId);
+    };
     return { server, machine, directory, credentials, storage, encryption, definition,
-        admit: () => admitWith(owner), admitCustodian: () => admitWith(custodianOwner), custodianStorage,
-        admitRetainingRequester: ({ home, serverId }: { home: string; serverId: string }) => admitWith(makeOwner(
-            server.guest.accountId, storage, encryption, createWorkflowRequesterCustody({ credentials, happyHomeDir: home,
+        prepareGuestStart, admit: async () => (await prepareGuestStart())(), admitCustodian: () => admitWith(custodianOwner), custodianStorage,
+        admitRetainingRequester: async ({ home, serverId }: { home: string; serverId: string }) => (await prepareGuestStart(
+            createWorkflowRequesterCustody({ credentials, happyHomeDir: home,
                 serverHttpBaseUrl: server.baseUrl, homeServerIdentityId: server.homeId,
-                attribution: { serverId, accountId: server.guest.accountId, machineId: machine.id, installationId: machine.installationId } }))),
+                attribution: { serverId, accountId: server.guest.accountId, machineId: machine.id, installationId: machine.installationId } })))(),
     };
 }
 
@@ -355,6 +401,10 @@ async function prepareDaemonHome(f: Pick<Awaited<ReturnType<typeof fixture>>, 'd
         installationId: f.machine.installationId, createdAt: Date.now(),
         publicKey: Buffer.from(f.machine.keys.publicKey).toString('base64url'),
         privateKey: Buffer.from(f.machine.keys.secretKey).toString('base64url') }), { mode: 0o600 });
+    // The coordinator looks at the Run's folder through the daemon's plugin runtime.
+    const pluginRuntime = await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () =>
+        resolveExecutablePluginRuntimeRegistry({ pluginIds: ['happier.agent.claude'] }) });
+    await pluginRuntime.release();
     return { home, serverId };
 }
 
@@ -403,7 +453,7 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
     let nativeSession: Awaited<ReturnType<ApiClient['sessionSyncClient']>> | undefined;
     const boundaries = { nativeLaunches: 0, trackedOpenStatus: null as string | null,
         publisherClaimStatus: null as string | null,
-        startupStates: [] as string[], startupErrorCodes: [] as string[], startupCompleted: false,
+        outcomeReason: null as string | null, startupStates: [] as string[], startupErrorCodes: [] as string[], startupCompleted: false,
         transcriptLookups: 0, turnProjectionReads: 0,
         sessionActive: null as boolean | null, sessionAgentStatePresent: false };
     onTestFailed(() => console.info('Workflow Session boundary diagnostics', { ...boundaries,
@@ -435,7 +485,19 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
     const operations = createHostActionOperationRuntime({ machineId: f.machine.id,
         custodyBinding: { serverId: daemon.serverId, installationId: f.machine.installationId },
         resolveAccountId: async () => f.server.custodianAccountId });
-    const operationReceiver = new RpcHandlerManager({ scopePrefix: f.machine.id, encryptionMode: 'plain', logger: () => {} });
+    // The computer's own receiver: it asks the real Home whether an arriving requester may still use the computer.
+    const operationReceiver = new RpcHandlerManager({ scopePrefix: f.machine.id, encryptionMode: 'plain', logger: () => {},
+        authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: f.machine.id,
+            resolveInstallationId: () => f.machine.installationId, resolveCustodianAccountId: async () => f.server.custodianAccountId,
+            verifyMachineAdmission: async ({ context, method, signal }) => readMachineRpcAdmissionCurrent({ context, method,
+                privateKey: f.machine.keys.secretKey, daemonToken: f.server.token, serverHttpBaseUrl: f.server.baseUrl,
+                ...(signal ? { signal } : {}) }) }) });
+    registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: operationReceiver,
+        directoryPreflightAdmission: createFilesystemEffectAdmission({ readAgentIsolation: () => ({ enabled: false,
+            status: { kind: 'disabled' }, workspaceRoots: [] }), resolveHomeServerIdentityId: async () => f.server.homeId,
+            resolveHostIdentity: async () => ({ custodianAccountId: f.server.custodianAccountId, machineId: f.machine.id,
+                installationId: f.machine.installationId }) }) });
+    registerDaemonContributionRegistryProjectionHandler(operationReceiver);
     registerActionOperationRpcHandlers(operationReceiver, operations.handlers);
     const spawnHandler = createMachineSessionSpawnRpcHandler({ serverId: daemon.serverId, handlers: {
         stopSession: async () => ({ status: 'stopped' }),
@@ -481,8 +543,9 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
         boundaries.trackedOpenStatus = result.status;
         return result;
     } });
-    const machine = new ApiMachineClient(f.server.token, { id: f.machine.id, encryptionMode: 'plain', metadata: null,
-        metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' });
+    const machine = new ApiMachineClient(f.machine.token, { id: f.machine.id, encryptionMode: 'plain', metadata: {
+        host: 'shared-machine', platform: process.platform, happyCliVersion: '0.0.0-test', homeDir: daemon.home,
+        happyHomeDir: daemon.home, happyLibDir: daemon.home }, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' });
     cleanups.push(() => machine.shutdown());
     Reflect.set(machine, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
         if (event !== SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1) throw new Error(`unexpected_provider_event:${event}`);
@@ -521,34 +584,26 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
             transcriptAnchors: { startUserMessageSeq: userSeq, userMessageSeqs: [userSeq], finalAssistantMessageSeq: assistantSeq, endSeqInclusive: assistantSeq } });
         return SessionPendingEnqueueByMachineResponseV1Schema.parse({ v: 1, result: { status: 'accepted', localId: request.localId } });
     } }));
-    const coordinateForRequester = (requester: { credentials: StoredCredentials; attribution: RequesterWorkAttributionV1 }) => {
+    const coordinateForRequester: NonNullable<Parameters<typeof startAutomationWorker>[0]['coordinateWorkflowRun']> = async (claim, requester) => {
+        if (!requester) throw new Error('worker_requester_custody_missing');
         const requesterTransport = createWorkflowRunMachineTransport({ runId, credentials: requester.credentials,
-            requesterWorkAttributionV1: requester.attribution,
+            requesterWorkAttributionV1: requester.attribution, machineAdmission: claim.machineAdmission,
             boundary: { serverId: daemon.serverId, serverHttpBaseUrl: f.server.baseUrl, happyHomeDir: daemon.home,
                 getObservedServerIdentityId: () => f.server.homeId }, isCurrent: async () => true,
             transport: { machineId: f.machine.id, invoke: (method, input, options) => operationReceiver.invokeLocal(method, input, options) } });
         cleanups.push(() => requesterTransport.dispose());
-        return createProductionWorkflowRunCoordinator({ token: requester.credentials.token, accountId: requester.attribution.accountId,
-        requesterWorkAttributionV1: requester.attribution,
-        machineId: f.machine.id, storage: createWorkflowRunStorageClient({ token: requester.credentials.token,
-            machineId: f.machine.id, serverHttpBaseUrl: f.server.baseUrl,
-            createPublisherHeader: async ({ path, body }) => f.server.publisherHeader({ machineId: f.machine.id, path, body }) }),
-        resolveAccountEncryption: async () => {
-            const current = await resolveAutomationWorkerAccountEncryption({ token: requester.credentials.token,
-                credentials: requester.credentials });
-            if (current.kind !== 'available') throw new Error('worker_requester_encryption_unavailable');
-            return current;
-        },
-        isAcceptedAuthorizationCurrent: createWorkflowAcceptedAuthorizationCurrentness({ accountId: requester.attribution.accountId,
-            listAccountApiTokens: async () => { throw new Error('host_principal_has_no_api_token'); }, resolveCurrentPluginOccurrenceId: async () => null,
-            resolveCurrentPluginSourceCustody: async () => null, isMediatedSourceCurrent: async () => false }),
-        resolveControllerContext: async () => ({ surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-            callerPermissionMode: 'safe-yolo', serverId: requester.attribution.serverId, serverIdentityId: f.server.homeId,
-            runtimeAccountId: requester.attribution.accountId }),
-        execution: { credentials: requester.credentials, serverId: requester.attribution.serverId, serverIdentityId: f.server.homeId,
-            resolveExistingSessionConversation: input => resolveWorkflowSessionConversation({ ...input, credentials: requester.credentials }),
+        const savedSecretOperationContext = await requesterTransport.resolveSavedSecretOperationContext();
+        if (!savedSecretOperationContext) throw new Error('guest_settings_unavailable');
+        return await createProductionDaemonWorkflowRuntime({ credentials: requester.credentials,
+            accountId: requester.attribution.accountId, serverId: daemon.serverId }).createCoordinatorForMachine({
+            machineId: f.machine.id, serverIdentityId: f.server.homeId, savedSecretOperationContext,
+            installationIdentity: { installationId: f.machine.installationId, privateKey: f.machine.keys.secretKey },
+            requesterWorkAttributionV1: requester.attribution,
+            machineActionDirectTargetTransport: requesterTransport.transport, runActionOperation: requesterTransport.runActionOperation,
+            resolveActionRequesterContext: requesterTransport.resolveActionRequesterContext,
             sessionStartup: async input => {
                 const prepared = await prepareWorkflowSessionRequester({ credentials: requester.credentials, attribution: requester.attribution,
+                    savedSecretOperationContext,
                     machineAdmission: { actorAccountId: requester.attribution.accountId, custodianAccountId: f.server.custodianAccountId },
                     boundary: { serverId: daemon.serverId, serverHttpBaseUrl: f.server.baseUrl, happyHomeDir: daemon.home,
                         getObservedServerIdentityId: () => f.server.homeId }, verifyMachineAdmissionCurrent: async () => true });
@@ -559,6 +614,10 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
                     await input.onObservation?.(operation);
                 } }, {
                 serverId: daemon.serverId, machineId: f.machine.id, observeExecution: operations.observeExecution,
+                // The daemon reaches its own computer directly, as `startDaemon` hands it over.
+                machineActionDirectTargetTransport: requesterTransport.transport, runActionOperation: requesterTransport.runActionOperation,
+                readMachineMetadataSnapshot: () => machine.getMachineMetadataSnapshot(),
+                sessionCreationInstallation: { installationId: f.machine.installationId, privateKey: f.machine.keys.secretKey },
                 rpcContext: { requesterSessionBootstrap: prepared.admitted },
                 transport: operation => ({ spawn: (request, options) => spawnHandler(request, { ...options,
                     localActionContext: operation, requesterSessionBootstrap: prepared.admitted }),
@@ -574,15 +633,9 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
                 return result;
             },
             machineAdmissionTransport: (request, options) => machine.enqueueSessionPendingByMachine(request, options),
-            detachedRun: { actionExecutor: createActionExecutor(createUnavailableActionTransportDeps()),
-                buildActionContext: async () => ({ surface: 'cli', authority: 'present_user' }) },
-        }, workspaceScm: createGitWorkflowWorkspaceTestDependencies(),
-        prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: { project: {
-            machineId: f.machine.id, directory: f.directory, checkoutRootPath: f.directory,
-        } } }), onCommittedTransition: async () => {}, onReviewEntered: async () => {},
-    });
+        })(claim);
     };
-    type Outcome = Awaited<ReturnType<ReturnType<typeof createProductionWorkflowRunCoordinator>>>;
+    type Outcome = Awaited<ReturnType<typeof coordinateForRequester>>;
     let complete!: (result: Outcome) => void;
     let fail!: (error: unknown) => void;
     const completion = new Promise<Outcome>((resolve, reject) => { complete = resolve; fail = reject; });
@@ -599,9 +652,12 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
                     expect(requester.credentials.token === f.credentials.token).toBe(true);
                     executionCredentials = requester.credentials;
                     await assertSiblingCannotInitialize(claim);
+                    // Even a start Home had already signed is refused once the access is gone.
+                    const nextStart = await f.prepareGuestStart();
                     await f.server.revokeGuest(f.machine.id);
-                    await expect(f.admit()).rejects.toMatchObject({ code: 'target_unavailable', response: { status: 422 } });
-                    const result = await coordinateForRequester(requester)(claim);
+                    await expect(nextStart()).rejects.toMatchObject({ code: 'target_unavailable', response: { status: 422 } });
+                    const result = await coordinateForRequester(claim, requester);
+                    if ('reason' in result) boundaries.outcomeReason = result.reason ?? null;
                     complete(result);
                     return result;
                 } catch (error) { fail(error); throw error; }
@@ -629,10 +685,6 @@ it.each([['Can steer', 'edit'], ['Can view', 'view']] as const)(
     'sends a message from a scheduled Run and from "Run now" as a guest with %s may', async (_access, level) => {
     const f = await fixture();
     const { home, serverId } = await prepareDaemonHome(f);
-    // The coordinator looks at the Run's folder through the daemon's plugin runtime.
-    const pluginRuntime = await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () =>
-        resolveExecutablePluginRuntimeRegistry({ pluginIds: ['happier.agent.claude'] }) });
-    await pluginRuntime.release();
     const attribution = { serverId, accountId: f.server.guest.accountId,
         machineId: f.machine.id, installationId: f.machine.installationId };
     const sessionId = await f.server.shareSession(f.machine.id, level);

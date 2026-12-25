@@ -5,7 +5,8 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { setMachineAccessGrantInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { makeShareEligibleForTest } from './shareEligibility.testkit';
-import { createSignedAccountContentBinding } from './accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from './accountEncryption';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { materializeWorkflowAcceptedSnapshotFixture } from './workflowAcceptedSnapshot';
@@ -13,12 +14,20 @@ import { fetchOtherComputerSignIn } from './otherComputerSignIn.testkit';
 import { startWorkflowApprovedOperationServer } from './workflowApprovedOperationServer.testkit';
 
 /** Existing real HTTP/auth/storage fixture, with the grant owned by Machine access. */
-export async function startWorkflowSharedMachineServer(input: Readonly<{ contentPublicKey?: Uint8Array }> = {}) {
+export async function startWorkflowSharedMachineServer(input: Readonly<{ encryptedGuest?: true }> = {}) {
     const server = await startWorkflowApprovedOperationServer({ workflowSessions: true });
     try {
-        const guest = await db.account.create({ data: input.contentPublicKey
-            ? { ...createSignedAccountContentBinding(input.contentPublicKey), encryptionMode: 'e2ee' }
-            : { encryptionMode: 'plain' } });
+        const encryptedGuest = input.encryptedGuest ? await createEnrolledE2eeFixtureAccount() : null;
+        const guest = encryptedGuest ?? await db.account.create({ data: { encryptionMode: 'plain' } });
+        // What an updated computer registers: it keeps a guest's work apart, and has the key an encrypted guest's start is sealed to.
+        for (const machine of server.machines) {
+            await db.machine.update({ where: { id: machine.id }, data: { operationProtocolCapabilitiesRevision: { increment: 1 },
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                    requesterExecutionIsolation: { protocolVersions: [1] } } } });
+            if (!encryptedGuest) continue;
+            const { publicKey } = await createXWingDraft11Recipient(crypto.getRandomValues(new Uint8Array(32)));
+            await db.machine.update({ where: { id: machine.id }, data: { installationXWingPublicKey: Uint8Array.from(publicKey) } });
+        }
         const foreign = await server.createForeignAccount();
         await makeShareEligibleForTest(server.accountId, guest.id);
         for (const machine of server.machines) {
@@ -33,6 +42,8 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ content
             ...server,
             custodianAccountId: server.accountId,
             guest: { accountId: guest.id, currentness,
+                /** What an encrypted guest's own device holds. */
+                encryption: encryptedGuest?.cliEncryption ?? null,
                 /** The guest's own App sign-in. */
                 token: guestToken,
                 /** What the guest's work on that shared Machine signs in with, made by this Home. */
