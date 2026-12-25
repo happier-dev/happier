@@ -2259,6 +2259,19 @@ describe('provider connection service', () => {
     const settings = readRetainedProviderSettingsFixture(h.getRaw()).settings;
     expect(readOwnRecordValue(settings.secretBindingsByConnectionId, 'pc_local_shared')?.byMachineId)
       .toEqual({ 'machine-a': { apiKey: sharedSecretRef } });
+
+    // Found again as this connection: enabling it without naming a key keeps the one it has.
+    const [found] = await h.discoveryCandidates();
+    h.discoveryCandidates.mockResolvedValue([{ ...found!, connection: { status: 'matched', connectionId: ProviderConnectionIdSchema.parse('pc_local_shared') } }]);
+    const again = () => h.service.enableDetected({ action: 'enableDetected', machineId: 'machine-a', connectionId: 'pc_local_shared',
+      candidateId, displayName: null, savedSecretId: null });
+    await expect(again()).resolves.toMatchObject({ status: 'success', authorized: true });
+    expect(readOwnRecordValue(readRetainedProviderSettingsFixture(h.getRaw()).settings.secretBindingsByConnectionId, 'pc_local_shared')?.byMachineId)
+      .toEqual({ 'machine-a': { apiKey: sharedSecretRef } });
+
+    await h.service.bindSecret({ action: 'bindSecret', machineId: 'machine-a', connectionId: 'pc_local_shared',
+      credentialSlotId: 'apiKey', savedSecretId: null, scope: 'machine' });
+    await expect(again()).resolves.toMatchObject({ status: 'error', error: { code: 'provider_secret_missing' } });
   });
 
   it('never starts or mutates an adopted aggregator process while enabling and deleting its connection', async () => {

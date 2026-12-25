@@ -16,6 +16,7 @@ import { providerManagedPurposeBindingError, resolveManagedProviderPurposeBindin
 import { isRemoteProviderGatewayPlacement } from '@/providers/managed/gatewayPlacement';
 import { createProviderOperationLifetime } from '@/providers/operationLifetime';
 import { prepareProviderConnectionCreationV1 } from '@happier-dev/protocol/providers/connections/creationV1';
+import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { errorForProviderResolution, type ProviderConnectionServiceContext } from './context';
 import { bindProviderConnectionSecret, setProviderConnectionGrant } from './grants';
 import {
@@ -82,16 +83,20 @@ export function createProviderLocalOperations(context: ProviderConnectionService
       }) };
     }
     const credential = contribution.definition.credential;
-    if ((credential?.required === true && input.savedSecretId === null)
+    const matchedConnectionId = candidate.connection.status === 'matched'
+      ? candidate.connection.connectionId
+      : null;
+    // A connection that is found again keeps its key when none is named.
+    const savedSecretId = input.savedSecretId ?? (matchedConnectionId && credential
+      ? resolveProviderSecretBindingIdV1(readSnapshotSettings(snapshot), matchedConnectionId, input.machineId, credential.slotId)
+      : null);
+    if ((credential?.required === true && savedSecretId === null)
       || (credential === undefined && input.savedSecretId !== null)) {
       return { status: 'error', error: createProviderErrorV1(
         credential === undefined ? 'provider_credential_transport_unavailable' : 'provider_secret_missing',
         { connectionId: input.connectionId, machineId: input.machineId },
       ) };
     }
-    const matchedConnectionId = candidate.connection.status === 'matched'
-      ? candidate.connection.connectionId
-      : null;
     const allocatedConnectionId = matchedConnectionId ?? input.connectionId;
     const endpointOverrides = buildProviderDiscoveryEndpointOverrides({
       contribution: contribution.definition,
@@ -142,7 +147,7 @@ export function createProviderLocalOperations(context: ProviderConnectionService
         ...settings,
         connections: settings.connections.map((entry) => entry.id === connection.id ? updatedConnection : entry),
       });
-      settings = bindProviderConnectionSecret({
+      if (!matchedConnectionId || input.savedSecretId !== null) settings = bindProviderConnectionSecret({
         settings,
         connectionId: updatedConnection.id,
         machineId: input.machineId,
