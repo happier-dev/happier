@@ -1074,8 +1074,9 @@ it.each(['missing', 'materialized'] as const)('surfaces reclaimed admission with
       .filter(row => row.seq > Number(new URL(String(url)).searchParams.get('afterSeq') ?? 0)) } };
     if (String(url).includes('/pending')) {
       // End an incorrect unbounded observer at its first event wait, allowing
-      // RED to assert the missing visible result without a test timeout.
-      interruptWait = setImmediate(() => controller.abort());
+      // RED to assert the missing visible result without a test timeout. Each
+      // observation reads this list once before it looks for its input.
+      if (evidence === 'missing' || inputReads > 1) interruptWait = setImmediate(() => controller.abort());
       return { status: 200, data: { pending: [] } };
     }
     return await readSessionReadiness(String(url));
