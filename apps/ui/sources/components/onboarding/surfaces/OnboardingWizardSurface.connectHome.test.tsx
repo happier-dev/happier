@@ -160,7 +160,7 @@ describe('first-run custom Home address connection', () => {
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         const { AuthProvider } = await import('@/auth/context/AuthContext');
         const screen = await renderScreen(<AuthProvider initialCredentials={null}><OnboardingWizardSurface
-            layout="portrait" initialStepId="auth_restore" authEntryOptions={authEntryOptions} /></AuthProvider>);
+            layout="portrait" isDesktopShell={false} initialStepId="auth_restore" authEntryOptions={authEntryOptions} /></AuthProvider>);
         try {
             await vi.waitFor(() => expect(screen.findByTestId('restore-open-manual')).not.toBeNull());
             await screen.pressByTestIdAsync('restore-open-manual');
@@ -299,7 +299,7 @@ describe('first-run custom Home address connection', () => {
         );
         try {
             const screen = await renderScreen(<AuthProvider initialCredentials={null}><OnboardingWizardSurface
-                layout="portrait" initialStepId="connect_home"
+                layout="portrait" isDesktopShell={false} initialStepId="connect_home"
                 authEntryOptions={authEntryOptions} onAbandonAuthentication={abandon} /></AuthProvider>);
             try {
                 await typeAndConnect(screen, homeUrl);

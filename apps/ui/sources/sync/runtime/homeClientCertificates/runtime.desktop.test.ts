@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { homeConnectionDescriptorFixture } from '@/dev/testkit/fixtures/homeConnectionFixtures';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDesktopHostInternals, desktopHttpFrame } from '@/dev/testkit/harness/desktopHttpHost';
 
@@ -147,10 +148,11 @@ describe('Tauri managed Home certificate transport', () => {
         const home = {
             kind: 'descriptor',
             authority: 'trusted_enrollment',
-            descriptor: {
-                v: 1, revision: 1, homeServerIdentityId: homeId, canonicalServerUrl: endpoint,
+            descriptor: homeConnectionDescriptorFixture({
+                homeServerIdentityId: homeId,
+                canonicalServerUrl: endpoint,
                 endpoints: [{ kind: 'https', url: endpoint }],
-            },
+            }),
         } as const;
         const host = installDesktop(policy, (url, method) => {
             function response(status: number, body: unknown) {

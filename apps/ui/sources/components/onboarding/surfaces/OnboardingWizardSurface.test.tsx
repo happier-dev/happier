@@ -1525,7 +1525,7 @@ describe('OnboardingWizardSurface', () => {
             layout: 'portrait', isDesktopShell: false, isHomeAuthenticated: false, authEntryOptions,
             onContinueWithHomeAuthentication: (request, context) => {
                 started.push(request.method.id);
-                context.presentOAuthBrowserWait?.({ providerName: 'GitHub', cancel: () => {}, destination: { kind: 'home', label: 'My Home' } });
+                context.presentOAuthBrowserWait?.({ providerName: 'GitHub', cancel: async () => {}, destination: { kind: 'home', label: 'My Home' } });
                 return new Promise<void>((resolve) => context.signal.addEventListener('abort', () => resolve(), { once: true }));
             },
         }));

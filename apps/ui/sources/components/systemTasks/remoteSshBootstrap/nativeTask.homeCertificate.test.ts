@@ -59,7 +59,7 @@ describe('installing a computer over SSH from a phone', () => {
 
         await expect(runNativeRemoteSshBootstrapTask({
             taskId: 'task-a', nativeModule, commandRunner,
-            spec: { protocolVersion: 1, kind: 'remote.ssh.bootstrapMachine.v1', params: {
+            spec: { kind: 'remote.ssh.bootstrapMachine.v1', params: {
                 remoteHostId: 'host-a',
                 ssh: { target: 'dev@10.0.0.5', port: 2222, auth: 'password', password: 'secret' },
                 relay: { relayUrl: homeUrl, webappUrl: homeUrl },

@@ -98,7 +98,8 @@ describe('selectHomeSignInPlatforms', () => {
           plain('GITHUB_CLIENT_ID', 'github'),
         ],
       }),
-    )[0]!;
+    )[0];
+    if (github?.id !== 'github') throw new Error('Expected GitHub as the first sign-in platform');
 
     expect(github.details.map((entry) => entry.key)).toEqual([
       'GITHUB_REDIRECT_URL',

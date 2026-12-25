@@ -36,7 +36,7 @@ function renderScreen(children: React.ReactNode) {
     return renderFixtureScreen(<AuthProvider initialCredentials={null}>{children}</AuthProvider>);
 }
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { HOME_LOGIN_APPROVALS_HTTP_PATH_V1, buildHomeLoginApprovalDecisionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
@@ -223,7 +223,7 @@ describe('Home approval visible continuation', () => {
             expect(screen.getTextContent()).toContain(t('homeDeviceApproval.decisionRecovery'));
         } else {
             const reason = status === 401
-                ? t('server.homes.signInAgainTitle', { name: resolveHomeDisplayLabel(home) })
+                ? t('server.homes.signInAgainTitle', { name: resolveHomeSentenceLabel(home, home.id) })
                 : t('errors.permissionDenied');
             expect(screen.getTextContent()).toContain(reason);
             expect(liveRegionText(screen)).toContain(reason);
