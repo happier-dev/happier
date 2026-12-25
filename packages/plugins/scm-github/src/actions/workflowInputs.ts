@@ -22,7 +22,9 @@ export async function resolveGithubWorkflowRefV1(client: GithubApiClientV1, repo
 function atSelectedRef(error: unknown): never {
   if (error instanceof GithubCiReadError && (error.failure.code === GITHUB_RESPONSE_FAILURE_CODE.notFound
     || error.failure.code === GITHUB_RESPONSE_FAILURE_CODE.unprocessable)) {
-    throw new GithubCiReadError({ ...error.failure, class: 'unknown', code: 'ci_workflow_not_at_ref' });
+    const reason = 'This workflow isn’t on the branch or tag you chose. Choose one that has it.';
+    throw new GithubCiReadError({ ...error.failure, class: 'unknown', code: 'ci_workflow_not_at_ref',
+      detail: error.failure.detail === undefined ? reason : `${reason} ${error.failure.detail}` });
   }
   throw error;
 }

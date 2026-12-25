@@ -93,9 +93,9 @@ describe('immutable workflow acquisition', () => {
     } });
     const client = await createTestGithubApiClient(transport);
     await expect(readGithubTrigger(client, { repository, workflowId: '12', ref: 'topic' }))
-      .rejects.toMatchObject({ failure: { class: 'unknown', code: 'ci_workflow_not_at_ref' } });
+      .rejects.toMatchObject({ failure: { class: 'unknown', code: 'ci_workflow_not_at_ref', detail: expect.stringContaining('isn’t on the branch or tag') } });
     expect(await dispatchGithubWorkflow(client, { repository, workflowId: '12', ref: 'topic', inputs: {} }))
-      .toMatchObject({ kind: 'rejected', failure: { code: 'ci_workflow_not_at_ref' } });
+      .toMatchObject({ kind: 'rejected', failure: { code: 'ci_workflow_not_at_ref', detail: expect.stringContaining('isn’t on the branch or tag') } });
     expect(transport.requests.some(request => request.url.endsWith('/dispatches'))).toBe(false);
   });
   it('does zero work before demand and acquires each repo/path/SHA once, including simultaneous consumers', async () => {
