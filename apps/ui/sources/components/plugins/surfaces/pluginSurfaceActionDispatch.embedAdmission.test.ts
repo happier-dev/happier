@@ -45,8 +45,10 @@ afterAll(() => vi.unstubAllGlobals());
 it.each([
     { name: 'does not borrow a Channels page confirmation for an API-token credential',
         action: 'bindingCreate', admissionOnly: true, refusal: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE },
-    { name: 'declines the API-token Start conversation before an effect',
-        action: 'conversationStart', admissionOnly: undefined, refusal: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE },
+    { name: 'asks an API-token viewer before Start conversation, although the page skips that question for the person',
+        action: 'conversationStart', admissionOnly: true, refusal: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE },
+    { name: 'refuses the API-token Start conversation before an effect, its schema being unreachable',
+        action: 'conversationStart', admissionOnly: undefined, refusal: 'plugin_surface_action_schemas_unavailable' },
     { name: 'refuses a binding Execute whose schema is unreachable for the API-token viewer',
         action: 'bindingCreate', admissionOnly: undefined, refusal: 'plugin_surface_action_schemas_unavailable' },
 ] as const)('embedded Channels Execute: $name', async ({ action, admissionOnly, refusal }) => {
