@@ -288,7 +288,7 @@ describe('SessionParticipantComposer auth send surface', () => {
         const refusal = createNotAuthenticatedError();
         const send = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-auth-surface.example.test',
             serverIdentityId: 'srv_auth_surface', accountId, machineId: 'machine-1', actionId: 'session.message.send', tokenEpoch: 0,
-            requesterInvocation: 'optional', failure: () => ({ errorCode: refusal.code, error: refusal.message }),
+            requesterInvocation: 'optional', failure: () => ({ errorCode: 'not_authenticated', error: refusal.message }),
             execute: input => { submittedSessionIds.push((input as { sessionId: string }).sessionId); return {}; } });
         connection = await restoreServerAccountForTest({
             serverUrl: 'https://server-auth-surface.example.test',

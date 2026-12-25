@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-import { BrowserOpenViewCommandV1Schema, type BrowserOpenViewCommandV1 } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -22,7 +22,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
     useWindowDimensions: () => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }),
 }));
 // The Machine opens the view and lists it; everything else is real.
-let openedView: BrowserOpenViewCommandV1 | undefined;
+let openedView: ReturnType<typeof BrowserOpenViewCommandV1Schema.parse> | undefined;
 let browserOpen: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 const runtime = installSessionPaneRuntimeTestHarness({ scopeId: 'project:wr_services',
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },

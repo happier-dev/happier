@@ -316,12 +316,13 @@ describe('Sync mounted Artifact inventory demand', () => {
                     project: { serverId: scope.serverId, projectId: 'project' }, reviewedEffectDigest: 'b'.repeat(64), reviewedEffect: {} },
             } } });
         const header = buildApprovalRequestArtifactHeaderV1(approval);
-        expect(typeof header.approvalSubjectKey).toBe('string');
+        const subjectKey = header.approvalSubjectKey;
+        if (typeof subjectKey !== 'string') throw new Error('The waiting start names no Project to file it under');
         const { LocalServiceStartApprovalReviewV1Schema } = await import('@happier-dev/protocol/local/services/launcher/v1');
         LocalServiceStartApprovalReviewV1Schema.parse(approval.preview && typeof approval.preview === 'object'
             && 'serviceStartReview' in approval.preview ? approval.preview.serviceStartReview : null);
         // The writer files a start under its Project, so one read asks for that Project's starts alone.
-        const startKind = approvalArtifactSubjectIndexedKindV1(header.approvalSubjectKey!);
+        const startKind = approvalArtifactSubjectIndexedKindV1(subjectKey);
         const pending: Artifact = { ...fixture.inventory[0]!, id: '11111111-1111-4111-8111-999999999801',
             kindHint: startKind, ...deriveApprovalArtifactQueryHintsV1(header),
             header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }) };
