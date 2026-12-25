@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
-import { spawnSleepyDetachedProcess } from './testkit/fakeDaemonLifecycle.testkit';
+import { spawnSleepyDaemonProcess } from './testkit/fakeDaemonLifecycle.testkit';
 
 const { readFileSyncMock, readFileMock } = vi.hoisted(() => ({ readFileSyncMock: vi.fn(), readFileMock: vi.fn() }));
 // Only the filesystem boundary is replaced; selection, definitions and status remain real.
@@ -35,6 +35,7 @@ const envScope = createEnvKeyScope([
 
 describe('multiDaemon daemon ownership path resolution', () => {
   let homeDir = '';
+  let daemonProcess: ReturnType<typeof spawnSleepyDaemonProcess> | undefined;
 
   beforeEach(async () => {
     const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
@@ -46,7 +47,9 @@ describe('multiDaemon daemon ownership path resolution', () => {
     envScope.patch({ HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: undefined });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await daemonProcess?.kill();
+    daemonProcess = undefined;
     envScope.restore();
     if (homeDir && homeDir.startsWith(tmpdir())) {
       try {
@@ -146,11 +149,12 @@ describe('multiDaemon daemon ownership path resolution', () => {
 
     const serverDir = join(homeDir, 'servers', 'cloud');
     mkdirSync(serverDir, { recursive: true });
+    daemonProcess = spawnSleepyDaemonProcess();
     writeFileSync(
       join(serverDir, 'daemon.state.json'),
       JSON.stringify(
         {
-          pid: process.pid,
+          pid: daemonProcess.pid,
           httpPort: 7778,
           startedAt: Date.now(),
           startedWithCliVersion: '0.1.1',
@@ -167,7 +171,7 @@ describe('multiDaemon daemon ownership path resolution', () => {
     const entries = await listDaemonStatusesForAllKnownServers();
     const cloud = entries.find((entry) => entry.serverId === 'cloud');
     expect(cloud?.daemonStatePath).toBe(join(serverDir, 'daemon.state.json'));
-    expect(cloud?.daemon.pid).toBe(process.pid);
+    expect(cloud?.daemon.pid).toBe(daemonProcess.pid);
     expect(cloud?.daemon.running).toBe(true);
   });
 
@@ -204,11 +208,12 @@ describe('multiDaemon daemon ownership path resolution', () => {
     const serverDir = join(homeDir, 'servers', 'cloud');
     mkdirSync(serverDir, { recursive: true });
     writeFileSync(join(serverDir, 'daemon.state.json'), '{not-json', 'utf-8');
+    daemonProcess = spawnSleepyDaemonProcess();
     writeFileSync(
       join(serverDir, 'daemon.dev.state.json'),
       JSON.stringify(
         {
-          pid: process.pid,
+          pid: daemonProcess.pid,
           httpPort: 7779,
           startedAt: Date.now(),
           startedWithCliVersion: '0.1.2',
@@ -225,7 +230,7 @@ describe('multiDaemon daemon ownership path resolution', () => {
     const entries = await listDaemonStatusesForAllKnownServers();
     const cloud = entries.find((entry) => entry.serverId === 'cloud');
     expect(cloud?.daemonStatePath).toBe(join(serverDir, 'daemon.dev.state.json'));
-    expect(cloud?.daemon.pid).toBe(process.pid);
+    expect(cloud?.daemon.pid).toBe(daemonProcess.pid);
     expect(cloud?.daemon.running).toBe(true);
   });
 
@@ -276,35 +281,31 @@ describe('multiDaemon daemon ownership path resolution', () => {
       'utf-8',
     );
 
-    const sleepy = spawnSleepyDetachedProcess();
-    try {
-      writeFileSync(
-        join(serverDir, 'daemon.dev.state.json'),
-        JSON.stringify(
-          {
-            pid: sleepy.pid,
-            httpPort: 7781,
-            startedAt: Date.now(),
-            startedWithCliVersion: '0.1.4',
-          },
-          null,
-          2,
-        ),
-        'utf-8',
-      );
+    daemonProcess = spawnSleepyDaemonProcess();
+    writeFileSync(
+      join(serverDir, 'daemon.dev.state.json'),
+      JSON.stringify(
+        {
+          pid: daemonProcess.pid,
+          httpPort: 7781,
+          startedAt: Date.now(),
+          startedWithCliVersion: '0.1.4',
+        },
+        null,
+        2,
+      ),
+      'utf-8',
+    );
 
-      vi.resetModules();
-      const { listDaemonStatusesForAllKnownServers } = await import('./multiDaemon');
+    vi.resetModules();
+    const { listDaemonStatusesForAllKnownServers } = await import('./multiDaemon');
 
-      const entries = await listDaemonStatusesForAllKnownServers();
-      const cloud = entries.find((entry) => entry.serverId === 'cloud');
-      expect(cloud?.daemonStatePath).toBe(join(serverDir, 'daemon.dev.state.json'));
-      expect(cloud?.daemon.pid).toBe(sleepy.pid);
-      expect(cloud?.daemon.running).toBe(true);
-      expect(cloud?.daemon.staleStateFile).toBe(false);
-    } finally {
-      await sleepy.kill();
-    }
+    const entries = await listDaemonStatusesForAllKnownServers();
+    const cloud = entries.find((entry) => entry.serverId === 'cloud');
+    expect(cloud?.daemonStatePath).toBe(join(serverDir, 'daemon.dev.state.json'));
+    expect(cloud?.daemon.pid).toBe(daemonProcess.pid);
+    expect(cloud?.daemon.running).toBe(true);
+    expect(cloud?.daemon.staleStateFile).toBe(false);
   });
 
   it('reports for each server the background service that serves it: its pinned service, or the default one for the selected server', async () => {

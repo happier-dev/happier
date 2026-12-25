@@ -2,10 +2,10 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createTempDirSync } from '../src/testkit/fs/tempDir';
-import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, WORKSPACE_BUNDLE_LOCK_TIMEOUT_ERROR_CODE, withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
+import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 import { main, resolveDistDir } from './rmDist.mjs';
 
 const workspaceBundleLockModulePath = fileURLToPath(
@@ -58,6 +58,7 @@ describe('rmDist', () => {
       writeFileSync(join(rootDir, 'package-dist', 'index.mjs'), 'export const previous = true;\n', 'utf8');
       process.chdir(rootDir);
 
+      vi.stubEnv('HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED', '0');
       const lockPath = resolve(rootDir, '.project', 'tmp', 'cli-shared-deps-build.lock');
       await withWorkspaceBundleLock(
         async () => {
@@ -65,23 +66,15 @@ describe('rmDist', () => {
             main(['node', 'rmDist.mjs'], {
               lockModulePath: workspaceBundleLockModulePath,
               lockPath,
-              lockTimeoutMs: 50,
-              lockPollIntervalMs: 10,
-              lockStaleAfterMs: 1_000,
             }),
-          ).rejects.toMatchObject({ code: process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED === '0'
-            ? WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE : WORKSPACE_BUNDLE_LOCK_TIMEOUT_ERROR_CODE });
+          ).rejects.toMatchObject({ code: WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE });
           expect(existsSync(join(rootDir, 'dist'))).toBe(true);
           expect(existsSync(join(rootDir, 'package-dist', 'index.mjs'))).toBe(true);
         },
-        {
-          lockPath,
-          timeoutMs: 2_000,
-          pollIntervalMs: 10,
-          staleAfterMs: 1_000,
-        },
+        { lockPath },
       );
     } finally {
+      vi.unstubAllEnvs();
       process.chdir(originalCwd);
       rmSync(rootDir, { recursive: true, force: true });
     }
