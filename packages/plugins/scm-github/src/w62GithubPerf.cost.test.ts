@@ -169,15 +169,12 @@ describe('W62 scm-github perf cost contracts', () => {
         headers: { 'x-ratelimit-remaining': '5000' },
         body: new TextEncoder().encode('[]'),
       }),
-      requestManualRedirect: async () => {
-        throw new Error('unused');
-      },
     };
     const endpoint: ConversationResolvedEndpointV1 = {
-      endpointId: 'ep-1',
-      conversationId: 'github:77:pr:7',
-      kind: 'thread',
-      displayName: '#7',
+      id: 'github:77:pr:7',
+      kind: 'githubPullRequest',
+      audience: 'shared',
+      pullRequest: { repository: 'acme/widgets', number: 7 },
     };
     const parseSpy = vi.spyOn(Date, 'parse');
     const result = await collectGithubPullRequestUpdates({
