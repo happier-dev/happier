@@ -747,6 +747,35 @@ describe('UniversalSearchController exact Home scope', () => {
         expect(resolved.resultHint).toBe('Offline: Cedar Workshop');
     });
 
+    it('updates Messages after the Machine in a search address becomes known and reachable', async () => {
+        fixture.featureEnabled = { search: false, 'memory.search': true };
+        fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'already-loaded' } };
+        fixture.daemonRpc.mockImplementation(async call => {
+            if (call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET) return DEFAULT_MEMORY_SETTINGS;
+            throw new Error(`Unexpected Memory RPC: ${call.method}`);
+        });
+        const { UniversalSearchController } = await import('./UniversalSearchController');
+        const { resolveUniversalSearchRouteInitialScope } = await import('./universalSearchScope');
+        const screen = await renderScreen(<UniversalSearchController commands={[]} initialQuery="slack water"
+            initialScope={resolveUniversalSearchRouteInitialScope({ serverId: HOME_B, machineId: 'workshop' })}
+            presentation="modal" onRequestClose={vi.fn()} />);
+        const rendered = () => JSON.stringify(screen.tree.toJSON());
+        await vi.waitFor(async () => {
+            await act(async () => { await flushHookEffects({ cycles: 4, turns: 2 }); });
+            expect(rendered()).toContain('Offline: This machine');
+        });
+        await act(async () => {
+            storage.getState().applyMachines([createMachineFixture({
+                id: 'workshop', active: true, activeAt: Date.now(),
+            })], false, { sourceServerId: HOME_B });
+        });
+        await vi.waitFor(async () => {
+            await act(async () => { await flushHookEffects({ cycles: 4, turns: 2 }); });
+            expect(rendered()).toContain('No messages match');
+            expect(rendered()).not.toContain('Offline:');
+        });
+    });
+
     it('keeps mixed memory hits and opens their named topic through the qualified document route', async () => {
         fixture.featureEnabled['memory.search'] = true;
         fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };

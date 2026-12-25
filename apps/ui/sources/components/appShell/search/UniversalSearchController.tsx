@@ -93,7 +93,7 @@ import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTar
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 import { createWorkspaceRefScopeFinder, findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
-import { useMachinePresenceSummaries, useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useMachinePresenceSummaries, useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isWorkspaceScopeReachable } from '@/sync/domains/workspaces/workspaceReachability';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -192,6 +192,8 @@ type PendingActivation = Readonly<{
     machineClientPluginId?: string;
 }>;
 const MEMORY_SEARCH_CORPORA: readonly MemorySearchCorpusV1[] = ['documents', 'sessions', 'external_transcripts'];
+const sameMachineReachability = (left: MachinePresenceSummary, right: MachinePresenceSummary) =>
+    left.reachability === right.reachability;
 
 function useUniversalSearchDynamicCache(
     scope: UniversalSearchScopeSeed,
@@ -664,6 +666,14 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
 
     const conversationScopeKey = buildUniversalSearchScopeKeyFromSeed(scope);
     const conversationMachineNames = canonicalScopeServerId ? sessionMachineNamesByServerId.get(canonicalScopeServerId) : undefined;
+    const indexedConversationMachineId = scope.machineScope === 'all' ? null : scope.machineId ?? memoryProvider.daemonTarget?.machineId ?? null;
+    const searchesMachineConversations = selectedCredentialIsCurrent && memoryProvider.conversation?.daemonEnabled === true;
+    const conversationMachinePresence = useMachinePresenceSummary(canonicalScopeServerId,
+        searchesMachineConversations ? indexedConversationMachineId : null, selectedCredentialBinding, sameMachineReachability);
+    // Messages reuse a settled query until the Machines it searches or their reachability change.
+    const conversationMachineKey = !searchesMachineConversations ? '' : indexedConversationMachineId
+        ? JSON.stringify([indexedConversationMachineId, conversationMachinePresence.reachability])
+        : JSON.stringify(pluginHomeMachineIds.map((id, index) => [id, pluginHomePresence[index]?.reachability]));
     const transcript = React.useMemo<UniversalSearchSource>(() => {
         if (!canonicalScopeServerId || !scope.accountId) return { status: 'absent' };
         if (!selectedCredentialIsCurrent || !memoryProvider.queryAvailable || !memoryProvider.conversation) {
@@ -673,7 +683,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         const providers = memoryProvider.conversation;
         return {
             status: 'ready',
-            resolverKey: `conversations:${conversationScopeKey}:${homeCredentialRevision}:${JSON.stringify(providers)}:${isSessionVisible.cacheKey}`,
+            resolverKey: `conversations:${conversationScopeKey}:${homeCredentialRevision}:${JSON.stringify(providers)}:${isSessionVisible.cacheKey}:${conversationMachineKey}`,
             resolve: async (value, signal, onProgress) => {
                 const lifetime = selectedCredentialBinding;
                 if (!lifetime?.isCurrent() || lifetime.accountId !== scope.accountId) return [];
@@ -741,8 +751,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     onProgress: onProgress ? response => {
                         if (!signal.aborted && lifetime.isCurrent()) onProgress(project(response));
                     } : undefined,
-                    ...(scope.machineScope !== 'all' && (scope.machineId || memoryProvider.daemonTarget)
-                        ? { machineIds: [scope.machineId ?? memoryProvider.daemonTarget!.machineId] } : {}),
+                    ...(indexedConversationMachineId ? { machineIds: [indexedConversationMachineId] } : {}),
                 });
                 if (signal.aborted || !lifetime.isCurrent()) return [];
                 // Progress rows may carry the generic label; the settled result names every hit.
@@ -751,7 +760,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 return project(response);
             },
         };
-    }, [canonicalScopeServerId, conversationMachineNames, conversationScopeKey, homeCredentialRevision, memoryProvider, scope.accountId, scope.machineId, scope.machineScope,
+    }, [canonicalScopeServerId, conversationMachineKey, conversationMachineNames, conversationScopeKey, homeCredentialRevision, indexedConversationMachineId, memoryProvider, scope.accountId, scope.machineScope,
         isSessionVisible, selectedCredentialBinding, selectedCredentialIsCurrent, sessionNameByTarget]);
     const activeSession = React.useMemo(
         () => scope.serverId && scope.accountId && pluginAccount.lifetime?.isCurrent() === true
