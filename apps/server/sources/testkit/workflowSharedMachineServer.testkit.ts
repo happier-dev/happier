@@ -82,7 +82,8 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ encrypt
             /** A whole daemon announces this once its own parts are up; a test that assembles only some of them says it here. */
             announceMessageDelivery: async (machineId: string) => {
                 await db.machine.update({ where: { id: machineId }, data: { operationProtocolCapabilitiesRevision: { increment: 1 },
-                    operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] },
+                    operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                        requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2, 3] },
                         sessionMessageReply: { protocolVersions: [1] } } } });
             },
             countSessionMessages: (sessionId: string) => db.sessionPendingMessage.count({ where: { sessionId } }),

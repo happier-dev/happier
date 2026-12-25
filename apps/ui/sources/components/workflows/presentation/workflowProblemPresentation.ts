@@ -1,5 +1,6 @@
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol/automations/event';
 import {
     readWorkflowOperationProblemCopyV1,
@@ -566,6 +567,9 @@ export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: 
     // Also raised by a computer that holds the key, when one item can't be opened.
     if (code === 'artifact_encryption_material_unavailable' || code === 'encryption_material_unavailable') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.encryptedContentUnavailable',
+    });
+    if (code === 'machine_access_withdrawn' satisfies SessionLifecycleStateReason) return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'session.machineNoLongerAvailable',
     });
     if (code === 'session_reply_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.sessionReplyTimedOut',

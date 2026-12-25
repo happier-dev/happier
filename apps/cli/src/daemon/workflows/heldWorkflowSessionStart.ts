@@ -10,7 +10,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
@@ -111,6 +111,10 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       serverHttpBaseUrl, restrictedSpawnBeforeActionSelection: [], ...(signal ? { signal } : {}),
       ...(ownScope ? { enrolledWorkflowRunStep: { runId, creationKey }, signRequest: signAsThisComputer(token) }
         : { pat: token, authorityCeiling: 'account_automation' as const }) });
+    // The Home names no reason to somebody who may no longer use this computer. It can't be offline: it is the one asking.
+    if (!minted.ok && !ownScope && minted.code === 'target_unavailable' && !minted.diagnostic && !minted.failureCause) {
+      throw new WorkflowSessionCompositionError('machine_access_withdrawn' satisfies SessionLifecycleStateReason);
+    }
     if (!minted.ok) throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
     const { sessionSpawnInstallation, ...signed } = minted.authorization;
     const { binding } = signed;

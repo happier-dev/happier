@@ -2765,7 +2765,12 @@ Start through `WorkflowRequesterDisclosure`; this is presentation of admitted
 Machine facts, not a second admission check. `Can manage` includes Machine use
 and administration, but neither Use nor Manage adds a private Run reader.
 Revocation is enforced at the next Start or fresh Machine read. Already-admitted
-finite work is not cancelled by withdrawing the grant.
+finite work is not cancelled by withdrawing the grant. In an accepted Run, a step
+that is running finishes, and so do later steps that open no Session. A new
+Session is where the withdrawal takes effect: a later step that opens one ends the
+Run with `machine_access_withdrawn`. In the Session of a running step, its own
+computer may still ask for what the step needs; the person's App needs current
+access to start new Agent work there.
 
 Machine `use` admission also permits requester-owned Workflows and schedules.
 Each direct Run and scheduled occurrence consumes the existing Machine-grant

@@ -180,6 +180,12 @@ describe('workflowProblemPresentation', () => {
         });
     });
 
+    it('says that the computer was taken away from the person who started the Run', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'machine_access_withdrawn' })).toMatchObject({
+            message: 'session.machineNoLongerAvailable', repair: 'none', accessibilitySemantics: 'alert',
+        });
+    });
+
     it('names the selected Machine only for a target refusal', () => {
         const context = { machineName: 'Build computer' };
         expect(resolveWorkflowProblemPresentation(actionError('target_unavailable'), undefined, context).message)

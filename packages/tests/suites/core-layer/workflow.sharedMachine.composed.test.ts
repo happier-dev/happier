@@ -16,13 +16,18 @@ import {
     resolveWorkflowRunDataKeyV1, createAccountScopedCryptoMaterialSnapshotV1, WorkflowRunStartRequestV1Schema, encodeBase64,
 } from '@happier-dev/protocol';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import type { WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import type { HeldWorkflowRunV1, WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
+import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionTurnsProjectionV1Schema, buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { createWorkflowRunActionOwner } from '../../../../apps/cli/src/session/actions/workflowRunActions';
 import { createAutomationClaimClient } from '../../../../apps/cli/src/daemon/automation/automationClaimClient';
@@ -54,13 +59,15 @@ import { resolveExternalActionServerRequestHeaders } from '../../../../apps/cli/
 import { ApiMachineClient } from '../../../../apps/cli/src/api/apiMachine';
 import { authorizeMachineRpcRequest, readMachineRpcAdmissionCurrent } from '../../../../apps/cli/src/api/machine/machineRpcAuthorization';
 import { createFilesystemEffectAdmission } from '../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { registerCapabilitiesHandlers } from '../../../../apps/cli/src/rpc/handlers/capabilities';
 import { registerDaemonContributionRegistryProjectionHandler } from '../../../../apps/cli/src/rpc/handlers/daemonContributionRegistryProjection';
 import { registerSessionCreationTargetPreparationRpc } from '../../../../apps/cli/src/session/creation/registerSessionCreationTargetPreparationRpc';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import type { TranscriptMessageLookupResult } from '../../../../apps/cli/src/api/session/transcriptMessageLookup';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '../../../../apps/cli/src/api/session/transcriptMessageLookup';
 import { readSessionMessageReply } from '../../../../apps/cli/src/session/services/sessionMessageReply';
-import type { StoredCredentials } from '../../../../apps/cli/src/persistence';
+import { bindHeldWorkflowRun, type StoredCredentials } from '../../../../apps/cli/src/persistence';
+import { prepareHeldWorkflowSessionStart } from '../../../../apps/cli/src/daemon/workflows/heldWorkflowSessionStart';
 
 const localConfiguration = vi.hoisted(() => ({ paths: {} as Record<string, string> }));
 // Isolate the daemon's OS configuration paths; custody, identity-file reads and
@@ -83,7 +90,8 @@ interface SharedServer {
     readonly homeId: string;
     readonly baseUrl: string;
     readonly guest: { accountId: string; token: string; currentness: AutomationAccountCurrentnessWitnessV1;
-        encryption: Extract<NonNullable<StoredCredentials['encryption']>, { type: 'dataKey' }> | null };
+        encryption: Extract<NonNullable<StoredCredentials['encryption']>, { type: 'dataKey' }> | null;
+        signInFor(machineId: string): Promise<string> };
     readonly currentness: AutomationAccountCurrentnessWitnessV1;
     readonly foreign: { accountId: string; token: string };
     readonly machines: readonly Machine[];
@@ -288,7 +296,35 @@ it('keeps encrypted requester content and recipient keys private in both Account
     expect(JSON.stringify(guestList)).not.toContain(custodianRun!.id);
 });
 
-async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
+it('tells an encrypted guest at the next Session step that the computer was taken away', async () => {
+    const f = await fixture('e2ee');
+    const { serverId } = await prepareDaemonHome(f);
+    await f.admit();
+    const heldRun = f.readHeldRun();
+    if (!heldRun) throw new Error('guest_run_key_unavailable');
+    const token = await f.server.guest.signInFor(f.machine.id);
+    const currentness = await axios.get<unknown>(`${f.server.baseUrl}/v1/account/encryption/currentness`, { headers: { Authorization: `Bearer ${token}` } });
+    const recipient = requireAccountSealCurrentnessProofV1(AccountEncryptionCurrentnessResponseSchema.parse(currentness.data));
+    const credentials = bindHeldWorkflowRun({ token, encryption: null,
+        accountXWingPublicKey: new Uint8Array(Buffer.from(recipient.binding.xWingDraft11Pk, 'base64url')) }, heldRun);
+    const creationKey = `workflow:${heldRun.runId}:private-step`;
+    const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
+        executionTarget: { serverId, machineId: f.machine.id }, directory: { kind: 'path', path: f.directory },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }));
+    const mint = vi.spyOn(axios, 'post');
+    const start = () => runWithServerHttpBaseUrl(f.server.baseUrl, () => prepareHeldWorkflowSessionStart({ credentials, runId: heldRun.runId,
+        creationKey, workDepth: 1, admission: { input, context: { surface: 'cli', authority: 'account_automation' } }, serverId,
+        serverIdentityId: f.server.homeId, serverHttpBaseUrl: f.server.baseUrl, machineId: f.machine.id,
+        installation: { installationId: f.machine.installationId, publicKey: Buffer.from(f.machine.keys.publicKey).toString('base64url'),
+            privateKey: f.machine.keys.secretKey }, isCurrent: async () => true, isAcceptedStep: () => true }));
+    // With access the Home signs this step. This test's computer has no sealing key, so nothing starts.
+    await expect(start()).rejects.toMatchObject({ code: 'credential_scope_denied' });
+    expect(await mint.mock.results.at(-1)!.value).toMatchObject({ status: 200 });
+    await f.server.revokeGuest(f.machine.id);
+    await expect(start()).rejects.toMatchObject({ code: 'machine_access_withdrawn' });
+});
+
+async function fixture(mode: 'plain' | 'e2ee' = 'plain', laterBlocks: WorkflowDefinitionV1['blocks'] = []) {
     const module = await import(serverTestkitPath) as { startWorkflowSharedMachineServer(input?: { encryptedGuest?: true }): Promise<SharedServer> };
     const server = await module.startWorkflowSharedMachineServer(mode === 'e2ee' ? { encryptedGuest: true } : {});
     cleanups.push(() => server.close());
@@ -310,7 +346,7 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
         } },
     }, blocks: [{ kind: 'step', id: 'private-step', document: {
         text: 'SHARED_MACHINE_PRIVATE_PROMPT', references: [], attachments: [],
-    }, input: [], result: { kind: 'text' } }],
+    }, input: [], result: { kind: 'text' } }, ...laterBlocks],
     finalOutput: { kind: 'result', producer: { blockId: 'private-step', scope: { kind: 'current' } }, path: [] } } satisfies WorkflowDefinitionV1;
     const makeOwner = (accountId: string, selectedStorage: typeof storage, selectedEncryption: WorkflowRunAccountEncryptionV1,
         workflowRequesterCustody?: Parameters<typeof createWorkflowRunActionOwner>[0]['workflowRequesterCustody']) => createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: selectedStorage,
@@ -323,7 +359,8 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
             delete: async () => { throw new Error('inline_workflow_has_no_saved_source'); },
         } }),
         resolveEncryption: async () => selectedEncryption,
-        resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+        resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+            readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } }),
         prepareWorkspace: async () => ({ ok: true, workspaceTarget: {
             project: { machineId: machine.id, directory, checkoutRootPath: directory },
         } }),
@@ -340,6 +377,7 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
         actionId: 'workflow.run.start', input: { runId, source: { kind: 'inline', definition } },
         context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
             callerPermissionMode: 'safe-yolo', externalActionTarget: target } }));
+    let heldRun: HeldWorkflowRunV1 | undefined;
     /** The guest's own device asks Home for this start; the shared computer then admits the Run with Home's answer and its own signature. */
     const prepareGuestStart = async (workflowRequesterCustody?: Parameters<typeof makeOwner>[3]) => {
         const actionId = 'workflow.run.start' as const;
@@ -375,10 +413,13 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
                     contentRoot: server.guest.encryption.contentRoot, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes })),
                 launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
                     allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } } } : encryption;
+        if (guestEncryption.kind === 'available') ({ heldRun } = guestEncryption);
         const owner = makeOwner(server.guest.accountId, guestStorage, guestEncryption, workflowRequesterCustody);
         return () => admitWith(owner, runId);
     };
     return { server, machine, directory, credentials, storage, encryption, definition,
+        /** The Run and its key as the guest's device last sent them to the shared computer. */
+        readHeldRun: () => heldRun,
         prepareGuestStart, admit: async () => (await prepareGuestStart())(), admitCustodian: () => admitWith(custodianOwner), custodianStorage,
         admitRetainingRequester: async ({ home, serverId }: { home: string; serverId: string }) => (await prepareGuestStart(
             createWorkflowRequesterCustody({ credentials, happyHomeDir: home,
@@ -408,8 +449,11 @@ async function prepareDaemonHome(f: Pick<Awaited<ReturnType<typeof fixture>>, 'd
     return { home, serverId };
 }
 
-it('runs a guest private Session on a shared Machine; revocation stops the next admission and not admitted work', async () => {
-    const f = await fixture();
+it.each(['while the Session of a step runs', 'before a step opens its Session'] as const)(
+    'runs a guest Workflow on a shared Machine whose access is withdrawn %s', async withdrawn => {
+    const beforeStep = withdrawn === 'before a step opens its Session';
+    // The later step opens no Session.
+    const f = await fixture('plain', [{ kind: 'action', id: 'later', actionId: 'machines.list', input: {} }]);
     const daemon = await prepareDaemonHome(f);
     const admitted = await f.admitRetainingRequester(daemon);
     expect(admitted).toMatchObject({ admission: 'created' });
@@ -492,11 +536,16 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
             verifyMachineAdmission: async ({ context, method, signal }) => readMachineRpcAdmissionCurrent({ context, method,
                 privateKey: f.machine.keys.secretKey, daemonToken: f.server.token, serverHttpBaseUrl: f.server.baseUrl,
                 ...(signal ? { signal } : {}) }) }) });
+    const filesystemEffectAdmission = createFilesystemEffectAdmission({ readAgentIsolation: () => ({ enabled: false,
+        status: { kind: 'disabled' }, workspaceRoots: [] }), resolveHomeServerIdentityId: async () => f.server.homeId,
+        resolveHostIdentity: async () => ({ custodianAccountId: f.server.custodianAccountId, machineId: f.machine.id,
+            installationId: f.machine.installationId }) });
     registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: operationReceiver,
-        directoryPreflightAdmission: createFilesystemEffectAdmission({ readAgentIsolation: () => ({ enabled: false,
-            status: { kind: 'disabled' }, workspaceRoots: [] }), resolveHomeServerIdentityId: async () => f.server.homeId,
-            resolveHostIdentity: async () => ({ custodianAccountId: f.server.custodianAccountId, machineId: f.machine.id,
-                installationId: f.machine.installationId }) }) });
+        directoryPreflightAdmission: filesystemEffectAdmission });
+    // An installed Agent CLI is the OS boundary: any program that starts will do.
+    vi.stubEnv('HAPPIER_CLAUDE_PATH', process.execPath);
+    cleanups.push(async () => { vi.unstubAllEnvs(); });
+    registerCapabilitiesHandlers(operationReceiver, { filesystemEffectAdmission });
     registerDaemonContributionRegistryProjectionHandler(operationReceiver);
     registerActionOperationRpcHandlers(operationReceiver, operations.handlers);
     const spawnHandler = createMachineSessionSpawnRpcHandler({ serverId: daemon.serverId, handlers: {
@@ -535,7 +584,7 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
             } };
         },
     }, awaitAgentSessionOpen: async input => {
-        const result = await awaitTrackedRunnerAgentSessionOpen({ ...input, getTrackedSessions: () => [{
+        const result = await awaitTrackedRunnerAgentSessionOpen({ ...input, subscribeChanges: () => () => {}, getTrackedSessions: () => [{
             pid: 101, startedBy: 'daemon', happySessionId: childId,
             agentRuntimeDaemonServiceAuthorityFilePath: '/private/authority.json',
             agentRuntimeDaemonServiceSessionOpenAttestation: { request: { kind: 'create', sessionId: childId, cwd: f.directory }, providerSessionId: 'native' },
@@ -557,6 +606,7 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
             || !('text' in record.content) || typeof record.content.text !== 'string') throw new Error('missing_provider_prompt');
         if (!nativeSession || !executionCredentials) throw new Error('native_session_publisher_missing');
         prompts.push(record.content.text);
+        if (!beforeStep) await withdraw();
         const meta = 'meta' in record && record.meta && typeof record.meta === 'object' && !Array.isArray(record.meta)
             ? record.meta : undefined;
         // Native transcript observation retains the admitted Workflow metadata;
@@ -584,6 +634,12 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
             transcriptAnchors: { startUserMessageSeq: userSeq, userMessageSeqs: [userSeq], finalAssistantMessageSeq: assistantSeq, endSeqInclusive: assistantSeq } });
         return SessionPendingEnqueueByMachineResponseV1Schema.parse({ v: 1, result: { status: 'accepted', localId: request.localId } });
     } }));
+    const withdraw = async () => {
+        // Even a start Home had already signed is refused once the access is gone.
+        const nextStart = await f.prepareGuestStart();
+        await f.server.revokeGuest(f.machine.id);
+        await expect(nextStart()).rejects.toMatchObject({ code: 'target_unavailable', response: { status: 422 } });
+    };
     const coordinateForRequester: NonNullable<Parameters<typeof startAutomationWorker>[0]['coordinateWorkflowRun']> = async (claim, requester) => {
         if (!requester) throw new Error('worker_requester_custody_missing');
         const requesterTransport = createWorkflowRunMachineTransport({ runId, credentials: requester.credentials,
@@ -640,6 +696,16 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
     let fail!: (error: unknown) => void;
     const completion = new Promise<Outcome>((resolve, reject) => { complete = resolve; fail = reject; });
     await runWithServerHttpBaseUrl(f.server.baseUrl, async () => {
+        // The guest's requests reach their Run's computer through the Home, on the computer's own connection.
+        const connection = new ApiMachineClient(f.machine.token, { id: f.machine.id, encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' });
+        cleanups.push(() => connection.shutdown());
+        Reflect.set(connection, 'rpcHandlerManager', operationReceiver);
+        // Connecting clears what the Home knows of this computer; the fixture announces it below, not this partial daemon.
+        Reflect.set(connection, 'resolveCurrentMachineOperationProtocolCapabilitiesForPublication', async () => null);
+        const online = new Promise<void>(resolve => { connection.onConnectionStateChange(state => { if (state.phase === 'online') resolve(); }); });
+        connection.connect();
+        await online;
         const worker = startAutomationWorker({ token: f.server.token, credentials: { token: f.server.token, encryption: null },
             machineId: f.machine.id, requesterHomeServerIdentityId: f.server.homeId,
             requesterWorkAttributionV1: { serverId: daemon.serverId, accountId: f.server.accountId,
@@ -652,10 +718,8 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
                     expect(requester.credentials.token === f.credentials.token).toBe(true);
                     executionCredentials = requester.credentials;
                     await assertSiblingCannotInitialize(claim);
-                    // Even a start Home had already signed is refused once the access is gone.
-                    const nextStart = await f.prepareGuestStart();
-                    await f.server.revokeGuest(f.machine.id);
-                    await expect(nextStart()).rejects.toMatchObject({ code: 'target_unavailable', response: { status: 422 } });
+                    await f.server.announceMessageDelivery(f.machine.id);
+                    if (beforeStep) await withdraw();
                     const result = await coordinateForRequester(claim, requester);
                     if ('reason' in result) boundaries.outcomeReason = result.reason ?? null;
                     complete(result);
@@ -663,10 +727,18 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
                 } catch (error) { fail(error); throw error; }
         } });
         cleanups.push(async () => worker.stop());
-        expect(await completion).toMatchObject({ state: 'succeeded', finalOutput: 'SHARED_MACHINE_PRIVATE_RESULT',
-            finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'SHARED_MACHINE_PRIVATE_RESULT' } } });
+        expect(await completion).toMatchObject(beforeStep ? { state: 'failed', reason: 'machine_access_withdrawn' }
+            : { state: 'succeeded', finalOutput: 'SHARED_MACHINE_PRIVATE_RESULT',
+                finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'SHARED_MACHINE_PRIVATE_RESULT' } } });
         worker.stop();
     });
+    if (beforeStep) {
+        // A new Session is where the withdrawal takes effect, and the guest reads that on the Run.
+        const ended = await f.server.readEffects();
+        expect(ended.sessions).toEqual([]);
+        expect(ended.runs).toEqual([expect.objectContaining({ id: runId, state: 'failed', errorCode: 'machine_access_withdrawn' })]);
+        return;
+    }
     expect(prompts).toEqual([expect.stringContaining('SHARED_MACHINE_PRIVATE_PROMPT')]);
     const stored = await f.storage.execute({ operation: 'get', runId });
     expect(stored).toMatchObject({ run: { state: 'succeeded' } });

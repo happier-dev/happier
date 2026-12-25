@@ -6,6 +6,7 @@ import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpa
 import { WorkflowSessionCompositionError } from './workflowConversation';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 
 /** Retain the creator's existing typed projection, including its retry decision. */
@@ -41,6 +42,11 @@ function workflowSessionStartupRefusalError(
       targetCliRefusal.failureCause?.actionCause);
   }
   const actionFailureCause = ('failureCause' in refusal ? refusal.failureCause : undefined) ?? providerCause?.actionCause;
+  // The Home no longer shows this computer to the person who started the Run.
+  if (actionFailureCause?.phase === 'rpc.admission.machine' && actionFailureCause.errorCode === 'access_denied') {
+    const withdrawn = 'machine_access_withdrawn' satisfies SessionLifecycleStateReason;
+    return new WorkflowSessionCompositionError(withdrawn, withdrawn, undefined, undefined, undefined, actionFailureCause);
+  }
   // A refused Agent keeps its runtime issue; the installer's reason stands beside it.
   if (actionFailureCause && !launch && !('providerError' in refusal && refusal.providerError)
     && !('agentId' in refusal && refusal.agentId)) {
