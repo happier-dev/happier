@@ -11,6 +11,7 @@ import { sanitizePackageArtifactEnv } from '../../../scripts/pipeline/npm/saniti
 import { assertCliManagedRuntimeTarballPublication } from '../../../scripts/pipeline/npm/cli-managed-runtime-tarball.mjs';
 import { createWorkspaceChildBuildEnv } from '../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
+import { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
 import {
   collectWorkspacePackageDeclaredFileEntries,
   isPrepublicationAuthorPackage,
@@ -557,6 +558,14 @@ function createPackSnapshot({ packageRoot, ownedTempRoot, includeBundledDependen
   return { snapshotContainer, snapshotRoot };
 }
 
+/** Source maps and build input records serve a checkout only. They were a sixth of the 0.3 package. */
+function removeBuildOnlyFiles(snapshotRoot) {
+  for (const entry of readdirSync(snapshotRoot, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !(entry.name.endsWith('.map') || entry.name === WORKSPACE_PACKAGE_BUILD_INPUT_RECORD)) continue;
+    rmSync(resolve(entry.parentPath, entry.name), { force: true });
+  }
+}
+
 async function bundleNonWorkspaceBundledDependencies({
   packageRoot,
   snapshotRoot,
@@ -994,6 +1003,7 @@ export async function packTarball(options = {}) {
     setCanonicalEnvValue(env, NPM_CACHE_ENV_KEY, npmCacheDir);
     fs.mkdirSync(npmCacheDir, { recursive: true });
 
+    removeBuildOnlyFiles(snapshotRoot);
     // `npm pack --json` includes the complete file inventory in stdout. The CLI artifact contains
     // tens of thousands of intentional bundled files, so spawnSync can hit its fixed capture limit
     // after npm has successfully written the tarball. Silent mode reports only the exact filename.

@@ -1303,6 +1303,24 @@ describe('packTarball (npmExecpath)', () => {
     expect(spawn).toHaveBeenCalledOnce();
   });
 
+  it('leaves source maps and build records out of the npm package', async () => {
+    const name = '@happier-dev/analytics';
+    const { result, spawn } = createArtifactWorkspaceManifestAdmissionAttempt({
+      manifests: { [name]: { name, version: '0.0.0', files: ['dist', 'package.json'] } },
+      packageFiles: { [name]: {
+        'dist/index.js': 'export {};', 'dist/index.d.ts': 'export {};', 'dist/index.js.map': '{}', 'dist/index.d.ts.map': '{}',
+        'dist/.happier-build-inputs.json': '{}', 'dist/ui/.happier-build-inputs.json': '{}',
+      } },
+      publishFromSource: true,
+      onPackSnapshot(snapshotRoot) {
+        const files = fs.readdirSync(join(snapshotRoot, 'node_modules', name, 'dist'), { recursive: true });
+        expect(files.map(String).sort()).toEqual(['index.d.ts', 'index.js', 'ui']);
+      },
+    });
+    await expect(result).resolves.toMatchObject({ tarballName: 'artifact.tgz' });
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
   it('packs a private native inventory expanded by the workspace copier', async () => {
     const name = '@happier-dev/iroh-native';
     const { result, spawn } = createArtifactWorkspaceManifestAdmissionAttempt({
