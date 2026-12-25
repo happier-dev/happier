@@ -579,8 +579,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         const noCurrentBodyMarkdown: ReturnType<typeof readReviewFindingRevisedBodyV1> = undefined;
         return record ? sealedRows.map(row => {
         const rowMembers = nativeSourcesByRowId.get(row.rowId)?.map(source => source.member) ?? [];
-        const appearances = row.comment.appearances?.filter(appearance => appearance.roundOrdinal === record.round.roundOrdinal) ?? [];
-        const reviewers = appearances.map(appearance => {
+        // Who found it in the opened round; when nobody did, who reported it last before it.
+        const upToRound = row.comment.appearances?.filter(appearance => appearance.roundOrdinal <= record.round.roundOrdinal) ?? [];
+        const lastRound = Math.max(...upToRound.map(appearance => appearance.roundOrdinal));
+        const reviewers = upToRound.filter(appearance => appearance.roundOrdinal === lastRound).map(appearance => {
             const member = memberByRunId.get(appearance.runId);
             return { label: member?.reviewerLabel ?? reviewRoundReviewerName(record.round, appearance.reviewerId, record.roster), backendId: member?.backendId ?? '' };
         });

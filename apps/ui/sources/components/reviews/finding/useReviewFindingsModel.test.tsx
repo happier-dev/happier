@@ -321,14 +321,19 @@ it('names who found a finding whenever the round had several reviewers, the same
     // Saved roots as the round owner records them: each finding carries the appearance of the reviewer that reported it.
     const comments = [
         buildReviewCommentFixture({ id: 'by-claude', reviewId: 'attribution-review', findingIdentity: '1'.repeat(64),
-            appearances: [{ roundOrdinal: 1, runId: 'run-claude', reviewerId: 'step-1-reviewer-1' }],
+            appearances: [{ roundOrdinal: 3, runId: 'run-claude', reviewerId: 'step-1-reviewer-1' }],
             finding: { id: 'by-claude', title: 'Claude only', summary: 'One reviewer', severity: 'high', category: 'correctness' } }),
         buildReviewCommentFixture({ id: 'by-both', reviewId: 'attribution-review', findingIdentity: '2'.repeat(64),
-            appearances: [{ roundOrdinal: 1, runId: 'run-claude', reviewerId: 'step-1-reviewer-1' },
-                { roundOrdinal: 1, runId: 'run-codex', reviewerId: 'step-1-reviewer-2' }],
+            appearances: [{ roundOrdinal: 3, runId: 'run-claude', reviewerId: 'step-1-reviewer-1' },
+                { roundOrdinal: 3, runId: 'run-codex', reviewerId: 'step-1-reviewer-2' }],
             finding: { id: 'by-both', title: 'Both', summary: 'Two reviewers', severity: 'high', category: 'correctness' } }),
+        // Nobody found it in the opened round: it keeps the name of who reported it last.
+        buildReviewCommentFixture({ id: 'earlier', reviewId: 'attribution-review', findingIdentity: '3'.repeat(64),
+            appearances: [{ roundOrdinal: 1, runId: 'run-old-claude', reviewerId: 'step-1-reviewer-1' },
+                { roundOrdinal: 2, runId: 'run-old-codex', reviewerId: 'step-1-reviewer-2' }],
+            finding: { id: 'earlier', title: 'Earlier', summary: 'An earlier round', severity: 'high', category: 'correctness' } }),
     ];
-    const round = { reviewId: 'attribution-review', roundOrdinal: 1, state: 'completed' as const,
+    const round = { reviewId: 'attribution-review', roundOrdinal: 3, state: 'completed' as const,
         reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'],
         reviewerDisplayNames: { 'step-1-reviewer-1': 'Claude', 'step-1-reviewer-2': 'Codex' } };
     const members: readonly ReviewFindingsMember[] = [];
@@ -338,6 +343,7 @@ it('names who found a finding whenever the round had several reviewers, the same
         const attributionOf = (rowId: string) => hook.getCurrent().rows.find(row => row.rowId === rowId)?.attribution?.label ?? null;
         expect(attributionOf('by-claude')).toBe('Claude');
         expect(attributionOf('by-both')).not.toBeNull();
+        expect(attributionOf('earlier')).toBe('Codex');
     } finally { await hook.unmount(); }
     // One reviewer in the round: nobody to tell apart, so no attribution.
     const solo = await renderHook(() => useReviewFindingsModel({ members, record: { round: { ...round, reviewerIds: ['step-1-reviewer-1'] },
