@@ -8719,7 +8719,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.blocked": "已封鎖",
   "plugins.seo.ui.blockedByRobotsTxt": "遭 robots.txt 封鎖",
   "plugins.seo.ui.blockingTimeStandsInFor": "以封鎖時間代替 INP",
-  "plugins.seo.ui.bothMeasurePublicPagesOn": "兩者都在模擬裝置上測量公開頁面。請比較同一頁面、裝置和工具的執行結果。",
+  "plugins.seo.ui.bothLoadThePageOn": "兩者都在模擬裝置上載入頁面。請比較同一頁面、裝置和工具的執行結果。",
   "plugins.seo.ui.brokenBacklinks": "失效的反向連結",
   "plugins.seo.ui.buildAListWithAgent": "用代理建立清單",
   "plugins.seo.ui.campaigns": "行銷活動",

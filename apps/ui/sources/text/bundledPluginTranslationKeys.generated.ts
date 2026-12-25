@@ -8717,7 +8717,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.blocked'
     | 'plugins.seo.ui.blockedByRobotsTxt'
     | 'plugins.seo.ui.blockingTimeStandsInFor'
-    | 'plugins.seo.ui.bothMeasurePublicPagesOn'
+    | 'plugins.seo.ui.bothLoadThePageOn'
     | 'plugins.seo.ui.brokenBacklinks'
     | 'plugins.seo.ui.buildAListWithAgent'
     | 'plugins.seo.ui.campaigns'
@@ -20404,7 +20404,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.blocked",
   "plugins.seo.ui.blockedByRobotsTxt",
   "plugins.seo.ui.blockingTimeStandsInFor",
-  "plugins.seo.ui.bothMeasurePublicPagesOn",
+  "plugins.seo.ui.bothLoadThePageOn",
   "plugins.seo.ui.brokenBacklinks",
   "plugins.seo.ui.buildAListWithAgent",
   "plugins.seo.ui.campaigns",

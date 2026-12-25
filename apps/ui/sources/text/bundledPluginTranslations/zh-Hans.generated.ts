@@ -8719,7 +8719,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.blocked": "已屏蔽",
   "plugins.seo.ui.blockedByRobotsTxt": "被 robots.txt 屏蔽",
   "plugins.seo.ui.blockingTimeStandsInFor": "用阻塞时间代替 INP",
-  "plugins.seo.ui.bothMeasurePublicPagesOn": "两者都在模拟设备上测量公开页面。请比较同一页面、设备和工具的运行结果。",
+  "plugins.seo.ui.bothLoadThePageOn": "两者都在模拟设备上加载页面。请比较同一页面、设备和工具的运行结果。",
   "plugins.seo.ui.brokenBacklinks": "失效的反向链接",
   "plugins.seo.ui.buildAListWithAgent": "用智能体创建列表",
   "plugins.seo.ui.campaigns": "活动",

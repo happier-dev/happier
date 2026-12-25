@@ -8719,7 +8719,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.blocked": "Bloqué",
   "plugins.seo.ui.blockedByRobotsTxt": "Bloqué par robots.txt",
   "plugins.seo.ui.blockingTimeStandsInFor": "Le temps de blocage remplace l’INP",
-  "plugins.seo.ui.bothMeasurePublicPagesOn": "Les deux mesurent des pages publiques sur un appareil simulé. Compare des exécutions avec la même page, le même appareil et le même outil.",
+  "plugins.seo.ui.bothLoadThePageOn": "Les deux chargent la page sur un appareil simulé. Compare des exécutions avec la même page, le même appareil et le même outil.",
   "plugins.seo.ui.brokenBacklinks": "Backlinks cassés",
   "plugins.seo.ui.buildAListWithAgent": "Créer une liste avec un agent",
   "plugins.seo.ui.campaigns": "Campagnes",

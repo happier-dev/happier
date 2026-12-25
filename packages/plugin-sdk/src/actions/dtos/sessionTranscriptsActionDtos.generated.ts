@@ -378,6 +378,15 @@ export type SessionTranscriptsActionResultById = {
                     v: 1;
                     publicKey: string;
                 };
+                usageLimitWaitV1?: undefined | {
+                    status: 'armed' | 'checking' | 'paused' | 'waiting';
+                    resetAtMs: null | number;
+                    issueFingerprint: string;
+                    armedAtMs: number;
+                    nextCheckAtMs: null | number;
+                    attemptCount: number;
+                    runtimeAuthRecoveryAttemptId?: string | undefined;
+                };
             };
         };
         changes?: ActionDtoShape_9bd52cb8774da89a;

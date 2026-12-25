@@ -8719,7 +8719,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.blocked": "Bloquejat",
   "plugins.seo.ui.blockedByRobotsTxt": "Bloquejat per robots.txt",
   "plugins.seo.ui.blockingTimeStandsInFor": "El temps de bloqueig substitueix l’INP",
-  "plugins.seo.ui.bothMeasurePublicPagesOn": "Tots dos mesuren pàgines públiques en un dispositiu simulat. Compara mesures de la mateixa pàgina, dispositiu i eina.",
+  "plugins.seo.ui.bothLoadThePageOn": "Tots dos carreguen la pàgina en un dispositiu simulat. Compara mesures de la mateixa pàgina, dispositiu i eina.",
   "plugins.seo.ui.brokenBacklinks": "Enllaços entrants trencats",
   "plugins.seo.ui.buildAListWithAgent": "Crea una llista amb un agent",
   "plugins.seo.ui.campaigns": "Campanyes",

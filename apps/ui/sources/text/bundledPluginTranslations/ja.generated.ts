@@ -8719,7 +8719,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.blocked": "ブロック",
   "plugins.seo.ui.blockedByRobotsTxt": "robots.txt によるブロック",
   "plugins.seo.ui.blockingTimeStandsInFor": "INP の代わりにブロック時間を表示",
-  "plugins.seo.ui.bothMeasurePublicPagesOn": "どちらも公開ページをシミュレートしたデバイスで計測します。同じページ、デバイス、計測方法の結果を比べてください。",
+  "plugins.seo.ui.bothLoadThePageOn": "どちらもシミュレートしたデバイスでページを読み込みます。同じページ、デバイス、計測方法の結果を比べてください。",
   "plugins.seo.ui.brokenBacklinks": "壊れた被リンク",
   "plugins.seo.ui.buildAListWithAgent": "エージェントでリストを作成",
   "plugins.seo.ui.campaigns": "キャンペーン",
