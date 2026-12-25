@@ -330,7 +330,7 @@ describe('Doc passage thread demand', () => {
         expect(screen.getTextContent()).toContain('Or Tuesdays?');
         // A comment on the whole Document marks no words, so nothing about it changed.
         expect(seen.current!.threads.find(thread => thread.id === 'guest-2')).toMatchObject({ quote: '', changed: false });
-        expect(screen.findByTestId('artifact:passage-thread:guest-2.changed')).toBeNull();
+        expect(screen.findByTestId('artifact:passage-thread:guest-2.detached')).toBeNull();
 
         await act(async () => screen.findByTestId(`${card}.focus`)!.props.onPress());
         await waitForHomeGovernance(() => expect(screen.findAllByType(DiscussionComposer)).toHaveLength(1));

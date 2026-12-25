@@ -477,7 +477,7 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
       state: 'open' as const,
       // Your own suggestion has no one to name: "You suggests an edit" never reads.
       title: props.namesProposer && proposer && !proposedByViewer
-        ? t('artifacts.browser.proposal.titleBy', { who: proposer.label })
+        ? t('artifacts.browser.proposal.titleBy', { who: proposer.name ?? proposer.label })
         : t('artifacts.browser.proposal.title'),
       basedOn: t('artifacts.browser.proposal.basedOn', { n: base.bodyVersion }),
       note: docProposalChangesOutsideSelection(proposal, props.selectedPassage)
@@ -571,6 +571,8 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
 
 export type ProposalAuthor = Readonly<{
   label: string;
+  /** What the card's title calls them where that is shorter than `label` (an Agent, not its Session's title). */
+  name?: string;
   mention: Readonly<{ accountId: string }> | Readonly<{ sessionId: string }>;
 }>;
 

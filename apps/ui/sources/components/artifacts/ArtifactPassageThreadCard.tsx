@@ -11,6 +11,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { useDiscussionRequesterApprovals, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
@@ -29,9 +30,9 @@ import { artifactViewRoute } from './artifactBrowserModel';
 import { docProposalSelections } from './docProposalSelection';
 
 /**
- * One passage thread beside its passage in the Doc (C5 lab K1-A/R/ST): the passage it is about, the
- * comment that started it in the Discussion's own message anatomy, the latest reply, and
- * the thread's suggested edit — its card while open, its one-line receipt (with Undo) once decided.
+ * One passage thread beside its passage in the Doc (C5 lab K1-A/R/ST): the passage it is about,
+ * the thread's suggested edit (its card while open, its one-line receipt with Undo once decided), the
+ * comment that started it in the Discussion's own message anatomy, and the latest reply.
  * A passage that changed keeps its old quote and leads to the revision it was written against.
  */
 export function ArtifactPassageThreadCard(
@@ -132,8 +133,8 @@ export function ArtifactPassageThreadCard(
   const resolveSessionLabel = React.useCallback((sessionId: string) => producerLabels.get(sessionId) ?? null, [producerLabels]);
   // An Agent's message wears its Agent's mark, as in the Discussion, never the face of the Account that runs it.
   const producerAgentIds = useSessionDisplayNameProjections(producerAddresses, useDiscussionSessionAgentIdProjection());
-  const readAgentId = (message: DiscussionOpenedMessageV1) => message.producerV1?.kind === 'agent'
-    ? producerAgentIds[speakerSessionIds.indexOf(message.producerV1.sessionId)] ?? null : null;
+  const readAgentId = React.useCallback((message: DiscussionOpenedMessageV1) => message.producerV1?.kind === 'agent'
+    ? producerAgentIds[speakerSessionIds.indexOf(message.producerV1.sessionId)] ?? null : null, [producerAgentIds, speakerSessionIds]);
   const resolveSpeakerLabel = React.useCallback(
     (message: DiscussionOpenedMessageV1) =>
       resolveDiscussionMessageSpeakerLabel(message, {
@@ -147,10 +148,13 @@ export function ArtifactPassageThreadCard(
     const message = thread.proposal;
     if (!message) return null;
     const speakerLabel = resolveSpeakerLabel(message);
-    if (message.producerV1?.kind === 'agent') return { label: speakerLabel, mention: { sessionId: message.producerV1.sessionId } };
+    if (message.producerV1?.kind === 'agent') {
+      const agentId = readAgentId(message);
+      return { label: speakerLabel, ...(agentId ? { name: resolveAgentCatalogTitle(agentId) } : {}), mention: { sessionId: message.producerV1.sessionId } };
+    }
     if (message.producerV1) return null;
     return message.authorAccountId ? { label: speakerLabel, mention: { accountId: message.authorAccountId } } : null;
-  }, [resolveSpeakerLabel, thread.proposal]);
+  }, [readAgentId, resolveSpeakerLabel, thread.proposal]);
   const testID = `artifact:passage-thread:${thread.id}`;
   const guestName = readDiscussionPublicGuest(root)?.name ?? null;
   const returnHref = thread.passage ? artifactViewRoute(thread.passage.ref.artifactId)
@@ -187,16 +191,6 @@ export function ArtifactPassageThreadCard(
           <Text variant="meta" numberOfLines={1} style={styles.quote}>
             {readDocPassageThreadQuote(thread) || t('artifacts.browser.kindOne.document')}
           </Text>
-          {detached ? (
-            <Text
-              testID={`${testID}.changed`}
-              variant="meta"
-              emphasis="medium"
-              style={{ color: theme.colors.state.warning.textForeground }}
-            >
-              {t('artifacts.browser.passage.changed')}
-            </Text>
-          ) : null}
         </HappierPressable>
         <HappierPressable
           testID={`${testID}.open`}
@@ -223,6 +217,24 @@ export function ArtifactPassageThreadCard(
           })}
         </Text>
       ) : null}
+      {/* What there is to decide comes first, and its receipt stays there; the conversation follows. */}
+      {thread.proposal && proposalContent ? (
+        <ArtifactEditProposal
+          testID={`${testID}.proposal`}
+          client={props.client}
+          docRead={props.docRead}
+          proposalRef={thread.proposal.messageRef ?? null}
+          proposal={proposalContent}
+          selectedPassage={proposalSelections.get(thread.proposal.id)}
+          disposition={thread.proposal.docEditProposalDispositionV1}
+          viewerAccountId={props.viewerAccountId}
+          resolveAccountLabel={resolveAccountLabel}
+          proposer={proposer}
+          namesProposer
+          diffInBody={props.diffInBody}
+          onReplyPrepared={showPreparedReply}
+        />
+      ) : null}
       <HappierPressable onPress={props.onFocus} tabIndex={-1}
         style={({ pressed }) => pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null}>
       <HappierThreadMessage
@@ -236,7 +248,7 @@ export function ArtifactPassageThreadCard(
         }
         attribution={
           <>
-            <Text style={styles.author}>
+            <Text numberOfLines={1} style={styles.author}>
               {resolveSpeakerLabel(root)}
             </Text>
             {/* A guest without a name already reads "Guest". */}
@@ -321,29 +333,14 @@ export function ArtifactPassageThreadCard(
               <RoundButton
                 testID={`${testID}.reattach`}
                 size="small"
+                display="inverted"
                 title={t('artifacts.browser.passage.reattach')}
+                textStyle={{ color: theme.colors.text.primary }}
                 onPress={props.onReattach}
               />
             </View>
           )}
         </View>
-      ) : null}
-      {thread.proposal && proposalContent ? (
-        <ArtifactEditProposal
-          testID={`${testID}.proposal`}
-          client={props.client}
-          docRead={props.docRead}
-          proposalRef={thread.proposal.messageRef ?? null}
-          proposal={proposalContent}
-          selectedPassage={proposalSelections.get(thread.proposal.id)}
-          disposition={thread.proposal.docEditProposalDispositionV1}
-          viewerAccountId={props.viewerAccountId}
-          resolveAccountLabel={resolveAccountLabel}
-          proposer={proposer}
-          namesProposer
-          diffInBody={props.diffInBody}
-          onReplyPrepared={showPreparedReply}
-        />
       ) : null}
       {/* The reply composer closes the thread: after the message, its outcome and any notice, never between them. */}
       {props.focused ? <ArtifactPassageThreadReply key={preparedReplies} serverId={serverId} discussionId={thread.discussionId}
@@ -383,6 +380,8 @@ const styles = StyleSheet.create((theme) => ({
   open: { padding: theme.space.s2 },
   message: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 },
   author: {
+    flexShrink: 1,
+    minWidth: 0,
     color: theme.colors.text.primary,
     ...Typography.variant('label', 'semiBold'),
   },
@@ -394,7 +393,7 @@ const styles = StyleSheet.create((theme) => ({
   text: { color: theme.colors.text.primary, ...Typography.variant('body') },
   replyRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: theme.space.s6,
     paddingLeft: theme.space.s32 + theme.space.s2,
   },

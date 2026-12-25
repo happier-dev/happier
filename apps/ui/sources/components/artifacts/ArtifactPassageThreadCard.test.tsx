@@ -247,6 +247,40 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
     expect(line.findAll((node) => node.props?.testID === `${id}.reply.face-agent`).length).toBeGreaterThan(0);
   });
 
+  it('puts the suggestion before the conversation, names its Agent and says once that the passage changed', async () => {
+    const previousState = storage.getState();
+    try {
+      const agentSession = createSessionFixture({ id: 'runbook-agent', serverId: 'home', metadataLayoutVersion: 1,
+        metadata: { path: '', host: '', v: 1, agentPresentation: { v: 1, agentId: 'claude' } }, ownerMetadataView: { name: 'Write one line about refund timing, then say done', host: 'box', path: '/runbook' } });
+      await act(async () => {
+        storage.setState({ sessionListRowsByServerId: { home: { 'runbook-agent': buildSessionListRenderableFromSession(agentSession) } } });
+      });
+      const byAgent = (messageId: string, seq: number, content: DiscussionOpenedMessageV1['content']): DiscussionOpenedMessageV1 => ({
+        ...root, id: messageId, seq, createdAt: seq, authorAccountId: 'alice', content,
+        producerV1: { kind: 'agent', sessionId: 'runbook-agent' } as DiscussionOpenedMessageV1['producerV1'],
+        messageRef: { ...root.messageRef, messageId }, replyTarget: { kind: 'message', messageId: 'm1' },
+      });
+      const proposal = byAgent('m2', 2, { kind: 'doc_edit_proposal', proposal: {
+        target: firstPassage, baseRevision: firstPassage.revision, before: firstPassage.quote, after: 'Up to 3 attempts', reason: 'Budget changed.',
+      } });
+      const reply = byAgent('m3', 3, { v: 1, parts: [{ t: 'text', text: 'Suggested below.' }] });
+      const orderOf = (screen: Awaited<ReturnType<typeof mount>>['screen']) => [...new Set(screen.findAll((node) => typeof node.type === 'string'
+        && [`${id}.proposal`, `${id}.reply`, `${id}.detached`].includes(node.props?.testID)).map((node) => node.props.testID.slice(id.length + 1)))];
+      const open = await mount({ thread: { ...thread({ state: 'detached' }), replies: [proposal, reply], proposal } });
+      expect(orderOf(open.screen)).toEqual(['proposal', 'reply', 'detached']);
+      const title = open.screen.findByTestId(`${id}.proposal`)!
+        .findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children).join(' ');
+      expect(title).toContain('artifacts.browser.proposal.titleBy(who=Claude)');
+      expect(open.screen.getTextContent().split('artifacts.browser.passage.changed')).toHaveLength(2);
+
+      const settled = { ...proposal, docEditProposalDispositionV1: { state: 'declined', decidedBy: { accountId: 'alice' }, decidedAt: 4 } } as unknown as DiscussionOpenedMessageV1;
+      const decided = await mount({ thread: { ...thread({ state: 'exact', range: { start: 0, end: 11 } }), replies: [settled, reply], proposal: settled } });
+      expect(orderOf(decided.screen)).toEqual(['proposal', 'reply']);
+    } finally {
+      await act(async () => { storage.setState(previousState); });
+    }
+  });
+
   it('opens the reply composer after the thread\'s outcome card, never between the message and its outcome', async () => {
     const source = thread({ state: 'exact', range: { start: 0, end: 11 } });
     const proposal: DiscussionOpenedMessageV1 = {
