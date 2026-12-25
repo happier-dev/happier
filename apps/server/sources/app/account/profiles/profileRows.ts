@@ -8,10 +8,9 @@ import {
     hasChangedReadonlyProfileDefinitionV1,
     type ProfileRecordV1,
 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { isLegacyProfileSourcePreservingCloneV1, readEffectiveProfileSecretBindingsV1, removeProfilePreferenceReferencesV1, resolveProfileCatalogAuthorityV1 } from '@happier-dev/protocol/profiles/read';
+import { isLegacyProfileSourcePreservingCloneV1, readEffectiveProfileSecretBindingsV1, removeProfilePreferenceReferencesV1 } from '@happier-dev/protocol/profiles/read';
 import { prepareBuiltinProfileAttachmentV1 } from '@happier-dev/protocol/profiles/profileOperations';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import type { ProfileTransferControlV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { isDeepStrictEqual } from 'node:util';
 import type { Tx } from '@/storage/inTx';
@@ -197,12 +196,6 @@ export class ProfileRowTransactionAbort extends Error {
     constructor(readonly result: Exclude<ProfileRowsMutationResult, { status: 'updated' }>) { super(result.status); this.name = 'ProfileRowTransactionAbort'; }
 }
 
-function plainProfileDestinationAuthority(accountId: string, settings: string | null, control: ProfileTransferControlV1 | null,
-    admittedSettings?: AccountSettingsStoredContentEnvelope | null): boolean {
-    const opened = admittedSettings === undefined ? openPlainAccountSettingsDbValue({ accountId, dbValue: settings }) : admittedSettings;
-    return resolveProfileCatalogAuthorityV1({ rawSettings: opened?.t === 'plain' ? opened.v : {}, control }) === 'destination';
-}
-
 type ProfileRowsMutationInput = Readonly<{
     accountId: string; mutations: readonly ProfileRowMutationV1[]; expectedReferenceGuardRevision?: number | 'absent';
     authentication?: TeamOperationAuthenticationContext;
@@ -219,18 +212,11 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
     const accountMode = fence.account.currentness.encryptionMode;
-    const needsTransferControl = mutations.some(mutation => mutation.operation !== 'import') && accountMode === 'plain';
     const kvItemsByKey = new Map<string, Readonly<{ physicalKey: string; domain: ReservedAccountScopedKvRowDomain<unknown> }>>();
     kvItemsByKey.set(PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, {
         physicalKey: PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY,
         domain: profileReferenceGuardDomain,
     });
-    if (needsTransferControl) {
-        kvItemsByKey.set(PROFILE_TRANSFER_ACCOUNT_KV_KEY, {
-            physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY,
-            domain: profileTransferDomain,
-        });
-    }
     for (const mutation of mutations) {
         if (mutation.operation === 'clone-legacy' && mutation.legacyCloneSource) {
             const key = buildProfilePhysicalKey(mutation.legacyCloneSource.id);
@@ -250,17 +236,6 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
         mode: accountMode,
         items: [...kvItemsByKey.values()],
     });
-    if (needsTransferControl) {
-        const control = (preloadedKvRows.get(PROFILE_TRANSFER_ACCOUNT_KV_KEY) ?? { status: 'absent' }) as ReservedAccountScopedKvRowReadResult<ProfileTransferContentV1>;
-        if (control.status !== 'present' && control.status !== 'absent' && control.status !== 'deleted') return control;
-        try {
-            if (!plainProfileDestinationAuthority(input.accountId, fence.account.settings,
-                control.status === 'present' && control.envelope.t === 'plain' ? control.envelope.v : null, admittedSettings)) return { status: 'invalid-stored-content' };
-        } catch (error) {
-            if (error instanceof PlainAccountSettingsStorageUnavailableError) return { status: 'invalid-stored-content' };
-            throw error;
-        }
-    }
     const guard = projectProfileReferenceGuardResult(
         preloadedKvRows.get(PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY) ?? { status: 'absent' },
     );
@@ -295,8 +270,14 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
     const preloadedArtifacts = neededArtifactIds.size > 0
         ? await readArtifactsForCallerInTx(tx, input.accountId, [...neededArtifactIds])
         : new Map<string, Awaited<ReturnType<typeof readArtifactsForCallerInTx>> extends ReadonlyMap<string, infer V> ? V : never>();
-    let nextPlainSettings = accountMode === 'plain'
-        ? admittedSettings === undefined ? openPlainAccountSettingsDbValue({ accountId: input.accountId, dbValue: fence.account.settings }) : admittedSettings : null;
+    let nextPlainSettings: AccountSettingsStoredContentEnvelope | null = null;
+    try {
+        if (accountMode === 'plain') nextPlainSettings = admittedSettings === undefined
+            ? openPlainAccountSettingsDbValue({ accountId: input.accountId, dbValue: fence.account.settings }) : admittedSettings;
+    } catch (error) {
+        if (error instanceof PlainAccountSettingsStorageUnavailableError) return { status: 'invalid-stored-content' };
+        throw error;
+    }
     let settingsCleanup: ProfileRowMutationV1['settingsCleanup'];
     const savedSecretCaptures: Array<Parameters<typeof validateSavedSecretResourceReferenceSetsInTx>[1]['captures'][number]> = [];
     for (const mutation of mutations) {
@@ -476,15 +457,6 @@ export async function convertProfileProvidersInTx(tx: Tx, input: Readonly<{
     if (control.status !== 'present' && control.status !== 'absent' && control.status !== 'deleted') return control;
     const revision = control.status === 'absent' ? 'absent' : control.revision;
     if (revision !== mutation.expectedProfileTransferRevision) return { status: 'conflict', revision: revision === 'absent' ? -1 : revision };
-    if (mutation.expectedAccountMode === 'plain' && mutation.mutations.length > 0) {
-        try {
-            if (!plainProfileDestinationAuthority(input.accountId, fence.account.settings,
-                control.status === 'present' && control.envelope.t === 'plain' ? control.envelope.v : null)) return { status: 'invalid-stored-content' };
-        } catch (error) {
-            if (error instanceof PlainAccountSettingsStorageUnavailableError) return { status: 'invalid-stored-content' };
-            throw error;
-        }
-    }
     const census = await validateProfileReferenceCensusInTx(tx, { accountId: input.accountId,
         expectedAccountMode: mutation.expectedAccountMode, referenceGuardRevision: mutation.expectedReferenceGuardRevision,
         rows: mutation.profileCensus });

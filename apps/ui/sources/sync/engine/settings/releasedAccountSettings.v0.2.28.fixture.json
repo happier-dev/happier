@@ -1,0 +1,1190 @@
+{
+  "acpCatalogSettingsV1": {
+    "backends": [
+      {
+        "args": [
+          "--acp"
+        ],
+        "auth": {
+          "docsUrl": "https://docs.example.test/my-agent",
+          "envVars": [
+            "MY_AGENT_KEY"
+          ],
+          "loginCommand": {
+            "args": [
+              "login"
+            ],
+            "command": "my-agent"
+          },
+          "machineLoginKey": "my-agent-login",
+          "parser": "exitCodeOnly",
+          "statusCommand": [
+            "whoami"
+          ],
+          "support": "login_terminal"
+        },
+        "capabilities": {
+          "promptImageSupport": "no",
+          "supportsConfigOptions": "yes",
+          "supportsLoadSession": true,
+          "supportsModels": "no",
+          "supportsModes": "yes"
+        },
+        "command": "my-agent",
+        "createdAt": 1,
+        "defaultMode": "plan",
+        "defaultModel": "chosen-model",
+        "description": "Mine",
+        "env": {
+          "TOKEN": {
+            "secretId": "token",
+            "t": "savedSecret"
+          }
+        },
+        "id": "my-agent",
+        "name": "my-agent",
+        "title": "My Agent",
+        "transportProfile": "kiro",
+        "updatedAt": 2
+      }
+    ],
+    "v": 2
+  },
+  "actionsSettingsV1": {
+    "actions": {},
+    "v": 1
+  },
+  "agentInputActionBarLayout": "wrap",
+  "agentInputChipDensity": "labels",
+  "agentInputEnterToSend": false,
+  "agentInputEnterToSendNative": true,
+  "agentInputHistoryScope": "global",
+  "alwaysShowContextSize": false,
+  "analyticsOptOut": true,
+  "attachmentsUploadsMaxFileBytes": 26214401,
+  "attachmentsUploadsUploadLocation": "os_temp",
+  "attachmentsUploadsVcsIgnoreStrategy": "gitignore",
+  "attachmentsUploadsVcsIgnoreWritesEnabled": false,
+  "attachmentsUploadsWorkspaceRelativeDir": "chosen",
+  "avatarStyle": "pixelated",
+  "backendCliSourcePreferenceById": {
+    "chosen": "system-first"
+  },
+  "backendEnabledByTargetKey": {
+    "agent:codex": false
+  },
+  "claudeCodeExperimentalAgentTeamsEnabled": true,
+  "claudeCodeIncludeInNativeHistory": false,
+  "claudeDynamicModelProbeEnabled": false,
+  "claudeLocalPermissionBridgeEnabled": false,
+  "claudeLocalPermissionBridgeTimeoutSeconds": 601,
+  "claudeLocalPermissionBridgeWaitIndefinitely": false,
+  "claudeRemoteAdvancedOptionsJson": "{\"maxTurns\":3}",
+  "claudeRemoteAgentSdkEnabled": false,
+  "claudeRemoteDebugCategories": [
+    "api"
+  ],
+  "claudeRemoteDebugEnabled": true,
+  "claudeRemoteDisableTodos": true,
+  "claudeRemoteEnableFileCheckpointing": true,
+  "claudeRemoteIdleReclaimEnabled": true,
+  "claudeRemoteIdleReclaimTimeoutMinutes": 31,
+  "claudeRemoteMaxThinkingTokens": 3,
+  "claudeRemoteSettingSources": "project",
+  "claudeRemoteSettingSourcesV2": [
+    "user"
+  ],
+  "claudeRemoteStrictMcpServerConfig": true,
+  "claudeRemoteVerboseEnabled": true,
+  "claudeUnifiedTerminalEnabled": true,
+  "claudeUnifiedTerminalHost": "tmux",
+  "claudeUnifiedTerminalPermissionResponseLocation": "app_only",
+  "claudeUnifiedTerminalQuestionResponseLocation": "app_only",
+  "claudeUnifiedTerminalResumeChoice": "resume_from_summary",
+  "claudeUnifiedTerminalWorkspaceTrust": "always_trust_happier_workspaces",
+  "clientEncryptionRequirementLocalV1": "require_e2ee",
+  "clientEncryptionRequirementV1": "require_e2ee",
+  "codexBackendMode": "mcp",
+  "codexReasoningSummaries": "enabled",
+  "codingPromptBehaviorV1": {
+    "planStepsGuidance": false,
+    "responseOptions": "disabled",
+    "sessionTitleUpdates": "ongoing",
+    "v": 1,
+    "visualSuggestions": false
+  },
+  "commandPaletteEnabled": true,
+  "compactSessionView": false,
+  "compactSessionViewMinimal": false,
+  "composerSurfaceStyle": "standard",
+  "connectedServicesAccountStatusByAgentIdV1": {
+    "chosen": true
+  },
+  "connectedServicesAccountUsageReadsByServiceIdV1": {
+    "chosen": true
+  },
+  "connectedServicesAdditionalDefaultAuthByAgentIdV1": {
+    "bindingsByAgentId": {
+      "antigravity": {
+        "bindingsByServiceId": {
+          "antigravity": {
+            "profileId": "second",
+            "selection": "profile",
+            "source": "connected"
+          }
+        },
+        "v": 1
+      }
+    },
+    "v": 1
+  },
+  "connectedServicesCollapsedItemKeysV1": {
+    "chosen": true
+  },
+  "connectedServicesDefaultAuthByAgentIdV1": {
+    "bindingsByAgentId": {
+      "codex": {
+        "bindingsByServiceId": {
+          "openai-codex": {
+            "groupId": "work-pool",
+            "selection": "group",
+            "source": "connected"
+          }
+        },
+        "v": 1
+      }
+    },
+    "v": 1
+  },
+  "connectedServicesDefaultAuthPoolAdoptionDismissedByKey": {
+    "chosen": true
+  },
+  "connectedServicesDefaultProfileByServiceId": {
+    "chosen": "chosen"
+  },
+  "connectedServicesProfileLabelByKey": {
+    "chosen": "chosen"
+  },
+  "connectedServicesProviderStateSharingSettingsV1": {
+    "acknowledgedRisksByAgentId": {
+      "chosen": {
+        "sharedStatePrivacy": true,
+        "symlinkUnavailable": true
+      }
+    },
+    "byAgentId": {
+      "chosen": {
+        "configMode": "linked",
+        "stateMode": "isolated"
+      }
+    },
+    "defaults": {
+      "configMode": "copied",
+      "stateMode": "isolated"
+    },
+    "v": 1
+  },
+  "connectedServicesQuotaPinnedMeterIdsByKey": {
+    "chosen": [
+      "chosen"
+    ]
+  },
+  "connectedServicesQuotaSummaryStrategyByKey": {
+    "chosen": "primary"
+  },
+  "contextSelectionsV1": {
+    "selectionsByKey": {
+      "chosen": {
+        "machineId": "chosen",
+        "workspacePath": "chosen"
+      }
+    },
+    "v": 1
+  },
+  "crashReportsOptOut": true,
+  "cursorAgentFallbackEnabled": false,
+  "cursorApiEndpoint": "chosen",
+  "cursorBinaryPath": "chosen",
+  "dismissedCLIWarnings": {
+    "global": {
+      "chosen": true
+    },
+    "perMachine": {
+      "chosen": {
+        "chosen": true
+      }
+    }
+  },
+  "executionRunsGuidanceEnabled": false,
+  "executionRunsGuidanceEntries": [
+    {
+      "description": "Ask Codex for a review",
+      "enabled": false,
+      "exampleToolCalls": [
+        "chosen"
+      ],
+      "id": "review",
+      "suggestedBackendTarget": {
+        "agentId": "codex",
+        "kind": "builtInAgent"
+      },
+      "suggestedIntent": "review",
+      "suggestedModelId": "chosen",
+      "title": "Review"
+    }
+  ],
+  "executionRunsGuidanceMaxChars": 4001,
+  "executionRunsNotifyParentOnCompletionDefault": true,
+  "expandTodos": false,
+  "experiments": true,
+  "favoriteBackendTargetKeysV1": [
+    "agent:codex"
+  ],
+  "favoriteDirectories": [
+    "chosen"
+  ],
+  "favoriteMachines": [
+    "chosen"
+  ],
+  "favoriteModelSelectionsV1": [
+    {
+      "addedAtMs": 3,
+      "backendLabel": "chosen",
+      "backendTargetKey": "chosen",
+      "builtInAgentId": "chosen",
+      "configuredBackendId": "chosen",
+      "modelId": "chosen",
+      "modelLabel": "chosen",
+      "providerAgentId": "chosen"
+    }
+  ],
+  "favoriteProfiles": [
+    "work"
+  ],
+  "featureToggles": {
+    "files.reviewComments": false
+  },
+  "filesChangedFilesRowDensity": "compact",
+  "filesCodeViewJsonInferenceMaxBytes": 40001,
+  "filesDiffFileListVirtualizationMinFiles": 21,
+  "filesDiffFoldingContextRadius": 4,
+  "filesDiffFoldingContextThreshold": 13,
+  "filesDiffFoldingEnabled": false,
+  "filesDiffInlineVirtualizationByteThreshold": 120001,
+  "filesDiffInlineVirtualizationLineThreshold": 401,
+  "filesDiffIntraLineWordDiffEnabled": false,
+  "filesDiffIntraLineWordDiffMaxLineLength": 801,
+  "filesDiffIntraLineWordDiffMaxPairs": 501,
+  "filesDiffIntraLineWordDiffMaxPatchLines": 2001,
+  "filesDiffPresentationStyle": "split",
+  "filesDiffRendererMode": "happier",
+  "filesDiffReviewCommentsInlineVirtualizationLineThreshold": 121,
+  "filesDiffSyntaxHighlightingMode": "off",
+  "filesDiffTokenizationMaxBytes": 250001,
+  "filesDiffTokenizationMaxLineLength": 2001,
+  "filesDiffTokenizationMaxLines": 5001,
+  "filesEditorAutoSave": true,
+  "filesEditorBridgeMaxChunkBytes": 64001,
+  "filesEditorChangeDebounceMs": 251,
+  "filesEditorMaxFileBytes": 2500001,
+  "filesEditorNativeCodeMirrorEnabled": false,
+  "filesEditorWebMonacoEnabled": false,
+  "filesImagePreviewCacheMaxEntries": 33,
+  "filesImagePreviewCacheMaxTotalBytes": 134217729,
+  "filesImagePreviewMaxBytes": 16777217,
+  "filesMarkdownRichEditorHtmlRoundTripMaxBytes": 50001,
+  "filesMarkdownRichEditorMaxBytes": 256001,
+  "filesRepositoryTreeWarmCacheEnabled": false,
+  "glassBlurEnabled": false,
+  "glassBlurIntensity": "light",
+  "groupInactiveSessionsByProject": true,
+  "hideInactiveSessions": true,
+  "inferenceOpenAIKey": "inference-secret",
+  "installablesPolicyByMachineId": {
+    "chosen": {
+      "chosen": {
+        "autoInstallWhenNeeded": true,
+        "autoUpdateMode": "off"
+      }
+    }
+  },
+  "keyboardShortcutDisabledCommandIdsV1": [
+    "session.new"
+  ],
+  "keyboardShortcutOverridesV1": {
+    "sidebar.toggle": [
+      {
+        "binding": "Mod+Shift+B"
+      }
+    ]
+  },
+  "keyboardShortcutsV2Enabled": true,
+  "keyboardSingleKeyShortcutsEnabled": true,
+  "lastEngineSelectionsByScopeV1": {
+    "chosen": {
+      "acpSessionModeId": "chosen",
+      "modelId": "chosen",
+      "sessionConfigOptionOverrides": {
+        "overrides": {
+          "chosen": {
+            "updatedAt": 3,
+            "value": "chosen"
+          }
+        },
+        "updatedAt": 3,
+        "v": 1
+      },
+      "updatedAt": 3
+    }
+  },
+  "lastNewSessionAgentPickerViewV1": {
+    "backendTargetKey": "agent:codex",
+    "kind": "backend"
+  },
+  "lastUsedAgent": "codex",
+  "lastUsedBackendTarget": {
+    "agentId": "codex",
+    "kind": "builtInAgent"
+  },
+  "lastUsedModelMode": "chosen",
+  "lastUsedPermissionMode": "read-only",
+  "lastUsedProfile": "work",
+  "markdownDefaultEditMode": "raw",
+  "mcpServersSettingsV1": {
+    "bindings": [
+      {
+        "createdAt": 1,
+        "enabled": false,
+        "id": "rule",
+        "overrides": {
+          "envPatch": {
+            "PLACE": {
+              "t": "literal",
+              "v": "home"
+            }
+          },
+          "stdio": {
+            "args": [
+              "hi"
+            ],
+            "command": "printf"
+          }
+        },
+        "serverId": "local",
+        "target": {
+          "machineId": "laptop",
+          "t": "machine"
+        },
+        "updatedAt": 2
+      },
+      {
+        "createdAt": 1,
+        "enabled": true,
+        "id": "remote-rule",
+        "overrides": {
+          "remote": {
+            "headersPatch": {
+              "X-Place": {
+                "t": "literal",
+                "v": "home"
+              }
+            },
+            "url": "https://other.example.test/"
+          }
+        },
+        "serverId": "remote",
+        "target": {
+          "machineId": "laptop",
+          "t": "workspace",
+          "workspaceRoot": "/work"
+        },
+        "updatedAt": 2
+      }
+    ],
+    "servers": [
+      {
+        "createdAt": 1,
+        "description": "On my computer",
+        "env": {
+          "PLACE": {
+            "t": "literal",
+            "v": "office"
+          },
+          "TOKEN": {
+            "secretId": "token",
+            "t": "savedSecret"
+          }
+        },
+        "id": "local",
+        "name": "local",
+        "stdio": {
+          "args": [
+            "hello"
+          ],
+          "command": "echo"
+        },
+        "title": "Local",
+        "transport": "stdio",
+        "updatedAt": 2
+      },
+      {
+        "createdAt": 1,
+        "description": "Elsewhere",
+        "env": {},
+        "id": "remote",
+        "name": "remote",
+        "remote": {
+          "headers": {
+            "Authorization": {
+              "secretId": "token",
+              "t": "savedSecret"
+            }
+          },
+          "url": "https://mcp.example.test/"
+        },
+        "title": "Remote",
+        "transport": "http",
+        "updatedAt": 2
+      }
+    ],
+    "strictMode": true,
+    "v": 1
+  },
+  "mobileWorkspaceExperienceV1": "classic",
+  "newSessionAfterSendV1": "startAnother",
+  "newSessionDefaultCheckoutModeV1": "git_worktree",
+  "newSessionDefaultPersistenceModeByTargetKeyV1": {
+    "agent:codex": "direct"
+  },
+  "newSessionDefaultPersistenceModeV1": "direct",
+  "newSessionDraftEntryMode": "alwaysFresh",
+  "newSessionWizardColumnsEnabled": true,
+  "newSessionWizardSectionPresentationV1": {
+    "profiles": "auto"
+  },
+  "notificationChannelsV1": [
+    {
+      "enabled": false,
+      "id": "builtin:expo_push",
+      "kind": "expo_push",
+      "readyIncludeMessageText": true,
+      "requestIncludeMessageText": false,
+      "topics": {
+        "connectedServiceAccountSwitch": false,
+        "connectedServiceQuotaBlocked": false,
+        "connectedServiceQuotaRecovered": false,
+        "permissionRequest": false,
+        "ready": false,
+        "userActionRequest": false
+      },
+      "v": 1
+    },
+    {
+      "enabled": false,
+      "id": "hook",
+      "kind": "webhook",
+      "readyIncludeMessageText": false,
+      "requestIncludeMessageText": false,
+      "signingSecret": {
+        "_isSecretValue": true,
+        "value": "signing-secret"
+      },
+      "topics": {
+        "connectedServiceAccountSwitch": false,
+        "connectedServiceQuotaBlocked": false,
+        "connectedServiceQuotaRecovered": false,
+        "permissionRequest": false,
+        "ready": true,
+        "userActionRequest": false
+      },
+      "url": "https://hook.example.test/in",
+      "v": 1
+    }
+  ],
+  "notificationsSettingsV1": {
+    "connectedServiceAccountSwitch": false,
+    "connectedServiceQuotaBlocked": false,
+    "connectedServiceQuotaRecovered": false,
+    "foregroundBehavior": "silent",
+    "mutePhoneWhenComputerFocused": true,
+    "permissionRequest": false,
+    "pushEnabled": false,
+    "ready": false,
+    "readyIncludeMessageText": true,
+    "requestIncludeMessageText": false,
+    "userActionRequest": false,
+    "v": 1
+  },
+  "opencodeBackendMode": "acp",
+  "opencodeCliGeneration": "stable",
+  "opencodeServerBaseUrl": "chosen",
+  "opencodeServerBaseUrlByServerIdV1": {
+    "chosen": "chosen"
+  },
+  "permissionPromptSurface": "transcript",
+  "petsDesktopOverlayDefaultEnabled": false,
+  "petsDesktopOverlayDefaultVisibilityMode": "attentionOrActive",
+  "petsEnabled": true,
+  "petsSelectedPetRef": {
+    "kind": "builtIn",
+    "petId": "chosen"
+  },
+  "piNativeTerminalEnabled": true,
+  "preferredLanguage": "chosen",
+  "profileEnabledById": {
+    "work": false
+  },
+  "profiles": [
+    {
+      "codingPromptBehaviorV1": {
+        "responseOptions": "disabled",
+        "sessionTitleUpdates": "disabled",
+        "v": 1
+      },
+      "compatibility": {
+        "claude": false,
+        "codex": true
+      },
+      "compatibilityByTargetKey": {
+        "agent:claude": false,
+        "agent:codex": true
+      },
+      "createdAt": 1,
+      "defaultBackendTargetKey": "agent:codex",
+      "defaultEnabled": false,
+      "defaultModelMode": "chosen-model",
+      "defaultPermissionMode": "read-only",
+      "defaultPermissionModeByTargetKey": {
+        "agent:codex": "read-only"
+      },
+      "defaultPersistenceModeByTargetKey": {
+        "agent:codex": "direct"
+      },
+      "description": "For work",
+      "envVarRequirements": [
+        {
+          "kind": "secret",
+          "name": "TOKEN",
+          "required": false
+        }
+      ],
+      "environmentVariables": [
+        {
+          "isSecret": false,
+          "name": "PLACE",
+          "value": "office"
+        }
+      ],
+      "id": "work",
+      "isBuiltIn": false,
+      "name": "Work",
+      "updatedAt": 2,
+      "version": "2.0.0"
+    },
+    {
+      "authMode": "machineLogin",
+      "compatibility": {
+        "codex": true
+      },
+      "createdAt": 1,
+      "defaultPermissionModeByAgent": {
+        "codex": "read-only"
+      },
+      "defaultPersistenceModeByAgent": {
+        "codex": "direct"
+      },
+      "envVarRequirements": [],
+      "environmentVariables": [],
+      "id": "home",
+      "isBuiltIn": false,
+      "name": "Home",
+      "requiresMachineLogin": "codex",
+      "requiresMachineLoginTargetKey": "agent:codex",
+      "updatedAt": 2,
+      "version": "1.0.0"
+    }
+  ],
+  "promptExternalLinksV1": {
+    "links": [
+      {
+        "artifactId": "chosen",
+        "assetTypeId": "chosen",
+        "baseDigest": "chosen",
+        "externalRef": {},
+        "id": "chosen",
+        "lastExternalDigest": "chosen",
+        "lastLibraryDigest": "chosen",
+        "lastSyncAtMs": 3,
+        "machineId": "chosen",
+        "scope": "user",
+        "syncMode": "manual",
+        "workspacePath": "chosen"
+      }
+    ],
+    "v": 1
+  },
+  "promptFoldersV1": {
+    "folders": [
+      {
+        "id": "chosen",
+        "name": "chosen",
+        "parentId": "chosen"
+      }
+    ],
+    "v": 1
+  },
+  "promptInvocationsV1": {
+    "entries": [
+      {
+        "allowArgs": true,
+        "availableIn": "global",
+        "behavior": "insert",
+        "id": "chosen",
+        "target": {
+          "artifactId": "chosen",
+          "kind": "doc"
+        },
+        "title": "chosen",
+        "token": "/chosen"
+      }
+    ],
+    "v": 1
+  },
+  "promptRegistrySourcesV1": {
+    "sources": [
+      {
+        "adapterId": "chosen",
+        "config": {},
+        "enabled": true,
+        "id": "chosen",
+        "title": "chosen"
+      }
+    ],
+    "v": 1
+  },
+  "promptStacksV1": {
+    "surfaces": {
+      "coding": [
+        {
+          "editPolicy": "user_only",
+          "enabled": false,
+          "id": "rules",
+          "maxChars": 300,
+          "placement": "system_append",
+          "ref": {
+            "artifactId": "rules-doc",
+            "kind": "doc"
+          }
+        }
+      ],
+      "profilesById": {
+        "work": [
+          {
+            "editPolicy": "user_only",
+            "enabled": false,
+            "id": "rules",
+            "maxChars": 300,
+            "placement": "system_append",
+            "ref": {
+              "artifactId": "rules-doc",
+              "kind": "doc"
+            }
+          }
+        ]
+      },
+      "voice": [
+        {
+          "editPolicy": "user_only",
+          "enabled": false,
+          "id": "rules",
+          "maxChars": 300,
+          "placement": "system_append",
+          "ref": {
+            "artifactId": "rules-doc",
+            "kind": "doc"
+          }
+        }
+      ]
+    },
+    "v": 1
+  },
+  "recentMachinePaths": [
+    {
+      "machineId": "chosen",
+      "path": "chosen"
+    }
+  ],
+  "rememberLastEngineSelectionsV1": false,
+  "rememberLastProjectSessionSelections": false,
+  "scmAskBeforeOverwritingBranchStash": false,
+  "scmCommitMessageGeneratorBackendId": "codex",
+  "scmCommitMessageGeneratorEnabled": false,
+  "scmCommitMessageGeneratorInstructions": "chosen",
+  "scmCommitStrategy": "git_staging",
+  "scmDefaultDiffModeByBackend": {
+    "chosen": "included"
+  },
+  "scmDiffCacheMaxEntries": 31,
+  "scmDiffCacheMaxTotalBytes": 20971521,
+  "scmFilesAutoRefreshIntervalMs": 60001,
+  "scmGitRepoPreferredBackend": "sapling",
+  "scmIncludeCoAuthoredBy": true,
+  "scmPushRejectPolicy": "auto_fetch",
+  "scmRemoteConfirmPolicy": "pull_only",
+  "scmReviewMaxChangedLines": 2001,
+  "scmReviewMaxFiles": 26,
+  "scmReviewPrefetchAheadCountNative": 9,
+  "scmReviewPrefetchAheadCountWeb": 15,
+  "scmReviewPrefetchBehindCountNative": 5,
+  "scmReviewPrefetchBehindCountWeb": 9,
+  "scmReviewPrefetchConcurrency": 4,
+  "scmReviewPrefetchDebounceMs": 151,
+  "scmSessionAutoRefreshIntervalMs": 300001,
+  "scmUncommittedChangesStrategy": "always_bring",
+  "secretBindingsByProfileId": {
+    "work": {
+      "TOKEN": "token"
+    }
+  },
+  "secrets": [
+    {
+      "createdAt": 1,
+      "encryptedValue": {
+        "_isSecretValue": true,
+        "value": "token-secret"
+      },
+      "id": "token",
+      "kind": "token",
+      "name": "Token",
+      "updatedAt": 2
+    }
+  ],
+  "serverSelectionActiveTargetId": "chosen",
+  "serverSelectionActiveTargetKind": "server",
+  "serverSelectionGroups": [
+    {
+      "id": "chosen",
+      "name": "chosen",
+      "presentation": "grouped",
+      "serverIds": [
+        "chosen"
+      ]
+    }
+  ],
+  "sessionAgentSpawnPolicyV1": {
+    "allowAgentModeOverride": false,
+    "allowBackendTargetOverride": false,
+    "allowConfigOptionOverrides": false,
+    "allowConnectedServicesOverride": false,
+    "allowCrossMachine": false,
+    "allowCustomDirectory": false,
+    "allowEnvironmentVariables": false,
+    "allowMcpSelectionOverride": false,
+    "allowModelOverride": false,
+    "allowPermissionModeOverride": false,
+    "allowProfileOverride": false,
+    "allowTranscriptStorageOverride": false,
+    "permissionCeiling": "default",
+    "v": 1
+  },
+  "sessionBusySteerSendPolicy": "server_pending",
+  "sessionCockpitSwipeNavigationEnabled": false,
+  "sessionComposerRememberBannerVisibility": true,
+  "sessionDefaultPermissionModeByTargetKey": {
+    "agent:codex": "read-only"
+  },
+  "sessionExtendedTerminalHost": "herdr_core",
+  "sessionExtendedTerminalHostByMachineId": {
+    "chosen": "chosen"
+  },
+  "sessionFolderViewModeV1": "tree",
+  "sessionHandoffDefaultsV1": {
+    "conflictPolicy": "replace_existing",
+    "directTargetMode": "convert_to_persisted",
+    "ignoredIncludeGlobs": [
+      "chosen"
+    ],
+    "includeIgnoredMode": "include_selected",
+    "v": 1,
+    "workspaceTransferEnabled": true,
+    "workspaceTransferStrategy": "sync_changes"
+  },
+  "sessionHeaderIdentityDisplay": "agentLogo",
+  "sessionInactiveResumePolicy": "when_available",
+  "sessionListActiveColorModeV1": "attentionOnly",
+  "sessionListActiveGroupingV1": "date",
+  "sessionListAgentActivityCountEnabled": true,
+  "sessionListAttentionPromotionModeV1": "global",
+  "sessionListAttentionStandingDefaultV1": true,
+  "sessionListBackgroundWorkAttentionModeV1": "keepWorkingUnread",
+  "sessionListDensity": "detailed",
+  "sessionListGroupGitWorktreesV1": false,
+  "sessionListIdentityDisplay": "avatar",
+  "sessionListInactiveGroupingV1": "project",
+  "sessionListNarrowWorkingIndicatorStyle": "pulse",
+  "sessionListOrderingModeV1": "created",
+  "sessionListSectionModeV1": "single",
+  "sessionListSeparateBackgroundWork": true,
+  "sessionListWorkingPlacementModeV1": "global",
+  "sessionListWorkingStatusAnimatedTextEnabled": false,
+  "sessionMessageSendMode": "agent_queue",
+  "sessionNonSteerableSendPrompt": "queue_silently",
+  "sessionPendingQueueDeliveryTiming": "after_runtime_idle",
+  "sessionPendingQueueDrainMode": "drain_all",
+  "sessionPermissionModeApplyTiming": "next_prompt",
+  "sessionProviderUsageGaugeMode": "hidden",
+  "sessionProviderUsageGaugeNumberWindowMode": "daily",
+  "sessionProviderUsageGaugeWindowMode": "daily",
+  "sessionProviderUsageGaugeWindowModes": [
+    "most_constrained"
+  ],
+  "sessionReminderAutoClearOnOpen": false,
+  "sessionReminderPresetsV1": [
+    {
+      "label": "chosen",
+      "rule": {
+        "daysAhead": 3,
+        "kind": "relative_day",
+        "minuteOfDay": 3
+      }
+    }
+  ],
+  "sessionReplayEnabled": false,
+  "sessionReplayMaxSeedChars": 120001,
+  "sessionReplayRecentMessagesCount": 251,
+  "sessionReplayStrategy": "summary_plus_recent",
+  "sessionReplaySummaryRunnerV1": {
+    "backendTarget": {
+      "agentId": "codex",
+      "kind": "builtInAgent"
+    },
+    "modelId": "chosen",
+    "permissionMode": "no_tools",
+    "v": 1
+  },
+  "sessionTagsEnabled": false,
+  "sessionTerminalHost": "none",
+  "sessionTerminalHostByMachineId": {
+    "chosen": "zellij"
+  },
+  "sessionThinkingDisplayMode": "tool",
+  "sessionThinkingInlineChrome": "card",
+  "sessionThinkingInlinePresentation": "full",
+  "sessionTmuxByMachineId": {
+    "chosen": {
+      "isolated": true,
+      "sessionName": "chosen",
+      "tmpDir": "chosen",
+      "useTmux": true
+    }
+  },
+  "sessionTmuxIsolated": false,
+  "sessionTmuxSessionName": "chosen",
+  "sessionTmuxTmpDir": "chosen",
+  "sessionUsageGaugeLabels": true,
+  "sessionUseTmux": true,
+  "sessionWindowsRemoteSessionLaunchMode": "windows_terminal",
+  "sessionWindowsTerminalWindowName": "chosen",
+  "showChatCodeBlockWrapControls": false,
+  "showEnvironmentBadge": false,
+  "showFlavorIcons": false,
+  "showLineNumbers": false,
+  "showLineNumbersInToolViews": true,
+  "tabBarFriendsBadgeEnabled": false,
+  "tabBarGitBadgeMode": "diffLines",
+  "tabBarInboxBadgeEnabled": false,
+  "tabBarOpenTabsBadgeEnabled": false,
+  "tabBarSessionsBadgeEnabled": false,
+  "tabBarShowLabels": true,
+  "tabBarSize": "compact",
+  "terminalConnectLegacySecretExportEnabled": true,
+  "toolViewDetailLevelByToolName": {
+    "chosen": "title"
+  },
+  "toolViewDetailLevelDefault": "title",
+  "toolViewDetailLevelDefaultLocalControl": "compact",
+  "toolViewExpandedDetailLevelByToolName": {
+    "chosen": "summary"
+  },
+  "toolViewExpandedDetailLevelDefault": "summary",
+  "toolViewShowDebugByDefault": true,
+  "toolViewTapAction": "open",
+  "toolViewTimelineChromeMode": "cards",
+  "toolViewTimelineFeedDefaultExpanded": true,
+  "transcriptAnimateNewItemsEnabled": false,
+  "transcriptAnimateThinkingEnabled": false,
+  "transcriptAnimateToolExpandCollapseEnabled": false,
+  "transcriptAnimateToolExpandCollapseFreshOnly": false,
+  "transcriptBulkCopyFormat": "plain",
+  "transcriptGroupToolCalls": false,
+  "transcriptGroupingMode": "linear",
+  "transcriptHideSuggestedRepliesAfterReply": false,
+  "transcriptMessageSelectionEnabled": false,
+  "transcriptMessageSendToSessionEnabled": true,
+  "transcriptMessageSendToSessionTemplate": "chosen",
+  "transcriptMessageTimestampDisplayMode": "hover_web_always_mobile",
+  "transcriptMotionFreshnessMs": 60001,
+  "transcriptMotionPreset": "off",
+  "transcriptPendingMessageCollapseThresholdChars": 161,
+  "transcriptPendingMessageCollapsedLines": 3,
+  "transcriptPendingQueueExpandedMaxHeightPx": 521,
+  "transcriptPendingQueueMaxHeightPx": 81,
+  "transcriptScrollAutoFollowWhenPinned": false,
+  "transcriptScrollJumpToBottomAnimateScroll": false,
+  "transcriptScrollJumpToBottomEnabled": false,
+  "transcriptScrollJumpToBottomMinNewCount": 2,
+  "transcriptScrollJumpToBottomRevealViewportRatio": 0.9,
+  "transcriptScrollPinEnabled": false,
+  "transcriptScrollPinOffsetThresholdPx": 73,
+  "transcriptStreamingCoalesceEnabled": false,
+  "transcriptStreamingCoalesceMaxBatchSize": 201,
+  "transcriptStreamingCoalesceWindowMs": 17,
+  "transcriptStreamingMarkdownRenderingEnabled": false,
+  "transcriptStreamingPartialOutputEnabled": false,
+  "transcriptStreamingSettleDelayMs": 251,
+  "transcriptStreamingSmoothingEnabled": false,
+  "transcriptThinkingPulseStaleMs": 120001,
+  "transcriptToolCallsCollapsedPreviewCount": 4,
+  "transcriptToolCallsGroupShowBackground": true,
+  "transcriptTurnToolCallsGroupStrategy": "all_tools_in_turn",
+  "usageLimitRecoverySettingsV1": {
+    "customResumePrompt": "chosen",
+    "mode": "auto_wait",
+    "promptMode": "standard",
+    "resumePromptMode": "off",
+    "v": 1
+  },
+  "useEnhancedSessionWizard": true,
+  "useMachinePickerSearch": true,
+  "usePathPickerSearch": true,
+  "usePickerSearch": true,
+  "useProfiles": true,
+  "viewInline": true,
+  "voice": {
+    "adapters": {
+      "local_conversation": {
+        "agent": {
+          "agentId": "chosen",
+          "agentSource": "agent",
+          "autoTargetMachineId": "chosen",
+          "backend": "openai_compat",
+          "bootstrapTimeoutMs": 60001,
+          "chatModelId": "chosen",
+          "chatModelSource": "session",
+          "commitIsolation": true,
+          "commitModelId": "chosen",
+          "commitModelSource": "session",
+          "idleTtlSeconds": 1801,
+          "machineTargetId": "chosen",
+          "machineTargetMode": "fixed",
+          "maxWarmRoots": 4,
+          "openaiCompat": {
+            "chatApiKey": null,
+            "chatBaseUrl": "chosen",
+            "chatModel": "chosen",
+            "commitModel": "chosen",
+            "maxTokens": 3,
+            "temperature": 1.4
+          },
+          "permissionPolicy": "no_tools",
+          "prewarmOnConnect": false,
+          "providerResume": {
+            "fallbackToReplay": false
+          },
+          "replay": {
+            "recentMessagesCount": 17,
+            "strategy": "summary_plus_recent"
+          },
+          "resumabilityMode": "provider_resume",
+          "rootSessionPolicy": "keep_warm",
+          "stayInVoiceHome": true,
+          "teleportEnabled": false,
+          "transcript": {
+            "epoch": 1,
+            "persistenceMode": "persistent"
+          },
+          "verbosity": "balanced",
+          "voiceHomeSubdirName": "chosen",
+          "welcome": {
+            "enabled": true,
+            "mode": "on_first_turn",
+            "templateId": "chosen"
+          }
+        },
+        "conversationMode": "agent",
+        "handsFree": {
+          "enabled": true,
+          "endpointing": {
+            "minSpeechMs": 1001,
+            "silenceMs": 4999
+          }
+        },
+        "networkTimeoutMs": 15001,
+        "streaming": {
+          "enabled": false,
+          "ttsChunkChars": 201,
+          "ttsEnabled": false,
+          "turnReadMaxEvents": 65,
+          "turnReadPollIntervalMs": 26,
+          "turnStreamTimeoutMs": 1800001
+        },
+        "stt": {
+          "googleGemini": {
+            "apiKey": null,
+            "language": "chosen",
+            "model": "chosen"
+          },
+          "localNeural": {
+            "assetId": "chosen",
+            "language": "chosen"
+          },
+          "openaiCompat": {
+            "apiKey": null,
+            "baseUrl": "chosen",
+            "model": "chosen"
+          },
+          "provider": "openai_compat"
+        },
+        "transcriptDelivery": "composer",
+        "tts": {
+          "autoSpeakReplies": false,
+          "bargeInEnabled": false,
+          "googleCloud": {
+            "androidCertSha1": "chosen",
+            "apiKey": null,
+            "format": "wav",
+            "languageCode": "chosen",
+            "pitch": 3,
+            "speakingRate": 3,
+            "voiceName": "chosen"
+          },
+          "localNeural": {
+            "assetId": "chosen",
+            "model": "kokoro",
+            "speed": 1,
+            "voiceId": "chosen"
+          },
+          "openaiCompat": {
+            "apiKey": null,
+            "baseUrl": "chosen",
+            "format": "wav",
+            "model": "chosen",
+            "voice": "chosen"
+          },
+          "provider": "openai_compat"
+        }
+      },
+      "local_direct": {
+        "handsFree": {
+          "enabled": true,
+          "endpointing": {
+            "minSpeechMs": 1001,
+            "silenceMs": 4999
+          }
+        },
+        "networkTimeoutMs": 15001,
+        "stt": {
+          "googleGemini": {
+            "apiKey": null,
+            "language": "chosen",
+            "model": "chosen"
+          },
+          "localNeural": {
+            "assetId": "chosen",
+            "language": "chosen"
+          },
+          "openaiCompat": {
+            "apiKey": null,
+            "baseUrl": "chosen",
+            "model": "chosen"
+          },
+          "provider": "openai_compat"
+        },
+        "tts": {
+          "autoSpeakReplies": false,
+          "bargeInEnabled": false,
+          "googleCloud": {
+            "androidCertSha1": "chosen",
+            "apiKey": null,
+            "format": "wav",
+            "languageCode": "chosen",
+            "pitch": 3,
+            "speakingRate": 3,
+            "voiceName": "chosen"
+          },
+          "localNeural": {
+            "assetId": "chosen",
+            "model": "kokoro",
+            "speed": 1,
+            "voiceId": "chosen"
+          },
+          "openaiCompat": {
+            "apiKey": null,
+            "baseUrl": "chosen",
+            "format": "wav",
+            "model": "chosen",
+            "voice": "chosen"
+          },
+          "provider": "openai_compat"
+        }
+      },
+      "realtime_elevenlabs": {
+        "assistantLanguage": "chosen",
+        "billingMode": "byo",
+        "byo": {
+          "agentId": "voice-agent",
+          "apiKey": {
+            "_isSecretValue": true,
+            "value": "voice-secret"
+          }
+        },
+        "tts": {
+          "modelId": "chosen",
+          "voiceId": "chosen",
+          "voiceSettings": {
+            "similarityBoost": 1,
+            "speed": 1,
+            "stability": 1,
+            "style": 1,
+            "useSpeakerBoost": true
+          }
+        },
+        "welcome": {
+          "enabled": true,
+          "mode": "on_first_turn",
+          "templateId": "chosen"
+        }
+      }
+    },
+    "assistantLanguage": "chosen",
+    "privacy": {
+      "recentMessagesCount": 4,
+      "shareDeviceInventory": false,
+      "shareFilePaths": false,
+      "sharePermissionRequests": false,
+      "shareRecentMessages": false,
+      "shareSessionSummary": false,
+      "shareToolArgs": false,
+      "shareToolNames": false
+    },
+    "providerId": "realtime_elevenlabs",
+    "ui": {
+      "activityFeedAutoExpandOnStart": true,
+      "activityFeedEnabled": true,
+      "scopeDefault": "session",
+      "surfaceLocation": "sidebar",
+      "updates": {
+        "activeSession": "none",
+        "includeUserMessagesInSnippets": true,
+        "otherSessions": "none",
+        "otherSessionsSnippetsMode": "never",
+        "snippetsMaxMessages": 4
+      }
+    }
+  },
+  "workspaceFaviconsEnabled": false,
+  "workspaceMachineSubtitlesEnabled": false,
+  "workspacePathDisplayModeV1": "path",
+  "wrapChatCodeBlocks": true,
+  "wrapLinesInDiffs": true
+}

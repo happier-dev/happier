@@ -13,7 +13,8 @@ import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-de
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
 import { openNotificationChannelCatalogContentV1, listNotificationChannelSavedSecretRefsV1,
-    readLegacyNotificationChannelInventoryV1, sealNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+    sealNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { DEFAULT_NOTIFICATIONS_SETTINGS_V1, NotificationsSettingsV1Schema, readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { SessionAgentSpawnPolicyV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation } from '@happier-dev/protocol/account/settings/connectedServicesSettings';
@@ -77,6 +78,9 @@ type UpgradeSource = Readonly<{
     signal?: AbortSignal;
     seal: (raw: Record<string, unknown>) => Promise<Readonly<{ content: AccountSettingsStoredContentEnvelope; sealedRaw: Record<string, unknown> }>>;
 }>;
+
+/** What stays of the 0.2 notification settings: computers still read there whether a notice may hold an answer's text. */
+const REPLY_TEXT_CHOICE = { v: 1, readyIncludeMessageText: true };
 
 /** The Home, or a proxy before it, is busy or starting: it decided nothing. */
 const NO_ANSWER_STATUSES: ReadonlySet<number> = new Set([408, 429, 502, 503, 504]);
@@ -145,6 +149,14 @@ function readRetainedSourceMembers(raw: Readonly<Record<string, unknown>>, kind:
     return Array.isArray(members) ? members : [];
 }
 
+/** Null for a part that isn't there or holds something no version wrote: that one stays as it is. */
+function readOldNotificationSettings(raw: Record<string, unknown>) {
+    const stored = ownRecord(raw.notificationsSettingsV1);
+    if (!stored) return null;
+    const read = NotificationsSettingsV1Schema.parse(stored);
+    return Object.entries(read).every(([key, value]) => !Object.hasOwn(stored, key) || stored[key] === value) ? read : null;
+}
+
 function removeNotificationSourceChannels(raw: Record<string, unknown>, removed: ReadonlySet<string>): Record<string, unknown> {
     const next = { ...raw };
     const remaining = readRetainedSourceMembers(raw, 'notification').filter(channel => !removed.has(String(ownRecord(channel)?.id)));
@@ -201,7 +213,8 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
     const retainedMcp = Object.hasOwn(raw, 'mcpServersSettingsV1') ? readRetainedMcpServerCatalogSourceV1(raw) : null;
     const hasMcp = retainedMcp?.status === 'opened'
         ? retainedMcp.strictMode || retainedMcp.catalog.servers.length > 0 || retainedMcp.catalog.bindings.length > 0
-        : retainedMcp?.status === 'partial' && retainedMcp.catalog.servers.length > 0;
+        : retainedMcp?.status === 'partial' && (retainedMcp.catalog.servers.length > 0
+            || retainedMcp.strictMode && raw.mcpServersStrictMode === undefined);
     const retainedAcp = readAcpCatalogTransferSourceV2({ rawSettings: raw, sourceSettingsVersion: input.version });
     const hasAcp = retainedAcp.status === 'partial' || (retainedAcp.status === 'ready' && retainedAcp.definitions.length > 0);
     const retainedPurposes = CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1.purposes.some(root => containsSource(raw[root]))
@@ -214,7 +227,8 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         ? preparedPurposes.purposeBindings : null;
     const hasChannels = Object.hasOwn(raw, 'notificationChannelsV1') ? containsSource(raw.notificationChannelsV1)
         : Object.hasOwn(raw, 'notificationsSettingsV1')
-            && !sameStrictJsonValue(readLegacyNotificationChannelInventoryV1(raw), readLegacyNotificationChannelInventoryV1({}));
+            && !sameStrictJsonValue(raw.notificationsSettingsV1, REPLY_TEXT_CHOICE)
+            && !sameStrictJsonValue(NotificationsSettingsV1Schema.parse(raw.notificationsSettingsV1), DEFAULT_NOTIFICATIONS_SETTINGS_V1);
     const voiceRequiresProvider = resolveLegacyVoiceOpenAiChatImportState(raw, raw)?.reason === 'provider_catalog_import_required';
     const parsedSecrets = new Set<unknown>(source.secrets);
     const unreadable: SavedSecretUnreadableImportV1[] = (Array.isArray(raw.secrets) ? raw.secrets : []).flatMap(value => {
@@ -604,6 +618,8 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
 
         let mcpMutation: NonNullable<ReturnType<typeof AccountSettingsUpgradeInputV1Schema.parse>['catalogMutations']>['mcp'];
         if (mcpSource) {
+            // The choice holds for every server, so it moves even when none can.
+            if (next.mcpServersStrictMode === undefined) next = { ...next, mcpServersStrictMode: mcpSource.strictMode };
             const existing = existingMcp?.status === 'opened' ? existingMcp.catalog : undefined;
             const existingIds = new Set(existing?.servers.map(server => server.id));
             const keptRefs = (refs: readonly string[]) => refs.filter(ref => !isDeletedSecret(ref));
@@ -634,7 +650,6 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                     : transferred;
                 const refs = listMcpServerCatalogSavedSecretRefsV1(catalog).map(reference => reference.secretId);
                 if (referencesReady(keptRefs(refs))) {
-                    if (next.mcpServersStrictMode === undefined) next = { ...next, mcpServersStrictMode: mcpSource.strictMode };
                     if (!remaining.length) delete next.mcpServersSettingsV1;
                     else next.mcpServersSettingsV1 = remainingSource;
                     const expectedRevision = mcpRow?.status === 'present' ? mcpRow.revision : 'absent';
@@ -730,10 +745,13 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                     content: sealNotificationChannelCatalogContentV1({ ...input, material, writePolicy, record, randomBytes: getRandomBytes }),
                     savedSecretRevisions: references.map(resourceRef => ({ resourceRef, revision: revisions.get(resourceRef)! })) };
             }
+            const oldNotifications = readOldNotificationSettings(raw);
+            if (oldNotifications) next.attentionDeliveryPolicyV1 = readAccountAttentionDeliveryPolicy(raw);
             const retiredIds = new Set([...acceptedChannels, ...current].map(channel => channel.id));
             if (channelSource?.status === 'ready' && channelSource.record.channels.every(channel => retiredIds.has(channel.id))) {
                 delete next.notificationChannelsV1;
-                delete next.notificationsSettingsV1;
+                if (oldNotifications?.readyIncludeMessageText) next.notificationsSettingsV1 = REPLY_TEXT_CHOICE;
+                else if (oldNotifications) delete next.notificationsSettingsV1;
             } else if (Array.isArray(raw.notificationChannelsV1)) next = removeNotificationSourceChannels(next, retiredIds);
         }
         if (!savedSecrets.length && !mutations.length && !Object.keys(catalogMutations).length

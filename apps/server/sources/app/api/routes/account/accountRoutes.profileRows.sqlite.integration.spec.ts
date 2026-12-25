@@ -192,14 +192,15 @@ describe('Account Profile rows (SQLite)', () => {
         } finally { await app.close(); }
     });
 
-    it('does not give inactive predecessor Accounts a destination writer', async () => {
-        const account = await db.account.create({ data: { encryptionMode: 'plain', settings: JSON.stringify({ t: 'plain', v: { profiles: [] } }) } });
+    it.each([[], [{ id: 'kept', name: 'Kept' }]])('creates a Profile beside what 0.2 left in Settings (%j)', async (...profiles) => {
+        const settings = JSON.stringify({ t: 'plain', v: { profiles } });
+        const account = await db.account.create({ data: { encryptionMode: 'plain', settings } });
         const app = createAuthenticatedTestApp() as Fastify; accountRoutes(app);
         try {
             const response = await app.inject({ method: 'POST', url: PROFILE_RECORDS_ROUTE_V1,
                 headers: { 'x-test-user-id': account.id }, payload: { id: record.id, operation: 'create', expectedRevision: 'absent', content: { t: 'plain', v: record }, referencedSavedSecretIds: [] } });
-            expect(response.json()).toEqual({ status: 'invalid-stored-content' });
-            expect(await db.userKVStore.count({ where: { accountId: account.id } })).toBe(0);
+            expect(response.json()).toMatchObject({ status: 'updated', revision: 0 });
+            expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ settings });
         } finally { await app.close(); }
     });
 

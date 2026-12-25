@@ -2,7 +2,9 @@ import { randomBytes } from 'node:crypto';
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACP_CATALOG_ROWS_ROUTE_V1, openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { accountSettingsParse, readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { applyNotificationChannelPreferencePatchToRawSettings } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
 import { deriveSavedSecretImportResourceIdV1, type SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -14,6 +16,8 @@ import { AccountSettingsStoredContentEnvelopeSchema } from '@happier-dev/protoco
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, openMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { openConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { exchangeOpenHomeLegacyCredentialOnce } from '@/auth/flows/legacyHomeCredentialExchange';
@@ -23,7 +27,8 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { encodeBase64 } from '@/encryption/base64';
-import { readProfileCatalogInContext } from '@/sync/api/account/apiProfileCatalog';
+import { readConnectedAccountCatalogRowInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
+import { deleteProfileRecord, readProfileCatalogInContext, writeProfileRecord } from '@/sync/api/account/apiProfileCatalog';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { createAccountSettingsStoredContentReader } from '@/sync/domains/settings/accountSettingsNormalization';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -34,6 +39,9 @@ import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecret
 import { parseToken } from '@/utils/auth/parseToken';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { InvalidateSync } from '@/utils/sessions/sync';
+import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import releasedSettings from './releasedAccountSettings.v0.2.28.fixture.json';
 import { readAccountSettingsUpgradeFailure, readRetainedAccountSettingsUpgradeItems } from './accountSettingsUpgradeOpening';
 
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
@@ -122,6 +130,56 @@ function storedSecret(account: TestAccount, value: string) {
     return account.secret ? { _isSecretValue: true, encryptedValue: encryptSecretStringV1(value,
         deriveSettingsSecretsKeySetV1({ type: 'legacy', secret: account.secret }).writeKey, bytes) } : { _isSecretValue: true, value };
 }
+/** The same settings with their secrets as this kind of Account holds them. */
+function withStoredSecrets(account: TestAccount, value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(entry => withStoredSecrets(account, entry));
+    if (value === null || typeof value !== 'object') return value;
+    if ('_isSecretValue' in value && 'value' in value) return storedSecret(account, String(value.value));
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, withStoredSecrets(account, entry)]));
+}
+const codex = 'agent:happier.agent.codex/codex';
+/** The upgrade takes these out of Settings; what stands here is what 0.3 Settings hold instead. The rest went into rows. */
+const movedByUpgrade: Readonly<Record<string, Json>> = {
+    secrets: {}, profiles: {}, secretBindingsByProfileId: {}, profileEnabledById: {}, promptStacksV1: {}, inferenceOpenAIKey: {}, voice: {},
+    acpCatalogSettingsV1: {}, connectedServicesDefaultAuthByAgentIdV1: {}, connectedServicesAdditionalDefaultAuthByAgentIdV1: {}, notificationChannelsV1: {},
+    mcpServersSettingsV1: { mcpServersStrictMode: true },
+    notificationsSettingsV1: { notificationsSettingsV1: { readyIncludeMessageText: true } },
+    sessionAgentSpawnPolicyV1: { sessionAgentSpawnPolicyV1: { allowCustomDirectory: false, allowModelOverride: false, allowEnvironmentVariables: false, permissionCeiling: 'default' } },
+};
+const addedByUpgrade = ['mcpServersStrictMode', 'attentionDeliveryPolicyV1', 'voiceSettingsV1'];
+/** 0.3 reads these from the same Settings under another name or spelling. */
+const readDifferently: Readonly<Record<string, Json>> = {
+    backendEnabledByTargetKey: { backendEnabledByTargetKey: { [codex]: false } },
+    favoriteBackendTargetKeysV1: { favoriteBackendTargetKeysV1: [codex] },
+    sessionDefaultPermissionModeByTargetKey: { sessionDefaultPermissionModeByTargetKey: { [codex]: 'read-only' } },
+    newSessionDefaultPersistenceModeByTargetKeyV1: { newSessionDefaultPersistenceModeByTargetKeyV1: { [codex]: 'direct' } },
+    sessionReplaySummaryRunnerV1: { sessionReplaySummaryRunnerV1: { modelSelection: { agentTargetKey: codex, modelId: 'chosen' }, permissionMode: 'no_tools' } },
+    sessionListDensity: { collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } } },
+    sessionListSectionModeV1: { sessionListLayoutV1: 'recent_activity' }, sessionListActiveGroupingV1: {},
+    sessionHandoffDefaultsV1: { sessionHandoffDefaultsV1: { workspaceSyncMode: 'keep_synced', includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['chosen'],
+        directTargetMode: 'convert_to_persisted' } },
+    scmCommitMessageGeneratorBackendId: { scmCommitMessageGeneratorRunnerV1: { modelSelection: { agentTargetKey: codex } } },
+    sessionListAttentionPromotionModeV1: { sessionListAttentionPlacementV1: 'top' }, sessionListWorkingPlacementModeV1: {},
+};
+const noLongerUsed: readonly string[] = [
+    // Read from here once by the catalog, library or memory that owns them in 0.3.
+    'promptFoldersV1', 'promptInvocationsV1', 'promptExternalLinksV1', 'promptRegistrySourcesV1', 'contextSelectionsV1', 'executionRunsGuidanceEntries',
+    'recentMachinePaths', 'lastUsedProfile', 'lastEngineSelectionsByScopeV1', 'lastUsedPermissionMode', 'connectedServicesProfileLabelByKey',
+    'connectedServicesCollapsedItemKeysV1', 'connectedServicesDefaultAuthPoolAdoptionDismissedByKey', 'dismissedCLIWarnings',
+    // Kept by each device for itself.
+    'lastUsedAgent', 'lastUsedBackendTarget', 'lastNewSessionAgentPickerViewV1', 'serverSelectionGroups', 'serverSelectionActiveTargetKind', 'serverSelectionActiveTargetId',
+    'terminalConnectLegacySecretExportEnabled', 'clientEncryptionRequirementLocalV1',
+    // Gone with the 0.3 Session list, header and shortcuts.
+    'sessionListInactiveGroupingV1', 'sessionListOrderingModeV1', 'sessionListSeparateBackgroundWork', 'sessionFolderViewModeV1', 'groupInactiveSessionsByProject',
+    'workspaceMachineSubtitlesEnabled', 'workspacePathDisplayModeV1', 'compactSessionView', 'compactSessionViewMinimal', 'showEnvironmentBadge',
+    'commandPaletteEnabled', 'keyboardShortcutsV2Enabled', 'petsDesktopOverlayDefaultVisibilityMode', 'viewInline', 'expandTodos', 'usePickerSearch', 'lastUsedModelMode',
+    // 0.3 knows only on and off here, so "queue without asking" asks again.
+    'sessionNonSteerableSendPrompt',
+];
+/** Without a declared setting in 0.3. The first three are read by name; nothing reads the others any more. */
+const undeclaredSettings = ['backendCliSourcePreferenceById', 'scmIncludeCoAuthoredBy', 'executionRunsGuidanceEnabled',
+    'connectedServicesAccountStatusByAgentIdV1', 'executionRunsGuidanceMaxChars', 'filesEditorMaxFileBytes', 'newSessionDefaultCheckoutModeV1', 'piNativeTerminalEnabled',
+    'sessionExtendedTerminalHost', 'sessionExtendedTerminalHostByMachineId', 'sessionListAgentActivityCountEnabled', 'sessionListGroupGitWorktreesV1'].sort();
 /** Limits its server, but not in a way any version can read. */
 const unreadableRule = { id: 'broken-rule', serverId: 'ruled-mcp', target: 7 };
 const unopenable = { _isSecretValue: true, encryptedValue: { t: 'enc-v1', c: Buffer.from(new Uint8Array(60).fill(7)).toString('base64') } };
@@ -206,12 +264,13 @@ async function read(account: TestAccount) {
         const { material } = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request,
             serverId: context.serverId, usage: 'identity' });
         const row = async (path: string) => await (await context.request(path)).json() as { status: string; content: never };
-        const [profiles, mcp, acp, hooks] = await Promise.all([readProfileCatalogInContext(context), row(MCP_SERVER_CATALOG_ROWS_ROUTE_V1),
-            row(ACP_CATALOG_ROWS_ROUTE_V1), row(NOTIFICATION_CHANNELS_ROUTE_V1)]);
+        const [profiles, mcp, acp, hooks, defaults] = await Promise.all([readProfileCatalogInContext(context), row(MCP_SERVER_CATALOG_ROWS_ROUTE_V1),
+            row(ACP_CATALOG_ROWS_ROUTE_V1), row(NOTIFICATION_CHANNELS_ROUTE_V1), readConnectedAccountCatalogRowInContext(context, 'purposes')]);
         const open = { mode: account.mode, material };
         const servers = mcp.status === 'present' ? openMcpServerCatalogContentV1({ ...open, content: mcp.content }) : null;
         const agents = acp.status === 'present' ? openAcpCatalogContentV1({ ...open, content: acp.content }) : null;
         const channels = hooks.status === 'present' ? openNotificationChannelCatalogContentV1({ ...open, content: hooks.content }) : null;
+        const purposes = defaults.status === 'present' ? openConnectedAccountCatalogContentV1({ ...open, key: 'purposes', content: defaults.content }) : null;
         const document = async (path: string) => await (await context.request(path)).json() as { version: number; content: unknown };
         const settings = await document('/v2/account/settings');
         const versions = await db.accountSettingsSnapshot.findMany({ where: { accountId: account.id }, orderBy: { version: 'asc' }, select: { version: true } });
@@ -236,6 +295,9 @@ async function read(account: TestAccount) {
             servers: servers?.status === 'opened' ? servers.catalog.servers.map(server => server.id) : servers,
             agents: agents?.status === 'opened' ? agents.record.definitions.map(agent => agent.id) : agents,
             channels: channels?.status === 'opened' ? channels.record.channels.map(channel => channel.id) : channels,
+            rows: { profiles: profiles.status === 'ready' ? profiles.records.map(({ record }) => record) : [], mcp: servers?.status === 'opened' ? servers.catalog : null,
+                agents: agents?.status === 'opened' ? agents.record.definitions : [], channels: channels?.status === 'opened' ? channels.record.channels : [],
+                accounts: purposes?.status === 'opened' ? purposes.record : null },
             named: [...readRetainedAccountSettingsUpgradeItems(scope).map(item => `${item.kind}:${item.id}`),
                 ...(getSavedSecretCatalogSnapshot(scope)?.unreadableOlderSecrets ?? []).map(secret => `secret:${secret.secretId}`)].sort(),
             failure: readAccountSettingsUpgradeFailure(scope),
@@ -319,6 +381,181 @@ describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a rea
         expect(remaining).toBe(0);
         await nextSync();
         expectConverted(await read(account));
+    }, timeout);
+});
+
+describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a second device (%s)', mode => {
+    /** Opens the 0.2 Settings, then a device that knows nothing but the Home, which may not write them again. */
+    async function openOnSecondDevice(raw: Json, account?: TestAccount) {
+        account ??= await createAccount(mode);
+        await writeVersions(account, [raw]);
+        await openApp(account);
+        const first = await read(account);
+        await closeApp();
+        device.restore();
+        device = installLocalStorageMock();
+        await openApp(account);
+        const second = await read(account);
+        expect(second).toEqual(first);
+        return { ...second, app: storage.getState().settings, cli: accountSettingsParse(second.current), account };
+    }
+
+    // What the 0.2.28 App writes with any change on its Notifications page: both parts, every field.
+    const notifications = { v: 1, pushEnabled: true, ready: true, readyIncludeMessageText: true, requestIncludeMessageText: true, permissionRequest: true, userActionRequest: false,
+        connectedServiceAccountSwitch: true, connectedServiceQuotaBlocked: true, connectedServiceQuotaRecovered: true, foregroundBehavior: 'silent', mutePhoneWhenComputerFocused: true };
+    const push = { v: 1, id: 'builtin:expo_push', kind: 'expo_push', enabled: true, readyIncludeMessageText: true, requestIncludeMessageText: true, topics: { ready: true, permissionRequest: true,
+        userActionRequest: false, connectedServiceAccountSwitch: true, connectedServiceQuotaBlocked: true, connectedServiceQuotaRecovered: true } };
+
+    const quiet = { ...notifications, readyIncludeMessageText: false, requestIncludeMessageText: false, userActionRequest: true };
+    const readChoices = (settings: unknown) => {
+        const { foregroundBehavior, mutePhoneWhenComputerFocused = false, channels, events } = readAccountAttentionDeliveryPolicy(settings);
+        return { foregroundBehavior, mutePhoneWhenComputerFocused, push: channels.expo_push, events };
+    };
+
+    it.each([
+        ['as an older 0.2 wrote them', { notificationsSettingsV1: notifications }, 'silent', true],
+        ['as an older 0.2 wrote them, with nothing else changed', { notificationsSettingsV1: quiet }, 'silent', true],
+        ['as 0.2.28 writes them', { notificationsSettingsV1: notifications, notificationChannelsV1: [push] }, 'silent', true],
+        ['beside a webhook nobody can read', { notificationsSettingsV1: notifications, notificationChannelsV1: [push, { id: 'broken-hook', kind: 'webhook', url: 'unreadable' }] }, 'silent', true],
+        ['beside a 0.3 choice that leaves the phone open', { notificationsSettingsV1: notifications, attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'off' } }, 'off', true],
+        ['beside a 0.3 choice for the phone', { notificationsSettingsV1: notifications, attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'off', mutePhoneWhenComputerFocused: false } }, 'off', false],
+    ] as const)('keeps the notification choices %s', async (_name, raw, foregroundBehavior, mutePhoneWhenComputerFocused) => {
+        const { app, cli, current, channels, failure } = await openOnSecondDevice(raw);
+        expect(failure).toBeNull();
+        expect(channels).toEqual([push.id]);
+        const choices = { ...readChoices(raw), foregroundBehavior, mutePhoneWhenComputerFocused };
+        expect([readChoices(app), readChoices(cli)]).toEqual([choices, choices]);
+        // The CLI puts an answer's text into a notification only with this choice.
+        expect(cli.notificationsSettingsV1.readyIncludeMessageText).toBe(raw.notificationsSettingsV1.readyIncludeMessageText);
+        // The first change on 0.3 resets nothing else.
+        expect(readChoices(applyNotificationChannelPreferencePatchToRawSettings(current, { enabled: false })))
+            .toEqual({ ...choices, push: { ...choices.push, enabled: false } });
+    }, timeout);
+
+    it('leaves an old notification part alone that nobody can read', async () => {
+        const unreadable = { ...notifications, foregroundBehavior: 'loud' };
+        const { current, channels } = await openOnSecondDevice({ notificationsSettingsV1: unreadable, notificationChannelsV1: [push] });
+        expect(channels).toEqual([push.id]);
+        expect(current).toEqual({ notificationsSettingsV1: unreadable });
+    }, timeout);
+
+    it('keeps the notification choices, and one another App makes, while the conversion runs', async () => {
+        const account = await createAccount(mode);
+        const raw = { notificationsSettingsV1: notifications, notificationChannelsV1: [push] };
+        await writeVersions(account, [raw]);
+        const seen: unknown[] = [];
+        intercept = async path => {
+            if (path === promotePath && !seen.length) {
+                seen.push(readChoices(storage.getState().settings));
+                await writeVersions(account, [raw, { ...raw, attentionDeliveryPolicyV1: { ...readAccountAttentionDeliveryPolicy(raw), foregroundBehavior: 'off' } }]);
+            }
+            return null;
+        };
+        await openApp(account);
+        await nextSync();
+        expect(seen).toEqual([readChoices(raw)]);
+        const { current, channels } = await read(account);
+        const choices = { ...readChoices(raw), foregroundBehavior: 'off' };
+        expect(channels).toEqual([push.id]);
+        expect([readChoices(current), readChoices(storage.getState().settings)]).toEqual([choices, choices]);
+    }, timeout);
+
+    // Every Account setting of 0.2.28 with another value than its default, as that release's own schemas accept it.
+    // Left out: `themeProfiles`, which the theme library moves (syncSettings.themeProfiles.test.ts).
+    it('uses every other choice of a 0.2.28 Account as before', async () => {
+        const account = await createAccount(mode);
+        const { clientEncryptionRequirementV1, clientEncryptionRequirementLocalV1, ...common } = releasedSettings;
+        // Their only other value shuts the App out of an unencrypted Account.
+        const released = withStoredSecrets(account, mode === 'plain' ? common : releasedSettings) as Json;
+        const { app, cli, current, rows, secrets, failure, named } = await openOnSecondDevice(released, account);
+        expect({ failure, named }).toEqual({ failure: null, named: [] });
+        const without = (value: Json, keys: readonly string[]) => Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
+        expect(without(current, [...Object.keys(movedByUpgrade), ...addedByUpgrade])).toEqual(without(released, Object.keys(movedByUpgrade)));
+        const unchanged = without(released, [...Object.keys(movedByUpgrade), ...Object.keys(readDifferently), ...noLongerUsed]);
+        expect.soft(app.favoriteModelSelectionsV1).toMatchObject([{ selection: { ref: { agentTargetKey: 'chosen', modelId: 'chosen' } } }]);
+        for (const settings of [{ ...app, favoriteModelSelectionsV1: releasedSettings.favoriteModelSelectionsV1 }, cli]) {
+            expect.soft(settings).toMatchObject(unchanged);
+            expect.soft(settings).toMatchObject(Object.assign({}, ...Object.values(movedByUpgrade), ...Object.values(readDifferently)));
+        }
+        expect.soft(noLongerUsed.filter(key => sameStrictJsonValue(app[key as keyof typeof app], released[key]))).toEqual([]);
+        // The plugins of these Agents declare their own settings; this App runs without them.
+        expect.soft(Object.keys(unchanged).filter(key => !Object.hasOwn(settingsDefaults, key) && !/^(claude|codex|cursor|opencode)/.test(key)).sort()).toEqual(undeclaredSettings);
+
+        const saved = expect.stringMatching(/^happier:shared-secret:v1:/);
+        const savedSecret = { t: 'savedSecret', secretId: saved };
+        const { defaultPermissionModeByTargetKey: _keys, defaultPersistenceModeByTargetKey: _modes, defaultBackendTargetKey: _target, compatibilityByTargetKey: _fits, ...profile } = releasedSettings.profiles[0]!;
+        const { defaultPermissionModeByAgent, requiresMachineLoginTargetKey: _login, ...machineLogin } = releasedSettings.profiles[1]!;
+        const [local, remote] = releasedSettings.mcpServersSettingsV1.servers;
+        const [{ overrides, ...rule }, { overrides: remoteOverrides, ...remoteRule }] = releasedSettings.mcpServersSettingsV1.bindings as [Json, Json];
+        const { command, args, transportProfile: _kiro, auth: { statusCommand, parser, ...auth }, ...agentFields } = releasedSettings.acpCatalogSettingsV1.backends[0]!;
+        const [pushChannel, { signingSecret: _signing, ...hook }] = releasedSettings.notificationChannelsV1 as [Json, Json];
+        const [{ editPolicy: _policy, ...rules }] = releasedSettings.promptStacksV1.surfaces.profilesById.work as [Json];
+        expect.soft(rows).toMatchObject({
+            profiles: [{ id: 'home', enabled: true, definition: { profile: { ...machineLogin, defaultPermissionModeByAgent, requiresMachineLoginTargetKey: codex } } },
+                { id: 'work', enabled: false, promptStack: [rules], secretBindings: { TOKEN: saved }, definition: { profile: { ...profile, defaultBackendTargetKey: codex,
+                defaultPermissionModeByTargetKey: { [codex]: 'read-only' }, defaultPersistenceModeByTargetKey: { [codex]: 'direct' },
+                compatibilityByTargetKey: { [codex]: true, 'agent:happier.agent.claude/claude': false } } } }],
+            mcp: { bindings: [rule, remoteRule], servers: [{ ...local, env: { ...local!.env, TOKEN: savedSecret }, configOverrides: [{ ...overrides as Json, target: rule.target }] },
+                { ...remote, remote: { ...remote!.remote, headers: { Authorization: savedSecret } }, configOverrides: [{ ...remoteOverrides as Json, target: remoteRule.target }] }] },
+            agents: [{ ...agentFields, launch: { kind: 'command', command, args }, env: { TOKEN: savedSecret }, auth, compatibility: { authStatus: { statusCommand, parser } },
+                runtime: { stderrRules: { suppress: [{ includes: expect.arrayContaining(['_kiro.dev/']) }] } } }],
+            channels: [pushChannel, { ...hook, signingSecretRef: saved }],
+            accounts: { value: { bindings: [{ purpose: { consumer: { localId: 'codex' } }, target: { kind: 'group', groupId: 'work-pool' } },
+                { purpose: { consumer: { localId: 'antigravity' } }, target: { kind: 'account', account: { accountId: 'second' } } }] } },
+        });
+        expect.soft(secrets).toMatchObject({ rows: 4, token: 'token-secret', voice: 'voice-secret', inference: 'inference-secret' });
+        const { apiKey: _key, ...voiceAgent } = releasedSettings.voice.adapters.realtime_elevenlabs.byo;
+        expect.soft(current.voice).toEqual({ ...releasedSettings.voice, adapters: { ...releasedSettings.voice.adapters,
+            realtime_elevenlabs: { ...releasedSettings.voice.adapters.realtime_elevenlabs, byo: voiceAgent } } });
+        expect.soft(app.voice).toEqual(settingsParse(released).voice);
+        const policy = readChoices(released);
+        expect.soft([readChoices(app), readChoices(cli)]).toEqual([policy, policy]);
+        expect.soft(policy).toMatchObject({ foregroundBehavior: 'silent', mutePhoneWhenComputerFocused: true, push: { enabled: false } });
+        expect.soft(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ machineDriveReach: { kind: 'own_machine' } });
+        expect.soft(current.promptStacksV1).toEqual({ v: 1, surfaces: { coding: releasedSettings.promptStacksV1.surfaces.coding, voice: releasedSettings.promptStacksV1.surfaces.voice } });
+    }, timeout);
+
+    it.each([
+        ['no server', []],
+        ['one server nobody can read', [{ id: 'broken-mcp', name: 'Broken MCP', transport: 'unreadable' }]],
+        ['one server whose secret cannot be opened', [{ id: 'held-mcp', name: 'held-mcp', transport: 'stdio', stdio: { command: 'echo', args: [] },
+            env: { TOKEN: { t: 'savedSecret', secretId: 'lost' } }, createdAt: 1, updatedAt: 1 }]],
+    ] as const)('keeps the strict MCP choice with %s', async (_name, servers) => {
+        const { app, cli, current, failure } = await openOnSecondDevice({ mcpServersSettingsV1: { v: 1, strictMode: true, servers, bindings: [] },
+            secrets: [{ id: 'lost', name: 'Lost', kind: 'token', createdAt: 1, updatedAt: 1, encryptedValue: unopenable }] });
+        expect(failure).toBeNull();
+        expect([app.mcpServersStrictMode, cli.mcpServersStrictMode]).toEqual([true, true]);
+        if (servers.length) expect(current).toMatchObject({ mcpServersSettingsV1: { servers } });
+    }, timeout);
+
+    it('lets the person create, edit and delete Profiles beside one that could not move', async () => {
+        const account = await createAccount(mode);
+        const released = releasedVersions(account);
+        const last = released.at(-1)! as Json & { profiles: Json[]; secretBindingsByProfileId: Json };
+        const held = { ...last.profiles[0], id: 'held', name: 'held' };
+        await writeVersions(account, [...released, { ...last, profiles: [...last.profiles, held],
+            secretBindingsByProfileId: { ...last.secretBindingsByProfileId, held: { TOKEN: 'broken-secret' } } }]);
+        await openApp(account);
+        const scope = { serverId: connection!.serverId, accountId: account.id };
+        const context = await captureLazyActionAccountContext(scope.serverId);
+        const catalog = await readProfileCatalogInContext(context).finally(() => context.dispose());
+        if (catalog.status !== 'ready') throw new Error(catalog.status);
+        const [typed, work] = ['typed', 'work'].map(id => catalog.records.find(row => row.record.id === id)!);
+        const definition = work!.record.definition;
+        if (definition.kind !== 'legacy') throw new Error(definition.kind);
+        const named = (id: string, name: string) => ({ ...work!.record, id, definition: { ...definition, profile: { ...definition.profile, id, name } } });
+        expect(await writeProfileRecord(scope, { record: named('work', 'Edited'), expectedRevision: work!.revision, operation: 'update' })).toMatchObject({ status: 'updated' });
+        expect(await writeProfileRecord(scope, { record: { v: 1, id: 'created', enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'created', name: 'Created', createdAt: 1, updatedAt: 1 } } }, expectedRevision: 'absent', operation: 'create' })).toMatchObject({ status: 'updated' });
+        expect(await deleteProfileRecord(scope, { id: 'typed', expectedRevision: typed!.revision, previousDefinition: typed!.record.definition })).toMatchObject({ status: 'updated' });
+        await closeApp();
+        device.restore();
+        device = installLocalStorageMock();
+        await openApp(account);
+        const result = await read(account);
+        expect(result).toMatchObject({ failure: null, profiles: ['created', 'work'], current: {
+            profiles: [{ id: 'broken-profile', environmentVariables: 'unreadable' }, held], secretBindingsByProfileId: { held: { TOKEN: 'broken-secret' } } } });
+        expect(result.named).toEqual(expect.arrayContaining(['profile:broken-profile', 'profile:held']));
     }, timeout);
 });
 
