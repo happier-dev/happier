@@ -1,6 +1,6 @@
 import { isUnapprovedWorkForAnotherPersonV1 } from '../../actions/actionRequestAttributionV1.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
-import { isPresentUserHostInvocation } from '../../actions/invocationAuthority.js';
+import { isPresentUserHostInvocation, isTypedTerminalCommand } from '../../actions/invocationAuthority.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import type { SessionSurfaceItemV1 } from './item.js';
 
@@ -24,7 +24,8 @@ export function withSessionSurfaceItemPersonV1(params: Readonly<{
   const { fromAnotherPerson: carried, ...item } = params.item;
   const same = (left: unknown, right: unknown) => sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
   const byAnotherPerson = !params.ownsSession || context.contentFromAnotherPerson === true || isUnapprovedWorkForAnotherPersonV1(context);
-  const byOwner = !byAnotherPerson && !context.agentAuthoredContent && isPresentUserHostInvocation(context);
+  const byOwner = !byAnotherPerson && !context.agentAuthoredContent
+    && (isPresentUserHostInvocation(context) || isTypedTerminalCommand(context, 'session.board.item.upsert'));
   const marked = byAnotherPerson && (!previous || !same(previous.source, item.source))
     || (previous ? previous.fromAnotherPerson && !(byOwner && !same(readAuthored(previous), readAuthored(item))) : carried);
   return marked ? { ...item, fromAnotherPerson: true } : item;

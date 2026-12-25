@@ -72,6 +72,7 @@ import { validateConfidentialApprovalRequest } from './confidential.js';
 import { MachineStorageTrashMoveInputV1Schema, PileApplyResultStoredV1Schema, PileApplyResultV1Schema } from '../storage/storageV1.js';
 import { prepareDocDiscussionMutationV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 } from '../providers/providerActionsV1.js';
 import { ApprovalReceiptDigestV1Schema, ApprovalReceiptFactsV1Schema } from './approvalReceiptFactsV1.js';
 import { isApprovalRequestV2TerminalStatus } from './approvalRequestStatus.js';
 import { ResolvedRoleV1Schema } from '../prompts/roles/rolesV1.js';
@@ -634,6 +635,22 @@ function isOwnAccountDeploymentWorkflowApprovalV1(input: Readonly<{
     && isExternalActionDeploymentWorkflowActionIdV1(input.actionId);
 }
 
+/** Classify a Provider bind's signed Account custody for preparation and approval. */
+export function classifySignedProviderSecretBindV1(params: Readonly<{
+  authorization?: z.infer<typeof ExternalActionExecutionAuthorizationV1Schema> | null;
+  actionId: string; input: unknown; sessionId?: string; requestId?: string | null;
+}>): 'own_account_session' | 'foreign_account' | null {
+  const binding = params.authorization?.binding;
+  if (params.actionId !== PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.bindSecret
+    || binding?.actionId !== params.actionId) return null;
+  if (binding.accountId !== binding.custodianAccountId) return 'foreign_account';
+  const { scope, savedSecretId } = readRecord(params.input);
+  // Home signs the authenticated Account and the admitted Machine custodian for both sign-in types.
+  return scope === 'account' && typeof savedSecretId === 'string' && 'authentication' in binding
+    && binding.requestId === params.requestId && params.sessionId !== undefined
+    && binding.sessionActionOrigin?.caller.sessionId === params.sessionId ? 'own_account_session' : null;
+}
+
 /** Required requester consent never falls back to the executor's Account owner. */
 export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
   context?: ActionExecutorContext; actionId: ActionId; input: unknown; required: boolean;
@@ -725,10 +742,15 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     const checkOnlyExecutionApproved = request.automaticChecks?.humanApprovalRequired === false
       && isApprovalRequestExecutionApproved(request);
     const externalSenderAsk = origin?.accountId !== undefined && isExternalSenderApprovalOriginV1(origin);
+    const providerSecretAsk = origin?.actionId === PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.bindSecret
+      && origin.caller.kind === 'session' && origin.externalActionInputSignature !== undefined
+      && classifySignedProviderSecretBindV1({ authorization: origin.externalActionExecutionAuthorization,
+        actionId: request.actionId, input: request.actionArgs, requestId: origin.requestId,
+        sessionId: origin.caller.sessionId }) === 'own_account_session';
     const decidingAccount = starter?.requester.accountId ?? (accountWorkflowAsk ? origin?.accountId : undefined)
-      ?? (externalSenderAsk ? origin?.accountId : undefined);
+      ?? (externalSenderAsk || providerSecretAsk ? origin?.accountId : undefined);
     const decidingHome = starter?.requester.serverId ?? (accountWorkflowAsk ? origin?.serverIdentityId : undefined)
-      ?? (externalSenderAsk ? origin?.serverIdentityId : undefined);
+      ?? (externalSenderAsk || providerSecretAsk ? origin?.serverIdentityId : undefined);
     if (decidingAccount && (!checkOnlyExecutionApproved && context.authority !== 'present_user'
       || context.runtimeAccountId !== decidingAccount
       || (context.serverIdentityId ?? context.serverId) !== decidingHome)) {
@@ -739,7 +761,7 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     // attribution-absent history and settled observation retain their custody.
     if (context.requesterApprovalDecision
       || !['executed', 'failed', 'rejected', 'canceled'].includes(request.status)
-        && origin?.actionRequestAttributionV1 && !externalSenderAsk
+        && origin?.actionRequestAttributionV1 && !externalSenderAsk && !providerSecretAsk
         && (!origin.accountId || isSharedRequesterActionV1({
           actionRequestAttributionV1: origin.actionRequestAttributionV1, runtimeAccountId: origin.accountId,
         }))) {

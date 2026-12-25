@@ -38,4 +38,17 @@ describe('whose content a Board item holds', () => {
     expect(write(turnOf('guest'), { ...own, title: 'Renamed' }, own)).toBe(false);
     expect(write({}, guests, null)).toBe(true);
   });
+  it('lets the owner take authorship with a typed terminal edit', () => {
+    const terminal: ActionExecutorContext = {
+      surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+      typedTerminalCommand: true,
+      externalActionExecutionAuthorization: { token: 'signed', binding: {
+        actionId: 'session.board.item.upsert',
+        authentication: { kind: 'terminal', principalId: 'owner', credentialId: 'terminal' },
+      } } as NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>,
+    };
+    expect(write({ ...terminal, typedTerminalCommand: undefined }, changed, guests)).toBe(true);
+    expect(write(terminal, changed, guests, false)).toBe(true);
+    expect(write(terminal, changed, guests)).toBe(false);
+  });
 });

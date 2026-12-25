@@ -46,6 +46,17 @@ const createRestrictedExecutor = () => createCliActionExecutor({
 });
 
 describe('Session MCP Account routing', () => {
+  it('returns the field that needs repair in a malformed Provider update', async () => {
+    const executor = createSessionAccountActionExecutor({ base: createRestrictedExecutor(), client: {
+      sessionId: 'caller-session', getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
+      rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {},
+    } });
+    await expect(executor.execute('providers.connections.update',
+      { action: 'update', connectionId: 'pc_example', expectedRevision: 'old' }, { surface: 'agent' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+        details: { issues: [{ path: ['expectedRevision'], code: 'invalid_type' }] } });
+  });
+
   it.each([
     'authority_path_absent', 'turn_witness_absent', 'execution_run_turn_mismatch',
     'execution_run_not_current', 'scm_workspace_invalid', 'turn_witness_projection_invalid',

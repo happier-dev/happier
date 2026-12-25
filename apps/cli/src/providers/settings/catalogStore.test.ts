@@ -1,8 +1,13 @@
 import axios, { AxiosError, CanceledError } from 'axios';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { signExternalActionApprovalInputV1,
+  verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema,
@@ -15,6 +20,7 @@ import { createCliProviderConnectionsStore, createCliProviderConnectionsStoreFor
 import { refreshActiveProviderConnectionsCatalog, refreshDemandedActiveProviderConnectionsCatalog } from './hydrate';
 import { createCliProviderActionExecuteV1, prepareCliProviderActionInput } from '@/session/actions/cliActionDeps/createCliProviderActionDeps';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { CustomProviderTemplateV1Schema } from '@happier-dev/protocol/providers/connections/customTemplateV1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { createCliAccountProviderActionExecuteV1 } from '@/providers/connections/accountActions';
@@ -107,8 +113,10 @@ it.each(['available', 'census-unavailable'] as const)('authors a bundled Provide
   }
 });
 
-it.each(['owner', 'other-account'] as const)('settles approved Provider authoring with a Saved Secret resource ID from %s', async account => {
-  const credentials = { token: 'requester-fixture', encryption: null };
+it.each(['owner', 'other-account', 'signed owner', 'signed owner Automatic', 'signed owner YOLO',
+  'signed guest turn', 'signed paired guest turn', 'signed other Account', 'signed paired other Account'] as const)(
+  'settles approved Provider authoring with a Saved Secret resource ID from %s', async account => {
+  const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`, encryption: null };
   const base = 'https://requester-home.invalid';
   const scopeKey = resolveAccountSettingsScopeKey(credentials);
   const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
@@ -123,13 +131,13 @@ it.each(['owner', 'other-account'] as const)('settles approved Provider authorin
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const endpoint = new URL(String(url));
     expect(endpoint.origin).toBe(base);
-    expect(config?.headers?.Authorization).toBe('Bearer requester-fixture');
+    expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
     if (endpoint.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
       mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (endpoint.pathname === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
       status: 'present', revision, content: { t: 'plain', v: catalog } } };
     if (endpoint.pathname === '/v1/account/saved-secrets/resources') return { status: 200, data: {
-      resources: account === 'owner' ? [{ ref, source: 'shared_resource', relationship: 'owner', name: 'API key fixture',
+      resources: account !== 'other-account' ? [{ ref, source: 'shared_resource', relationship: 'owner', name: 'API key fixture',
         kind: 'apiKey', ownerAccountId: 'requester', revision: 3, materialStatus: 'ready',
         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }] : [],
     } };
@@ -138,8 +146,10 @@ it.each(['owner', 'other-account'] as const)('settles approved Provider authorin
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     expect(String(url)).toBe(`${base}/v1/account/entity-rows/provider-connections`);
     const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
-    expect(mutation.referencedSavedSecretIds).toEqual([ref]);
-    expect(mutation.savedSecretRevisions).toEqual([{ resourceId: id, expectedRevision: 3 }]);
+    if (mutation.referencedSavedSecretIds.length) {
+      expect(mutation.referencedSavedSecretIds).toEqual([ref]);
+      expect(mutation.savedSecretRevisions).toEqual([{ resourceId: id, expectedRevision: 3 }]);
+    }
     if (mutation.content?.t !== 'plain') throw new Error('Expected Plain Provider catalog');
     catalog = mutation.content.v;
     revision++;
@@ -150,13 +160,35 @@ it.each(['owner', 'other-account'] as const)('settles approved Provider authorin
       definition: DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' }] });
   // The shipped CLI qualifies a resource ID here, before approval and before the writer.
   const prepareProviderActionInput = prepareCliProviderActionInput({ credentials, serverId: 'home', serverHttpBaseUrl: base, operationContext });
-  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), prepareProviderActionInput, providerActionExecute });
+  let stored: ApprovalRequestV2 | null = null;
+  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), prepareProviderActionInput, providerActionExecute,
+    actionAutomations: createActionAutomationPortV1({ accountId: 'requester', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+    approvalsCreate: async ({ request }) => {
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { artifactId: 'provider-approval' };
+    },
+    approvalsGet: async () => structuredClone(stored),
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      if (!stored) throw new Error('Missing approval');
+      const next = ApprovalRequestV2Schema.parse(request);
+      const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+      if (!transition.ok) return transition;
+      stored = next;
+      return { ok: true };
+    },
+    isApprovalExecutionOriginCurrent: async ({ origin, request }) => Boolean(origin.target && verifyExternalActionApprovalInputV1({
+      authorizationToken: origin.externalActionExecutionAuthorization?.token ?? '', publicKey: key.publicKey,
+      signature: origin.externalActionInputSignature ?? '', actionId: request.actionId, target: origin.target, input: request.actionArgs,
+    })),
+  });
   const execute = (actionId: Parameters<typeof executor.execute>[0], input: unknown) => executor.execute(actionId, input, {
     surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId },
   });
+  const signed = account.startsWith('signed');
   const created = await execute('providers.connections.create_contribution', {
     action: 'createContribution', connectionId: 'pc_secret', contributionKey: 'happier.provider.deepseek/deepseek',
-    displayName: null, savedSecretId: id, enable: false,
+    displayName: null, savedSecretId: signed ? null : id, enable: false,
   });
   if (account === 'other-account') {
     expect(created).toMatchObject({ ok: false, errorCode: 'provider_secret_unavailable',
@@ -166,6 +198,70 @@ it.each(['owner', 'other-account'] as const)('settles approved Provider authorin
   }
   expect(created).toMatchObject({ ok: true, result: { status: 'success', created: true } });
   const binding = (id: string) => catalog.secretBindingsByConnectionId[ProviderConnectionIdSchema.parse(id)]?.account;
+  if (signed) {
+    const actionId = 'providers.connections.secrets.bind';
+    const requestId = 'bind-provider-key';
+    const sessionId = 'c000000000000000000000032';
+    const actionCaller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+    const target = { kind: 'machine' as const, machineId: 'machine' };
+    const guest = account === 'signed guest turn' || account === 'signed paired guest turn';
+    const paired = account === 'signed paired guest turn' || account === 'signed paired other Account';
+    const foreign = account === 'signed other Account' || account === 'signed paired other Account';
+    const automatic = account === 'signed owner Automatic';
+    const yolo = account === 'signed owner YOLO';
+    const attribution = guest ? ActionRequestAttributionV1Schema.parse({
+      requestRef: 'guest-message', requester: { serverId: 'home', accountId: 'guest' },
+      persona: { serverId: 'home', sessionId }, origin: null }) : undefined;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'bind-provider-proof', binding: {
+      actionId, accountId: foreign ? 'other' : 'requester', custodianAccountId: 'requester',
+      authentication: { kind: paired ? 'terminal' : 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+      serverIdentityId: 'home', requestId, requestEnvelopeDigest: 'a'.repeat(43), machineId: target.machineId,
+      installationId: 'installation', target, sessionActionSource: { machineId: target.machineId, installationId: 'installation' },
+      sessionActionOrigin: { v: 1, caller: actionCaller, requestId, sourceTurnId: 'turn', callerPermissionMode: null,
+        ...(attribution ? { actionRequestAttributionV1: attribution } : {}) },
+    } });
+    const ownerContext = { runtimeAccountId: 'requester', serverId: 'home', serverIdentityId: 'home' };
+    const pending = await executor.execute(actionId, {
+      action: 'bindSecret', connectionId: 'pc_secret', credentialSlotId: 'apiKey', savedSecretId: id, scope: 'account',
+    }, { ...ownerContext, surface: 'agent', authority: 'account_automation', actionCaller, actionRequestId: requestId,
+      defaultSessionId: sessionId, defaultSessionMachineId: target.machineId, callerPermissionMode: null,
+      sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn', via: 'action' },
+      ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
+      ...(yolo ? { bypassApprovals: true } : {}),
+      ...(guest || automatic ? { actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {},
+        approvalWaivedSurfaces: { [actionId]: ['agent'] } }) } : {}),
+      externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+      signExternalActionApprovalInput: ({ actionId, input, target, authorization }) => signExternalActionApprovalInputV1({
+        actionId, input, target, authorizationToken: authorization.token, privateKey: key.secretKey,
+      }),
+    });
+    if (automatic || yolo) {
+      expect(pending).toMatchObject({ ok: true, result: { status: 'success' } });
+      expect(binding('pc_secret')).toEqual({ apiKey: ref });
+      expect(stored).toBeNull();
+      return;
+    }
+    expect(binding('pc_secret')?.apiKey).toBeUndefined();
+    if (foreign) {
+      expect(pending).toMatchObject({ ok: false, errorCode: 'client_required' });
+      expect(stored).toBeNull();
+      return;
+    }
+    expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(stored).toMatchObject({ executionOriginV1: { accountId: 'requester' } });
+    expect(stored).not.toHaveProperty('requesterConfirmation');
+    if (guest) expect(stored).toMatchObject({ deciderRequirement: 'person' });
+    const guestDecision = await executor.execute('approval.request.decide', { artifactId: 'provider-approval', decision: 'approve' },
+      { ...ownerContext, runtimeAccountId: 'guest', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(guestDecision).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(stored).toMatchObject({ status: 'open' });
+    expect(binding('pc_secret')?.apiKey).toBeUndefined();
+    const decision = await executor.execute('approval.request.decide', { artifactId: 'provider-approval', decision: 'approve' },
+      { ...ownerContext, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(binding('pc_secret')).toEqual({ apiKey: ref });
+    return;
+  }
   expect(binding('pc_secret')).toEqual({ apiKey: ref });
   const template = CustomProviderTemplateV1Schema.parse({
     v: 1, name: 'Custom API', credential: { kind: 'apiKey', required: true,

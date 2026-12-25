@@ -5,8 +5,10 @@ import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { normalizeUiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import { SessionBoardAuthoredItemUpsertInputV1Schema, SessionBoardGetInputV1Schema } from '../sessions/board/actions.js';
 import { SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '../sessions/board/item.js';
+import { withSessionSurfaceItemPersonV1 } from '../sessions/board/itemFromAnotherPersonV1.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from './actionSettings.js';
+import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
 
 import { createWidgetActionInputResolverV1 } from '../widgets/widgetActionInputResolverV1.js';
 import { describeApprovalRequestFields } from './actionApprovalPresentation.js';
@@ -37,7 +39,7 @@ function harness(initialSetting: unknown = 'allowed', extraDeps: Partial<ActionE
     // Exact Account settings and sealed Session record transports are boundaries;
     // parsing, consequences, preparation and approval replay stay real.
     readAgentHtmlNetworkPolicy: async () => { policyReads++; return setting; },
-    sessionBoardAction: async ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['sessionBoardAction']>>[0]) => {
+    sessionBoardAction: async ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['sessionBoardAction']>>[0]) => {
       if (actionId === 'session.board.get') {
         boardReads.push(input);
         const sessionId = SessionBoardGetInputV1Schema.parse(input).sessionId ?? 'session';
@@ -52,7 +54,9 @@ function harness(initialSetting: unknown = 'allowed', extraDeps: Partial<ActionE
         return { ok: false, errorCode: 'session_board_revision_conflict', error: 'session_board_revision_conflict',
           details: { currentItemRevision: stored?.revision ?? null } };
       }
-      stored = { item: SessionSurfaceItemV1Schema.parse(request.item), revision };
+      const item = withSessionSurfaceItemPersonV1({ item: SessionSurfaceItemV1Schema.parse(request.item),
+        previous: stored?.item ?? null, context, ownsSession: true });
+      stored = { item, revision };
       writes.push(stored.item);
       return { v: 1, serverId: 'home', sessionId: 'session', itemDestination: 'transcript', destination: null,
         result: { operation: 'upsert_item', itemId: 'visual', outcome: request.expectedItemRevision ? 'updated' : 'created', itemRevision: revision } };
@@ -138,6 +142,19 @@ describe('agent visuals through canonical Action admission', () => {
       context: { runtimeAccountId: 'account', serverId: 'home', authority: 'account_automation' } });
     expect(JSON.parse(delivered.message)).toMatchObject({ artifactId: 'approval', actionId: 'session.board.item.upsert',
       status: 'executed', execution: { ok: true, result: { result: { outcome: 'created' } } } });
+  });
+
+  it('creates a shared turn’s HTML visual with a declared Action', async () => {
+    const host = harness();
+    const visual = html({ actions: ['session.list'], hostMethods: ['executeAction'] });
+    const sharedTurn = { ...context, actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({
+      requestRef: 'guest-message', requester: { serverId: 'home', accountId: 'guest' },
+      persona: { serverId: 'home', sessionId: 'session' }, origin: null,
+    }) };
+    expect(await host.show(visual, null, sharedTurn)).toMatchObject({ ok: true, result: { result: { outcome: 'created' } } });
+    expect(host.approvals).toEqual([]);
+    expect(host.stored?.item).toMatchObject({ fromAnotherPerson: true,
+      source: { kind: 'hostedHtml', requestedCapabilities: { actions: ['session.list'] } } });
   });
 
   it('keeps the same visual direct for a present person under the real host policy', async () => {

@@ -9,6 +9,7 @@ import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { isSessionBoardReadOrUpsertActionIdV1 } from '@happier-dev/protocol/sessions/board/actionIds';
 import type { ActionDefinitionV1, ActionExecuteResult, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { throwCliActionFailure as throwActionFailure } from './session/shared/cliActionFailureError';
@@ -521,12 +522,14 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   }
   const answersHere = localInvocation?.spec.irreversible === true && !approve && credentials
     && (await import('@/cli/actions/ownTerminalAnswer')).answersOwnTerminalQuestion(localInvocation.spec, credentials.token);
+  const useExternalActionClient = !localInvocation || executionTarget !== undefined
+    || !isSessionBoardReadOrUpsertActionIdV1(localInvocation.actionId);
   const executorOptions = credentials ? {
     credentials,
     ...(answersHere && !(await import('@/terminal/prompts/promptInput')).isInteractiveTerminal() ? { refuseUnansweredAsk: true as const } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}),
     readCredentials,
-    externalActionClient: true as const,
+    ...(useExternalActionClient ? { externalActionClient: true as const } : {}),
     ...certificatePorts,
     ...(onApprovalRequested ? { onApprovalRequested } : {}),
     ...(machineId ? { machineId } : {}),
@@ -543,7 +546,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       : baseOptions));
     return executorPromise;
   };
-  const useLiveDaemonFastPath = !sessionMcp
+  const useLiveDaemonFastPath = useExternalActionClient && !sessionMcp
     && !certificatePorts
     && !contributed
     && !isUpload

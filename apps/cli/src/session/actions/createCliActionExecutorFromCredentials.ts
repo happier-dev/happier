@@ -1937,6 +1937,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const placement = resolveOriginalAccountActionPlacement(spec, admittedInput, context);
       if (!placement.ok) return { context, invocation: createOneShotPatInvocation(async () => placement) };
       const executionPlacement = placement.placement;
+      // The Session's Home serves Board records, including for shared and stopped Sessions.
+      if (originalCliCaller && isSessionBoardActionIdV1(actionId) && !requireDaemonIngress
+        && !params.externalActionClient && !params.machineId && !context.externalActionTarget) return { context };
       // The person's Account keeps this change to their own connection. A selected computer that may be
       // somebody else's holds neither that connection nor their Settings, so it is only named in the input.
       if (originalCliCaller && !requireDaemonIngress && executionPlacement === 'account'

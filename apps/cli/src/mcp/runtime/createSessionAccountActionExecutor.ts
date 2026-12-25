@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
 import { isHostExternalSessionActionId } from '@happier-dev/protocol/actions/executor/actionFamilies';
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
@@ -89,7 +90,11 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       const builtIn = ActionIdSchema.safeParse(actionId);
       const spec = builtIn.success ? getActionSpec(builtIn.data) : null;
       if (!voiceRun && requiresExplicitScmMachineTarget(actionId)) return await params.base.execute(actionId, input, context);
-      const executionPlacement = spec ? resolveActionExecutionPlacementForInput(spec, input, context?.actionCaller, context?.surface ?? 'agent') : null;
+      const placement = spec ? resolveOriginalAccountActionPlacement(spec, input, {
+        actionCaller: context?.actionCaller, surface: context?.surface ?? 'agent',
+      }) : null;
+      if (placement && !placement.ok) return placement;
+      const executionPlacement = placement?.placement ?? null;
       let daemonContributedAction = false;
       const qualifiedAction = path && !builtIn.success ? parseQualifiedPluginActionId(actionId) : null;
       const needsContributedPlacement = actionId === 'action.invoke'

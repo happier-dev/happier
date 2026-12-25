@@ -9,6 +9,7 @@ import { SessionBoardGetResultV1Schema, SessionBoardItemUpsertInputV1Schema, Ses
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import type { ActionHomeEquivalence } from './coreInvocation.js';
 import type { ActionExecuteFailure } from '../actionExecutionResult.js';
+import { isUnapprovedWorkForAnotherPersonV1 } from '../actionRequestAttributionV1.js';
 import { formatUiSurfaceActionRequestV1, uiSurfaceNetworkAccessWidensV1 } from '../../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 
 export type SessionVisualAdmissionV1 = Readonly<{
@@ -102,7 +103,10 @@ export async function readSessionVisualAdmissionV1(
   // A copy gains its destination's host access. Existing visuals Ask by default
   // only when adding network reach or host Actions, not for reversible edits.
   // These are facts for the shared policy; its explicit Action waiver still wins.
-  let expandsVisualAuthority = Boolean(copySource) || isCreate && effective.actions.length > 0;
+  // A shared turn's new HTML is marked as another person's content. Its
+  // declared Actions still need the viewer's foreign HTML policy to run.
+  const createsSharedHtml = item.data.source.kind === 'hostedHtml' && isUnapprovedWorkForAnotherPersonV1(context);
+  let expandsVisualAuthority = Boolean(copySource) || isCreate && effective.actions.length > 0 && !createsSharedHtml;
   if (!hostReviewedInput && !copySource && request.expectedItemRevision !== null
     && (effective.network !== 'none' || effective.actions.length > 0 || usesInheritedWidgetNetwork(item.data))) {
     const sessionId = request.sessionId ?? context.defaultSessionId;

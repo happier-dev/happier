@@ -26,6 +26,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { decodeBase64, decrypt } from '@/api/encryption';
 import { createSessionBoardActionDeps } from './sessionBoardActionDeps';
+import { handleActionsCommand } from '@/cli/commands/actions';
 import { validateSessionSystemRecordOpenedContent } from '@/session/systemRecords/sessionSystemRecordCodec';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { createWidgetActionInputResolverV1 } from '@happier-dev/protocol/widgets/widgetActionInputResolverV1';
@@ -145,6 +146,70 @@ describe('CLI Board Action family', () => {
     });
   });
   afterEach(async () => { restore(); vi.restoreAllMocks(); await app.close(); });
+  it.each([
+    ['typed command', 'running owner'], ['typed command', 'stopped owner'], ['typed command', 'guest'],
+    ['actions invoke', 'running owner'], ['actions invoke', 'stopped owner'], ['actions invoke', 'guest'],
+  ] as const)('opens the Board from %s for a %s', async (entry, role) => {
+    const accountId = role === 'guest' ? 'viewer' : 'owner';
+    const home = 'srv_typed_board_home';
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' },
+    })).toString('base64url')}.signature`, encryption: null, credentialProvenance: 'stored_session' as const };
+    const active = role !== 'stopped owner';
+    const sessionId = 'c000000000000000000000073';
+    const owner = role !== 'guest';
+    const access = owner ? rawSession.effectiveAccess : {
+      v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'board-share' }],
+      capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }),
+    };
+    vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
+      features: { sessions: { enabled: true, board: { enabled: true } }, sharing: { session: { enabled: true } } },
+      capabilities: { serverIdentity: { serverIdentityId: home } },
+    })));
+    app.get('/v1/account/profile', async () => ({ id: accountId }));
+    app.get(`/v2/sessions/${sessionId}`, async () => ({ session: { ...rawSession, id: sessionId, active,
+      metadata: JSON.stringify(createTestMetadata({ path: '/project', machineId: 'shared-computer' })), effectiveAccess: access } }));
+    app.get(`/v2/sessions/${sessionId}/system-records/record`, async () => ({ record: null }));
+    app.get(`/v2/sessions/${sessionId}/system-records`, async () => ({ records: [], hasNext: false, nextCursor: null }));
+    app.put(`/v2/sessions/${sessionId}/board`, async (request, reply) => {
+      expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
+      if (!owner) return reply.code(403).send({ error: 'permission_denied' });
+      return { operation: 'upsert_item', itemId: 'note', outcome: 'created', itemRevision: revision };
+    });
+    const server = { serverId: home, serverIdentityId: home, serverApiUrl: 'http://board.test' };
+    const executor = createCliActionExecutorFromCredentials({ ...server, credentials, readCredentials: async () => credentials });
+    const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const upsert = { sessionId, itemId: 'note', expectedItemRevision: null, item };
+    if (entry === 'actions invoke') {
+      let output = '';
+      vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+        output += String(chunk);
+        const callback = args.find(argument => typeof argument === 'function');
+        if (typeof callback === 'function') callback();
+        return true;
+      });
+      const exitCode = process.exitCode;
+      onTestFinished(() => { process.exitCode = exitCode; });
+      const invoke = async (actionId: string, input: unknown) => {
+        output = '';
+        await handleActionsCommand(['invoke', actionId, '--input-json', JSON.stringify(input), '--json'], {
+          readCredentialsFn: async () => credentials,
+          createExecutorFn: options => createCliActionExecutorFromCredentials({ ...options, ...server }),
+        });
+        return JSON.parse(output);
+      };
+      const read = await invoke('session.board.get', { sessionId });
+      expect(read, JSON.stringify(read)).toMatchObject({ ok: true, kind: 'actions_invoke' });
+      const written = await invoke('session.board.item.upsert', upsert);
+      if (owner) expect(written).toMatchObject({ ok: true, data: { result: { outcome: 'created' } } });
+      else expect(written).toMatchObject({ ok: false, error: { code: 'session_board_forbidden' } });
+      return;
+    }
+    expect(await executor.execute('session.board.get', { sessionId }, context)).toMatchObject({ ok: true });
+    const written = await executor.execute('session.board.item.upsert', upsert, context);
+    if (owner) expect(written).toMatchObject({ ok: true, result: { result: { outcome: 'created' } } });
+    else expect(written).toMatchObject({ ok: false, errorCode: 'session_board_forbidden' });
+  });
   it('refuses invalid library copy identities before approval and executes an approved UUID copy through the Artifact HTTP contract', async () => {
     const resetContext = () => { resetInMemoryAccountSettingsContextForTests(); resetServerFeaturesClientForTests(); };
     resetContext();

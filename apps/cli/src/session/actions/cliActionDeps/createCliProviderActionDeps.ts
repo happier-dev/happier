@@ -4,6 +4,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { readRequesterProviderMachineActionRoleV1, isProviderBatchActionRequestV1, isProviderModelLoadActionRequestV1, resolveProviderActionOwnerV1, type ProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { classifySignedProviderSecretBindV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { requesterProviderConnectionReaderV1, resolveProviderActionOwnershipV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1, PROVIDER_USAGE_REFRESH_ACTION_ID_V1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -43,10 +44,17 @@ export function prepareCliProviderActionInput(params: Readonly<{
     const selectedId = request.input.savedSecretId;
     const { captureSavedSecretReferencesForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
     try {
-      if (parseSavedSecretRefV1(selectedId).kind === 'shared_resource') return null;
       const authorization = context.externalActionExecutionAuthorization;
+      const signedBind = classifySignedProviderSecretBindV1({ authorization, actionId: request.actionId,
+        input: request.input, requestId: context.actionRequestId,
+        sessionId: context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId : undefined });
+      if (signedBind === 'foreign_account') {
+        return { ok: false, errorCode: 'client_required', error: 'client_required', effectAttempted: false };
+      }
+      if (parseSavedSecretRefV1(selectedId).kind === 'shared_resource') return null;
       const { operation, credentials } = resolveRequesterSavedSecretActionCustody({ authorization,
-        credentials: params.credentials, operationContext: params.operationContext });
+        credentials: params.credentials, operationContext: params.operationContext,
+        ...(signedBind === 'own_account_session' ? { ownAccountSessionBind: true } : {}) });
       const requester = authorization?.binding.accountId ?? context.machineAdmission?.actorAccountId ?? context.runtimeAccountId;
       if (requester && requester !== readAccountIdFromToken(credentials.token)) {
         return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable', effectAttempted: false };

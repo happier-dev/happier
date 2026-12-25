@@ -231,12 +231,15 @@ export function resolveRequesterSavedSecretActionCustody(input: Readonly<{
   authorization?: ExternalActionExecutionAuthorizationV1;
   credentials: StoredCredentials;
   operationContext?: SavedSecretOperationContextV1;
+  ownAccountSessionBind?: true;
 }>): Readonly<{ credentials: StoredCredentials; operation: SavedSecretOperationContextV1 | undefined }> {
   const requester = readRequesterAccountActionContext(input.authorization);
   if (requester && !requester.accountSettingsContext) throw createRequesterSettingsUnavailableError('saved_secret');
+  const binding = input.authorization?.binding;
+  const ownCustody = input.ownAccountSessionBind === true;
   const operation = requester?.savedSecretOperationContext
-    ?? (input.authorization ? undefined : input.operationContext);
-  if (input.authorization && !operation) throw Object.assign(createActionExecuteFailureError({ ok: false,
+    ?? (!binding || ownCustody ? input.operationContext : undefined);
+  if (binding && !ownCustody && !operation) throw Object.assign(createActionExecuteFailureError({ ok: false,
     errorCode: 'client_required', error: 'client_required' }), { message: 'Saved Secret requester custody is unavailable' });
   return { credentials: operation?.credentials ?? input.credentials, operation };
 }

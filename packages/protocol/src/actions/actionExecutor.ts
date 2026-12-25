@@ -515,7 +515,7 @@ import { resolveSubagentLaunchStructuredSend } from '../messages/structured/suba
 import { resolveSubagentCommandStructuredSend } from '../messages/structured/subagentCommandV1.js';
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
 import { refuseExecutionRunSendV1 } from './actionRefusalDiagnostic.js';
-import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, classifySignedProviderSecretBindV1, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
 import { canClaimOpenApprovalRequestV2, canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, reopenRefusedApprovalRequestV2, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
@@ -3939,6 +3939,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (listAccessFailure) return listAccessFailure;
 
     const spec = getActionSpec(actionId);
+    // On a shared turn, choosing the Session owner's credential requires their decision.
+    const asksCredentialOwner = ctx.actionCaller?.kind === 'session' && classifySignedProviderSecretBindV1({
+      authorization: ctx.externalActionExecutionAuthorization, actionId, input, sessionId: ctx.actionCaller.sessionId,
+      requestId: ctx.actionRequestId,
+    }) === 'own_account_session' && isSharedRequesterActionV1(ctx);
     if (!options?.sessionTargetLeaf && !existingAdmission) {
       // Decided before anything is prepared or anyone is asked, also for an Ask an Agent files itself.
       const asks = actionId === 'approval.request.create';
@@ -3947,7 +3952,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const foreignPageRefusal = options?.hostInternal ? null
         : readForeignPageRefusalV1(requestedEffect ?? actionId, asks && requestedEffect ? readRecord(input).actionArgs : input, ctx);
       if (foreignPageRefusal) return foreignPageRefusal;
-      const accountChangeRefusal = requestedEffect
+      const accountChangeRefusal = requestedEffect && !asksCredentialOwner
         ? readActionAccountChangeRefusalV1(requestedEffect, asks ? readRecord(input).actionArgs : input, ctx) : null;
       if (requestedEffect && accountChangeRefusal) {
         const named = await nameRequesterCommitV1(requestedEffect, asks ? readRecord(input).actionArgs : input, ctx, deps.hasRequesterGitIdentity);
@@ -5311,7 +5316,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && ctx.authority === 'account_automation'));
     // Dispatch wrappers do not describe the eventual effect. Their resolved
     // Action is the single approval-classification and confirmation owner.
-    const sharedRequesterRequest = !delegatesApprovalClassificationToResolvedAction(actionId)
+    const sharedRequesterRequest = !asksCredentialOwner && !delegatesApprovalClassificationToResolvedAction(actionId)
       && isSharedRequesterActionV1(ctx);
     const sharedRequesterEffect = spec.sideEffectClass === 'external' && sharedRequesterRequest;
     // Speaking policy is the participant owner's deliberate publication choice,
@@ -5595,7 +5600,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         context,
         approvalReplay: options?.approvalReplay === true || !!ctx.approvedActionReplay?.artifactId,
         deciderRequirement: creatorDeciderRequirement,
-        ...(childrenPreparation.deciderRequirement === 'person' || typedArtifactWrite.personReviewRequired ? { requiresPreparedPersonDecision: true } : {}),
+        ...(asksCredentialOwner || childrenPreparation.deciderRequirement === 'person' || typedArtifactWrite.personReviewRequired
+          ? { requiresPreparedPersonDecision: true } : {}),
         settings: savedAnswers ?? approvalSettings ?? readInvocationSettings(context),
         ...(tokenCreateMachineAccess === undefined ? {} : { tokenCreateMachineAccess }),
         ...(admittedRequesterPolicy ? { externalRequesterPolicy: admittedRequesterPolicy } : {}),
