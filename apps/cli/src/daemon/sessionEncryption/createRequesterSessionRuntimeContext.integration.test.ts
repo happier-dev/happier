@@ -283,7 +283,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
   let followChangesReads = 0;
   let receiverEnabled = surface !== 'follow-idle-source';
   let followRuleVersion = 1;
-  const requesterSessionId = surface === 'follow-wake' || surface === 'follow-source' || surface === 'follow-receiver' || surface === 'follow-pending' ? 'c123456789012345678901234' : 'bob-session';
+  const requesterSessionId = surface === 'follow-wake' || surface === 'follow-source' || surface === 'follow-receiver' || surface === 'follow-pending' || actionPolicySurface ? 'c123456789012345678901234' : 'bob-session';
   const followDestinationId = surface === 'follow-receiver' ? requesterSessionId : 'c222222222222222222222222';
   const followSourceId = surface === 'follow-receiver' ? 'c333333333333333333333333' : requesterSessionId;
   const requesterToken = accountToken('bob');
@@ -501,6 +501,10 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
     if (surface === 'background-refresh-owned-by-quota' && path === '/v4/connect/qualified/groups') return { status: 200, data: { groups: [] } };
     return { status: 200, data: { content: { t: 'plain', v: savedSettings }, version: settingsVersion } };
   });
+  // The Account's Action automations are read with the general request call; every other request keeps its own route.
+  const send = axios.request.bind(axios);
+  const request = vi.spyOn(axios, 'request').mockImplementation(async config => config.url?.endsWith(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)
+    ? await get.getMockImplementation()!(config.url, config) : await send(config));
   let runtime: Awaited<ReturnType<typeof createRequesterSessionRuntimeContext>> = null;
   const followDestination = { runtime: null as Awaited<ReturnType<typeof createRequesterSessionRuntimeContext>> };
   let cleanupFollowDestination: (() => Promise<void>) | undefined;
@@ -1639,6 +1643,8 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         sendMachineLiveStreamRelayEnvelope: vi.fn(),
         getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
       };
+      // The computer keeps its files in the fixture's folder by now; Alice's settings were last read there.
+      setActiveAccountSettingsSnapshot({ ...alice!, scopeKey: resolveAccountSettingsScopeKey(aliceCredentials) });
       const machine = await runWithServerHttpBaseUrl('https://alice-home.test', () => bootstrapMachineSyncRuntime({
         cliVersion: 'test', machineId: 'machine', credentials: aliceCredentials,
         machine: { id: 'machine', encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
@@ -2095,14 +2101,14 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           installSource: 'localPath' }, locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
         normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js' });
       const witness = projectAgentRuntimeDaemonServiceTurnWitnessV1({ turnId: 'turn', inputId: 'input', userMessageSeq: 1,
-        userMessageSeqs: [1], agentStartCaller: { kind: 'session', sessionId: 'bob-session', starterDepth: 0, turnDepth: 0 } });
+        userMessageSeqs: [1], agentStartCaller: { kind: 'session', sessionId: requesterSessionId, starterDepth: 0, turnDepth: 0 } });
       let invocation = 0;
       const invoke = async (callerSurface: 'agent' | 'mcp', signal?: AbortSignal) => {
         const result = await service.dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1,
-          context: { token: 'a'.repeat(43), sessionId: 'bob-session' }, operation: { kind: 'action.execute',
+          context: { token: 'a'.repeat(43), sessionId: requesterSessionId }, operation: { kind: 'action.execute',
             requestId: `policy-${settingsVersion}-${callerSurface}-${++invocation}`, surface: callerSurface, witness,
             actionId: 'workflow.authoring.draft.discard', input: { scope: { serverId: 'bob-home', accountId: 'bob' }, draftId: 'absent' } },
-        }), { sessionId: 'bob-session', retainedAgent, runner: { pid: process.pid, processStartTimeMs: 1,
+        }), { sessionId: requesterSessionId, retainedAgent, runner: { pid: process.pid, processStartTimeMs: 1,
           processCommandHash: 'a'.repeat(64), snapshotIdentity: 'fixture-runner' },
           invocationContext: { cwd: directory, environment: {}, providerBindingActive: false },
           ...(signal ? { signal } : {}), isCurrent: async () => surface === 'authorization-observations'
@@ -2117,7 +2123,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         // The requested private Artifact read fails at Home. That failed
         // preparation creates no approval; a fresh invocation can recover.
         expect(await invoke('agent', lifetime.signal)).toMatchObject({ ok: false,
-          errorCode: 'action_failed', error: 'artifact_read_unavailable' });
+          errorCode: 'artifact_read_unavailable' });
         expect(failedActionHomeReads).toBe(1);
         expect(approvalIds).toHaveLength(0);
         expect(failActionHomeRead).toBe(false);
@@ -2131,6 +2137,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         const homeGet = get.getMockImplementation()!;
         const homePost = artifactBoundary!.getMockImplementation()!;
         get.mockRestore();
+        request.mockRestore();
         artifactBoundary!.mockRestore();
         const http = fastify();
         http.route({ method: ['GET', 'POST'], url: '/*', handler: async (request, reply) => {
@@ -2237,7 +2244,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       await runtime.dispose();
       holdSettings = false;
       releaseSettingsRead();
-      expect(await pending).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      expect(await pending).toMatchObject({ ok: false, errorCode: 'requester_account_context_unavailable' });
       expect(approvalIds).toHaveLength(5);
       expect(() => runtime!.readAccountSettingsSnapshot()).toThrow('requester_account_context_unavailable');
       expect(getActiveAccountSettingsSnapshot()).toBe(alice);
@@ -2301,7 +2308,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         try { await followPluginRuntime?.dispose(); }
         finally { await host?.dispose(); }
       } finally {
-        get.mockRestore(); controlBoundary?.mockRestore(); artifactBoundary?.mockRestore(); followPost?.mockRestore(); resetActiveAccountSettingsSnapshotForTests();
+        get.mockRestore(); request.mockRestore(); controlBoundary?.mockRestore(); artifactBoundary?.mockRestore(); followPost?.mockRestore(); resetActiveAccountSettingsSnapshotForTests();
         await rm(directory, { recursive: true, force: true });
       }
     }

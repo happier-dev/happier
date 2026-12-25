@@ -1,6 +1,7 @@
 import { createRequesterPluginSettingsSource } from './requesterPluginSettings';
 import type { ActiveAccountSettingsKeys } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { randomBytes } from 'node:crypto';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApiClient } from '@/api/api';
 import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
@@ -35,9 +36,8 @@ type CoordinatorInput = Parameters<typeof startDaemonConnectedServiceRuntime>[0]
 
 // The runner diagnostic boundary retains codes, never arbitrary exception text.
 function requesterAccountContextUnavailable() {
-  return Object.assign(new Error('requester_account_context_unavailable'), {
-    code: 'requester_account_context_unavailable' as const,
-  });
+  return createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_context_unavailable',
+    error: 'requester_account_context_unavailable' });
 }
 
 /** Reuses ordinary Account owners with invocation custody; never publishes Bob as the daemon Account. */

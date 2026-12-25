@@ -13440,7 +13440,8 @@ export async function startDaemonSessionControlRuntime(
           if (authority.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
           const homeFailure = readRequesterHomeActionFailure(error);
           if (homeFailure) return homeFailure;
-          const carriedFailure = readActionFailureEnvelope(error instanceof Error ? error.cause : error);
+          const carriedFailure = readActionFailureEnvelope(error)
+            ?? (error instanceof Error ? readActionFailureEnvelope(error.cause) : null);
           if (carriedFailure) return carriedFailure;
           const phase = requesterResolved ? 'session_account.credentialed_factory' : 'session_account.requester_runtime';
           const failure = normalizeActionExecutorThrownError(error, phase);
