@@ -1,6 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { computeOpenedTargetActionAskBodyDigestV1 } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -13,6 +17,7 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 
@@ -20,6 +25,7 @@ const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
 const { captureLazyActionAccountContext } = await import('./actionAccountContext');
 const { createUiTargetActionApprovalReplay } = await import('./targetActionApprovalReplay');
+const { executeOriginalAccountMachineAction } = await import('@/sync/api/externalActionAccountTransport');
 afterAll(() => network.dispose());
 
 const serverUrl = 'https://carried-ask.example.test';
@@ -28,7 +34,7 @@ const accountId = 'ask-requester';
 const machineId = 'owners-machine';
 const artifactId = 'carried-ask-1';
 
-function openAsk(requesterAccountId: string): TargetActionApprovalRequestV1 {
+function openAsk(requesterAccountId: string, asked: Partial<Pick<TargetActionApprovalRequestV1, 'qualifiedActionId' | 'input'>> = {}): TargetActionApprovalRequestV1 {
     return TargetActionApprovalRequestV1Schema.parse({
         v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
         createdBy: { surface: 'cli' }, requestedSurface: 'cli',
@@ -40,7 +46,7 @@ function openAsk(requesterAccountId: string): TargetActionApprovalRequestV1 {
         executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
             serverId: serverIdentityId, serverIdentityId, accountId: requesterAccountId, machineId,
             target: { kind: 'machine', machineId }, actionId: 'action.invoke', requestId: 'rotate-req' },
-        summary: 'Rotate heartbeat',
+        summary: 'Rotate heartbeat', ...asked,
     });
 }
 
@@ -123,6 +129,54 @@ describe('an encrypted Account deciding its own Ask on another person\u2019s Mac
                 expect(decided).toEqual({ artifactId, decision: 'approve', serverIdentityId, originServerId: serverIdentityId });
                 expect(askReads).toBe(0);
             }
+        } finally {
+            await connection.dispose();
+        }
+    });
+
+    it.each(['pressed', 'approved Ask', 'another plugin'] as const)('sends its own Project along when it opens Databases there (%s)', async way => {
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(new Uint8Array(32).fill(31), 'base64url') };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const dataKey = new Uint8Array(32).fill(47);
+        const cipher = new ArtifactEncryption(dataKey);
+        const request = openAsk(accountId, { qualifiedActionId: 'happier.database/actions/targets/list', input: {} });
+        const row = { id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
+            kindHint: null, seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 3, bodyVersion: 5,
+            header: await cipher.encryptHeader(buildTargetActionApprovalArtifactHeaderV1(request)),
+            body: await cipher.encryptBody({ body: JSON.stringify(request) }),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64') };
+        const projects = createProjectAccountRowCipherV1({ mode: 'e2ee', randomBytes: getRandomBytes,
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(31)) },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
+        const [here, elsewhere] = [machineId, 'own-machine'].map(id => ({ id: `project-on-${id}`, serverId: serverIdentityId, machineId: id, rootPath: '/project', createdAtMs: 1 }));
+        const sent: unknown[] = [];
+        const actionId = way === 'approved Ask' ? 'approval.request.decide' as const : 'action.invoke' as const;
+        const machine = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId, machineId, actionId, tokenEpoch: 0, encryption,
+            custodian: { accountId: 'machine-owner', displayName: 'Owner' }, accessClass: 'full', sessionStart: 'scoped',
+            execute: (_input, { invocation }) => { sent.push(invocation.requesterPolicy?.projectRows); return { status: 'executed' }; } });
+        const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
+            request: createSessionReadBatchFetchBoundary(async (input, init) => {
+                const url = new URL(String(input));
+                if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+                if (url.pathname === `/v1/artifacts/${artifactId}`) return Response.json(row);
+                if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json({ status: 'listed', coverage: 'complete', rows: [here!, elsewhere!].map(value => {
+                    const key = { kind: 'workspace-ref' as const, serverId: serverIdentityId, id: value.id };
+                    return { key, revision: 0, content: projects.seal({ key, value }) };
+                }) });
+                return (await machine.handle(url, init)) ?? createEmptyAccountBootstrapHttpResponse(url.pathname, init);
+            }) });
+        try {
+            const account = await captureLazyActionAccountContext(captureActiveServerAccountScopeLifetime()!.scope.serverId);
+            const result = way !== 'approved Ask'
+                ? await executeOriginalAccountMachineAction({ account, machineId, actionId: 'action.invoke', requestId: 'press-1', authority: 'present_user',
+                    input: { action: { pluginId: way === 'another plugin' ? 'example.notes' : 'happier.database', localId: 'targets/list' }, input: {} } })
+                : await createUiTargetActionApprovalReplay({ account, read: async () => request,
+                    update: async () => { throw new Error('The deciding Machine owns this Ask\u2019s transition'); }, hasLocalInvocation: () => false,
+                })({ artifactId, decision: 'approve', context: { surface: 'ui', authority: 'present_user', actionRequestId: 'decide-1' } });
+            // Only the folders on that computer, and nothing about setup steps: reading a list runs none. Another plugin gets neither.
+            expect(sent, JSON.stringify(result)).toEqual([way === 'another plugin' ? undefined : { workspaceRefs: [here] }]);
         } finally {
             await connection.dispose();
         }

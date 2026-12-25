@@ -1964,6 +1964,7 @@ async function prepareOriginalAccountAction(
   const readLocalProviderDescribe = savedProviderDescribe && !input.invocation?.requesterPolicy;
   // Another person's Machine can't open this Account's encrypted Ask: like the App, send that one Ask's key along.
   let approvedAsk: CarriedAskV1['approvedAsk'];
+  let approvedAction: CarriedAskV1['approvedAction'];
   if (transportMaterial && foreign && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
     const decide = readRecord(input.input);
     const { artifactId, decision } = decide ?? {};
@@ -1975,6 +1976,7 @@ async function prepareOriginalAccountAction(
       if (carried) {
         input = { ...input, input: { ...decide, openedAsk: carried.openedAsk } };
         approvedAsk = carried.approvedAsk;
+        approvedAction = carried.approvedAction;
       }
     } catch (error) {
       input.signal?.throwIfAborted();
@@ -1992,10 +1994,11 @@ async function prepareOriginalAccountAction(
           mode: 'blocking', allowCacheFallback: false, expectedAccountEncryptionMode: mode.mode,
           honorAccountSettingsModeEnv: false, ...(input.signal ? { signal: input.signal } : {}) })));
       if (snapshot.source !== 'network') return fail('requester_account_material_unavailable');
-      const projectRows = transportMaterial && foreign && input.target.kind === 'machine' && readsProjectRequestRowsV1(approvedAsk?.actionId ?? actionId)
+      const runs = approvedAction ?? { actionId, input: input.input };
+      const projectRows = transportMaterial && foreign && input.target.kind === 'machine' && readsProjectRequestRowsV1(runs.actionId, runs.input)
         ? await (await import('@/workspaces/activation/projectRequestDevice')).readProjectRequestRowsOnDevice({ credentials: input.credentials,
           serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, machineId: input.target.machineId, ...(input.signal ? { signal: input.signal } : {}) },
-          approvedAsk?.actionId ?? actionId) : undefined;
+          runs.actionId) : undefined;
       if (!await isCurrent()) return fail('requester_account_material_unavailable');
       const projected = projectExternalActionRequesterInvocationV1({ actionId,
         account: { accountId, serverId: input.serverIdentityId! }, target: input.target, authentication: authentication.data,
@@ -2662,9 +2665,9 @@ async function prepareOriginalAccountAction(
     const deliver = async (invocation = input.invocation, signal = input.signal): Promise<ActionExecuteResult> => {
       const prepared = await prepareDelivery(invocation, signal);
       const result = 'deliver' in prepared ? await prepared.deliver() : prepared;
-      const askedActionId = approvedAsk?.actionId ?? actionId;
-      if (!result.ok || !foreign || input.target.kind !== 'machine' || !readsProjectRequestRowsV1(askedActionId)) return result;
-      return await (await import('@/workspaces/activation/projectRequestDevice')).saveProjectRequestRowsOnDevice(result, askedActionId, {
+      const runs = approvedAction ?? { actionId, input: input.input };
+      if (!result.ok || !foreign || input.target.kind !== 'machine' || !readsProjectRequestRowsV1(runs.actionId, runs.input)) return result;
+      return await (await import('@/workspaces/activation/projectRequestDevice')).saveProjectRequestRowsOnDevice(result, runs.actionId, {
         credentials: input.credentials, serverId: serverIdentityId, serverHttpBaseUrl: homeUrl, machineId: input.target.machineId });
     };
     if (managedAdmission?.actionId === MANAGED_EXEC_ACTION_ID_V1 && foreign && controllerMaterial

@@ -2411,7 +2411,7 @@ can see which Actions are Off or on Ask.
 
 That Machine can't open the person's Project rows either. When the person opens
 a Project, looks at or changes its setup, runs it or a Script, starts a declared service, lists, opens or restarts a
-terminal there, or starts a background Run on its own, their own device sends what the request needs with it (`requesterPolicy.projectRows`): the folders they
+terminal there, lists or reads the databases of a Project, or starts a background Run on its own, their own device sends what the request needs with it (`requesterPolicy.projectRows`): the folders they
 have on that Machine, and the setup choice, setup steps and secret references
 saved for those Projects. It sends no folder names, no folders on other
 computers and no secret values. The Machine writes nothing to the person's

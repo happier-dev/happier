@@ -1,3 +1,7 @@
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ActionInvokeInputSchema } from '../actions/actionInvokeInput.js';
+import { readDatabaseActionMachineAdmissionV1 } from '../actions/databaseActionMetadata.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machineTerminalActionIdsV1.js';
 import { isProjectFiniteActionIdV1, isProjectWorkspaceSyncOpenActionV1 } from '../actions/projectActionIdsV1.js';
 import { PROJECT_DEFINITION_ACTION_IDS } from '../actions/projectDefinitionActionIdsV1.js';
@@ -16,7 +20,12 @@ import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, readAcceptedProjectSetupV1, type P
  * Another person's computer can't open an encrypted person's Project rows. Their own device sends the
  * folders they have on that computer, with those Projects' saved setup, inside the sealed request. It saves what an Open changed.
  */
-export function readsProjectRequestRowsV1(actionId: string): boolean {
+export function readsProjectRequestRowsV1(actionId: string, input: unknown): boolean {
+  if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
+    // Databases are those of the person's own Projects there.
+    const invoked = ActionInvokeInputSchema.safeParse(input);
+    return invoked.success && readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(invoked.data.action)) === 'use';
+  }
   return isProjectWorkspaceSyncOpenActionV1(actionId) || actionId === 'machines.terminal.list'
     || actionId === 'localServices.launcher.start' || actionId === 'execution.run.start' || isMachineTerminalOpenOrRestartActionIdV1(actionId)
     || PROJECT_DEFINITION_ACTION_IDS.some(id => id === actionId) || isProjectFiniteActionIdV1(actionId)
@@ -41,8 +50,8 @@ export function selectProjectRequestRowsV1(rows: Readonly<{
 /** Adds which setup steps the person agreed to, as their own device saved it. Without it that computer asks them. */
 export async function addProjectSetupConsentsV1(actionId: string, rows: ProjectRequestRowsV1,
   readConsents: () => Promise<readonly Readonly<{ project: Readonly<{ projectId: string }>; value: Readonly<{ reviewedEffectDigest: string }> }>[]>): Promise<ProjectRequestRowsV1> {
-  // A list of terminals starts nothing.
-  if (rows.workspaceRefs.length === 0 || actionId === 'machines.terminal.list') return rows;
+  // Terminals and databases are only listed: that starts nothing.
+  if (rows.workspaceRefs.length === 0 || actionId === 'machines.terminal.list' || actionId === ACTION_INVOKE_ACTION_ID_V1) return rows;
   const consents = await readConsents().catch(() => []);
   const setups = [...rows.setups ?? []];
   for (const { serverId, projectKey } of rows.workspaceRefs.map(projectWorkspaceRefV1)) {

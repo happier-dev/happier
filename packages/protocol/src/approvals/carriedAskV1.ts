@@ -3,6 +3,7 @@ import type { ActionExecutorContext } from '../actions/executor/types.js';
 import type { ArtifactBodyV1 } from '../artifacts/artifactBinaryV1.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { approvalArtifactBodyMatchesHeaderV1, type ApprovalArtifactHeaderCandidateV1 } from './approvalArtifactHeaderV1.js';
+import { projectTargetActionApprovalInvocationV1 } from './targetActionApprovalRequestV1.js';
 import { computeOpenedTargetActionAskBodyDigestV1, type OpenedTargetActionAskV1 } from './openedTargetActionAskV1.js';
 
 /** One encrypted Ask as Home stores it, opened with its own content key. */
@@ -19,6 +20,8 @@ export type OpenedAskArtifactV1 = Readonly<{
 export type CarriedAskV1 = Readonly<{
   openedAsk: OpenedTargetActionAskV1;
   approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId; surface: NonNullable<ActionExecutorContext['surface']> }>;
+  /** What an approval runs. It stays on this device, which reads from it what that Machine needs beside the decision. */
+  approvedAction?: Readonly<{ actionId: string; input: unknown }>;
 }>;
 
 /**
@@ -38,6 +41,8 @@ export function projectCarriedAskV1(args: Readonly<{
   if (!parsed || !origin || origin.accountId !== args.accountId) return null;
   // A saved Ask can name a retired Action, which has no setting to send.
   const action = args.decision === 'approve' && parsed.family === 'built_in' ? ActionIdSchema.safeParse(parsed.request.actionId) : null;
+  const approvedAction = args.decision !== 'approve' ? null
+    : parsed.family === 'built_in' ? parsed.request : projectTargetActionApprovalInvocationV1(parsed.request);
   return {
     openedAsk: { dataKey: encodeBase64(opened.dataKey), dataEncryptionKey: opened.dataEncryptionKey,
       headerVersion: opened.headerVersion, bodyVersion: opened.bodyVersion,
@@ -46,5 +51,6 @@ export function projectCarriedAskV1(args: Readonly<{
       actionId: action.data,
       // The approved Action runs again as whoever asked, so that surface's setting decides.
       surface: origin.caller.kind === 'session' ? 'agent' as const : origin.surface } } : {}),
+    ...(approvedAction ? { approvedAction: { actionId: approvedAction.actionId, input: approvedAction.actionArgs } } : {}),
   };
 }

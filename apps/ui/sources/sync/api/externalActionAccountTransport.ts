@@ -94,6 +94,7 @@ import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
+import type { CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { readProjectRequestRowsOnDevice, readStartProjectOnDevice, saveProjectRequestRowsOnDevice } from '@/sync/api/projects/projectRequestDevice';
 import { readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
@@ -689,6 +690,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     invocation?: ExternalActionRequesterInvocationV1;
     /** The Ask a decide call approves on another person's Machine; this person's Settings decide its Action here. */
     approvedAsk?: ApprovedAskForForeignMachine;
+    approvedAction?: CarriedAskV1['approvedAction'];
     /** The secret this person's Agent asked for, beside their signed approval; never part of the input. */
     secretAnswer?: RequestedSecretAnswerV1;
     requesterContext?: ActionExecutorContext;
@@ -1117,9 +1119,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const snapshot = snapshotOutcome.value;
             requesterSettings = settingsParse(snapshot.raw);
             const settings = resolveExecutorActionsSettingsV1(requesterSettings);
+            const runs = params.approvedAction ?? { actionId: binding.actionId, input };
             const projectRows = recipientTransport && foreignGuest && binding.target.kind === 'machine'
-                && readsProjectRequestRowsV1(params.approvedAsk?.actionId ?? binding.actionId)
-                ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, params.approvedAsk?.actionId ?? binding.actionId, params.signal) : undefined;
+                && readsProjectRequestRowsV1(runs.actionId, runs.input)
+                ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, runs.actionId, params.signal) : undefined;
             account.assertCurrent();
             const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId, account, target: binding.target,
                 authentication: binding.authentication, context: params.requesterContext ?? {
@@ -1826,7 +1829,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & Readonly<{
      * known to be foreign, so that extra travels only in the box sealed to that Machine's installation.
      */
     foreignCustodyInput?: (signal: AbortSignal | undefined, custodianAccountId: string) => Promise<Readonly<{ input: unknown;
-        approvedAsk?: ApprovedAskForForeignMachine; secretAnswer?: RequestedSecretAnswerV1 }> | ActionExecuteFailure | null>;
+        approvedAsk?: ApprovedAskForForeignMachine; approvedAction?: CarriedAskV1['approvedAction']; secretAnswer?: RequestedSecretAnswerV1 }> | ActionExecuteFailure | null>;
     /** The current mounted host retained this binding on the contributed dispatch. */
     pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
     signal?: AbortSignal;
@@ -2092,6 +2095,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(pluginInvocation ? { pluginInvocation } : {}),
         ...(params.invocation ? { invocation: params.invocation } : {}),
         ...(foreignInput?.approvedAsk ? { approvedAsk: foreignInput.approvedAsk } : {}),
+        ...(foreignInput?.approvedAction ? { approvedAction: foreignInput.approvedAction } : {}),
         ...(foreignInput?.secretAnswer ? { secretAnswer: foreignInput.secretAnswer } : {}),
         ...(params.requesterContext ? { requesterContext: params.requesterContext } : {}),
         ...(params.reviewedChild ? { reviewedChild: params.reviewedChild } : {}),

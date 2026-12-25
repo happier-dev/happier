@@ -107,7 +107,23 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
   });
 
   it.each(['projects.prepare', 'projects.script.run', 'projects.compute.exec'])('goes along with %s', actionId => {
-    expect(readsProjectRequestRowsV1(actionId)).toBe(true);
+    expect(readsProjectRequestRowsV1(actionId, {})).toBe(true);
+  });
+
+  it('goes along with a press on Databases, which lists that Project\'s own, and with no other plugin\'s Action', async () => {
+    const invoke = (pluginId: string, localId: string) => ({ action: { pluginId, localId }, input: {} });
+    expect(readsProjectRequestRowsV1('action.invoke', invoke('happier.database', 'targets/list'))).toBe(true);
+    // Only a person who manages that computer may do this one, and it answers from its owner's own list.
+    expect(readsProjectRequestRowsV1('action.invoke', invoke('happier.database', 'targets/forget'))).toBe(false);
+    expect(readsProjectRequestRowsV1('action.invoke', invoke('example.notes', 'targets/list'))).toBe(false);
+    expect(readsProjectRequestRowsV1('action.invoke', { action: 'happier.database/actions/targets/list' })).toBe(false);
+    // Reading a list starts nothing, so it says nothing about the steps the person agreed to.
+    const rows = selectProjectRequestRowsV1({ workspaceRefs: [folder('a', 'machine', '/a')], organizations: [] }, 'machine');
+    expect(await addProjectSetupConsentsV1('action.invoke', rows, async () => { throw new Error('read'); })).toBe(rows);
+    // Its answer saves nothing on the person's device and reaches them unchanged.
+    const answer = { ok: true as const, result: { accountRows: [folder('a', 'machine', '/a')], targets: [] } };
+    expect(await saveProjectRequestRowsV1(answer, { actionId: 'action.invoke', machineId: 'machine',
+      write: async () => { throw new Error('write'); }, list: async () => { throw new Error('list'); } })).toBe(answer);
   });
 
   it('keeps the name of a folder the person already has, and ignores rows about other computers', async () => {

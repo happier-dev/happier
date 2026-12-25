@@ -4649,6 +4649,56 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       .some(value => carried.includes(value))).toBe(false);
   });
 
+  it.each(['pressed', 'approved Ask', 'another plugin'] as const)('sends an encrypted person\'s own Project along when they open Databases on another person’s Machine (%s)', async way => {
+    const { randomBytes } = await import('node:crypto');
+    const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+    const { TargetActionApprovalRequestV1Schema } = await import('@happier-dev/protocol/approvals/targetActionApprovalRequestV1');
+    const { buildTargetActionApprovalArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+    const secret = new Uint8Array(32).fill(23);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const sealing = { material: { type: 'contentRoot' as const, contentRoot }, randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
+    const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing });
+    const [here, elsewhere] = ['alice-machine', 'bob-machine'].map(machineId => ({ id: `project-on-${machineId}`, serverId: homeIdentityId, machineId, rootPath: '/tmp', createdAtMs: 1 }));
+    const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } };
+    const invoke = { action: { pluginId: way === 'another plugin' ? 'example.notes' : 'happier.database', localId: 'targets/list' }, input: {} };
+    const target = { kind: 'machine' as const, machineId: 'alice-machine' };
+    // The person's Ask, as their Home stores it: only their own devices can open it.
+    const ask = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'cli' }, requestedSurface: 'cli', qualifiedActionId: 'happier.database/actions/targets/list', input: {}, secretInputPaths: [],
+      sourceCustody: { kind: 'development', registeredRootId: '/plugins/database' }, policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+      replayPlacement: { serverId: homeIdentityId, machineId: target.machineId }, summary: 'List databases',
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId: homeIdentityId, serverIdentityId: homeIdentityId,
+        accountId: 'bob', machineId: target.machineId, target, actionId: 'action.invoke', requestId: 'asked' } });
+    const askKey = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials: { ...credentials, encryption: { type: 'legacy', secret, contentRoot } }, mode: 'e2ee' });
+    const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, askKey.dataKey!), 'base64');
+    const storedAsk = { id: 'ask-1', ownerAccountId: 'bob', access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none', kindHint: null, seq: 1, createdAt: 1, updatedAt: 1,
+      header: seal(buildTargetActionApprovalArtifactHeaderV1(ask)), headerVersion: 1, body: seal({ body: JSON.stringify(ask) }), bodyVersion: 1, dataEncryptionKey: askKey.dataEncryptionKey };
+    const actionId = way === 'approved Ask' ? 'approval.request.decide' as const : 'action.invoke' as const;
+    const input = way === 'approved Ask' ? { artifactId: 'ask-1', decision: 'approve' } : invoke;
+    const events: string[] = [];
+    const owners = await home('e2ee', events, { originalOwnAction: actionId, switchedRequesterInput: expect.objectContaining(input),
+      switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
+      requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }),
+      restrictedProfile: { installationXWingPublicKey: '', observeGrants: async () => {},
+        read: url => url.pathname === '/v1/artifacts/ask-1' ? storedAsk
+          : url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` ? { status: 'listed', coverage: 'complete', rows: [here!, elsewhere!].map(value => {
+            const key = { kind: 'workspace-ref' as const, serverId: homeIdentityId, id: value.id };
+            return { key, revision: 0, content: projectCipher.seal({ key, value }) };
+          }) } : undefined } });
+
+    const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1', credentials, input, target,
+      serverHttpBaseUrl: owners.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
+
+    expect(events, JSON.stringify(result)).toContain('dispatch');
+    const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(owners.readReceived());
+    const opened = openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization, purpose: { kind: 'external_action' },
+      includeInvocation: true, machineId: target.machineId, installationId: 'alice-installation', serverIdentityId: homeIdentityId,
+      installationPrivateKey: owners.privateKey });
+    // Only the folders on that computer, and nothing about setup steps: reading a list runs none. Another plugin gets neither.
+    expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual(way === 'another plugin' ? undefined : { workspaceRefs: [here] });
+  });
+
   it.each(['unseen', 'app already told', 'pending with forged owner'] as const)('prints the foreign Machine notice once across CLI calls (%s)', async state => {
     const events: string[] = [];
     const requesterMachineNotices = new Map<string, { value: string; version: number }>();
