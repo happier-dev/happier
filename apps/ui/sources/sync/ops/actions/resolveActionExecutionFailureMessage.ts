@@ -42,7 +42,7 @@ import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pe
 import { presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
+import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
 import { resolveApprovalNotSupportedDescriptionKey, resolveExternalActionEnvelopeRefusalCopy, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
@@ -351,6 +351,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');
     if (record.error === API_TOKEN_PRESENT_USER_REFUSAL) return t('errors.apiTokenPresentUserRefusal');
     if (code === 'api_token_required') return t('approvalProfileConnections.failure.connectionGone');
+    const savedSecret = presentStartSavedSecretUnavailable(code, record.details);
+    if (savedSecret) return savedSecret;
     if (code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'encryption_setup_required') {
         return `${t('errors.clientRequired')} ${t('navigation.restoreWithSecretKey')}.`;
     }

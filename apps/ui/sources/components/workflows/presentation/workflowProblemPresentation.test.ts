@@ -8,6 +8,7 @@ import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/ex
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { AutomationApiError } from '@/sync/api/automations/apiAutomationHttp';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 // This presentation suite does not start a native worklet runtime.
 vi.mock('react-native-worklets', () => ({
@@ -62,6 +63,16 @@ describe('workflowProblemPresentation', () => {
             reason: 'engine_unavailable', roleId: 'reviewer', roleName }).message;
         expect(message('Reviewer')).toContain('roles.builtInNames.reviewer');
         expect(message('Security desk')).toContain('Security desk');
+    });
+
+    it.each([['not_shareable', 'newSession.startSecretNotShareable'], ['linked_to_vault', 'newSession.startSecretLinkedToVault'],
+        ['unavailable', 'newSession.startSecretUnavailable']])('names the saved secret when a schedule cannot take it along (%s)', (reason, message) => {
+        const details = { name: 'API_KEY', reason };
+        const failure = normalizeWorkflowActionThrownError(createActionExecuteFailureError({ ok: false, errorCode: 'saved_secret_unavailable',
+            error: "The saved secret for 'API_KEY' can't go to that computer.", effectAttempted: false, details }), undefined, true, 'workflow.trigger.add');
+        expect(failure).toMatchObject({ errorCode: 'saved_secret_unavailable', error: "The saved secret for 'API_KEY' can't go to that computer.", details });
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode,
+            failure, actionFailure: failure, rawDetails: details })).message).toBe(message);
     });
 
     it('explains why a Plain Account cannot open an encrypted Workflow', () => {

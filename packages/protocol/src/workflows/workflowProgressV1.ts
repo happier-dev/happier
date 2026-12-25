@@ -1397,6 +1397,11 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     effectAttempted: z.literal(false),
   }),
   z.extend(envelope, {
+    // A schedule for another person's computer uses a saved secret that can't go there. The sentence names it.
+    errorCode: z.literal('saved_secret_unavailable'),
+    details: z.strictObject({ name: z.string(), reason: z.string() }),
+  }),
+  z.extend(envelope, {
     errorCode: z.literal('workflow_http_error'),
     details: WorkflowHttpErrorDetailsV1Schema,
   }),

@@ -262,6 +262,14 @@ export function describeCrewRowStartRefusal(code: string, details?: unknown): st
     }
 }
 
+/** A start or a schedule uses a saved secret that can't go to that computer: it says which one. */
+export function presentStartSavedSecretUnavailable(code: unknown, details: unknown): string | null {
+    if (code !== 'saved_secret_unavailable' || !isRecord(details) || typeof details.name !== 'string') return null;
+    const { name, reason } = details;
+    return t(reason === 'linked_to_vault' ? 'newSession.startSecretLinkedToVault'
+        : reason === 'not_shareable' ? 'newSession.startSecretNotShareable' : 'newSession.startSecretUnavailable', { name });
+}
+
 /** The start decision names which choice is gone, so the person knows which one to change. */
 function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
     if (result.errorCode === 'role_target_unavailable') {
@@ -272,11 +280,8 @@ function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; 
     }
     if (result.errorCode === 'crew_not_found') return t('crews.sessionStartUnavailable');
     if (result.errorCode === 'connected_account_selection_conflict') return t('newSession.startPresetAccountsConflict');
-    if (result.errorCode === 'saved_secret_unavailable' && isRecord(result.details) && typeof result.details.name === 'string') {
-        const { name, reason } = result.details;
-        return t(reason === 'linked_to_vault' ? 'newSession.startSecretLinkedToVault'
-            : reason === 'not_shareable' ? 'newSession.startSecretNotShareable' : 'newSession.startSecretUnavailable', { name });
-    }
+    const savedSecret = presentStartSavedSecretUnavailable(result.errorCode, result.details);
+    if (savedSecret) return savedSecret;
     if (result.errorCode !== 'target_unavailable') return null;
     const crewRow = describeCrewRowStartRefusal(result.errorCode, result.details);
     if (crewRow) return crewRow;
