@@ -281,6 +281,9 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
   const unavailable: WorkflowInvocationRecoveryEvidence = {
     activity: 'unknown', canReattach: false, canContinueConversation: false,
   };
+  // A Run that is gone can't be read again; what was recorded about its end still holds.
+  const runUnavailable: WorkflowInvocationRecoveryEvidence = params.progress.uncertainPriorEffects?.activity === 'stopped'
+    ? { ...unavailable, activity: 'not_active' } : unavailable;
   const execution = params.progress.execution;
   if (!execution || hasLostWorkflowActionOperation(params.progress)) return unavailable;
   if (execution.kind === 'session_ready') return { activity: 'not_active', canReattach: true, canContinueConversation: false };
@@ -382,13 +385,13 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
         const parsed = ExecutionRunGetResponseSchema.safeParse(await params.getRun({ runId: run.runId, includeStructured: false }));
         return parsed.success && parsed.data.run.runId === run.runId ? parsed.data : undefined;
       }));
-      if (snapshots.some((snapshot) => snapshot === undefined)) return unavailable;
+      if (snapshots.some((snapshot) => snapshot === undefined)) return runUnavailable;
       return { activity: snapshots.some((snapshot) => snapshot?.run.status === 'running') ? 'active' : 'not_active',
         canReattach: true, canContinueConversation: false };
     }
     if (execution.kind === 'detached_run') {
       const parsed = ExecutionRunGetResponseSchema.safeParse(await params.getRun({ runId: execution.runId, includeStructured: false }));
-      if (!parsed.success || parsed.data.run.runId !== execution.runId) return unavailable;
+      if (!parsed.success || parsed.data.run.runId !== execution.runId) return runUnavailable;
       const nativeRun = parsed.data.run;
       const turn = resolveWorkflowDetachedExecutionRunInputTurn(nativeRun, execution.runId, execution.localInputId);
       return {
@@ -451,7 +454,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       return evidence;
     }
   } catch {
-    return unavailable;
+    return execution.kind === 'detached_run' || execution.kind === 'action' && execution.awaitedRuns?.length ? runUnavailable : unavailable;
   }
 }
 
@@ -833,7 +836,8 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         const ends: NonNullable<Awaited<ReturnType<typeof readForgottenRunEnd>>>[] = [];
         const snapshots = (await Promise.all(execution.awaitedRuns.map(async (run) => {
           const read = await params.nativeActionRuns!.get(run.runId, input.signal);
-          const end = await readForgottenRunEnd(run.runId, parseActionExecuteFailure(read)?.errorCode, input);
+          const end = await readForgottenRunEnd(run.runId, parseActionExecuteFailure(read)?.errorCode, input,
+            { machineId: params.machineId, startedOnMachineId: input.progress.workspace?.descriptor?.machineId });
           if (end) {
             ends.push(end);
             return [];
@@ -976,6 +980,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       }
     }
 
-    return await observeWorkflowDetachedRunRecovery(params, { ...input, execution });
+    return await observeWorkflowDetachedRunRecovery(params, { ...input, execution,
+      startedOnMachineId: input.progress.workspace?.descriptor?.machineId });
   };
 }

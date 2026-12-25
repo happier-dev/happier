@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { reloadConfiguration } from '@/configuration';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
 import { createSessionRecordFixture } from '@/testkit';
@@ -727,13 +731,67 @@ describe('exact Workflow recovery observation', () => {
     expect(await recover('forgotten-run', true)).toEqual({ kind: 'stopped', code: 'execution_run_input_not_observed' });
     // Its Stop is still under way.
     expect(await recover('forgotten-run', false, true)).toEqual({ kind: 'cancelled', code: 'execution_run_input_not_observed' });
-    // Nobody stopped this one.
+    // Nobody stopped this one, and nothing says which computer it was started on.
     expect(await recover('forgotten-run', false)).toEqual({ kind: 'unresolved', code: 'execution_run_not_found' });
     // The same answer comes for a Run another process of this computer still works on.
     await retainExecutionRunState({ runId: 'live-run', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'delegate',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Work',
       permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1 });
     expect(await recover('live-run', true)).toEqual({ kind: 'unresolved', code: 'execution_run_not_found' });
+  });
+  it('says that a Run nobody stopped has ended only when the computer it was started on has no record of it', async () => {
+    const notFound = { ok: false as const, errorCode: 'execution_run_not_found', error: 'Not found' };
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId: 'machine-1',
+      actionExecutor: { execute: async () => notFound } as unknown as Parameters<typeof createWorkflowInvocationRecoveryObserver>[0]['actionExecutor'],
+      nativeActionRuns: { get: async () => notFound, stop: async () => { throw new Error('Nobody asked to stop it'); },
+        wait: async () => { throw new Error('Not waited for'); } },
+    });
+    const contract = freezeActionCompletionContractV1(getActionSpec('review.start').completion!);
+    const recover = (execution: NonNullable<WorkflowProgressEnvelopeV1['execution']>, options: Readonly<{ machineId?: string; observationOnly?: true }> = {}) =>
+      observe({ progress: { ...progress, blockKind: execution.kind === 'action' ? 'action' : 'step', execution,
+        workspace: { descriptor: { machineId: options.machineId ?? 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } } },
+      ...(execution.kind === 'action' ? { frozenActionContract: { inputSchema: {}, outputSchema: contract.terminalOutputSchema, completion: contract } } : {}),
+      terminalParent: false, cancellationRequested: false, ...(options.observationOnly ? { observationOnly: true } : {}) });
+    const step = (runId: string) => ({ kind: 'detached_run' as const, runId, localInputId: 'input-1', runtimeSelection: {} });
+    const unresolved = { kind: 'unresolved', code: 'execution_run_not_found' };
+    const ended = { kind: 'stopped', code: 'execution_run_input_not_observed', unrequested: true };
+
+    const home = await mkdtemp(join(tmpdir(), 'happier-forgotten-run-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    });
+    vi.stubEnv('HAPPIER_HOME_DIR', home);
+    reloadConfiguration();
+    // It has no folder of Runs that could be read.
+    expect(await recover(step('forgotten-run'))).toEqual(unresolved);
+    await retainExecutionRunState({ runId: 'unreadable-run', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'delegate',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Work',
+      permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'succeeded', startedAtMs: 1 });
+    const records = (await readdir(home, { recursive: true })).filter(entry => /state-[^/\\]*\.sealed$/.test(entry));
+    expect(records).toHaveLength(1);
+    await writeFile(join(home, records[0]!), 'not a record');
+
+    expect(await recover(step('forgotten-run'))).toEqual(ended);
+    expect(await recover({ kind: 'action', actionId: 'review.start', actionRequestId: 'request', localInputId: 'request', input: {},
+      output: { intent: 'review', sessionId: null, results: [{ key: 'codex', ok: true, result: { runId: 'forgotten-run' } }] },
+      awaitedRuns: [{ key: 'codex', runId: 'forgotten-run' }] })).toEqual(ended);
+    expect(await recover(step('unreadable-run'))).toEqual(unresolved);
+    expect(await recover(step('forgotten-run'), { machineId: 'machine-2' })).toEqual(unresolved);
+    expect(await recover(step('forgotten-run'), { observationOnly: true })).toEqual(unresolved);
+    // Its start was never confirmed, so it may still come.
+    expect(await recover({ kind: 'action', actionId: 'execution.run.start', actionRequestId: 'input-1:execution-run-start', localInputId: 'input-1',
+      input: { runId: 'forgotten-run' } })).not.toMatchObject({ kind: 'stopped' });
+  });
+  it('lets a step whose Run is known to have ended be run again although its Run can no longer be read', async () => {
+    const evidence = (ended: boolean, offline = false) => observeWorkflowInvocationRecoveryEvidence({ runId: 'run-1', credentials: { token: 'token', encryption: null },
+      machineId: 'machine-1', progress: { ...progress, ...(ended ? { uncertainPriorEffects: { activity: 'stopped' as const } } : {}) },
+      getRun: async () => { if (offline) throw new Error('machine_offline'); return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' }; } });
+    expect(await evidence(false)).toEqual({ activity: 'unknown', canReattach: false, canContinueConversation: false });
+    expect(await evidence(true)).toEqual({ activity: 'not_active', canReattach: false, canContinueConversation: false });
+    expect(await evidence(false, true)).toMatchObject({ activity: 'unknown' });
+    expect(await evidence(true, true)).toMatchObject({ activity: 'not_active' });
   });
   it('reattaches a stop-pending input by observation without requesting another effect', async () => {
     // The native transport is the boundary; exact-turn classification remains real.

@@ -2,7 +2,7 @@ import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-d
 import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { isExecutionRunRecordAbsent, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { observeWorkflowDetachedExecutionRunInput, resolveWorkflowDetachedExecutionRunInputTurn, stopWorkflowPendingExecutionRunInput } from './stepExecution';
 
@@ -15,14 +15,20 @@ type RunActionExecutor = Readonly<{
 }>;
 
 /**
- * How a stopped step ends when this computer has no record of its Run any more, or null while that isn't known. A Run's record is written before
+ * How a step ends when this computer has no record of its Run any more, or null while that isn't known. A Run's record is written before
  * its start is confirmed and removed only some time after its end, so without one nothing of it can still work. "Not
  * found" alone doesn't say that: a Run of another process, and a record that can't be opened, are answered the same.
+ * Where nobody stopped it, the step must also say that its Run was started on this computer (`startedOnMachineId`).
  */
 export async function readForgottenRunEnd(runId: string, errorCode: string | undefined,
-  input: Readonly<{ terminalParent: boolean; cancellationRequested: boolean; observationOnly?: boolean }>): Promise<Extract<WorkflowInvocationRecoveryObservation, { kind: 'stopped' | 'cancelled' }> | null> {
-  if (input.observationOnly || (!input.terminalParent && !input.cancellationRequested) || errorCode !== 'execution_run_not_found'
-    || await readRetainedExecutionRunRecord(runId).catch(() => undefined) !== null) return null;
+  input: Readonly<{ terminalParent: boolean; cancellationRequested: boolean; observationOnly?: boolean }>,
+  place: Readonly<{ machineId: string; startedOnMachineId: string | undefined }>): Promise<Extract<WorkflowInvocationRecoveryObservation, { kind: 'stopped' | 'cancelled' }> | null> {
+  if (input.observationOnly || errorCode !== 'execution_run_not_found') return null;
+  if (!input.terminalParent && !input.cancellationRequested) {
+    return place.startedOnMachineId === place.machineId && await isExecutionRunRecordAbsent(runId)
+      ? { kind: 'stopped', code: 'execution_run_input_not_observed', unrequested: true } : null;
+  }
+  if (await readRetainedExecutionRunRecord(runId).catch(() => undefined) !== null) return null;
   return { kind: input.terminalParent ? 'stopped' : 'cancelled', code: 'execution_run_input_not_observed' };
 }
 
@@ -37,6 +43,8 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
   observeRun?: typeof observeWorkflowDetachedExecutionRunInput;
 }>, input: Readonly<{
   execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'detached_run' }>;
+  /** The computer the step's own record names. */
+  startedOnMachineId?: string;
   terminalParent: boolean;
   cancellationRequested: boolean;
   observationOnly?: boolean;
@@ -78,7 +86,8 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
     ...(input.signal ? { signal: input.signal } : {}),
   };
   const refused = async (errorCode: string): Promise<WorkflowInvocationRecoveryObservation> =>
-    await readForgottenRunEnd(execution.runId, errorCode, input) ?? { kind: 'unresolved', code: errorCode };
+    await readForgottenRunEnd(execution.runId, errorCode, input,
+      { machineId: params.machineId, startedOnMachineId: input.startedOnMachineId }) ?? { kind: 'unresolved', code: errorCode };
   let observed: Awaited<ReturnType<typeof observeRun>>;
   try {
     observed = await observeRun({

@@ -70,7 +70,8 @@ export type WorkflowInvocationRecoveryObservation = (
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string; usage?: WorkflowUsageV1 }>
-  | Readonly<{ kind: 'stopped'; code: string }>
+  /** `unrequested`: nobody stopped it, but its own computer proves that nothing of it can still work. */
+  | Readonly<{ kind: 'stopped'; code: string; unrequested?: true }>
   | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: ActionFailureCauseV1; usage?: WorkflowUsageV1 }>
 ) & Readonly<{ execution?: WorkflowProgressEnvelopeV1['execution']; replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'] }>;
 
@@ -450,8 +451,12 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         || currentLifecycle === 'cancelled' || currentLifecycle === 'skipped')) return null;
     if (currentLifecycle === 'waiting_for_review' || currentLifecycle === 'superseded') return null;
     // This retires custody only. It cannot resolve an interrupted Run's input
-    // outcome or make a new attempt eligible from unknown historical effects.
-    if (observed.kind === 'stopped' && !isTerminalAutomationRunStateV3(params.run.state)) return null;
+    // outcome or make a new attempt eligible from unknown historical effects,
+    // except where nothing of the input can still work and nobody can stop it.
+    if (observed.kind === 'stopped' && !isTerminalAutomationRunStateV3(params.run.state)
+      && !(observed.unrequested && params.run.state === 'interrupted')) return null;
+    if (observed.kind === 'stopped' && observed.unrequested && currentLifecycle === 'needs_attention'
+      && progress.uncertainPriorEffects) return null;
     const prior = progress.previousAttemptRecordId ? await readInvocation(progress.previousAttemptRecordId) : undefined;
     const generation = prior?.progress.review?.decision?.kind === 'generate';
     let resolvedLeafEntry = options?.preResolvedLeaf;

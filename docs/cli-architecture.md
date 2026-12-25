@@ -6979,7 +6979,8 @@ until they are stopped again after their lease has run out. The custody of an en
 is back and has ended what it left there. The Run holds no place meanwhile, so the next Run of a Preset can wake
 that computer. `automationRunClaimExclusionsCte` keeps the next Run, also one a person started there, from being claimed until the custody has
 settled, so two Runs of a Preset never work in one folder. The waiting Run says so (`preset_limit_reached`). When that Machine
-is back and has no record of a detached Run any more, that Run has ended.
+is back and has no record of a detached Run any more, that Run has ended. A step nobody stopped then has an unknown outcome
+(`uncertainPriorEffects`) and can be run again. That needs a confirmed start on exactly this Machine and a Run folder that could be read.
 
 The V3 assignment response optionally carries `directRunClaimDeadlines`, a list of
 closed `{ runId, nextClaimAt }` facts projected by the server claim service for

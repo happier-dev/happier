@@ -1886,6 +1886,59 @@ describe('workflow Run startup/reconnect recovery', () => {
     });
   });
 
+  it.each(['running', 'needs_attention', 'outcome_uncertain'] as const)('offers a %s step again, with an unknown outcome, once its Run is known to have ended without a Stop', async (before) => {
+    const invocationId = '5aaf1a39-4c48-4904-83a4-7eae318dfc2c';
+    const run = { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null, id: runId, origin: { kind: 'direct' as const }, state: 'interrupted' as const,
+      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
+      revision: 6, machineId, workflowCustodyState: 'pending' as const, originDeliveryAckRevision: null,
+      availability, createdAt: now, updatedAt: now };
+    let index = { id: invocationId, runId, sequence: '7', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+      contentRevision: '0', lifecycle: before as 'running' | 'needs_attention' | 'outcome_uncertain', createdAt: now, updatedAt: now };
+    const progress = { kind: 'happier.workflow-progress.v1' as const, invocationPath: { blockId: 'work', scope: [] }, blockKind: 'step' as const,
+      attempt: '0', logicalInvocationRecordId: invocationId,
+      execution: { kind: 'detached_run' as const, runId: 'forgotten-run', localInputId: 'input-1', runtimeSelection: {} } };
+    let contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: invocationId,
+        sequence: '7', parentRecordId: null, memberOrdinal: '0', attempt: '0' }, progress,
+    }));
+    const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
+      if (operation.operation === 'recovery.list') return { candidates: [{ run, parentAttempt: 4 }] };
+      if (operation.operation === 'run-key.census') return createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
+      if (operation.operation === 'invocations.list') return { invocations: [index], parentRevision: 6 };
+      if (operation.operation === 'invocations.get') return { invocation: { index, contentEnvelope, parentRevision: 6 } };
+      if (operation.operation === 'invocations.fact') {
+        contentEnvelope = String(operation.contentEnvelope);
+        index = { ...index, lifecycle: operation.lifecycle as typeof index.lifecycle, contentRevision: String(Number(index.contentRevision) + 1) };
+        return index;
+      }
+      if (operation.operation === 'get') return { run, acceptedEnvelope: directAcceptedEnvelope(), checkpointEnvelope: checkpointEnvelope(), resultEnvelope: null };
+      throw new Error(`unexpected:${String(operation.operation)}`);
+    });
+    const recover = createWorkflowRunRecoveryReader({
+      accountId, machineId, storage: { execute },
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      reconcileInvocation: vi.fn(async () => ({ kind: 'stopped' as const, code: 'execution_run_input_not_observed', unrequested: true as const })),
+    });
+
+    await recover('reconnect');
+
+    const fact = execute.mock.calls.find(([operation]) => operation.operation === 'invocations.fact')?.[0];
+    expect(fact).toMatchObject({
+      expectedLifecycle: before, lifecycle: 'needs_attention', resolution: 'observed_terminal_execution',
+    });
+    const reopened = parseWorkflowStoredContentEnvelopeV1(fact?.contentEnvelope);
+    const resolved = reopened && openWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: invocationId,
+        sequence: '7', parentRecordId: null, memberOrdinal: '0', attempt: '0' }, envelope: reopened,
+    });
+    expect(resolved?.kind === 'available' ? resolved.content : null).toMatchObject({
+      uncertainPriorEffects: { activity: 'stopped' }, reason: { code: 'execution_run_input_not_observed' },
+    });
+
+    // The next look finds nothing new to write.
+    await recover('reconnect');
+    expect(execute.mock.calls.filter(([operation]) => operation.operation === 'invocations.fact')).toHaveLength(1);
+  });
   it('settles a running cancellation through structural and executable row facts before parent custody', async () => {
     const rootId = '2aaf1a39-4c48-4904-83a4-7eae318dfc2c';
     const childId = '5ebde945-7386-438c-9bc0-12f1f7c76e76';

@@ -381,6 +381,13 @@ export async function readRetainedExecutionRunRecord(runId: string): Promise<Ret
   );
 }
 
+/** Whether this computer has read its Runs and holds none by this id. A missing folder or an unreadable record doesn't say so. */
+export async function isExecutionRunRecordAbsent(runId: string): Promise<boolean> {
+  try {
+    return await readRetainedExecutionRunRecord(runId) === null && (await stat(resolveExecutionRunMarkerDir())).isDirectory();
+  } catch { return false; }
+}
+
 /** Follow can expose a terminal occurrence once its selected parent report is readable or has been accepted. */
 export async function readRetainedExecutionRunFollowState(runId: string): Promise<RetainedExecutionRunRecord['state'] | null> {
   const retained = await readRetainedExecutionRunRecord(runId);
