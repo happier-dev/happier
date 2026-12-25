@@ -121,7 +121,7 @@ describe('one message from the person who asks to the Agent and back', () => {
     restore.push(installPersonFirstUseAnswerBoundary(), installPersonTransientConfirmationBoundary());
     const testDir = createRunDirs({ runLabel: 'core' }).testDir(`agent-path-${randomUUID()}`);
     fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
-      serverEnv: { ...FEATURES, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+      serverEnv: { ...FEATURES, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_API_RATE_LIMITS_ENABLED: '0' } });
     const encrypted = { owner: await fixture.createAccount('encrypted-owner'), member: await fixture.createAccount('encrypted-member') };
     await fixture.claimHomeOwner(encrypted.owner);
     // The Home owner's recommendation decides whether the next new Accounts are encrypted.
@@ -159,7 +159,7 @@ describe('one message from the person who asks to the Agent and back', () => {
           const sendsKey = !['Session', 'attached Run'].includes(way) || (mode === 'encrypted' && asker === 'another person');
           const refusal = mode === 'encrypted' && asker === 'another person' ? refusedOnAnotherPersonsComputer[way] : undefined;
 
-          await person.withPersonActionClient(async execute => {
+          const answeredWork = await person.withPersonActionClient(async execute => {
             const act = async (actionId: ActionId, input: unknown, context: Parameters<Execute>[2] = {}) => {
               const settled = await execute(actionId, input, context);
               if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
@@ -241,22 +241,35 @@ describe('one message from the person who asks to the Agent and back', () => {
                 expect(stored.forms.length).toBeGreaterThan(1);
                 expect(new Set(stored.forms)).toEqual(new Set([mode]));
               }
+              return { work, answer };
             };
+            let settled: Awaited<ReturnType<typeof answered>> | undefined;
             if (refusal) {
               const refused = await start[way]().then(() => 'started', String);
               for (const part of refusal) expect(refused).toContain(part);
               expect(readableColumns(fixture.server.dataDir, [message, key])).toEqual([]);
               expect((await readFakeClaudeLogEvents(agent.logPath)).filter(event => JSON.stringify(event).includes(message))).toEqual([]);
-            } else await answered();
+            } else settled = await answered();
 
-            if (asker === 'owner') return;
+            if (asker === 'owner') return undefined;
             const foreign = ownerWork.get(`${mode} ${way}`);
             if (!foreign) throw new Error(`Run the owner's ${way} case first`);
             for (const attempt of [foreign.read, foreign.stop]) {
               const refused = await execute(...attempt);
               expect(refused, attempt[0]).toMatchObject({ ok: false, errorCode: unknownToOthers[way] });
             }
+            return settled;
           });
+          if (!answeredWork) return;
+          // Nor is another person's work open to the owner of the computer it runs on. One App is one person, so theirs opens after.
+          const { work, answer } = answeredWork;
+          await askers.owner.person.withPersonActionClient(async execute => {
+            for (const attempt of [work.read, work.stop]) {
+              const refused = await execute(...attempt);
+              expect(refused, `the owner's ${attempt[0]}`).toMatchObject({ ok: false, errorCode: unknownToOthers[way] });
+            }
+          });
+          expect(JSON.stringify(await person.executeAsPerson(...work.read)), 'its own person still reads it').toContain(answer);
         });
       }
     });
