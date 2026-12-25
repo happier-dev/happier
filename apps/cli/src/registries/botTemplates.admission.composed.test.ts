@@ -201,7 +201,7 @@ it.each(['happier-npm', 'happier-catalog'] as const)('admits private %s template
   const actionAuthorization = async (actorAccountId: string) => {
     const envelope = { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id },
       input: { source: { kind: 'plugin', registryItem: pointer, contributionId: 'garden' } } };
-    const token = await auth.createToken(actorAccountId, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(actorAccountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const response = await homeApp.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('template.preview'),
       headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: machine.id, envelope } });
     if (response.statusCode !== 200) return { status: response.statusCode, authorization: null, refusal: response.json<unknown>() };

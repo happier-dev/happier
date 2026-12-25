@@ -49,7 +49,7 @@ describe('fork visual seed', () => {
         restore = installAxiosFastifyAdapter({ app, origin: new URL(resolveServerHttpBaseUrl()).origin });
         // The Home feature endpoint is an external environment boundary, not the mutation owner.
         vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
-            features: { sessions: { enabled: true, board: { enabled: false } }, sharing: { session: { enabled: true } } }, capabilities: {},
+            features: { sessions: { enabled: true, board: { enabled: false } }, sharing: { session: { enabled: true } } }, capabilities: { serverIdentity: { serverIdentityId: 'srv_fork_home' } },
         })));
         const detailReads = new Set<string>();
         app.get('/v2/sessions/:id', async request => {

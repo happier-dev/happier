@@ -14,7 +14,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN } from '@happier-dev/plugins-triage/manifest';
 import { TRIAGE_SAVE_ACTION_DEFAULTS_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { ResolvedActionContribution } from '@/plugins/projection/registry/types';
@@ -87,6 +87,7 @@ describe('Triage Save defaults approval through the Account host', () => {
             registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {},
         }) });
         const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            actionAutomations: createEmptyActionAutomationPort('owner'),
             invokeContributedAction: invoke,
             profileActionExecute: async (request, context) => {
                 effectContexts.push(context);

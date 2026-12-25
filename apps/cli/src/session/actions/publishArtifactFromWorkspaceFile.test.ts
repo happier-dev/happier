@@ -2,11 +2,14 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { x25519 } from '@noble/curves/ed25519';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { ArtifactBlobReferenceV1Schema, ArtifactBlobWriteV1Schema, decodePlainArtifactStoredContent, decodeBase64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { ArtifactBlobReferenceV1Schema, ArtifactBlobWriteV1Schema, decodePlainArtifactStoredContent, decodeBase64 } from '@happier-dev/protocol';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, ArtifactHtmlBundleV1Schema } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createEnrolledAccountFixture } from '@/testkit/auth/enrolledAccount';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import type { ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import { decryptWithDataKey } from '@/api/encryption';
 import { openResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -17,17 +20,26 @@ const http = { post: vi.fn(), get: vi.fn() };
 
 describe('explicit Artifact publication from the caller workspace', () => {
   let root: string;
-  const secret = randomBytes(32);
-  const store = (mode: 'plain' | 'e2ee' = 'plain') => createAccountArtifactStore({ credentials: { token: 'test-token', encryption: mode === 'plain' ? null : {
-    type: 'dataKey', publicKey: x25519.getPublicKey(secret), machineKey: secret,
-  } }, savedBy: { kind: 'agent', accountId: 'owner', sessionId: 'session' }, getAccountEncryptionMode: async () => mode });
-  const open = (value: unknown, envelope?: unknown) => envelope
-    ? decryptWithDataKey(decodeBase64(String(value)), openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(String(envelope)), recipientSecretKeyOrSeed: secret })!)
+  const homeId = 'srv_publication_home';
+  const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+  let owner: Awaited<ReturnType<typeof createEnrolledAccountFixture>>;
+  let sealCurrentness: Awaited<ReturnType<typeof createAccountSealCurrentnessFixture>>;
+  beforeAll(async () => {
+    owner = await createEnrolledAccountFixture({ homeId, accountId: 'owner', recoverySecret: randomBytes(32) });
+    sealCurrentness = await createAccountSealCurrentnessFixture({ token, encryption: owner.encryption }, homeId);
+  });
+  const store = (mode: 'plain' | 'e2ee' = 'plain') => createAccountArtifactStore({ serverIdentityId: homeId,
+    credentials: { token, encryption: mode === 'plain' ? null : owner.encryption }, savedBy: { kind: 'agent', accountId: 'owner', sessionId: 'session' }, getAccountEncryptionMode: async () => mode });
+  const openDataKey = async (envelope: unknown, purpose: ResourceDataKeyPurpose = 'artifact') =>
+    (await owner.openDataKey(String(envelope), purpose))!;
+  const open = async (value: unknown, envelope?: unknown, purpose?: ResourceDataKeyPurpose) => envelope
+    ? decryptWithDataKey(decodeBase64(String(value)), await openDataKey(envelope, purpose))
     : decodePlainArtifactStoredContent(String(value));
   beforeEach(async () => {
     // Replace HTTP effects while retaining the real client's redirect configuration.
     vi.spyOn(axios, 'post').mockImplementation(http.post);
-    vi.spyOn(axios, 'get').mockImplementation(http.get);
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => String(url).endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)
+      ? { status: 200, data: sealCurrentness } : http.get(url, config));
     root = await mkdtemp(join(tmpdir(), 'artifact-publication-'));
     await mkdir(join(root, 'workspace'));
     http.post.mockReset();
@@ -112,13 +124,13 @@ describe('explicit Artifact publication from the caller workspace', () => {
     expect(result).toEqual({ artifactId: expect.any(String), revision: { headerVersion: 1, bodyVersion: 1 } });
     const payload = readCarrierMutation(http.post.mock.calls[0]?.[1]);
     const envelope = mode === 'e2ee' ? payload.dataEncryptionKey : undefined;
-    expect(open(payload.header, envelope)).toMatchObject({ title: 'Experiment', kind: 'html', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 });
+    expect(await open(payload.header, envelope)).toMatchObject({ title: 'Experiment', kind: 'html', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 });
     const blob = ArtifactBlobWriteV1Schema.parse(payload.blob);
-    const openedBody: unknown = open(payload.body, envelope);
+    const openedBody: unknown = await open(payload.body, envelope);
     if (!openedBody || typeof openedBody !== 'object' || !('body' in openedBody)) throw new Error('Expected publication body');
     const reference = ArtifactBlobReferenceV1Schema.parse(openedBody.body);
     const dataKey = mode === 'e2ee'
-      ? openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(String(envelope)), recipientSecretKeyOrSeed: secret }) : null;
+      ? await openDataKey(envelope) : null;
     const publishedBytes = await openResourceBinaryContent({ mode, dataKey }, reference, blob.content);
     expect(ArtifactHtmlBundleV1Schema.parse(JSON.parse(Buffer.from(publishedBytes).toString('utf8')))).toEqual({ ...expected, requestedCapabilities: { network: 'none' } });
   });
@@ -166,13 +178,13 @@ describe('explicit Artifact publication from the caller workspace', () => {
     }, input: { path: 'result.md', title: 'Result', mime: 'text/markdown' } }))
       .resolves.toMatchObject({ revision: { headerVersion: 1, bodyVersion: 1 } });
     const payload = http.post.mock.calls[0]?.[1];
-    expect(open(payload.header, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).toMatchObject({ title: 'Result', kind: 'published.v1', mime: 'text/markdown', sizeBytes: Buffer.byteLength(text) });
-    expect(open(payload.header, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).not.toHaveProperty('source');
-    expect(open(payload.provenance, mode === 'e2ee' ? payload.provenanceDataEncryptionKey : undefined)).toMatchObject({ provenance: { source: {
+    expect(await open(payload.header, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).toMatchObject({ title: 'Result', kind: 'published.v1', mime: 'text/markdown', sizeBytes: Buffer.byteLength(text) });
+    expect(await open(payload.header, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).not.toHaveProperty('source');
+    expect(await open(payload.provenance, mode === 'e2ee' ? payload.provenanceDataEncryptionKey : undefined, 'artifact-provenance')).toMatchObject({ provenance: { source: {
         sessionId: 'session', runId: 'run', machineId: 'machine', path: 'result.md',
         sha: createHash('sha256').update(text).digest('hex'),
       } } });
-    expect(open(payload.body, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).toEqual({ body: text });
+    expect(await open(payload.body, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).toEqual({ body: text });
   });
 
   it('refuses parent traversal and symlink escapes before Artifact creation', async () => {
@@ -197,12 +209,12 @@ describe('explicit Artifact publication from the caller workspace', () => {
     const payload = readCarrierMutation(http.post.mock.calls[0]?.[1]);
     const blob = ArtifactBlobWriteV1Schema.parse(payload.blob);
     expect(blob.content).toMatchObject(mode === 'plain' ? { t: 'plain', v: bytes.toString('base64') } : { t: 'encrypted' });
-    expect(open(payload.body, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).toMatchObject({ body: {
+    expect(await open(payload.body, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).toMatchObject({ body: {
       blobId: blob.blobId, mime, sizeBytes: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex'),
     } });
-    expect(open(payload.header, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).not.toHaveProperty('source');
-    expect(open(payload.provenance, mode === 'e2ee' ? payload.provenanceDataEncryptionKey : undefined)).toMatchObject({ provenance: { source: { path: 'binary', sessionId: 'session' } } });
+    expect(await open(payload.header, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).not.toHaveProperty('source');
+    expect(await open(payload.provenance, mode === 'e2ee' ? payload.provenanceDataEncryptionKey : undefined, 'artifact-provenance')).toMatchObject({ provenance: { source: { path: 'binary', sessionId: 'session' } } });
   });
 
   it('does not create an Artifact when transfer fails or cancellation precedes it', async () => {
