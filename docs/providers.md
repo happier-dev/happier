@@ -3660,13 +3660,14 @@ fields remain unknown. Plugin-reported expiry still drives daemon scheduling;
 the list's nullable expiry is the stored public row observation, not a read of
 private credential values.
 
-After a qualified refresh returns a replacement, caller cancellation no longer
-interrupts replacement preparation, the existing credential CAS, or successful
-health settlement. This preserves a rotated single-use refresh token even when
-the initiating caller leaves. Cancellation before the exchange remains active;
-Runtime currentness admits the exchange; registry retirement after a successful
-exchange does not veto its replacement. Account-mode authority, credential and
-configuration CAS, and refresh-lease checks still apply during settlement.
+Once a qualified renewal is admitted, caller cancellation no longer interrupts
+the lease, provider exchange, replacement preparation, credential CAS, or
+successful health settlement; another Session may be waiting for the same
+renewal. A requester runtime that retires first waits for running renewals, so
+a rotated single-use refresh token reaches its Home. Runtime currentness admits
+the exchange; registry retirement after a successful exchange does not veto its
+replacement. Account-mode authority, credential and configuration CAS, and
+refresh-lease checks still apply during settlement.
 
 Codex and Claude token-endpoint 4xx failures (except 429) use cli-common's
 `classifyConnectedAccountTokenEndpointFailure`, projected through the Plugin SDK.

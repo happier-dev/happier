@@ -16,6 +16,7 @@ import {
 } from '@happier-dev/protocol';
 
 import axios from '@/api/client/credentialAxios';
+import { createDeferred } from '@/testkit/async/deferred';
 import type { StoredCredentials } from '@/persistence';
 import { QualifiedConnectedAccountCredentialConflictError, type mutateQualifiedConnectedAccountCredentialHealthV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
@@ -327,6 +328,51 @@ describe('refreshQualifiedConnectedAccount', () => {
     })).rejects.toMatchObject({ name: 'AbortError' });
     expect(fetch).not.toHaveBeenCalled();
     expect(harness.mutateCredential).not.toHaveBeenCalled();
+  });
+
+  it('lets a second Session finish a renewal after the first stops during lease acquisition', async () => {
+    const first = await createHarness();
+    const second = await createHarness();
+    const stopped = new AbortController();
+    const leaseRequested = createDeferred();
+    const releaseLease = createDeferred();
+    const vendor = vi.fn(async () => Response.json({
+      access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+    }));
+    vi.stubGlobal('fetch', vendor);
+    const lease = await first.acquireRefreshLease();
+    first.acquireRefreshLease.mockClear().mockImplementationOnce(async () => {
+      leaseRequested.resolve();
+      await releaseLease.promise;
+      return lease;
+    });
+
+    const subject = Buffer.from(JSON.stringify({ sub: 'home-account' })).toString('base64url');
+    const start = (harness: typeof first, session: string, signal?: AbortSignal) => refreshQualifiedConnectedAccount({
+      account, token: `e30.${subject}.${session}`, ownerId: lease.ownerId, leaseMs: 60_000,
+      operationId: session, signal, expectedCredential: harness.credentialSnapshot,
+      resolveV4Support: () => 'advertised', establishedRuntimeOwner: harness.owner,
+      acquireRefreshLease: harness.acquireRefreshLease, mutateCredential: harness.mutateCredential,
+    });
+    const firstWait = start(first, 'first', stopped.signal);
+    await leaseRequested.promise;
+    stopped.abort();
+    const drained = vi.fn();
+    const shutdown = settleQualifiedConnectedAccountRenewals().then(drained);
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(drained).not.toHaveBeenCalled();
+      const secondWait = start(second, 'second');
+      releaseLease.resolve();
+      await expect(secondWait).resolves.toMatchObject({ status: 'refreshed', credentialRevision: nextCredentialRevision });
+    } finally {
+      releaseLease.resolve();
+      await firstWait;
+      await shutdown;
+    }
+    expect(vendor).toHaveBeenCalledOnce();
+    expect(first.mutateCredential).toHaveBeenCalledOnce();
+    expect(second.acquireRefreshLease).not.toHaveBeenCalled();
   });
 
   // The vendor's exchange consumes a single-use token, so a computer that cannot store the replacement must not start one.

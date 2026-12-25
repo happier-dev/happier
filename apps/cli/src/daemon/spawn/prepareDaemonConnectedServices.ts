@@ -49,6 +49,7 @@ import {
     resolveConnectedServiceAuthForSpawn,
 } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import {
+    bindSpawnPurposeSelections,
     resolveQualifiedPurposeBindingSnapshotForAgentSpawn,
     type AgentSpawnPurposeContributions,
 } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -328,13 +329,16 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                     }),
                 ...(activatePurposeBindings
                     ? {
-                        activateQualifiedPurposeBindings: (snapshot) => {
+                        activateQualifiedPurposeBindings: (snapshot, selectionsByServiceId) => {
                             const consumer = snapshot.purposes[0]?.consumer;
                             if (!consumer) {
                                 throw new Error(
                                     'connected_account_materialization_consumer_unavailable',
                                 );
                             }
+                            const bindings = !input.normalizedExistingSessionId && !input.effectiveResume
+                                ? bindSpawnPurposeSelections(snapshot.bindings, selectionsByServiceId)
+                                : snapshot.bindings;
                             return activatePurposeBindings({
                                 subject: {
                                     kind: 'operation',
@@ -349,7 +353,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                                     isCurrent: () => true,
                                 },
                                 purposes: snapshot.purposes,
-                                bindings: snapshot.bindings,
+                                bindings,
                                 ...(snapshot.directMaterialOrigins
                                     ? { directMaterialOrigins: snapshot.directMaterialOrigins }
                                     : {}),

@@ -9,6 +9,7 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, type ConnectedServiceCredentialR
 import type { AccountSettings, ConnectedAccountServiceKey, BuiltInLegacyConnectedAccountOperation, ConnectedServiceCredentialHealthV1, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionBoundaryV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceExecutionAuthorityV1, ConnectedServiceId, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { ConnectedAccountHealthResult as PluginConnectedAccountHealthResult } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { QualifiedConnectedAccountMaterialError } from '@happier-dev/cli-common/connectedAccounts/materialError';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { waitForAccountEncryptionObservation as waitForSharedOperation } from '@happier-dev/sync-client';
 import { isDeepStrictEqual } from 'node:util';
@@ -24,7 +25,7 @@ import type {
   QualifiedConnectedAccountPeerOperationTransport,
   readQualifiedConnectedAccountCredentialV4,
 } from '@/api/client/qualifiedConnectedAccountApi';
-import { QualifiedConnectedAccountCompatibilityError, QualifiedConnectedAccountCredentialConflictError } from '@/api/client/qualifiedConnectedAccountApi';
+import { listQualifiedConnectedAccountsV4, QualifiedConnectedAccountCompatibilityError, QualifiedConnectedAccountCredentialConflictError } from '@/api/client/qualifiedConnectedAccountApi';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import type { StoredCredentials } from '@/persistence';
@@ -292,6 +293,23 @@ export type QualifiedConnectedAccountSpawnPreflightResult = Readonly<{
   status: 'reconnect_required' | 'refresh_failed';
   reason?: QualifiedConnectedAccountRefreshLeaseError['code'] | 'project_requester_home_unavailable'
     | QualifiedConnectedAccountCredentialConflictError['diagnosticCode'];
+  reconnectCause?: ConnectedServiceCredentialReconnectCauseV1;
+}>;
+
+type QualifiedCredentialRefreshInput = Readonly<{
+  account: QualifiedConnectedAccountRef;
+  expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
+  signal?: AbortSignal;
+}>;
+
+type QualifiedCredentialRefreshResult = Readonly<{
+  status: 'refreshed' | 'unchanged';
+  credentialRevision: ConnectedServiceCredentialRevisionV1;
+  metadata: QualifiedConnectedAccountCredentialSnapshotV4['metadata'];
+  expiresAt?: number;
+}> | Readonly<{
+  status: 'reconnect_required' | 'refresh_failed';
+  reason?: QualifiedConnectedAccountRefreshLeaseError['code'];
   reconnectCause?: ConnectedServiceCredentialReconnectCauseV1;
 }>;
 
@@ -1786,7 +1804,29 @@ export class ConnectedServiceRefreshCoordinator {
     /** A replaced request-auth token may refresh only after independent expiry. */
     allowEarlyRefresh?: boolean;
   }>): Promise<QualifiedConnectedAccountSpawnPreflightResult> {
-    const profile = input.profile;
+    return this.prepareQualifiedSpawnCredential(input.profile, input.allowEarlyRefresh !== false, true);
+  }
+
+  private async prepareCurrentQualifiedSpawnCredential(
+    admitted: QualifiedConnectedAccountProfileV4,
+  ): Promise<QualifiedConnectedAccountSpawnPreflightResult | undefined> {
+    // Revisions are opaque. Read the Home's current profile for this exact account.
+    const current = await observeCurrentConnectedServiceMaterializationPhase('credential_read', () =>
+      listQualifiedConnectedAccountsV4({ token: this.params.credentials.token,
+        accounts: [admitted.ref], requestPurpose: 'connected-accounts:spawn' }),
+    ).then(({ accounts }) => accounts.find(candidate =>
+      qualifiedAccountKey(candidate.ref) === qualifiedAccountKey(admitted.ref)), () => undefined);
+    if (current?.revisionSemantics === 'revisioned' && current.credentialRevision !== admitted.credentialRevision) {
+      return this.prepareQualifiedSpawnCredential(current, false, false);
+    }
+    return undefined;
+  }
+
+  private async prepareQualifiedSpawnCredential(
+    profile: QualifiedConnectedAccountProfileV4,
+    allowEarlyRefresh: boolean,
+    readReplacement: boolean,
+  ): Promise<QualifiedConnectedAccountSpawnPreflightResult> {
     if (profile.status === 'needs_reauth') return { status: 'reconnect_required', reconnectCause: 'listed_needs_reauth' };
     if (profile.revisionSemantics !== 'revisioned') return { status: 'refresh_failed' };
     let readyProfile = profile;
@@ -1801,15 +1841,22 @@ export class ConnectedServiceRefreshCoordinator {
     }
     let reportedExpired = false;
     let refreshNeeded = expiresAt !== null && expiresAt - this.params.now()
-      <= (input.allowEarlyRefresh === false ? 0 : this.params.refreshWindowMs);
+      <= (allowEarlyRefresh ? this.params.refreshWindowMs : 0);
     if (expiresAt === null || profile.status === 'refresh_failed_retryable') {
       const runtime = this.params.qualifiedConnectedAccountRuntime;
       if (!runtime || !this.shouldRunQualifiedOperation(profile.ref, 'credential_health')) {
         return { status: 'refresh_failed' };
       }
       try {
-        if (await observeCurrentConnectedServiceMaterializationPhase('refresh_reconnect_inventory',
-          () => this.isQualifiedReconnectRequired(profile.ref, profile.credentialRevision))) {
+        const storedHealth = await observeCurrentConnectedServiceMaterializationPhase('refresh_reconnect_inventory',
+          () => this.readQualifiedCredentialHealthAtRevision(profile.ref, profile.credentialRevision));
+        if (storedHealth === 'revision_changed') {
+          const current = readReplacement ? await this.prepareCurrentQualifiedSpawnCredential(profile) : undefined;
+          if (current) return current;
+          this.armQualifiedConnectedAccountHealthBackoff(profile.ref);
+          return { status: 'refresh_failed' };
+        }
+        if (storedHealth === 'reconnect_required') {
           return { status: 'reconnect_required', reconnectCause: 'stored_health_rejected' };
         }
         // Native OAuth profiles need not project their expiry into metadata.
@@ -1848,6 +1895,11 @@ export class ConnectedServiceRefreshCoordinator {
         if (!refreshNeeded && health.status !== 'connected') return { status: 'refresh_failed' };
         if (!refreshNeeded) readyProfile = { ...readyProfile, status: 'connected' };
       } catch (error) {
+        if (readReplacement && error instanceof QualifiedConnectedAccountMaterialError
+          && error.code === 'credential_snapshot_revision_mismatch') {
+          const current = await this.prepareCurrentQualifiedSpawnCredential(profile);
+          if (current) return current;
+        }
         this.armQualifiedConnectedAccountHealthBackoff(profile.ref);
         logger.warn('[DAEMON RUN] Qualified Connected Account spawn status did not settle', {
           service: profile.ref.service,
@@ -1860,12 +1912,20 @@ export class ConnectedServiceRefreshCoordinator {
     if (!refreshNeeded) {
       return { status: 'ready', profile: readyProfile };
     }
-    const result = await this.refreshQualifiedCredential({
+    const outcome = await this.refreshQualifiedCredentialAtRevision({
       account: profile.ref,
       expectedCredentialRevision: profile.credentialRevision,
     });
+    if (readReplacement && (outcome.status === 'revision_changed'
+      || (outcome.status === 'refresh_failed' && outcome.reason === 'connected_account_refresh_lease_revision_mismatch'))) {
+      const current = await this.prepareCurrentQualifiedSpawnCredential(profile);
+      if (current) return current;
+    }
+    const result: QualifiedCredentialRefreshResult = outcome.status === 'revision_changed'
+      ? { status: 'refresh_failed' } : outcome;
     if (result.status === 'refreshed' || result.status === 'unchanged') {
       return { status: 'ready', profile: { ...profile, ...result.metadata,
+        ...(result.status === 'refreshed' ? { expiresAt: result.expiresAt ?? null } : {}),
         status: 'connected', credentialRevision: result.credentialRevision } };
     }
     // Renewed early to be safe. While another computer renews it, or the provider or the Home is away for a
@@ -1880,19 +1940,14 @@ export class ConnectedServiceRefreshCoordinator {
   }
 
   /** Renews one account's sign-in and says why it couldn't; `refresh_failed` leaves the sign-in open. */
-  async refreshQualifiedCredential(input: Readonly<{
-    account: QualifiedConnectedAccountRef;
-    expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
-    signal?: AbortSignal;
-  }>): Promise<Readonly<{
-    status: 'refreshed' | 'unchanged';
-    credentialRevision: ConnectedServiceCredentialRevisionV1;
-    metadata: QualifiedConnectedAccountCredentialSnapshotV4['metadata'];
-  }> | Readonly<{
-    status: 'reconnect_required' | 'refresh_failed';
-    reason?: QualifiedConnectedAccountRefreshLeaseError['code'];
-    reconnectCause?: ConnectedServiceCredentialReconnectCauseV1;
-  }>> {
+  async refreshQualifiedCredential(input: QualifiedCredentialRefreshInput): Promise<QualifiedCredentialRefreshResult> {
+    const result = await this.refreshQualifiedCredentialAtRevision(input);
+    return result.status === 'revision_changed' ? { status: 'refresh_failed' } : result;
+  }
+
+  private async refreshQualifiedCredentialAtRevision(
+    input: QualifiedCredentialRefreshInput,
+  ): Promise<QualifiedCredentialRefreshResult | Readonly<{ status: 'revision_changed' }>> {
     input.signal?.throwIfAborted();
     const runtime = this.params.qualifiedConnectedAccountRuntime;
     if (
@@ -1915,10 +1970,11 @@ export class ConnectedServiceRefreshCoordinator {
       || qualifiedAccountKey(expectedCredential.ref)
         !== qualifiedAccountKey(input.account)
       || expectedCredential.revisionSemantics !== 'revisioned'
-      || expectedCredential.credentialRevision
-        !== input.expectedCredentialRevision
     ) {
       return { status: 'refresh_failed' };
+    }
+    if (expectedCredential.credentialRevision !== input.expectedCredentialRevision) {
+      return { status: 'revision_changed' };
     }
     const ownerId =
       this.params.ownerIdProvider?.()?.trim()
@@ -1974,7 +2030,8 @@ export class ConnectedServiceRefreshCoordinator {
         // The sign-in is stored, so the caller goes on with it. Other Sessions take it over under their own
         // switch locks, which can take minutes; two callers holding such locks would wait for each other.
         void runOutsideConnectedServiceAuthSwitch(() => this.notifyQualifiedConnectedAccountCredentialUpdated(input.account));
-        return { status: 'refreshed', credentialRevision: settlement.credentialRevision, metadata: settlement.metadata };
+        return { status: 'refreshed', credentialRevision: settlement.credentialRevision, metadata: settlement.metadata,
+          ...('expiresAt' in settlement.result ? { expiresAt: settlement.result.expiresAt } : {}) };
       }
       if (settlement.status === 'unchanged') {
         this.resetQualifiedConnectedAccountHealthBackoff(input.account);
@@ -2582,6 +2639,13 @@ export class ConnectedServiceRefreshCoordinator {
     account: QualifiedConnectedAccountRef,
     credentialRevision?: ConnectedServiceCredentialRevisionV1, signal?: AbortSignal,
   ): Promise<boolean> {
+    return await this.readQualifiedCredentialHealthAtRevision(account, credentialRevision, signal) === 'reconnect_required';
+  }
+
+  private async readQualifiedCredentialHealthAtRevision(
+    account: QualifiedConnectedAccountRef,
+    credentialRevision?: ConnectedServiceCredentialRevisionV1, signal?: AbortSignal,
+  ): Promise<'reconnect_required' | 'revision_changed' | 'not_rejected'> {
     signal?.throwIfAborted();
     const credential = await this.params.qualifiedConnectedAccountRuntime?.readCredential({
       token: this.params.credentials.token,
@@ -2589,10 +2653,13 @@ export class ConnectedServiceRefreshCoordinator {
       requestPurpose: 'connected-accounts:qualification',
       ...(signal ? { signal } : {}),
     });
-    return credential != null
-      && qualifiedAccountKey(credential.ref) === qualifiedAccountKey(account)
-      && (!credentialRevision || (credential.revisionSemantics === 'revisioned' && credential.credentialRevision === credentialRevision))
-      && (credential.health?.reconnectRequired === true || isReconnectRequiredProfileStatus(credential.health?.status));
+    if (!credential || qualifiedAccountKey(credential.ref) !== qualifiedAccountKey(account)) return 'not_rejected';
+    if (credentialRevision) {
+      if (credential.revisionSemantics !== 'revisioned') return 'not_rejected';
+      if (credential.credentialRevision !== credentialRevision) return 'revision_changed';
+    }
+    return credential.health?.reconnectRequired === true || isReconnectRequiredProfileStatus(credential.health?.status)
+      ? 'reconnect_required' : 'not_rejected';
   }
 
   private shouldDeferCredentialHealthReprobe(

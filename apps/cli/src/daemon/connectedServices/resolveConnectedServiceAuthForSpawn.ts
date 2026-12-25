@@ -900,6 +900,9 @@ async function resolveCredentialBindings(params: Readonly<{
         if (result.status !== 'ready') return { status: 'ineligible' as const, memberState: {
           credentialHealthStatus: result.status === 'reconnect_required' ? 'needs_reauth' as const : 'refresh_failed_retryable' as const,
         } };
+        if (result.profile.kind !== profile.kind) {
+          assertQualifiedPurposeCredentialCompatibility({ snapshot: params.qualifiedPurposeBindingSnapshot, profile: result.profile });
+        }
         preparedCandidates.set(candidate.profileId, result.profile);
         return { status: 'ready' as const };
       }) satisfies NonNullable<PrepareSpawnGroupCandidate> } : {}),
@@ -957,8 +960,6 @@ async function resolveCredentialBindings(params: Readonly<{
           activeProfileId,
           fallbackProfileId: selection.fallbackProfileId ?? activeProfileId,
           generation: selectedGroup.generation,
-          credentialRevision:
-            selectedGroup.credentialRevision ?? activeProfile.credentialRevision,
           policy: selectedGroup.policy,
           memberProfileIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
         },
@@ -989,7 +990,6 @@ type ConnectedServiceResolvedGroupSelection = Readonly<{
   activeProfileId: string;
   fallbackProfileId: string;
   generation: number;
-  credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
   policy: unknown;
   memberProfileIds: readonly string[];
 }>;
@@ -1068,7 +1068,6 @@ async function applyCanonicalSpawnFailureSwitch(params: Readonly<{
     ...group,
     activeProfileId,
     generation,
-    credentialRevision,
   });
   return true;
 }
@@ -1135,7 +1134,7 @@ async function maybeRecoverGroupAfterSpawnMaterializationFailure(params: Readonl
       serviceId, profileId: group.activeProfileId, api: params.qualifiedAccountApi,
     });
     // Do not attach an older launch failure to a replacement credential.
-    if (profile.credentialRevision === group.credentialRevision) {
+    if (profile.credentialRevision === params.credentialRevisionsByServiceId.get(serviceId)) {
       await persistMaterializationFailureCredentialHealthForSpawn({
         onCredentialHealthChanged: params.onCredentialHealthChanged,
         api: params.api,
@@ -1194,8 +1193,7 @@ function buildCurrentSpawnCredentialBindings(params: Readonly<{
     if (!profileId) {
       throw new Error(`Connected-service group ${selection.groupId} has no resolved active profile`);
     }
-    const credentialRevision = group?.credentialRevision
-      ?? params.credentialRevisionsByServiceId.get(selection.serviceId);
+    const credentialRevision = params.credentialRevisionsByServiceId.get(selection.serviceId);
     return [{
       serviceId: selection.serviceId,
       profileId,
@@ -1227,8 +1225,7 @@ function buildSelectionsByServiceIdForSpawn(params: Readonly<{
     if (selection.kind === 'team_resource') continue;
     const group = params.groupSelections.get(selection.serviceId);
     if (!group) continue;
-    const credentialRevision = group.credentialRevision
-      ?? params.credentialRevisionsByServiceId.get(selection.serviceId);
+    const credentialRevision = params.credentialRevisionsByServiceId.get(selection.serviceId);
     selectionsByServiceId.set(selection.serviceId, {
       kind: 'group',
       serviceId: selection.serviceId,
@@ -1461,6 +1458,7 @@ type SpawnAuthInput = Readonly<{
   ) => AgentSpawnQualifiedPurposeBindingSnapshot | null;
   activateQualifiedPurposeBindings?: (
     snapshot: AgentSpawnQualifiedPurposeBindingSnapshot,
+    selectionsByServiceId: ReadonlyMap<ConnectedAccountServiceKey, ConnectedServiceResolvedSelection>,
   ) => Readonly<{
     subjectId: string;
     dispose(): void | Promise<void>;
@@ -1581,6 +1579,9 @@ export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissi
             });
           }
           current = result.profile;
+          if (current.kind !== profile.kind) {
+            assertQualifiedPurposeCredentialCompatibility({ snapshot: qualifiedPurposeBindingSnapshot, profile: current });
+          }
         }
         if (!isQualifiedConnectedAccountProfileActiveV4(current, (params.nowMs ?? Date.now)())) {
           throw new ConnectedServiceSpawnCredentialRefreshError({ kind: 'transient_refresh_failed', serviceId: binding.serviceId, profileId: binding.profileId });
@@ -1724,6 +1725,7 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
     const materializationPurposeLease = qualifiedPurposeBindingSnapshot
       ? await observeConnectedServiceMaterializationPhase(params, 'purpose_activation', async () => await params.activateQualifiedPurposeBindings?.(
           qualifiedPurposeBindingSnapshot,
+          selectionsByServiceId,
         ) ?? null)
       : null;
     let retainMaterializationPurposeLease = false;

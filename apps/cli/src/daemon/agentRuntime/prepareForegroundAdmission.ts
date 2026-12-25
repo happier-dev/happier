@@ -103,6 +103,7 @@ import {
 } from './sessionBridgeAuthorization';
 import {
   activateConnectedAccountRequestAuthForSpawn,
+  bindSpawnPurposeSelections,
   resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn,
   resolveQualifiedPurposeBindingSnapshotForAgentSpawn,
   resolveQualifiedRequestAuthPurposeBindingsFromSnapshot,
@@ -1189,6 +1190,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
         { machineId: request.machineId },
       ));
     }
+    const isFreshStart = !request.existingSessionId && !request.vendorResumeId;
     let connectedServiceAuth: Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>> = null;
     let admittedAgentCliLaunchSpec: AgentCliLaunchSpec | undefined;
     if (legacyConnectedServiceCatalogAgent && effectiveConnectedServices) {
@@ -1221,7 +1223,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               catalogEntry: connectedServiceCatalogEntry,
             }),
           ...(dependencies.activatePurposeBindings ? {
-            activateQualifiedPurposeBindings: snapshot => dependencies.activatePurposeBindings!({
+            activateQualifiedPurposeBindings: (snapshot, selectionsByServiceId) => dependencies.activatePurposeBindings!({
               subject: {
                 kind: 'operation',
                 operationId: request.attemptId,
@@ -1231,7 +1233,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 isCurrent: () => true,
               },
               purposes: snapshot.purposes,
-              bindings: snapshot.bindings,
+              bindings: isFreshStart
+                ? bindSpawnPurposeSelections(snapshot.bindings, selectionsByServiceId)
+                : snapshot.bindings,
               ...(snapshot.directMaterialOrigins ? { directMaterialOrigins: snapshot.directMaterialOrigins } : {}),
             }),
           } : {}),
@@ -1585,33 +1589,27 @@ export async function prepareForegroundAgentRuntimeAdmission(
                     'Foreground Connected Account invalidation authority is unavailable',
                   );
                 }
-                // Admission owns this start's selection; the saved default only
-                // chooses future starts and may be absent or select another account.
-                const exactBindings = await Promise.all(activeAuthorizedPurposes.map((authorized) =>
-                  connectedAccountsOwner.getBinding({
-                    purpose: authorized.purpose,
-                    serviceRefs: authorized.serviceRefs,
+                await Promise.all(activeAuthorizedPurposes.map(async ({ purpose, serviceRefs }) => {
+                  const prepared = isFreshStart ? materializedSessionConnectedAccounts.find(selection =>
+                    selection.purpose === purpose.purpose && serviceRefs.some(service =>
+                      sameQualifiedConnectedAccountRef({ service, accountId: selection.account.accountId }, selection.account))) : undefined;
+                  const account = prepared?.account ?? (await connectedAccountsOwner.getBinding({
+                    purpose,
+                    serviceRefs,
                     exactPurposeBindingSubjectId: purposeBindingLease.subjectId,
                     sessionId: canonicalSessionId,
                     signal: registration.retirementSignal,
-                  }),
-                ));
-                for (let index = 0; index < activeAuthorizedPurposes.length; index += 1) {
-                  const authorized = activeAuthorizedPurposes[index]!;
-                  const exactBinding = exactBindings[index];
-                  if (!exactBinding) {
+                  }))?.account;
+                  if (!account) {
                     throw new Error(
                       'Foreground Connected Account binding is unavailable before materialization',
                     );
                   }
-                  expectedConnectedAccountByPurposeKey.set(
-                    qualifiedPurposeKey(authorized.purpose),
-                    Object.freeze({
-                      service: Object.freeze({ ...exactBinding.account.service }),
-                      accountId: exactBinding.account.accountId,
-                    }),
-                  );
-                }
+                  expectedConnectedAccountByPurposeKey.set(qualifiedPurposeKey(purpose), Object.freeze({
+                    service: Object.freeze({ ...account.service }),
+                    accountId: account.accountId,
+                  }));
+                }));
               }
             }
             if (

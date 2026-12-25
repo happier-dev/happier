@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import { waitForAccountEncryptionObservation as waitForSharedOperation } from '@happier-dev/sync-client';
 
 import {
   acquireQualifiedConnectedAccountRefreshLeaseV4,
@@ -9,11 +10,14 @@ import {
   readQualifiedConnectedAccountCredentialV4,
 } from '@/api/client/qualifiedConnectedAccountApi';
 import { REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS, retryHomeOperation } from '@/api/client/retryHomeOperation';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 
 import type {
   QualifiedConnectedAccountEstablishedRuntimeOwner,
 } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { CONNECTED_SERVICE_OAUTH_REFRESH_TIMEOUT_MS } from './serviceRefreshers';
+import { qualifiedAccountKey } from './tick';
 import type { QualifiedConnectedAccountV4Support } from '../qualifiedConnectedAccountV4Support';
 import { refreshQualifiedConnectedAccountAtOwner } from '@happier-dev/cli-common/connectedAccounts';
 export { QualifiedConnectedAccountRefreshLeaseError, QualifiedConnectedAccountRefreshSettlementError } from '@happier-dev/cli-common/connectedAccounts';
@@ -40,17 +44,23 @@ type RefreshInput = Readonly<{
 }>;
 type RefreshSettlement = import('@happier-dev/cli-common/connectedAccounts').QualifiedConnectedAccountRefreshSettlement;
 
-const renewalsInFlight = new Set<Promise<unknown>>();
+const renewalsInFlight = new Map<Promise<unknown>, string>();
+const sharedRenewals = new Map<string, Promise<RefreshSettlement>>();
 
-/** A renewal may already have used up the old token, so the service waits for its save before it stops. */
-export async function settleQualifiedConnectedAccountRenewals(): Promise<void> {
-  await Promise.allSettled(renewalsInFlight);
+/**
+ * A renewal may already have used up the old token, so its save is waited for before the service stops, or before the
+ * Account runtime that signed in with `homeToken` does.
+ */
+export async function settleQualifiedConnectedAccountRenewals(homeToken?: string): Promise<void> {
+  const running = () => [...renewalsInFlight].flatMap(([renewal, token]) =>
+    homeToken === undefined || token === homeToken ? [renewal] : []);
+  for (let renewals = running(); renewals.length > 0; renewals = running()) await Promise.allSettled(renewals);
 }
 
 export async function refreshQualifiedConnectedAccount(input: RefreshInput): Promise<RefreshSettlement> {
   const renewal = performRefresh(input);
   if (input.reason === 'provider_context') return await renewal;
-  renewalsInFlight.add(renewal);
+  renewalsInFlight.set(renewal, input.token);
   try { return await renewal; } finally { renewalsInFlight.delete(renewal); }
 }
 
@@ -68,6 +78,32 @@ async function performRefresh(input: RefreshInput): Promise<RefreshSettlement> {
   const accountMode = input.expectedCredential.content.t === 'plain' ? 'plain' as const : 'e2ee' as const;
   const admittedSeal = input.reason === 'provider_context' ? undefined
     : await input.establishedRuntimeOwner.admitCredentialSeal(accountMode, input.signal);
+  // Requester coordinators arrive with their own Home-read snapshot. The Home lets the
+  // same daemon owner reacquire its lease, so share that exact renewal within this process.
+  const homeAccountId = admittedSeal && readAccountIdFromToken(input.token);
+  if (!homeAccountId) return await exchangeAndSave(input, accountMode, admittedSeal);
+  input.signal?.throwIfAborted();
+  const key = JSON.stringify([
+    resolveServerHttpBaseUrl(), homeAccountId, input.ownerId.trim(),
+    qualifiedAccountKey(input.account), input.expectedCredential.credentialRevision,
+  ]);
+  const existing = sharedRenewals.get(key);
+  if (existing) return await (input.signal ? waitForSharedOperation(existing, input.signal) : existing);
+  // Another Session may be waiting for it, so the caller that started it can't end it.
+  const renewal = exchangeAndSave({ ...input, signal: undefined }, accountMode, admittedSeal);
+  sharedRenewals.set(key, renewal);
+  try {
+    return await renewal;
+  } finally {
+    sharedRenewals.delete(key);
+  }
+}
+
+async function exchangeAndSave(
+  input: RefreshInput,
+  accountMode: 'plain' | 'e2ee',
+  admittedSeal: Awaited<ReturnType<RefreshInput['establishedRuntimeOwner']['admitCredentialSeal']>> | undefined,
+): Promise<RefreshSettlement> {
   let replacement: Readonly<{ payload: unknown }> | undefined;
   const sealCredential = admittedSeal && ((payload: unknown) => {
     replacement = { payload };

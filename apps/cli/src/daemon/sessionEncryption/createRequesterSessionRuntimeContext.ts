@@ -10,6 +10,7 @@ import { writeQualifiedProviderAccountUsageV4 } from '@/api/client/qualifiedConn
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { createDaemonConnectedAccountPurposeBindingRuntime } from '../connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { createRequesterConnectedAccountPurposeBindingRuntime } from '../connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
+import { settleQualifiedConnectedAccountRenewals } from '../connectedServices/refresh/refreshQualifiedConnectedAccount';
 import { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import { createRequesterTeamCredentialDirectMaterialClient } from '../connectedServices/directMaterial/teamCredentialDirectMaterialClient';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
@@ -67,6 +68,8 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   const bootstrap = input.bootstrap;
   const savedSecrets = bootstrap.savedSecretOperationContext;
   let disposed = false;
+  /** Follows `disposed` once a renewed sign-in has reached its Home. */
+  let closed = false;
   const lifetime = new AbortController();
   // Background coordinators also supply cancellation signals. Surface their
   // failed observation to the owning loop's backoff; only explicit preparation
@@ -103,7 +106,7 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   };
   const withHome = <T>(operation: () => Promise<T>, signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    if (disposed) return Promise.reject<T>(requesterAccountContextUnavailable());
+    if (closed) return Promise.reject<T>(requesterAccountContextUnavailable());
     return runWithServerHttpBaseUrl(bootstrap.serverHttpBaseUrl, operation);
   };
   const api = await withHome(() => ApiClient.create(bootstrap.credentials));
@@ -200,6 +203,12 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   let retirement: Promise<void> | undefined;
   const dispose = () => retirement ??= (async () => {
     disposed = true;
+    stopRequesterSessionBackgroundLoops({
+      loops: [coordinators?.connectedServiceRefreshLoopHandle, coordinators?.connectedServiceQuotasLoopHandle],
+      onError: () => input.coordinatorInput.logger.warn('[DAEMON RUN] Requester background observation retirement failed'),
+    });
+    await settleQualifiedConnectedAccountRenewals(bootstrap.credentials.token);
+    closed = true;
     lifetime.abort();
     sessionFollowRuleCache.dispose();
     sessionFollowRunRoutes.dispose();
@@ -209,10 +218,6 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     if (input.bootstrapOwnership !== 'borrowed') savedSecrets.withdrawCatalog();
     providerAccountUsagePersistence.dispose();
     coordinators?.connectedServiceQuotaRuntime?.disposeInBandQuotaPersistence();
-    stopRequesterSessionBackgroundLoops({
-      loops: [coordinators?.connectedServiceRefreshLoopHandle, coordinators?.connectedServiceQuotasLoopHandle],
-      onError: () => input.coordinatorInput.logger.warn('[DAEMON RUN] Requester background observation retirement failed'),
-    });
     const results = await Promise.allSettled([
       ...(input.bootstrapOwnership === 'borrowed' ? [] : [bootstrap.dispose()]),
       daemonSessionMutationCustody.close(),

@@ -222,6 +222,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                 isCurrent: () => true, release: async () => undefined,
             }),
             resolveAuthForSpawn: input => resolveConnectedServiceAuthForSpawn({ ...input, api, credentials,
+                activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
                 activeServerDir: '/unused-home', baseDir: '/unused-materialization',
             }),
         });
@@ -710,6 +711,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             registerRunTargets: input => { registry.registerRunTarget({ ...input, pid: input.runnerPid }); },
             unregisterRunTargets: runKey => { registry.unregisterRunKey(runKey); },
             resolveAuthForSpawn: input => resolveConnectedServiceAuthForLaunch({ ...input, api, credentials,
+                activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
                 activeServerDir: '/unused-home', baseDir: '/unused-materialization', nowMs: () => 1_000,
             }, async selection => createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
                 token: credentials.token, nowMs: () => 1_000,

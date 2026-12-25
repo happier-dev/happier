@@ -847,7 +847,10 @@ export function createConnectedAccountEstablishedRuntimeOwner<
         input.expectedCredentialRevision !== undefined
         && initial.credential.credentialRevision !== input.expectedCredentialRevision
       ) {
-        throw new Error('Connected-account credential revision is no longer current');
+        throw new QualifiedConnectedAccountMaterialError(
+          'credential_snapshot_revision_mismatch',
+          'Connected-account credential revision is no longer current',
+        );
       }
       const authenticationModeId =
         initial.credential.authenticationModeId;

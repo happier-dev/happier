@@ -1,7 +1,8 @@
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol';
+import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol';
 
+import type { ConnectedServiceResolvedSelection } from '../materialization/materializer';
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 
 import type {
@@ -37,6 +38,21 @@ export type AgentSpawnQualifiedPurposeBindingSnapshot = Readonly<{
     environmentUses?: readonly AgentSpawnQualifiedEnvironmentUse[];
     environmentUnsetUses?: readonly AgentSpawnQualifiedEnvironmentUse[];
 }>;
+
+/** Bind only this launch's materialization to the selected Pool member. The Session keeps the authored Pool. */
+export function bindSpawnPurposeSelections(
+    bindings: AgentSpawnQualifiedPurposeBindingSnapshot['bindings'],
+    selectionsByServiceId: ReadonlyMap<ConnectedAccountServiceKey, ConnectedServiceResolvedSelection>,
+): AgentSpawnQualifiedPurposeBindingSnapshot['bindings'] {
+    return bindings.map(binding => {
+        if (binding.target.kind !== 'group') return binding;
+        const { service } = binding.target;
+        const selection = selectionsByServiceId.get(buildQualifiedPluginContributionKey(service));
+        return selection?.kind === 'group'
+            ? { ...binding, target: { kind: 'account', account: { service, accountId: selection.activeProfileId } } }
+            : binding;
+    });
+}
 
 /**
  * Live compatibility ingress for released Agent/session `connectedServices`. The cold manifest is

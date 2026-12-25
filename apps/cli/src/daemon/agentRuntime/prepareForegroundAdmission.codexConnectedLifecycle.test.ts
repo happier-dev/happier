@@ -52,6 +52,53 @@ const claimInput = {
 describe('foreground Codex Connected Account lifecycle through real materialization', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it.each(['activation', 'claim'] as const)('records the prepared Pool member when the Pool moves before %s', async (phase) => {
+    let account!: Awaited<ReturnType<typeof createQualifiedNativeRefreshHarness>>;
+    try {
+      await withRealForegroundAdmissionFixture({
+        async createRuntime({ home, controller }) {
+          account = await createQualifiedNativeRefreshHarness({ happyHomeDir: home, controller, groupBinding: true });
+          return account.admittedRuntime;
+        },
+      }, async (fixture) => {
+        const admitted = await fixture.prepare({ connectedServices: { v: 2, bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool' },
+        } } }, {
+          activateSessionPurposeBindings: account.purposeRuntime.activateSessionPurposeBindings,
+          activatePurposeBindings: (input) => {
+            if (phase === 'activation') account.switchGroupAccount('backup');
+            return account.purposeRuntime.activatePurposeBindings(input);
+          },
+          connectedServicesMaterializationBaseDir: join(fixture.home, 'materialized'),
+          resolveConnectedServiceAuthForSpawn: (input) => resolveConnectedServiceAuthForSpawn({
+            ...input, credentials: account.credentials, api: account.api, qualifiedConnectedAccountApi: account.qualifiedApi,
+            credentialRefreshService: account.coordinator,
+            activeServerDir: join(fixture.home, 'active'), baseDir: join(fixture.home, 'materialized'),
+          }),
+          resolveDaemonSpawnHooks: async (agentId) => {
+            const entry = await fixture.runtime.registry.acquireAgentCatalogEntry?.(agentId);
+            return await entry?.getDaemonSpawnHooks?.() ?? null;
+          },
+        });
+        if (!admitted.ok) throw new Error(admitted.error.code);
+        try {
+          if (phase === 'claim') account.switchGroupAccount('backup');
+          const claimed = await admitted.prepared.claim(claimInput);
+          if (!claimed.ok) throw new Error(claimed.error.code);
+          const nativeHome = claimed.environment.CODEX_HOME;
+          if (!nativeHome) throw new Error('Foreground Codex home is unavailable');
+          const nativeAccountId = JSON.parse(await readFile(join(nativeHome, 'auth.json'), 'utf8')).account_id;
+          expect(nativeAccountId).toBe('work');
+          expect(claimed.sessionConnectedAccounts).toMatchObject([{ purpose: 'primary', account: account.account }]);
+        } finally {
+          await admitted.prepared.cleanup();
+        }
+      });
+    } finally {
+      await account?.dispose();
+    }
+  });
+
   it('refreshes promoted foreground Sessions and retires exact authority without deleting their shared Account home', async () => {
     const registry = new ConnectedServiceRuntimeRegistry();
     let account!: Awaited<ReturnType<typeof createQualifiedNativeRefreshHarness>>;

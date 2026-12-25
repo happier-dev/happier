@@ -735,6 +735,7 @@ async function createScenario() {
       resolveConnectedServiceAuthForLaunch(
         {
           ...input,
+          activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
           activeServerDir: join(root, 'server'),
           baseDir,
           credentials,

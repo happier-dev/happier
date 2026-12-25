@@ -1,3 +1,5 @@
+import '@/testkit/http/vendorNetworkGuard';
+
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { normalizeAcquiredProviderAccountUsageSnapshot } from '@/daemon/connectedServices/accountUsage/acquiredSnapshot';
@@ -5,7 +7,8 @@ import axios from 'axios';
 import fastify from 'fastify';
 import { Agent, MockAgent } from 'undici';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { buildProviderAccountUsageRecordId, FeaturesResponseSchema, QualifiedConnectedAccountCredentialSnapshotV4Schema,
+import { buildProviderAccountUsageRecordId, FeaturesResponseSchema, parseQualifiedConnectedAccountCredentialPlaintextV1,
+  QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema,
   QualifiedConnectedAccountListResponseV4Schema, TranscriptRawAgentEventV1Schema, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -14,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ApiClient } from '@/api/api';
+import { createDeferred } from '@/testkit/async/deferred';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createProviderAccountUsagePersistenceScheduler, flushProviderAccountUsagePersistenceForTrackedSessions } from '../connectedServices/accountUsage/persistence';
 import { createProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
@@ -2484,12 +2488,25 @@ it.each(['generation', 'usage', 'reconnect', 'run_custody'] as const)('keeps req
 });
 
 
-it.each(['retired', 'concurrent_resume'] as const)('keeps requester runtime %s under its canonical authority', async surface => {
+it.each(['retired', 'concurrent_resume', 'renewal_save'] as const)('keeps requester runtime %s under its canonical authority', async surface => {
   const directory = await mkdtemp(join(tmpdir(), 'requester-runtime-'));
   let onProjectionRead: (() => void) | undefined;
+  const account = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' };
+  const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+  const savedRevision = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
   // HTTP admission/profile/settings is the boundary; all Account owners and runtime composition are real.
-  const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+  const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
     if (url.endsWith('/profile')) onProjectionRead?.();
+    if (surface === 'renewal_save' && new URL(url).pathname === '/v4/connect/qualified/credential') {
+      expect(new URL(url).origin).toBe('https://bob-home.test');
+      expect(config?.headers?.Authorization).toBe(`Bearer ${accountToken('bob')}`);
+      return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+        ref: account, authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
+        configurationRevision: null, metadata: { scopes: [] },
+        content: { t: 'plain', v: { v: 1, values: { accessToken: 'old', refreshToken: 'single-use',
+          idToken: 'fixture-id', providerAccountId: 'work', expiresAtMs: '1' } } },
+      }) };
+    }
     return { status: 200,
     data: url.endsWith('/v2/sessions/bob-session') ? { session: createSessionRecordFixture({
       id: 'bob-session', encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine', path: '/repo' }),
@@ -2520,15 +2537,83 @@ it.each(['retired', 'concurrent_resume'] as const)('keeps requester runtime %s u
     admitted.admitted.bindRuntimeMachineAdmissionCurrentness(async () => true);
     const runtimeInput: Parameters<typeof createRequesterSessionRuntimeContext>[0] = { providerAccountUsageStore: createProviderAccountUsageStore(), bootstrap: admitted.admitted,
       activeServerDir: directory, connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
-      resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
+      resolveQualifiedConnectedAccountV4Support: () => surface === 'renewal_save' ? 'advertised' : 'indeterminate',
       coordinatorInput: { machineId: 'machine', machineIdProvider: () => 'machine', runtimeId: 'runtime', happyHomeDir: directory,
+        ...(surface === 'renewal_save' ? { resolveQualifiedConnectedAccountPeerClass: () => 'advertised_v4' as const } : {}),
         logger: { debug: () => {}, info: () => {}, warn: () => {} }, processEnv: {
-          HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+          HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: surface === 'renewal_save' ? '1' : '0',
+          HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
         trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
         connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator } };
     runtime = await createRequesterSessionRuntimeContext(runtimeInput);
     if (!runtime) throw new Error('Missing real requester runtime');
     expect(await runtime.bootstrap.isCurrent()).toBe(true);
+    if (surface === 'renewal_save') {
+      const coordinator = runtime.connectedServiceRefreshCoordinator;
+      if (!coordinator) throw new Error('Missing requester refresh coordinator');
+      openedRunPluginRuntime = true;
+      const pluginRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory,
+        controller: runPluginRuntimeController, runtimeOptions: { pluginIds: [account.service.pluginId] } });
+      const exchangeAnswered = createDeferred();
+      const saveRequested = createDeferred();
+      const releaseSave = createDeferred();
+      const controller = new AbortController();
+      let saved: unknown;
+      const post = vi.spyOn(axios, 'post').mockImplementation(async (url: string, body, config) => {
+        expect(new URL(url).origin).toBe('https://bob-home.test');
+        expect(config?.headers?.Authorization).toBe(`Bearer ${accountToken('bob')}`);
+        if (url.endsWith('/refresh-lease')) {
+          return { status: 200, data: { acquired: true, ownerId: 'machine:runtime', credentialRevision, leaseUntil: Date.now() + 60_000 } };
+        }
+        if (url.endsWith('/credential')) {
+          saved = body;
+          saveRequested.resolve();
+          await releaseSave.promise;
+          return { status: 200, data: { success: true, credentialRevision: savedRevision, configurationRevision: null } };
+        }
+        throw new Error(`Unexpected requester Home write: ${url}`);
+      });
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+        expect(String(url)).toBe('https://auth.openai.com/oauth/token');
+        const response = Response.json({ access_token: 'new', refresh_token: 'next', expires_in: 3600 });
+        exchangeAnswered.resolve();
+        return response;
+      });
+      const renewal = coordinator.refreshQualifiedCredential({
+        account, expectedCredentialRevision: credentialRevision, signal: controller.signal,
+      });
+      let retirement: Promise<void> | undefined;
+      try {
+        await Promise.race([exchangeAnswered.promise, renewal.then(result => {
+          throw new Error(`Renewal completed before the vendor answered: ${result.status}`);
+        })]);
+        controller.abort();
+        const retired = vi.fn();
+        retirement = runtime.dispose().then(retired);
+        expect(await runtime.isCurrent()).toBe(false);
+        await Promise.race([saveRequested.promise, retirement]);
+        expect(retired).not.toHaveBeenCalled();
+        const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(saved);
+        expect(mutation).toMatchObject({ ref: account, expectedCredentialRevision: credentialRevision, content: { t: 'plain' } });
+        if (mutation.content.t !== 'plain') throw new Error('Requester Home requires a plain credential');
+        expect(parseQualifiedConnectedAccountCredentialPlaintextV1({
+          ref: account, authenticationModeId: 'oauth', plaintext: mutation.content.v, metadata: mutation.metadata,
+        })).toMatchObject({ values: { refreshToken: 'next' } });
+        releaseSave.resolve();
+        await retirement;
+        await expect(coordinator.refreshQualifiedCredential({ account, expectedCredentialRevision: credentialRevision }))
+          .rejects.toMatchObject({ code: 'requester_account_context_unavailable' });
+        await renewal;
+        expect(fetch).toHaveBeenCalledOnce();
+      } finally {
+        releaseSave.resolve();
+        await Promise.allSettled([renewal, retirement]);
+        fetch.mockRestore();
+        post.mockRestore();
+        await pluginRuntime.dispose();
+      }
+      return;
+    }
     if (surface === 'concurrent_resume') {
       const resumed = runtime;
       const captured = await createRequesterSessionRuntimeContext({ ...runtimeInput, bootstrapOwnership: 'borrowed' });

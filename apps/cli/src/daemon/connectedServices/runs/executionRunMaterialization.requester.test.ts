@@ -143,6 +143,7 @@ describe('requester execution-run materialization', () => {
           retainedAuthSources.push(source);
           try {
             const resolved = await resolveConnectedServiceAuthForSpawn({ ...input, credentials, api: await ApiClient.create(credentials),
+              activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
               activeServerDir: baseDir, baseDir, connectedAccountsOwner: accountContext.purposes.owner,
               allowNativeAccountState: false, isAccountRuntimeCurrent: async () => true });
             if (!resolved) { await source.close(); return null; }
