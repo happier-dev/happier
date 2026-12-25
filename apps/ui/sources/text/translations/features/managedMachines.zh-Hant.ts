@@ -439,7 +439,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             computerUnreadable: "Happier 無法開啟它為這台電腦儲存的資訊，因此不能開啟或關閉它。請在其供應商處操作。",
             computerKeyUnavailable: "Happier 不再持有建立這台電腦時使用的金鑰，因此無法開啟、關閉或刪除它。請在其供應商處刪除。",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier 不再持有建立 ${name} 時使用的金鑰，因此無法開啟、關閉或刪除它。請在 ${provider} 處刪除。`,
-            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier 無法關閉或刪除 ${name}，因此它可能會在 ${provider} 繼續產生費用。${reconnect ? `請在「憑證」中重新連接供應商帳號，或在 ${provider} 處刪除這台電腦。` : `請在 ${provider} 處刪除。`}`,
+            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier 無法關閉或刪除 ${name}，因此它可能會在 ${provider} 繼續產生費用。${reconnect ? `請在「憑證」中重新連接供應商帳號，然後在這裡關閉或刪除這台電腦，或在 ${provider} 處刪除它。` : `請在 ${provider} 處刪除。`}`,
             stillOn: "仍在執行",
             cancelAndDelete: "取消並刪除",
             deleted: ({ name }: { name: string }) => `已刪除 ${name}。`,

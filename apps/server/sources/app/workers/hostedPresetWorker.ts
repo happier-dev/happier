@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { openHostedProvider, openManagedMachineProviderEffectHost, runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+import { HostedKeyMissingError, openHostedProvider, openManagedMachineProviderEffectHost, runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { isHomeProvidedMachine, isManagedMachineObservedAsleep, readHostedCredentialRef, type HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -325,9 +325,31 @@ function nextDeleteTryAt(row: Pick<StoredManagedMachine, 'admittedInput' | 'laun
     return Date.now() + Math.max(retryDelayMs, deleteFrom === undefined ? 0 : leaseNow - deleteFrom);
 }
 
+/**
+ * Providers that lately refused to end a computer for a reason that stays: since when, and when they are asked again. Like a refused
+ * delete they get as long as they have refused already, but no longer than an hour: a new key is found by the next question, and until then
+ * the computer costs money. Another wish of the person asks at once.
+ */
+const LONGEST_REFUSAL_WAIT_MS = 60 * 60_000;
+type ProviderRefusals = Map<string, Readonly<{ intentRevision: number; since: number; askAgainAt: number }>>;
+
+function readRefusalWait(refusals: ProviderRefusals, row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>): number | undefined {
+    const refusal = refusals.get(row.id);
+    return refusal?.intentRevision === row.intentRevision && refusal.askAgainAt > Date.now() ? refusal.askAgainAt : undefined;
+}
+
+function noteProviderRefusal(refusals: ProviderRefusals, row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>, error: unknown, retryDelayMs: number): void {
+    // Without a key nobody was asked, so a new one is found at the next look.
+    if (!(error instanceof ManagedMachineNativeRefusal) || error instanceof HostedKeyMissingError || !LASTING_HOSTED_STOP_REFUSAL_CODES.has(error.code)) return;
+    const now = Date.now();
+    const before = refusals.get(row.id);
+    const since = before?.intentRevision === row.intentRevision ? before.since : now;
+    refusals.set(row.id, { intentRevision: row.intentRevision, since, askAgainAt: now + Math.max(retryDelayMs, Math.min(now - since, LONGEST_REFUSAL_WAIT_MS)) });
+}
+
 /** Reap an allocation, or the hold left of one that is gone, whose admission has ended without enrolling a guest. Answers when to ask again for what is left. */
 async function reapHostedPresetOrphans(input: Readonly<{
-    homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch; retryDelayMs: number;
+    homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch; retryDelayMs: number; providerRefusals: ProviderRefusals;
     destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch }>) => Promise<boolean>;
     now?: () => Date;
 }>, onError: (error: unknown) => void): Promise<number | undefined> {
@@ -368,6 +390,11 @@ async function reapHostedPresetOrphans(input: Readonly<{
         }
         await Promise.all(eligible.map(async row => {
             if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
+            const waitsUntil = readRefusalWait(input.providerRefusals, row);
+            if (waitsUntil !== undefined) {
+                nextTryAt = Math.min(nextTryAt ?? waitsUntil, waitsUntil);
+                return;
+            }
             let reaped = false;
             const hold = row.allocation === 'confirmed-absent' ? holds.get(row.id) : undefined;
             try {
@@ -387,6 +414,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
                 }
             } catch (error) {
                 onError(error);
+                noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs);
                 reaped = false;
             }
             if (reaped) return;
@@ -654,7 +682,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
     homeId: string; signal: AbortSignal; fetch: typeof fetch; hearingSince: number;
     machineIds?: readonly string[];
     activeRunIds?: ReadonlySet<string>;
-    nextRenewAt: Map<string, number>; retryDelayMs: number;
+    nextRenewAt: Map<string, number>; retryDelayMs: number; providerRefusals: ProviderRefusals;
     guestUpdates: HostedGuestUpdates;
     now?: () => Date;
     stopHostedMachine?: HostedMachinePower;
@@ -1015,6 +1043,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     });
                 }
             } catch (error) {
+                noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs);
                 await inTx(async tx => {
                     await withdrawHomeManagedStopInTx(tx, row.id);
                     if (error instanceof HostedMachineGoneError && !stopOptions.retryRunWhenGone) {
@@ -1158,9 +1187,15 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     await inTx(tx => withdrawHomeManagedStopInTx(tx, row.id));
                 }
                 // Nothing wants to turn it off any more.
+                if (decision.kind !== 'stop' && decision.kind !== 'delete') input.providerRefusals.delete(row.id);
                 if (row.desired === 'start' && decision.kind !== 'stop' && decision.kind !== 'delete'
                     && readManagedAdmissionState(row.admittedInput).refusedStart?.intentRevision === row.intentRevision) {
                     await inTx(tx => noteRefusedStopInTx(tx, row, null));
+                }
+                const waitsUntil = decision.kind === 'stop' || decision.kind === 'delete' ? readRefusalWait(input.providerRefusals, row) : undefined;
+                if (waitsUntil !== undefined) {
+                    consider(waitsUntil);
+                    return;
                 }
                 if (decision.kind === 'delete') {
                     const current = deleteRowsById?.get(row.id);
@@ -1322,6 +1357,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             } catch (error) {
                 input.onError(error);
                 if (await input.settleIfGone(error)) return;
+                if (decision.kind === 'delete') noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs);
                 considerRetry();
             }
         }));
@@ -1540,6 +1576,7 @@ export function startHostedPresetWorker(options: Readonly<{
     /** Usage limits that reset until then have had their start. */
     let resetsStartedUntil = 0;
     const nextRenewAt = new Map<string, number>();
+    const providerRefusals: ProviderRefusals = new Map();
     const guestUpdates: HostedGuestUpdates = { tried: new Map(), running: new Map(), asked: new Map() };
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const recoveryDelayMs = options.fallbackPollMs ?? 5_000;
@@ -2225,7 +2262,7 @@ export function startHostedPresetWorker(options: Readonly<{
                         now: new Date(), tellPerson: true,
                     })).changed);
                     if (failed && managedId && await reapHostedPresetOrphans({ homeId, managedId,
-                        signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs,
+                        signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs, providerRefusals,
                         destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError) !== undefined) {
                         retryPending = true;
                         scheduleRecovery();
@@ -2264,7 +2301,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     await settleManagedHomeCreationInTx(tx, managedId, reason);
                     return true;
                 });
-                if (await reapHostedPresetOrphans({ homeId, managedId, signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs,
+                if (await reapHostedPresetOrphans({ homeId, managedId, signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs, providerRefusals,
                     destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError) === undefined) return;
             } catch (settlementError) { onError(settlementError); }
             retryPending = true;
@@ -2324,7 +2361,7 @@ export function startHostedPresetWorker(options: Readonly<{
         const sweep = (machineIds?: readonly string[]) => runHostedLifecycleSweep({ homeId, hearingSince, signal: controller.signal,
             ...(machineIds ? { machineIds } : {}),
             activeRunIds: new Set(jobs.keys()),
-            fetch: options.fetch ?? fetch, nextRenewAt, guestUpdates, retryDelayMs: recoveryDelayMs,
+            fetch: options.fetch ?? fetch, nextRenewAt, providerRefusals, guestUpdates, retryDelayMs: recoveryDelayMs,
             now: clockNow, stopHostedMachine: options.stopHostedMachine,
             wakeStoppedMachine: options.wakeStoppedMachine,
             destroyHostedMachine: options.destroyHostedMachine, changePower, settleIfGone, onMachineReady, onError });
@@ -2332,7 +2369,7 @@ export function startHostedPresetWorker(options: Readonly<{
             if (nextAt !== undefined && (lifecycleNextAt === undefined || nextAt < lifecycleNextAt)) lifecycleNextAt = nextAt;
         };
         if (scanLifecycle) {
-            const deleteTryAt = await reapHostedPresetOrphans({ homeId, signal: controller.signal, retryDelayMs: recoveryDelayMs,
+            const deleteTryAt = await reapHostedPresetOrphans({ homeId, signal: controller.signal, retryDelayMs: recoveryDelayMs, providerRefusals,
                 fetch: options.fetch ?? fetch, destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError);
             lifecycleNextAt = await sweep();
             considerLifecycleAt(deleteTryAt);

@@ -229,8 +229,9 @@ type KeyRefusal = typeof KEY_REFUSALS[number];
 const isKeyRefusal = (code: string): code is KeyRefusal => KEY_REFUSALS.some(refusal => refusal === code);
 
 /** Says on the computer's page why the Home can't delete it. It stays there, with the Delete its owner asked for. The Home answers for one it provides. */
-async function recordUndeletableHostedMachine(row: StoredManagedMachine, intentRevision: number, reason: 'resource_absent_under_current_key' | KeyRefusal) {
-    if (isHomeProvidedMachine(row) || (row.cleanup as { reason?: unknown } | null)?.reason === reason) return;
+async function recordUndeletableHostedMachine(row: StoredManagedMachine, intentRevision: number, reason: 'resource_absent_under_current_key' | KeyRefusal,
+    said: unknown = row.cleanup) {
+    if (isHomeProvidedMachine(row) || (said as { reason?: unknown } | null)?.reason === reason) return;
     await inTx(async tx => {
         const { count } = await tx.managedMachine.updateMany({ where: { id: row.id, archivedAt: null, intentRevision },
             data: { cleanup: { disposition: 'unavailable', reason } } });
@@ -318,7 +319,7 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     if (!machine || machine.resource?.origin !== 'created') throw new ManagedMachineError('resource_mismatch');
     const correlation = { ...target, requestId, expectedIntentRevision: machine.intentRevision };
 
-    let reported: Awaited<ReturnType<typeof reportManagedIntent>>;
+    let reported: Awaited<ReturnType<typeof reportManagedIntent>> | undefined;
     try {
         const { provider, policy, target: providerTarget, credential, account, isKeyUnchangedSince } = await openHostedProvider({
             managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
@@ -343,21 +344,25 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         const deletion = await executeManagedMachineDeleteIntent({ machine, io, async invoke(role, value) {
             return StrictJsonValueSchema.parse(await native.invoke(role === 'destroy' ? native.provisioner.actions.destroy : inspect, value));
         } });
+        // The provider doesn't take the key, so nothing changed there: this Delete is over, and the next one first looks which key it has.
+        const refusedKey = 'code' in deletion.result && deletion.result.code === 'credential_unavailable' ? deletion.result.code : undefined;
+        const result = refusedKey ? { kind: 'refused' as const, code: refusedKey } : deletion.result;
         // For encrypted rows, preserve the existing stored ciphertext unchanged (copyDataKey is strictly read-only).
         const presetContent = parsed.t === 'encrypted'
             ? parsed
             : prepareManagedOpaquePresetReportV1({ machine: cleanup, content: parsed, recipients,
                 opened: { ...opened, launch }, accountId: row.custodianAccountId, randomBytes,
-                nativeControlResult: { kind: 'delete', result: deletion.result }, observation: deletion.observation })?.content;
+                nativeControlResult: { kind: 'delete', result }, observation: deletion.observation })?.content;
         if (!presetContent) throw new ManagedMachineError('resource_mismatch');
         reported = await reportManagedIntent({ ...correlation, presetContent,
-            result: projectManagedOpaquePresetIntentResultV1(deletion.result),
+            result: projectManagedOpaquePresetIntentResultV1(result),
             ...(deletion.observation ? { observation: projectManagedOpaquePresetObservationV1(deletion.observation) } : {}),
         }, undefined, endedAt());
+        if (refusedKey) throw new ManagedMachineNativeRefusal(refusedKey);
     } catch (error) {
         if (cleanupTerminalDue) return await retireUnreachableCleanup(cleanup.intentRevision);
         if (error instanceof ManagedMachineNativeRefusal && isKeyRefusal(error.code))
-            await recordUndeletableHostedMachine(row, machine.intentRevision, error.code);
+            await recordUndeletableHostedMachine(row, machine.intentRevision, error.code, reported ? reported.machine.cleanup : row.cleanup);
         throw error;
     }
     if (reported.machine.allocation === 'confirmed-absent') return true;

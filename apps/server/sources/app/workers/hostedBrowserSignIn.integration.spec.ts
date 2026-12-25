@@ -182,8 +182,12 @@ it('says why a computer could not be deleted, and deletes it once the person sig
 
     signIn.state.refused = false;
     await storeSignIn(account.id, signIn.issue(), { revision: (await readAccount()).credentialRevision! });
-    worker!.wake();
-    await vi.waitFor(async () => { expect(await row(id), errors()).toMatchObject({ allocation: 'confirmed-absent' }); }, { timeout: 30_000 });
+    // It asks again after as long as the sign-in has been refused.
+    await vi.waitFor(async () => {
+        worker!.wake();
+        await worker!.settled();
+        expect(await row(id), errors()).toMatchObject({ allocation: 'confirmed-absent' });
+    }, { timeout: 30_000 });
     expect(web.sandboxes.size).toBe(0);
 }, 120_000);
 

@@ -439,7 +439,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             computerUnreadable: "Happier n’a pas pu ouvrir ce qu’il avait enregistré sur cet ordinateur et ne peut ni l’allumer ni l’éteindre. Fais-le chez son fournisseur.",
             computerKeyUnavailable: "Happier n’a plus la clé avec laquelle cet ordinateur a été créé et ne peut ni l’allumer, ni l’éteindre, ni le supprimer. Supprime-le chez son fournisseur.",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier n’a plus la clé avec laquelle ${name} a été créé et ne peut ni l’allumer, ni l’éteindre, ni le supprimer. Supprime-le chez ${provider}.`,
-            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier ne peut ni éteindre ni supprimer ${name}, qui continue peut-être de coûter de l’argent chez ${provider}. ${reconnect ? `Reconnectez le compte du fournisseur dans « Identifiants » ou supprimez l’ordinateur chez ${provider}.` : `Supprimez-le chez ${provider}.`}`,
+            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier ne peut ni éteindre ni supprimer ${name}, qui continue peut-être de coûter de l’argent chez ${provider}. ${reconnect ? `Reconnectez le compte du fournisseur dans « Identifiants », puis arrêtez ou supprimez l’ordinateur ici, ou supprimez-le chez ${provider}.` : `Supprimez-le chez ${provider}.`}`,
             stillOn: "Encore allumé",
             cancelAndDelete: "Annuler et supprimer",
             deleted: ({ name }: { name: string }) => `${name} a été supprimé.`,

@@ -120,12 +120,14 @@ it('keeps the files of a stopped computer for 30 days, says so from the start, a
     expect(await shown()).toMatchObject({ allocation: 'confirmed-absent' });
 }, 60_000);
 
-it('never tells the person to look after an account when the operator took the provider away', async () => {
+it.each(['took the provider away', 'has a key there that is refused'] as const)('never tells the person to look after an account when the operator %s', async why => {
     const { configure, web, press, signedIn, control, look, row, onError } = await openHome([entry('first')]);
     const { body: { machine: { id } } } = await press();
     await signedIn(id);
-    configure([]);
-    process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = '{}';
+    if (why === 'took the provider away') {
+        configure([]);
+        process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = '{}';
+    } else web.state.failure = 401;
     onError.mockClear();
     expect(await control(id, 'delete', { intent: 'delete', reviewedDependencies: true })).toMatchObject({ status: 200 });
     await look(id);

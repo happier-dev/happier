@@ -439,7 +439,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             computerUnreadable: "Happier no ha pogut obrir el que havia desat sobre aquest ordinador i no el pot engegar ni aturar. Fes-ho al seu proveïdor.",
             computerKeyUnavailable: "Happier ja no té la clau amb què es va crear aquest ordinador i no el pot engegar, aturar ni eliminar. Elimina’l al seu proveïdor.",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier ja no té la clau amb què es va crear ${name} i no el pot engegar, aturar ni eliminar. Elimina’l a ${provider}.`,
-            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier no pot aturar ni eliminar ${name}, i pot ser que continuï costant diners a ${provider}. ${reconnect ? `Torna a connectar el compte del proveïdor a «Credencials» o elimina l’ordinador a ${provider}.` : `Elimina’l a ${provider}.`}`,
+            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier no pot aturar ni eliminar ${name}, i pot ser que continuï costant diners a ${provider}. ${reconnect ? `Torna a connectar el compte del proveïdor a «Credencials» i després atura o elimina l’ordinador aquí, o elimina’l a ${provider}.` : `Elimina’l a ${provider}.`}`,
             stillOn: "Encara engegat",
             cancelAndDelete: "Cancel·la i elimina",
             deleted: ({ name }: { name: string }) => `${name} s’ha eliminat.`,

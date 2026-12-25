@@ -429,6 +429,42 @@ it.each([
     } finally { await used.worker.stop(); }
 }, 120_000);
 
+it.each(['Stop', 'Delete'] as const)('asks a provider that refuses the key less and less often about a %s, and at once when its owner presses again', async effect => {
+    const used = await createUsedComputer(true);
+    const start = Date.now();
+    const press = async () => {
+        if (effect === 'Stop') return await used.setPower('suspend');
+        await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.delete', requestId: randomUUID(),
+            input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now', expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } } });
+        await used.worker.settled();
+    };
+    try {
+        await db.managedMachine.update({ where: { id: used.managedId }, data: { retention: { kind: 'unused', afterMs: 3 * 24 * 60 * 60_000, effect: 'stop' } } });
+        used.e2b.state.failure = 401;
+        await press();
+        const asks = async (afterMs: number) => {
+            vi.setSystemTime(start + afterMs);
+            const before = used.e2b.calls.length;
+            await used.look();
+            return used.e2b.calls.length > before;
+        };
+        vi.useFakeTimers({ toFake: ['Date'], now: start });
+        const asked: number[] = [];
+        for (let minute = 1; minute <= 4 * 60; minute++) if (await asks(minute * 60_000)) asked.push(minute);
+        // Each time after as long as it has refused already, and never later than after an hour.
+        expect(asked).toEqual([1, 2, 4, 8, 16, 32, 64, 124, 184]);
+        const { startRefusal, cleanup } = projectManagedMachine(await used.read());
+        expect(effect === 'Stop' ? startRefusal : cleanup?.reason).toBe('credential_unavailable');
+        const before = used.e2b.calls.length;
+        await press();
+        expect(used.e2b.calls.length).toBeGreaterThan(before);
+        // The account got a key that works.
+        used.e2b.state.failure = undefined;
+        await press();
+        expect(await used.read()).toMatchObject(effect === 'Stop' ? { observation: { power: 'stopped' } } : { allocation: 'confirmed-absent' });
+    } finally { vi.useRealTimers(); await used.worker.stop(); }
+}, 120_000);
+
 it.each([
     ['start', 'disconnected', 'credential_unavailable'],
     ['start', 'deleted', 'credential_unavailable'],
@@ -469,6 +505,49 @@ it('keeps a computer it cannot delete without a key, and deletes it once the acc
         expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
         expect(used.e2b.sandboxes.size).toBe(0);
     } finally { await used.worker.stop(); }
+}, 120_000);
+
+it('does not call a computer deleted that a key of another team cannot see, after the first key was refused', async () => {
+    const used = await createUsedComputer(true);
+    try {
+        used.e2b.state.failure = 401;
+        await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.delete', requestId: randomUUID(),
+            input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now', expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } } });
+        await used.look();
+        expect(await used.read()).toMatchObject({ allocation: 'bound', cleanup: { disposition: 'unavailable', reason: 'credential_unavailable' } });
+        await connectKey(used.account.id, 'next-key', used.credentialRevision);
+        used.e2b.state.failure = undefined;
+        used.e2b.state.seesNothing = true;
+        const before = used.e2b.calls.length;
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60 * 60_000 });
+        await used.look();
+        expect(used.e2b.calls.length).toBeGreaterThan(before);
+        expect(used.e2b.calls.slice(before).filter(call => call.startsWith('DELETE'))).toEqual([]);
+        expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'delete', archivedAt: null,
+            cleanup: { disposition: 'unavailable', reason: 'resource_absent_under_current_key' } });
+    } finally { vi.useRealTimers(); await used.worker.stop(); }
+}, 120_000);
+
+it('asks soon again about a computer that was used since its provider last refused to stop it', async () => {
+    const used = await createUsedComputer(true);
+    const start = Date.now();
+    const asks = async (look: () => Promise<unknown>) => {
+        const before = used.e2b.calls.length;
+        await look();
+        return used.e2b.calls.length > before;
+    };
+    try {
+        used.e2b.state.failure = 401;
+        expect(await asks(used.hearNothing)).toBe(true);
+        vi.useFakeTimers({ toFake: ['Date'], now: start + 60_000 });
+        await db.machine.update({ where: { id: used.machineId }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'busy', managedActivityIdleSince: null } });
+        await used.look();
+        vi.setSystemTime(start + 5 * 60 * 60_000);
+        expect(await asks(used.hearNothing)).toBe(true);
+        vi.setSystemTime(start + 5 * 60 * 60_000 + 60_000);
+        expect(await asks(used.look)).toBe(true);
+        expect((await used.read()).observation).toMatchObject({ power: 'running' });
+    } finally { vi.useRealTimers(); await used.worker.stop(); }
 }, 120_000);
 
 describe('an unused computer the Home cannot end because its account was disconnected', () => {
@@ -739,7 +818,8 @@ it.each(['Saved Secret', 'connected account'] as const)('does not record a delet
         if (kind === 'Saved Secret') {
             // With a key of the right team it goes.
             used.e2b.state.seesNothing = false;
-            await used.look();
+            vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+            try { await used.look(); } finally { vi.useRealTimers(); }
             expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent', cleanup: null });
             expect(used.e2b.sandboxes.size).toBe(0);
         } else {

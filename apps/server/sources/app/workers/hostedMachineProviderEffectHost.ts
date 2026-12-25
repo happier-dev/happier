@@ -155,6 +155,9 @@ export async function resolveHostedManagedSshBootstrap(input: Parameters<typeof 
 type HostedMachineProvisioner = NonNullable<Provider['manifest']['contributes']['machineProvisioners']>[number];
 type HostedProviderTarget = (typeof hostedMachineProvisionerTargets)[string];
 
+/** The Home has no key it may use for this computer, so its provider was not asked. */
+export class HostedKeyMissingError extends ManagedMachineNativeRefusal {}
+
 /** Making a computer takes minutes with one key. A device renews a sign-in this long before its end as well. */
 const SIGN_IN_RENEW_AHEAD_MS = 10 * 60_000;
 
@@ -198,7 +201,7 @@ export async function openHostedProvider(
     if (credentialRef.kind === 'home') {
         const own = await inReadSnapshot(tx => readHomeComputerKeyInTx(tx, input.managedId));
         // The operator took the provider or its key away; the computer itself is still there.
-        if (!own) throw new ManagedMachineNativeRefusal('credential_unavailable');
+        if (!own) throw new HostedKeyMissingError('credential_unavailable');
         // The console only takes a new key that knows the computers made with the old one.
         return { target, provider, policy, credential: own.key, account: { resourceId: own.provider, resourceRevision: 1 },
             isKeyUnchangedSince: async () => true };
@@ -215,15 +218,15 @@ export async function openHostedProvider(
         if (!minted.ok) return null;
         const own = input.made && await openMadeComputerCredentialInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: input.managedId } }));
         if (own !== undefined) emitHostedWorkerSecretAudit(minted.value, { outcome: own ? 'granted' : 'cloud_credential_missing', ownerAccountId: input.requesterAccountId });
-        if (own === null) throw new ManagedMachineNativeRefusal('computer_key_unavailable');
+        if (own === null) throw new HostedKeyMissingError('computer_key_unavailable');
         const grant = own ? { ok: true as const, value: own } : await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
         if (!grant.ok) {
             if (grant.error === 'automation_rearm_required' || grant.error === 'automation_resource_consent_required') {
-                throw new ManagedMachineNativeRefusal(grant.error);
+                throw new HostedKeyMissingError(grant.error);
             }
-            if (grant.error === 'hosted_worker_use_not_allowed') throw new ManagedMachineNativeRefusal('automation_resource_consent_required');
+            if (grant.error === 'hosted_worker_use_not_allowed') throw new HostedKeyMissingError('automation_resource_consent_required');
             // The person deleted the key or disconnected the account, so no later try finds one. The computer itself is still there.
-            if (grant.error === 'resource_not_found' || grant.error === 'cloud_credential_missing') throw new ManagedMachineNativeRefusal('credential_unavailable');
+            if (grant.error === 'resource_not_found' || grant.error === 'cloud_credential_missing') throw new HostedKeyMissingError('credential_unavailable');
             return null;
         }
         const { hostedWakeConfiguration, secretValue } = grant.value;

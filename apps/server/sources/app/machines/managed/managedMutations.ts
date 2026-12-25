@@ -949,7 +949,8 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                     : settledAdmission;
                 if (currentObservation?.availability === 'absent') data.cleanup = getActivePrismaRuntime().DbNull;
                 else if (row.archivedAt === null && !preservesNewerCleanup) data.cleanup = canonical.result.kind === 'refused' && ownsCleanup
-                    ? { disposition: 'unavailable', reason: 'native_effect_refused' }
+                    // One the Home provides stays the Home's to delete: its person has no account at that provider.
+                    ? isHomeProvidedMachine(row) ? { disposition: 'pending', reason: 'delete_requested' } : { disposition: 'unavailable', reason: 'native_effect_refused' }
                     : retryDelete ? { disposition: 'pending', reason: 'delete_requested' } : getActivePrismaRuntime().DbNull;
             }
             const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
