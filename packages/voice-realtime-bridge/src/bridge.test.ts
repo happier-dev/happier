@@ -1208,10 +1208,12 @@ it('brackets a transcribed utterance with speech edges when Deepgram reports no 
   client.send({ type: 'session.update', session: { turn_detection: { create_response: false } } });
   await client.event('session.updated');
   client.send({ ...append, audio: Buffer.alloc(4800, 5).toString('base64') });
-  await client.event('conversation.item.input_audio_transcription.completed');
-  // The App asks for an answer only after these edges.
-  expect(client.events.map(event => event.type).filter(type => type.startsWith('input_audio_buffer.'))).toEqual([
-    'input_audio_buffer.speech_started', 'input_audio_buffer.speech_stopped', 'input_audio_buffer.committed',
+  await client.event('input_audio_buffer.speech_stopped');
+  // The App already knows the words when it decides whether to ask for a reply.
+  expect(client.events.map(event => event.type).filter(type => type.startsWith('input_audio_buffer.')
+    || type === 'conversation.item.input_audio_transcription.completed')).toEqual([
+    'input_audio_buffer.speech_started', 'input_audio_buffer.committed',
+    'conversation.item.input_audio_transcription.completed', 'input_audio_buffer.speech_stopped',
   ]);
 });
 

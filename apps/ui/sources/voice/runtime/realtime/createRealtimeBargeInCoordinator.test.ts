@@ -40,6 +40,23 @@ const startPublicPcmConversation = () => createPublicPcmVoiceConversationForTest
 
 describe('directed realtime playback controls', () => {
   it.each([
+    ['Stop.', []],
+    ['Stop and change it to Tuesday.', ['response.create']],
+    ["Don't stop.", ['response.create']],
+    ["Write 'stop' into the title.", ['response.create']],
+  ] as const)('uses the final at the idle speech endpoint for %s', async (words, controls) => {
+    const conversation = await startActualOpenAiConversation();
+    conversation.startSpeech();
+    conversation.finalizeUser(words);
+    await conversation.waitForUser(words);
+    conversation.stopSpeech();
+    if (controls.length) await conversation.waitForControl('response.create');
+    conversation.finalizeUser('following input', 'following-input');
+    await conversation.waitForUser('following input');
+    expect(conversation.controls().filter(control => control === 'response.create')).toEqual(controls);
+  });
+
+  it.each([
     ['Stop.', 'stop', false],
     ['Pause.', 'pause', false],
     ['Let me take over.', 'take_over', false],
@@ -500,6 +517,24 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     conversation.emit({ type: 'output_audio_buffer.started', response_id: 'fresh-response' });
     await vi.advanceTimersByTimeAsync(0);
     expect(conversation.remoteAudio.volume).toBe(1);
+  });
+
+  it('interrupts playback in the protected head and answers the captured correction', async () => {
+    const conversation = await startActualOpenAiConversation();
+    conversation.browser.peer.remoteTrack(conversation.browser.micTrack, [conversation.browser.micStream]);
+    await conversation.playbackEntered;
+    await conversation.startOutput();
+    conversation.advanceClock(100);
+    conversation.startSpeech();
+    await conversation.waitForVolume(volume => volume < 1);
+    conversation.advanceClock(100);
+    conversation.stopSpeech();
+    conversation.finalizeUser('Stop and change it to Tuesday.');
+    await vi.waitFor(() => expect(conversation.controls()).toContain('output_audio_buffer.clear'));
+    expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear']);
+    conversation.stopOutput();
+    await conversation.waitForControl('response.create');
+    expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear', 'response.create']);
   });
 
   it('ducks actual attached RTC audio for speech and restores it for a finalized backchannel', async () => {

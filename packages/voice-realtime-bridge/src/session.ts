@@ -525,9 +525,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       if (!event.text && !speaking && !committed && !input.partial) return;
       input = undefined;
       uncommittedAudioBytes = 0;
-      if (speaking) send('input_audio_buffer.speech_stopped', { item_id });
       if (!committed) send('input_audio_buffer.committed', { item_id });
       send('conversation.item.input_audio_transcription.completed', { item_id, transcript: event.text });
+      // Hosted has the final at this endpoint. Let client turn admission use it before asking for a reply.
+      if (speaking) send('input_audio_buffer.speech_stopped', { item_id });
       if (dictation) {
         stt?.close();
         stt = undefined;

@@ -136,10 +136,21 @@ const DIRECTED_PLAYBACK_CONTROL_PHRASES: ReadonlyMap<string, DirectedVoicePlayba
     ['繼續', 'continue'],
 ]);
 
-export function resolveDirectedVoicePlaybackControl(transcript: string): DirectedVoicePlaybackControl | null {
-    // Match a whole utterance and keep quote marks meaningful before normalizing.
-    if (!/^[\p{L}\p{M}\s]+[.!?。！？]*$/u.test(transcript.trim())) return null;
-    return DIRECTED_PLAYBACK_CONTROL_PHRASES.get(normalizeInterruptionTranscript(transcript)) ?? null;
+export function resolveDirectedVoicePlaybackControl(
+    transcript: string,
+): DirectedVoicePlaybackControl | 'stop_then_request' | null {
+    const words = transcript.trim();
+    // Try the complete command first. Quote marks stay meaningful.
+    if (/^[\p{L}\p{M}\s]+[.!?。！？]*$/u.test(words)) {
+        const control = DIRECTED_PLAYBACK_CONTROL_PHRASES.get(normalizeInterruptionTranscript(words));
+        if (control) return control;
+    }
+    // A standalone Stop followed by a clause keeps that clause in the person's turn.
+    // Accept a spoken conjunction or an explicit punctuation boundary, never a partial word.
+    const clause = /^([\p{L}\p{M}\s]+?)(?:\s*[,.;!?、，。；！？]\s*|\s+(?:and|und|en|et|y|e|и|i)\s+|(?:然后|然後|それから|そして))(?=[\p{L}\p{N}])/iu.exec(words);
+    if (!clause) return null;
+    const prefix = DIRECTED_PLAYBACK_CONTROL_PHRASES.get(normalizeInterruptionTranscript(clause[1]));
+    return prefix === 'stop' ? 'stop_then_request' : null;
 }
 
 /**

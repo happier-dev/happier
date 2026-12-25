@@ -39,6 +39,17 @@ describe('directed playback stop transcripts', () => {
         expect(resolveDirectedVoicePlaybackControl(go)).toBe('continue');
     });
 
+    it.each([
+        'Stop and change it to Tuesday.', 'Stopp und ändere es auf Dienstag.',
+        'Stop en verplaats het naar dinsdag.', 'Arrête et déplace-le à mardi.',
+        'Para y muévelo al martes.', 'Fermati e spostalo a martedì.',
+        'Pare e mude para terça-feira.', 'Стоп и перенеси на вторник.',
+        'Zatrzymaj się i przesuń na wtorek.', 'Atura i canvia-ho a dimarts.',
+        '止めて、火曜日に変えて。', '停，改成星期二。', '停止，改成星期二。',
+    ])('detects a stop with a following request in %s', transcript => {
+        expect(resolveDirectedVoicePlaybackControl(transcript)).toBe('stop_then_request');
+    });
+
     it.each(['Arrête le serveur', 'Para el servidor', 'Weiter mit dem Test', 'Continua a scrivere', '停止服务器', '続けて書いて',
         "Don't stop", '"Stop."', '“pause”', 'write stop', 'okay', 'Let me speak',
         'stop the server on nl2', 'pause the video', 'End.'])(

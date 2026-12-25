@@ -14,6 +14,7 @@ import type { VoiceInterruptionPolicy } from '@/voice/session/types';
 
 type TranscriptEvent = Readonly<{
   role: 'user' | 'assistant';
+  finalAtSpeechEndpoint?: boolean;
   type: string;
   text: string;
   itemId?: string;
@@ -90,8 +91,8 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     assistantEntryId: string | null;
   };
   let candidate: Candidate | null = null;
-  /** Speech that began while nothing was heard, until it ends or a reply starts to sound over it. */
-  let speechStartedInSilenceAtMs: number | null = null;
+  /** Speech that began in silence, until it ends or a reply starts over it. */
+  let idleSpeech: { startedAtMs: number; itemId?: string | null; stopOnly?: boolean } | null = null;
   /** Speech that ended over a reply which was over before its words arrived. */
   let awaitingWords: Candidate | null = null;
   type ConfirmedTurn = {
@@ -181,11 +182,12 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     }, Math.max(0, speechStartedAtMs + speechConfirmMs - now()));
   };
 
-  const isBackchannel = (speech: Candidate, transcript: string): boolean => {
-    const { providerSpeechStartedAtMs: startedAtMs, speechStoppedAtMs, assistantOutputStartedAtMs } = speech;
+  const isBackchannel = (speech: Candidate, event: TranscriptEvent): boolean => {
+    const { providerSpeechStartedAtMs: startedAtMs, assistantOutputStartedAtMs } = speech;
+    const speechStoppedAtMs = speech.speechStoppedAtMs ?? (event.finalAtSpeechEndpoint ? now() : null);
     return startedAtMs !== null && resolveBackchannelDecision({
       config: backchannelConfig,
-      transcript,
+      transcript: event.text,
       durationMs: speechStoppedAtMs === null ? null : Math.max(0, speechStoppedAtMs - startedAtMs),
       // Words begun before the reply was heard don't acknowledge it.
       speaking: startedAtMs < assistantOutputStartedAtMs ? null : { speakingElapsedMs: startedAtMs - assistantOutputStartedAtMs },
@@ -297,7 +299,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     clearCandidate('false_alarm');
     confirmedTurn = null;
     idleReplyRequested = false;
-    speechStartedInSilenceAtMs = null;
+    idleSpeech = null;
     awaitingWords = null;
   };
 
@@ -345,10 +347,10 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         }
       }
       deps.transitionToSpeaking(controlSessionId);
-      if (speechStartedInSilenceAtMs !== null) {
+      if (idleSpeech && !idleSpeech.stopOnly && deps.getInterruptionPolicy() === 'client_two_stage') {
         const speech = beginCandidate();
-        if (speech) judgeSpeechOverOutput(speech, speechStartedInSilenceAtMs);
-        speechStartedInSilenceAtMs = null;
+        if (speech) judgeSpeechOverOutput(speech, idleSpeech.startedAtMs);
+        idleSpeech = null;
       }
     },
     onAssistantOutputStopped(): void {
@@ -372,9 +374,10 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     onLocalSpeechEnded(): void {
       if (candidate?.providerSpeechStartedAtMs === null) clearCandidate('false_alarm');
     },
-    onInputSpeechStarted(): InterruptedPlayback | undefined {
+    onInputSpeechStarted(input?: Readonly<{ itemId?: string | null }>): InterruptedPlayback | undefined {
       const policy = deps.getInterruptionPolicy();
       idleReplyRequested = false;
+      idleSpeech = outputStartedAtMs === null ? { startedAtMs: now(), itemId: input?.itemId } : null;
       if (policy === 'provider_immediate') {
         // The provider already ended this response. Reconcile only the known
         // item and the audio the user heard before the output-stopped edge.
@@ -388,11 +391,12 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         || confirmedTurn.interruptSettled && !confirmedTurn.continuation)) confirmedTurn = null;
       awaitingWords = null;
       const speech = beginCandidate();
-      if (!speech) speechStartedInSilenceAtMs = now();
-      else if (speech.providerSpeechStartedAtMs === null) judgeSpeechOverOutput(speech, now());
+      if (speech?.providerSpeechStartedAtMs === null) judgeSpeechOverOutput(speech, now());
     },
     onInputSpeechStopped(): void {
-      speechStartedInSilenceAtMs = null;
+      const stopOnly = idleSpeech?.stopOnly;
+      idleSpeech = null;
+      if (stopOnly) return;
       if (candidate && candidate.providerSpeechStartedAtMs !== null && candidate.speechStoppedAtMs === null) {
         candidate.speechStoppedAtMs = now();
         if (candidate.confirmTimer !== null) {
@@ -448,18 +452,26 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       if (event.role !== 'user' || event.type !== 'voice.transcript.final' || !deps.getControlSessionId()) return;
       const active = candidate;
       const confirmed = confirmedTurn;
-      const control = resolveDirectedVoicePlaybackControl(event.text);
+      const directed = resolveDirectedVoicePlaybackControl(event.text);
+      const keepsRequest = directed === 'stop_then_request';
+      const control = keepsRequest ? 'stop' : directed;
+      const isStop = control === 'stop' || control === 'stop_speaking';
       const hook = controlHook(control);
+      if (isStop && !keepsRequest && idleSpeech
+        && (!idleSpeech.itemId || !event.itemId || idleSpeech.itemId === event.itemId)) {
+        idleSpeech.stopOnly = true;
+      }
       const cancelIdleReply = idleReplyRequested;
       idleReplyRequested = false;
       const heardLate = awaitingWords;
       awaitingWords = null;
-      if (hook && confirmed) confirmed.continuation = undefined;
+      if (hook && confirmed && !keepsRequest) confirmed.continuation = undefined;
 
       // "Continue" gives control back; the reply already asked for goes on with the work.
       if (hook && cancelIdleReply && control !== 'continue') {
+        // This response already answers the same utterance.
+        if (keepsRequest) return;
         const output = active ?? beginCandidate();
-        const isStop = control === 'stop' || control === 'stop_speaking';
         const interrupt = isStop ? hook : deps.interrupt;
         await Promise.all([
           output ? confirmCandidate(output, undefined, { interrupt }) : interrupt(),
@@ -479,11 +491,11 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       }
 
       if (confirmed?.awaitingProtectedFinal && !active) {
-        if (!hook && !resolveBackchannelDecision({
+        if (keepsRequest || (!hook && !resolveBackchannelDecision({
           config: backchannelConfig,
           transcript: event.text,
           speaking: { speakingElapsedMs: null },
-        }).isBackchannel) {
+        }).isBackchannel)) {
           confirmed.continuation = deps.continueAfterConfirmedSpeech;
         }
         confirmed.awaitingProtectedFinal = false;
@@ -498,16 +510,24 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         return;
       }
       if (hook) {
+        if (keepsRequest && confirmed && !active) return; // It already has its continuation.
         const output = active ?? beginCandidate();
-        await (output ? confirmCandidate(output, undefined, { interrupt: hook }) : hook());
+        if (output) {
+          await confirmCandidate(output, keepsRequest ? deps.continueAfterConfirmedSpeech : undefined, { interrupt: hook });
+        } else if (keepsRequest && heardLate) {
+          await deps.onStop?.(interruptedPlayback(heardLate), true);
+          await deps.continueAfterConfirmedSpeech?.();
+        } else {
+          await hook();
+        }
         return;
       }
-      if (!active && heardLate && !isBackchannel(heardLate, event.text)) {
+      if (!active && heardLate && !isBackchannel(heardLate, event)) {
         await deps.continueAfterConfirmedSpeech?.().catch((error) => deps.onInterruptError?.(error));
         return;
       }
       if (!active || active.providerSpeechStartedAtMs === null) return;
-      if (isBackchannel(active, event.text)) {
+      if (isBackchannel(active, event)) {
         clearCandidate('false_alarm');
         return;
       }

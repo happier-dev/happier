@@ -812,7 +812,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it.each(['playback only', 'spoken overlap', 'unconfirmed overlap', 'acoustic false start'] as const)(
+  it.each(['idle Stop', 'playback only', 'spoken overlap', 'protected correction', 'unconfirmed overlap', 'acoustic false start'] as const)(
     'keeps Hosted playback and transport consistent during %s', async mode => {
       const context = new TestVoiceAudioContext();
       const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => context as unknown as AudioContext });
@@ -859,6 +859,18 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         await vi.waitFor(() => expect(context.processor.onaudioprocess).not.toBeNull());
         context.emitInput(Float32Array.from({ length: 2_400 }, (_, index) => 0.19 * Math.sin(index / 10)));
         await vi.waitFor(() => expect(sentTypes()).toContain('input_audio_buffer.append'));
+        const requests = () => sentTypes().filter(type => type === 'response.create').length;
+        if (mode === 'idle Stop') {
+          stage = mode;
+          emit({ type: 'input_audio_buffer.speech_started', event_id: 'stop_start', item_id: 'stop' });
+          emit({ type: 'input_audio_buffer.committed', event_id: 'stop_commit', item_id: 'stop' });
+          emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'stop_final',
+            item_id: 'stop', transcript: 'Stop.' });
+          emit({ type: 'input_audio_buffer.speech_stopped', event_id: 'stop_end', item_id: 'stop' });
+          await vi.waitFor(() => expect(sentTypes()).toContain('response.cancel'));
+          expect(requests()).toBe(0);
+          return;
+        }
         stage = 'play assistant PCM';
         emit({ type: 'input_audio_buffer.committed', event_id: 'initial_input_commit', item_id: 'initial_user' });
         emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'initial_input_final',
@@ -895,6 +907,20 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           context.emitInput(new Float32Array(2_400));
           expect(source.stop).not.toHaveBeenCalled();
           expect(sentTypes()).not.toContain('response.cancel');
+          return;
+        }
+
+        if (mode === 'protected correction') {
+          elapsedMs += 300;
+          vad.onSpeechStart();
+          emit({ type: 'input_audio_buffer.speech_started', event_id: 'correction_start', item_id: 'correction' });
+          emit({ type: 'input_audio_buffer.committed', event_id: 'correction_commit', item_id: 'correction' });
+          emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'correction_final',
+            item_id: 'correction', transcript: 'Stop and change it to Tuesday.' });
+          emit({ type: 'input_audio_buffer.speech_stopped', event_id: 'correction_end', item_id: 'correction' });
+          await vi.waitFor(() => expect(sentTypes()).toEqual(expect.arrayContaining(['response.cancel', 'conversation.item.truncate'])));
+          emit({ type: 'response.done', event_id: 'interrupted', response: { id: 'response', status: 'cancelled', output: [] } });
+          await vi.waitFor(() => expect(requests()).toBe(1));
           return;
         }
 

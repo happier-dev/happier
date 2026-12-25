@@ -1230,6 +1230,7 @@ export function createBundledRealtimeProviderRuntime(
             role,
             type,
             text,
+            ...(role === 'user' && activeHostedLease ? { finalAtSpeechEndpoint: true } : {}),
             ...(itemId
               ? { itemId }
               : {}),
@@ -1550,7 +1551,7 @@ export function createBundledRealtimeProviderRuntime(
       }
       if (event.type === 'input_speech_started') {
         spokenObservation?.abort();
-        const playback = bargeInCoordinator?.onInputSpeechStarted();
+        const playback = bargeInCoordinator?.onInputSpeechStarted({ itemId: event.itemId });
         if (playback && config.encodePostCancelControls) {
           fireAndForget(sendEvents(config.encodePostCancelControls(playback)), {
             tag: 'VoiceConversation.providerInterruption',

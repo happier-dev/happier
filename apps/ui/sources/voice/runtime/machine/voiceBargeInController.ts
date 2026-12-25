@@ -1,6 +1,7 @@
 import {
     DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES,
     resolveBackchannelDecision,
+    resolveDirectedVoicePlaybackControl,
     type AdaptiveInterruptionConfig,
 } from '@/voice/runtime/input/resolveBackchannelDecision';
 import {
@@ -81,7 +82,7 @@ export type VoiceBargeInController = Readonly<{
      * barge-in, abort playback + interrupt + rearm. Returns once any rearm has
      * settled so callers can sequence follow-up work.
      */
-    handleUserSpeechDuringPlayback: (signal: VoiceBargeInSignal) => Promise<boolean>;
+    handleUserSpeechDuringPlayback: (signal: VoiceBargeInSignal) => Promise<'ignored' | 'stop_only' | 'submit'>;
 }>;
 
 type VoiceBargeInControllerDeps = Readonly<{
@@ -179,18 +180,18 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
         },
         handleUserSpeechDuringPlayback: async (signal) => {
             if (signal.bargeInEnabled === false) {
-                return false;
+                return 'ignored';
             }
 
             const snapshot = deps.machine.getSnapshot();
             // Honor the legal table: a barge-in only applies while the machine is
             // actually speaking for the session that owns it.
             if (snapshot.state !== 'speaking') {
-                return false;
+                return 'ignored';
             }
             const sessionId = String(signal.sessionId ?? '').trim();
             if (!sessionId || snapshot.controlSessionId !== sessionId) {
-                return false;
+                return 'ignored';
             }
             beginCandidate({ sessionId, bargeInEnabled: signal.bargeInEnabled });
 
@@ -202,26 +203,27 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
                     reason: resolveEchoTelemetryReason(echoDecision),
                 });
                 clearCandidate('false_alarm', sessionId);
-                return false;
+                return 'ignored';
             }
 
-            // T2: protected-head window + backchannel gate. Passing the agent's
-            // speaking elapsed makes the first `protectedHeadMs` non-interruptible
-            // and demotes exact/brief acknowledgements to backchannels.
-            const backchannel = resolveBackchannelDecision({
+            const control = resolveDirectedVoicePlaybackControl(signal.transcript ?? '');
+            const stopOnly = control === 'stop' || control === 'stop_speaking';
+            // Directed stops bypass the protected head after echo rejection.
+            // Ordinary speech still uses the protected head and backchannel rules.
+            const backchannel = stopOnly || control === 'stop_then_request' ? null : resolveBackchannelDecision({
                 config: adaptiveConfig,
                 transcript: signal.transcript,
                 durationMs: signal.durationMs,
                 confidence: signal.confidence,
                 speaking: { speakingElapsedMs: signal.speakingElapsedMs },
             });
-            if (backchannel.isBackchannel) {
+            if (backchannel?.isBackchannel) {
                 telemetry.recordBackchannelSuppressed({
                     sessionId,
                     reason: BACKCHANNEL_REASON_TO_TELEMETRY[backchannel.reason] ?? 'min_words',
                 });
                 clearCandidate('false_alarm', sessionId);
-                return false;
+                return 'ignored';
             }
 
             // Confirmed barge-in: abort playback, then interrupt + rearm through
@@ -239,7 +241,7 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
                 controlSessionId: sessionId,
                 startListening: deps.startListening,
             });
-            return true;
+            return stopOnly ? 'stop_only' : 'submit';
         },
     };
 }

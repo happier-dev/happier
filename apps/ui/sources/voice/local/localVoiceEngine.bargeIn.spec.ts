@@ -130,6 +130,7 @@ describe('local voice engine real-producer barge-in', () => {
     });
 
     it.each([
+        { name: 'stop within the echo guard', transcript: 'Stop.', elapsedMs: 100 },
         { name: 'reply echo', transcript: 'the weather today is sunny and warm', elapsedMs: 5_000 },
         { name: 'protected-head speech', transcript: INTERRUPTING_TEXT, elapsedMs: 300 },
         { name: 'backchannel', transcript: 'yeah', elapsedMs: 5_000 },
@@ -167,6 +168,42 @@ describe('local voice engine real-producer barge-in', () => {
         expect(expoSpeechStop).toHaveBeenCalled();
         await waitForLocalVoiceBoundaryEvent('speech', 2);
         await waitForLocalVoiceState(state => state.status === 'recording');
+    }, 180_000);
+
+    it('stops in the protected head and submits the captured correction', async () => {
+        const handle = await driveReplyToSpeaking();
+        const correction = 'Stop and change it to Tuesday.';
+        const readClock = Date.now.bind(Date);
+        vi.spyOn(Date, 'now').mockImplementation(() => readClock() + 300);
+        emitFinal(correction);
+        await waitForLocalVoiceBoundaryEvent('recognizer-start', 2);
+        expect(expoSpeechStop).toHaveBeenCalled();
+        await handle.turnPromise;
+        await waitForLocalVoiceBoundaryEvent('pending-enqueue', 2);
+        expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                role: 'user', content: { type: 'text', text: correction },
+            }) } }),
+        }));
+        await waitForLocalVoiceState(state => state.status === 'recording');
+    }, 180_000);
+
+    it.each([false, true])('consumes Stop and rearms without another request (speaking=%s)', async (speaking) => {
+        const handle = await driveReplyToSpeaking();
+        if (speaking) {
+            const readClock = Date.now.bind(Date);
+            vi.spyOn(Date, 'now').mockImplementation(() => readClock() + 300);
+        } else {
+            handle.finishSpeak();
+            await handle.turnPromise;
+            await waitForLocalVoiceState(state => state.status === 'recording');
+        }
+        emitFinal('Stop.');
+        await waitForLocalVoiceBoundaryEvent('recognizer-start', 2);
+        if (speaking) expect(expoSpeechStop).toHaveBeenCalled();
+        await waitForLocalVoiceState(state => state.status === 'recording');
+        expect(handle.engine.getLocalVoiceState().status).toBe('recording');
+        expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
     }, 180_000);
 
     it('leaves the persisted assistant turn complete when native playback finishes normally', async () => {

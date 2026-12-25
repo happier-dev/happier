@@ -89,6 +89,7 @@ import {
   resolveLocalVoiceAdapterSettings,
   resolveLocalConversationControlSessionId,
 } from './localVoiceSettings';
+import { resolveDirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
 import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { prepareVoiceTextTurn, sendVoiceTextTurn as sendVoiceTextTurnImpl } from './sendVoiceTextTurn';
 import {
@@ -736,11 +737,12 @@ function beginEndpointDrivenStopAndSend(
   admission: LocalVoiceCaptureAdmission,
   captureAttempt: LocalVoiceCaptureAttempt,
   provider: EndpointDrivenCaptureProvider,
+  playbackInput?: 'stop_only' | 'submit',
 ): void {
   const precedingTurn = inFlight;
   if (precedingTurn && !activeNativePermissionInput?.canAccept()) return;
 
-  const operation = stopSttAndSend(admission, captureAttempt, provider).finally(() => {
+  const operation = stopSttAndSend(admission, captureAttempt, provider, playbackInput).finally(() => {
     if (inFlight === operation) {
       inFlight = null;
     }
@@ -767,7 +769,7 @@ function handleRuntimeOwnedEndpointSignal(signal: TurnEndpointSignal): boolean {
     const precedingTurn = inFlight;
     fireAndForget(
       (async () => {
-        const interrupted = await bargeInController.handleUserSpeechDuringPlayback({
+        const playbackInput = await bargeInController.handleUserSpeechDuringPlayback({
           sessionId: signal.sessionId,
           source: signal.source,
           transcript: signal.transcript,
@@ -777,13 +779,13 @@ function handleRuntimeOwnedEndpointSignal(signal: TurnEndpointSignal): boolean {
           bargeInEnabled: isVoiceBargeInEnabled(settings),
         });
         if (!isCaptureInputEnabled(admission, captureAttempt)) return;
-        if (interrupted) {
+        if (playbackInput !== 'ignored') {
           // Playback settles the preceding send. Keep the recognizer which
           // produced this utterance; manual input remains buffered for Send.
           await precedingTurn?.catch(() => {});
           if (!isCaptureInputEnabled(admission, captureAttempt)) return;
-          if (captureAttempt.handsFree) {
-            beginEndpointDrivenStopAndSend(admission, captureAttempt, provider);
+          if (captureAttempt.handsFree || playbackInput === 'stop_only') {
+            beginEndpointDrivenStopAndSend(admission, captureAttempt, provider, playbackInput);
           }
         } else {
           // Endpoint controllers consume one utterance. Discard a suppressed
@@ -1338,6 +1340,7 @@ async function stopSttAndSend(
   admission: LocalVoiceCaptureAdmission,
   captureAttempt: LocalVoiceCaptureAttempt,
   provider: Extract<LocalVoiceCaptureProvider, 'device' | 'local_neural'>,
+  playbackInput?: 'stop_only' | 'submit',
 ): Promise<void> {
   const sessionId = captureAttempt.controlSessionId;
   if (!isCaptureAttemptCurrent(admission, captureAttempt)) {
@@ -1394,6 +1397,18 @@ async function stopSttAndSend(
   if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
   if (await deliverTranscriptToComposer(admission, captureAttempt, endpointDecision.transcript,
     () => maybeRearmHandsFreeCapture(admission, endpointDecision.followUp))) return;
+
+  const control = playbackInput === undefined
+    ? resolveDirectedVoicePlaybackControl(endpointDecision.transcript)
+    : null;
+  if (playbackInput === 'stop_only' || control === 'stop' || control === 'stop_speaking') {
+    if (!await maybeRearmHandsFreeCapture(admission, endpointDecision.followUp)
+      && isCaptureAttemptCurrent(admission, captureAttempt)) {
+      transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
+      await resumeNativeVoiceListening(admission, captureAttempt);
+    }
+    return;
+  }
 
   await runVoiceTurnWithSendFailureHandling(sessionId, (signal) =>
     dispatch({
