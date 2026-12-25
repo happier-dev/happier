@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SessionAwarenessProjectionV1Schema } from '@happier-dev/protocol';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,6 +19,7 @@ import {
     createAccountEncryptionCurrentnessFixture,
     createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 
 const PLUGIN_ID = 'acme.external.lane09-awareness';
@@ -70,6 +72,9 @@ describe('installed external plugin Lane 09 awareness Action', () => {
             });
             return createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' });
         });
+        home.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async (request) => (
+            absentAccountPluginAvailabilityHttpResponse(new URL(request.url, homeUrl).href, request.body)?.data
+        ));
         const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
         let registry: ResolvedExecutablePluginRuntimeRegistry | null = null;
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
@@ -148,7 +153,9 @@ describe('installed external plugin Lane 09 awareness Action', () => {
                 },
             });
 
-            const resolvedContributes = await resolveMergedContributionRegistry({ happyHomeDir });
+            const resolvedContributes = await runWithServerHttpBaseUrl(homeUrl, () => (
+                resolveMergedContributionRegistry({ happyHomeDir })
+            ));
             const contributes = Object.freeze({
                 ...resolvedContributes,
                 materializationIdsByPluginId: Object.freeze({
