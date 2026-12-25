@@ -62,6 +62,7 @@ import {
     refuseExternalActionExecutionRequest,
     type DeploymentChildHttpRefusalReason,
 } from "@/app/auth/externalActionExecutionAuthorization";
+import { projectHttpAnswerForRequester } from "@/app/session/access/embedVisitorFailureProjection";
 
 /** Account and declared Session-purpose routes without custom restricted-error configuration. */
 export const AccountRouteAuthenticationForbiddenResponseSchema = z.union([
@@ -194,6 +195,11 @@ export function enableAuthentication(app: Fastify) {
                 await sendAuthenticationForbidden(reply, { error: "credential_origin_denied" });
             }
         })().then(() => done(), (err) => done(err as Error));
+    });
+
+    // An Embed's visitor reads the owner's Session; what an answer says about a failure leaves reduced.
+    app.addHook('preSerialization', (request, _reply, payload, done) => {
+        done(null, request.apiTokenPrincipal ? projectHttpAnswerForRequester(request, payload) : payload);
     });
 
     app.decorate('authenticate', async function (request: any, reply: any) {

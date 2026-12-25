@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { projectHttpAnswerForRequester } from '@/app/session/access/embedVisitorFailureProjection';
 import { readPreSerializedResponseJson } from './enableSchemaValidation';
 
 export function makeHttpEntityTag(bytes: string | Uint8Array): string {
@@ -78,11 +79,14 @@ type EntityTagReplyLike = Pick<FastifyReply, 'header' | 'code' | 'send'>
 
 /** Emit a strong content-exact ETag, canonical cache policy, and short-circuit matching conditional GETs with 304 (0 body bytes). */
 export function sendJsonWithHttpEntityTag<T>(
-    request: Pick<FastifyRequest, 'headers'>,
+    request: Pick<FastifyRequest, 'headers'> & Partial<Pick<FastifyRequest, 'apiTokenPrincipal'>>,
     reply: EntityTagReplyLike,
-    payload: T,
-    etag?: string,
+    answer: T,
+    answerEtag?: string,
 ) {
+    const payload = projectHttpAnswerForRequester(request, answer);
+    // A tag made from the full answer never names a reduced one.
+    const etag = payload === answer ? answerEtag : undefined;
     if (etag !== undefined) {
         const { notModified } = applyHttpEntityTagPolicy(request, reply, { etag });
         if (notModified) {

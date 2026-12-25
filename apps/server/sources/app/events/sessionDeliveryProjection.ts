@@ -8,6 +8,8 @@ import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@h
 import { appliesDurableMessageAppends, consumesSessionLatestMessage, consumesSessionPersonalEvents, readSessionSocketConsumption } from '@/app/api/socket/sessionConsumption';
 import { readAccountStoredContentCompatibilityForSocketData } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
+import { projectExecutionRunUpdateForVisitor, projectSessionUpdateBodyForVisitor } from '@/app/session/access/embedVisitorFailureProjection';
+import { readEmbedVisitorSender } from '@/app/session/access/sessionAccessAuthentication';
 import { log } from '@/utils/logging/log';
 import type { SocketRoomEventName } from './socketRoomEmitter';
 
@@ -18,6 +20,7 @@ const omittedMetadataProjectionByDelivery = new WeakMap<object, unknown>();
 const deltaProjectionByDelivery = new WeakMap<object, unknown>();
 const strippedAppendProjectionByDelivery = new WeakMap<object, unknown>();
 const apiTokenViewerProjectionByDelivery = new WeakMap<object, unknown>();
+const embedVisitorProjectionByDelivery = new WeakMap<object, unknown>();
 const turnWaitingProjectionByDelivery = new WeakMap<object, unknown>();
 const viewerOnlySessionUpdateByDelivery = new WeakMap<object, boolean>();
 
@@ -41,14 +44,20 @@ function projectPayloadForSocket(data: Socket['data'], payload: unknown): unknow
     }
     if (data.authTokenKind !== 'api_token' || !payload || typeof payload !== 'object') return payload;
     const container = payload as Readonly<Record<string, unknown>>;
+    if (container.type === 'execution-run-updated' && readEmbedVisitorSender(data.apiTokenPrincipal)) {
+        return projectOncePerDelivery(embedVisitorProjectionByDelivery, container, () => projectExecutionRunUpdateForVisitor(container));
+    }
     const body = container.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) return payload;
     const update = body as Readonly<Record<string, unknown>>;
-    if (update.t !== 'update-session' || !('access' in update)) return payload;
-    return projectOncePerDelivery(apiTokenViewerProjectionByDelivery, container, () => {
-        const { access: _access, ...viewerBody } = update;
-        return { ...container, body: viewerBody };
-    });
+    const viewed = update.t !== 'update-session' || !('access' in update) ? container
+        : projectOncePerDelivery(apiTokenViewerProjectionByDelivery, container, () => {
+            const { access: _access, ...viewerBody } = update;
+            return { ...container, body: viewerBody };
+        }) as typeof container;
+    if (!readEmbedVisitorSender(data.apiTokenPrincipal)) return viewed;
+    return projectOncePerDelivery(embedVisitorProjectionByDelivery, viewed, () =>
+        ({ ...viewed, body: projectSessionUpdateBodyForVisitor(viewed.body as Readonly<Record<string, unknown>>) }));
 }
 
 /** Live transcript segments: delivered to UI consumers only through admitted live demand. */

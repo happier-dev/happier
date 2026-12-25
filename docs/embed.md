@@ -177,6 +177,13 @@ you trust the dashboard backend and page code to access.
 Revocation ends future credential access and cascades to
 children; it cannot recall keys or content already disclosed.
 
+A visitor's credential reads the owner's Session. Where an HTTP answer or a live update leaves Home for it, Home reduces
+every failure in a Session, turn, message or Pending row to whether writing again can help
+(`projectSessionRuntimeIssueForVisitorV1`, applied by `embedVisitorFailureProjection.ts`): no Provider, account, plan or computer.
+A visitor's entity tag names the reduced answer. The owner and people the Session is shared with read the full failure.
+A row in an encrypted transcript is sealed with the Session key the frame holds, so Home can't reduce it: the frame shows
+the short sentence, but the visitor's browser can read the row's full failure.
+
 Plain in-frame new-chat creation sends the preserved draft after the Session
 credential exchange completes. On an encrypted Account the new-chat credential also
 carries `proof`, which the frame uses to seal and sign its start

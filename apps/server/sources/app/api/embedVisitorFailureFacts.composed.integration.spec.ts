@@ -1,0 +1,190 @@
+import Fastify from "fastify";
+import { randomUUID } from "node:crypto";
+import { Server } from "socket.io";
+import { io as ioClient } from "socket.io-client";
+import tweetnacl from "tweetnacl";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
+import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from "@happier-dev/protocol/embed";
+import type { SessionRuntimeIssueV1 } from "@happier-dev/protocol/sessions/control/runtimeIssueV1";
+
+import { auth } from "@/app/auth/auth";
+import { eventRouter } from "@/app/events/eventRouter";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
+import { publishSessionTurnMutationUpdate } from "@/app/session/turns/publishSessionTurnMutationUpdate";
+import { db } from "@/storage/db";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { registerAccountApiTokenManagementRoutes } from "./routes/auth/registerAccountApiTokenManagementRoutes";
+import { changesRoutes } from "./routes/changes/changesRoutes";
+import { sessionPendingRoutes } from "./routes/session/pendingRoutes";
+import { sessionRoutes } from "./routes/session/sessionRoutes";
+import { startSocket } from "./socket";
+import type { Fastify as AppFastify } from "./types";
+import { enableAuthentication } from "./utils/enableAuthentication";
+import { enableSchemaValidation } from "./utils/enableSchemaValidation";
+import { projectRuntimeIssueForServer } from "../../../../cli/src/api/session/client/transport/mutations/projectRuntimeIssueForServer";
+
+/** Every fact of the owner in the failure below, each with its own marker. */
+const issue = projectRuntimeIssueForServer({
+    v: 1, scope: "primary_session", status: "failed", code: "usage_limit", source: "usage_limit", occurredAt: 1_000, agentId: "codex",
+    agentTurnId: "native-turn-1", sanitizedPreview: "MARK-PREVIEW on MARK-MACHINE in /MARK-PATH",
+    usageLimit: { v: 1, resetAtMs: 9_000, retryAfterMs: null, quotaScope: "account", recoverability: "switch_account",
+        providerLimitId: "MARK-LIMIT", planType: "MARK-PLAN", utilization: 97,
+        connectedService: { serviceId: "openai-codex", profileId: "MARK-PROFILE", groupId: "MARK-GROUP" } },
+    failureCause: { phase: "turn", failureReason: "usage_limit", providerErrorCode: "MARK-PROVIDERCODE", providerErrorMessage: "MARK-PROVIDERTEXT",
+        requestId: "MARK-REQUEST" },
+} satisfies SessionRuntimeIssueV1);
+const text = "Codex turn failed: MARK-TEXT";
+
+describe("what an Embed's visitor reads about a failed answer", () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-embed-failure-", initAuth: true, initEncrypt: true,
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: "", HAPPIER_SOCKET_ADAPTER: "memory", HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" } });
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
+
+    it("tells the visitor nothing of the owner, and the owner everything", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain", username: "mark-username" } });
+        const signed = await auth.createToken(owner.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const headers = (token: string) => ({ authorization: `Bearer ${token}`, ...(token === signed ? {} : { origin: "https://embed.test" }),
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) });
+        const app = Fastify({ logger: false }) as AppFastify;
+        enableSchemaValidation(app as never);
+        enableAuthentication(app);
+        registerAccountApiTokenManagementRoutes(app);
+        sessionRoutes(app);
+        sessionPendingRoutes(app);
+        changesRoutes(app);
+        startSocket(app);
+        const io = app.machineDaemonPresence;
+        if (!(io instanceof Server)) throw new Error("Missing socket test server");
+        const endpoint = await app.listen({ port: 0, host: "127.0.0.1" });
+        const sockets: ReturnType<typeof ioClient>[] = [];
+        try {
+            const written = await app.inject({ method: "POST", url: "/v1/sessions", headers: headers(signed),
+                payload: { tag: randomUUID(), encryptionMode: "plain", metadataLayoutVersion: 1, sharedMetadata: { ciphertext: '{"v":1}' },
+                    ownerMetadata: { t: "plain", v: { v: 1, workspace: { path: "/MARK-OWNERPATH", host: "MARK-OWNERHOST" } } },
+                    agentState: null, dataEncryptionKey: null } });
+            expect(written.statusCode, written.body).toBe(200);
+            const sessionId = written.json().session.id as string;
+
+            const embedConfig = EmbedConfigV1Schema.parse({ v: 1, ui: { attachments: false }, newChat: null,
+                organization: { folderId: null, tagIds: [] }, style: null });
+            const parent = await auth.createApiToken({ accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, "Embed"),
+                embedConfig, grant: buildEmbedParentGrantV1({ send: true, approve: false, changeModel: false, models: null,
+                    permissionModes: null, sites: ["https://embed.test"], create: null }, embedConfig) });
+            const { connect } = await import("../../../../../packages/sdk/src/connect");
+            const sdk = connect({ endpoint, token: parent.token });
+            const visitor = await sdk.embed.createCredential({ sessionId, expiresInSeconds: 600,
+                embedPublicKey: Buffer.from(tweetnacl.box.keyPair().publicKey).toString("base64url") }).finally(() => sdk.close());
+
+            const listen = async (auth_: Record<string, unknown>) => {
+                const socket = ioClient(endpoint, { path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
+                    ...(auth_.token === signed ? {} : { extraHeaders: { origin: "https://embed.test" } }), auth: auth_ });
+                sockets.push(socket);
+                const updates: unknown[] = [];
+                socket.on("update", update => updates.push(update));
+                socket.on("ephemeral", update => updates.push(update));
+                await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("connect_error", reject); socket.connect(); });
+                await vi.waitFor(() => expect(io.sockets.sockets.get(socket.id!)?.rooms.has(`session:${sessionId}:${owner.id}`)).toBe(true));
+                return updates;
+            };
+            const visitorUpdates = await listen({ token: visitor.token, clientType: "session-scoped", sessionId, clientPurpose: "sync" });
+            const ownerUpdates = await listen({ token: signed, clientType: "session-scoped", sessionId, clientPurpose: "sync" });
+
+            const content = (value: unknown) => ({ t: "plain", v: value });
+            const asOwner = headers(signed);
+            const row = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/messages`, headers: asOwner, payload: {
+                localId: "failure-row", messageRole: "agent", content: content({ role: "agent",
+                    content: { type: "acp", provider: "codex", data: { type: "message", message: text } },
+                    meta: { source: "runtime", runtimeIssueCode: issue.code, runtimeIssueSource: issue.source, runtimeIssueV1: issue, runtimeIssueProvider: "codex", runtimeIssueProviderTurnId: "MARK-TURN" } }) } });
+            expect(row.statusCode, row.body).toBe(200);
+            const pending = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/pending`, headers: headers(visitor.token), payload: {
+                localId: "visitor-input", messageRole: "user", content: content({ role: "user", content: { type: "text", text: "hello" } }) } });
+            expect(pending.statusCode, pending.body).toBe(200);
+            const blocked = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/pending/visitor-input/delivery/block`, headers: asOwner,
+                payload: { reason: "provider_rejected_before_acceptance", runtimeIssueV1: issue } });
+            expect(blocked.statusCode, blocked.body).toBe(200);
+            const authentication = createPresentUserSessionAccessAuthentication();
+            const turnId = randomUUID();
+            for (const mutation of [{ action: "begin" as const }, { action: "fail" as const, issue }]) {
+                const result = await applySessionTurnMutation({ actorUserId: owner.id, authentication,
+                    mutation: { v: 1, sessionId, turnId, mutationId: randomUUID(), observedAt: Date.now(), ...mutation } });
+                if (!result.ok) throw new Error(JSON.stringify(result));
+                await publishSessionTurnMutationUpdate({ sessionId, actorUserId: owner.id, result });
+            }
+            eventRouter.emitEphemeral({ userId: owner.id, recipientFilter: { type: "all-interested-in-session", sessionId }, payload: {
+                type: "execution-run-updated", sessionId, run: { runId: "run-1", status: "failed", error: { code: issue.code, runtimeIssueV1: issue } } as never } });
+            await vi.waitFor(() => { for (const seen of [ownerUpdates, visitorUpdates]) expect(JSON.stringify(seen)).toContain('"run-1"'); });
+            await vi.waitFor(() => { for (const seen of [ownerUpdates, visitorUpdates]) expect(JSON.stringify(seen)).toContain('"latestTurnStatus":"failed"'); });
+            const read = async (url: string, token = visitor.token, known?: string) => {
+                const response = await app.inject({ method: "GET", url, headers: { ...headers(token), ...(known ? { "if-none-match": known } : {}) } });
+                return { status: response.statusCode, body: response.body, tag: response.headers.etag as string | undefined };
+            };
+            const urls = {
+                session: `/v2/sessions/${sessionId}?accessProjectionVersion=1`, turns: `/v1/sessions/${sessionId}/turns`,
+                messages: `/v1/sessions/${sessionId}/messages`, messageByLocalId: `/v2/sessions/${sessionId}/messages/by-local-id/failure-row`,
+                pending: `/v2/sessions/${sessionId}/pending?includeDiscarded=true`,
+            };
+            // The owner's folder and computer in the Session's own metadata (MARK-OWNER…) are not part of the failure.
+            const facts = (body: string) => [...new Set(body.match(/MARK-(?!OWNER)[A-Z]+|"agentId":"codex"|"planType"|"quotaScope"/g) ?? [])].sort();
+            const factsOf = async (token: string, updates: unknown[]) => {
+                const found: Record<string, string[]> = { live: facts(JSON.stringify(updates)) };
+                for (const [name, url] of Object.entries(urls)) {
+                    const { status, body } = await read(url, token);
+                    expect(status, `${name} ${body}`).toBe(200);
+                    found[name] = facts(body);
+                }
+                return found;
+            };
+            const none = { live: [], session: [], turns: [], messages: [], messageByLocalId: [], pending: [] };
+            for (const found of Object.values(await factsOf(signed, ownerUpdates))) expect(found).toContain("MARK-PROVIDERCODE");
+            expect(await factsOf(visitor.token, visitorUpdates)).toEqual(none);
+
+            // The visitor still learns that the answer failed, and that writing again doesn't help now.
+            const reduced = { v: 1, scope: "primary_session", status: "failed", source: "unknown", occurredAt: 1_000,
+                code: "answer_failed_for_now", agentTurnId: "native-turn-1" };
+            const asVisitor = async (url: string) => JSON.parse((await read(url)).body);
+            expect((await asVisitor(urls.session)).session.lastRuntimeIssue).toEqual(reduced);
+            expect((await asVisitor(urls.turns)).turns[0].lastRuntimeIssue).toEqual(reduced);
+            const { agentTurnId: _notStoredWithPending, ...reducedPending } = reduced;
+            expect((await asVisitor(urls.pending)).pending[0].deliveryStatus)
+                .toEqual({ status: "blocked", reason: "provider_rejected_before_acceptance", runtimeIssueV1: reducedPending });
+            for (const message of [(await asVisitor(urls.messages)).messages.find((entry: { localId: string }) => entry.localId === "failure-row"),
+                (await asVisitor(urls.messageByLocalId)).message]) {
+                expect(message.content.v.content.data.message).toBe("The answer failed.");
+                expect(message.content.v.meta).toEqual({ source: "runtime", runtimeIssueCode: "answer_failed_for_now", runtimeIssueV1: reduced });
+            }
+            const live = (type: string) => visitorUpdates.map(update => (update as { body?: Record<string, any> }).body).filter(body => body?.t === type);
+            expect(live("update-session").map(body => body?.lastRuntimeIssue).filter(Boolean)).toEqual([reduced]);
+            expect(live("new-message").find(body => body?.message.localId === "failure-row")?.message.content.v.meta.runtimeIssueV1).toEqual(reduced);
+
+            // A kept answer never crosses between the two, while each finds their own again.
+            for (const url of [urls.session, urls.turns, urls.messages, urls.pending]) {
+                const [ownerTag, visitorTag] = [(await read(url, signed)).tag, (await read(url)).tag];
+                expect(ownerTag, url).toBeTruthy();
+                expect(visitorTag, url).not.toBe(ownerTag);
+                expect((await read(url, visitor.token, ownerTag)).status, url).toBe(200);
+                expect((await read(url, signed, visitorTag)).status, url).toBe(200);
+                expect((await read(url, visitor.token, visitorTag)).status, url).toBe(304);
+                expect((await read(url, signed, ownerTag)).status, url).toBe(304);
+            }
+
+            // A page that was away connects again, reads what changed and then the rows it missed.
+            const visitorAgain = await listen({ token: visitor.token, clientType: "session-scoped", sessionId, clientPurpose: "sync" });
+            const changes = await read(`/v2/changes?after=0&limit=200&sessionId=${sessionId}`);
+            expect(changes.status, changes.body).toBe(200);
+            const missed = await read(`/v1/sessions/${sessionId}/messages?afterSeq=0`);
+            expect(missed.status, missed.body).toBe(200);
+            expect(missed.body).toContain("answer_failed_for_now");
+            expect(facts(JSON.stringify(visitorAgain) + changes.body + missed.body)).toEqual([]);
+        } finally {
+            for (const socket of sockets) socket.close();
+            await io.close();
+            await app.close();
+        }
+    }, 120_000);
+});
