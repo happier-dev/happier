@@ -486,8 +486,10 @@ run_there() {
       wait
       name=$(cd "$own" && grep -Ex '[0-9]+' probe.* /dev/null | sort -t: -k2,2rn | sed -n '1s/^probe\.\(.*\):.*/\1/p')
       if [ -z "$name" ]; then
-        [ -n "${said-}" ] || { say 'every worker is full; waiting'; for one in "$own"/probe.*; do say "  ${one##*/probe.}: $(tail -n 1 "$one" | grep . || echo 'no answer')"; done; }
-        said=1; sleep 10; continue
+        why=$(for one in "$own"/probe.*; do echo "  ${one##*/probe.}: $(tail -n 1 "$one" | grep . || echo 'no answer')"; done)
+        # Said again when a reason changes; numbers do all the time.
+        [ "${why//[0-9]/}" = "${said-}" ] || { say 'every worker is full; waiting'; echo "$why" >&2; }
+        said=${why//[0-9]/}; sleep 10; continue
       fi
     fi
     IFS=$'\t' read -r _ host ssh_config places small path _ < <(awk -F '\t' -v name="$name" '$1 == name' "$own/workers")

@@ -430,6 +430,9 @@ test('a run that waits says of each worker why it cannot take it', { skip, timeo
   assert.match(said, /full: 14 GB of disk free, needs 15\n/);
   assert.match(said, /gone: no answer\n/);
   assert.match(said, /taken: all 1 places for large runs are taken\n/);
+  // When a reason changes, it says so again; other numbers alone are no news.
+  writeFileSync(join(base, 'disk/df'), '#!/bin/sh\necho head; echo disk 0 0 500000000 0% /\n', { mode: 0o755 });
+  while (!/full: all 1 places for large runs are taken\n/.test(said)) await sleep(50, null, { signal: t.signal });
   // The list is read again at each try: this run goes to a worker that was added while it waited, not to one taken off.
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: ['added'] },
     targets: [target('full', join(base, 'taken')), { ...target('added', join(base, 'taken')), places: 2 }] }));
