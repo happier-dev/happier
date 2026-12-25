@@ -409,6 +409,67 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('Outside the reported top pages');
   });
 
+  it('refreshes an open deploy’s Search impact when Search Console sync supplies final days', async () => {
+    const boundary = handlers(false, []);
+    const deploy = CRAWLS[0]!;
+    function snapshot(items: typeof CRAWLS, searchSyncedAt: number) {
+      const bytes = new TextEncoder().encode(JSON.stringify({ items, searchSyncedAt }));
+      return { ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    }
+    let content = snapshot(CRAWLS, NOW);
+    const readResource = vi.fn(async () => content);
+    const finalComparison = Promise.withResolvers<JsonValue>();
+    const readComparison = vi.fn(async () => content === syncedHistory
+      ? finalComparison.promise
+      : json({ deployComparison: { status: 'awaiting_final_data', changes: [] } }));
+    const syncedHistory = snapshot(CRAWLS, NOW + 1);
+    const executeAction = async (call: PluginUiTestkitExecuteActionInput) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.gscSync) {
+        content = syncedHistory;
+        mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, content.digest);
+        return json({ latestFinalDate: '2026-12-08', dailyRows: 7, queries: 0, pages: 1 });
+      }
+      if (localId === SEO_ACTION_IDS.gscReport &&
+          (call.input as { compareDeployCrawlId?: string }).compareDeployCrawlId === deploy.crawlId) {
+        return readComparison();
+      }
+      return boundary.executeAction(call);
+    };
+    const publish = () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, content.digest);
+    const pending = 'Final Search Console data is still needed for both comparison periods.';
+
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={deploy.siteId} now={NOW} />,
+      { ...boundary, executeAction, readResource, watchResource: () => ({ digest: content.digest }) });
+    await settle(mounted, '11.7k');
+    mounted.measure('seo-overview-chart', 900);
+    await mounted.pressByName(deploy.commitSha!.slice(0, 7));
+    await mounted.pressByName('Search impact');
+    expect(mounted.text()).toContain(pending);
+    expect(readComparison).toHaveBeenCalledOnce();
+
+    const historyReads = readResource.mock.calls.length;
+    content = snapshot([{ ...deploy, pagesTotal: deploy.pagesTotal + 1 }, ...CRAWLS.slice(1)], NOW);
+    await act(async () => publish());
+    expect(readResource).toHaveBeenCalledTimes(historyReads + 1);
+    expect(readComparison).toHaveBeenCalledOnce();
+
+    await selectSiteAction(mounted, 'Sync Search Console now');
+    await vi.waitFor(() => expect(readResource).toHaveBeenCalledTimes(historyReads + 2));
+    expect(readComparison).toHaveBeenCalledTimes(2);
+    expect(mounted.text()).toContain(pending);
+    await act(async () => finalComparison.resolve(json({ deployComparison: {
+      status: 'comparable', incomplete: false,
+      before: { startDate: '2026-11-25', endDate: '2026-12-01' },
+      after: { startDate: '2026-12-02', endDate: '2026-12-08' },
+      changes: [{ url: 'https://site.example/guide', impressionsDelta: -26 }],
+    } })));
+    expect(mounted.text()).toContain('/guide');
+    expect(mounted.text()).toContain('−26');
+    expect(mounted.text()).not.toContain(pending);
+    expect(readComparison).toHaveBeenCalledTimes(2);
+  });
+
   it('offers no country choice without countries, and no metrics lookup without a provider that has metrics', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {

@@ -119,13 +119,14 @@ function parseHistory(content: Readonly<{ bytes: Uint8Array }> | undefined): Seo
   }
 }
 
-function DeploySearchImpact({ crawlId, read }: Readonly<{
+function DeploySearchImpact({ crawlId, read, reportRevision }: Readonly<{
   crawlId: string;
+  reportRevision: number;
   read: (crawlId: string, signal: AbortSignal) => Promise<SeoDeployComparisonReport['deployComparison']>;
 }>) {
   const words = useSeoWords();
   const { text } = words;
-  const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId], true);
+  const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId, reportRevision]);
   if (comparison.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingSearchImpact', 'Reading Search impact')} />;
   if (comparison.kind === 'failed') return <Action.Failure layout="centered" execution={comparison.failure} title={text('plugins.seo.ui.searchImpactCouldNotBe', 'Search impact could not be read')} onRetry={retry} />;
   const value = comparison.value;
@@ -637,7 +638,14 @@ export function SeoSiteSurface(
             setTab('audit');
           }}
           {...(searchAccountId && site.gscProperty ? {
-            renderDeploySearchImpact: (crawlId: string) => <DeploySearchImpact crawlId={crawlId} read={readDeployImpact} />,
+            renderDeploySearchImpact: (crawlId: string) => (
+              <DeploySearchImpact
+                key={JSON.stringify([crawlId, device, searchAccountId])}
+                crawlId={crawlId}
+                read={readDeployImpact}
+                reportRevision={historyBaseline.reportRevision}
+              />
+            ),
           } : {})}
           onOpenAudit={() => {
             setAuditMode('audit');
