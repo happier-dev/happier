@@ -17,7 +17,9 @@ import {
   createVoiceProviderSettingsCatalog,
   HAPPIER_HOSTED_VOICE_PROVIDER_ID,
   PREVIOUS_HOSTED_VOICE_PROVIDER_ID,
+  QUALIFIED_ELEVENLABS_PROVIDER_ID,
   migrateHostedVoiceProviderEnvelope,
+  migrateReleasedHostedVoiceEnvelope,
   type VoiceProviderSettingsOwner,
   type BundledVoiceSettingsContribution,
   type VoiceProviderLegacyRootMigration,
@@ -762,6 +764,10 @@ function voiceSettingsParse(
   }
 
   if (isCompleteUntouchedHostedDefault(raw)) base.providerId = null;
+
+  if (migrateReleasedHostedVoiceEnvelope(base.providers) && base.providerId === QUALIFIED_ELEVENLABS_PROVIDER_ID) {
+    base.providerId = VoiceProviderIdSchema.parse(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+  }
 
   if (migrateHostedVoiceProviderEnvelope(
     base.providers,

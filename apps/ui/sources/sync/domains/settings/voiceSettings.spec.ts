@@ -10,6 +10,8 @@ import {
   voiceSettingsDefaults,
   voiceSettingsParse,
 } from './voiceSettings';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/hostedConversation';
+import { capturedPredecessorVoice } from './voiceSettings.predecessorVectors';
 import { DEFAULT_ELEVENLABS_VOICE_ID } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
 import { settingsParse } from './settings';
 import { resolveVoiceTurnStreamReadConfig } from '@/voice/agent/resolveVoiceTurnStreamReadConfig';
@@ -538,6 +540,29 @@ describe('voiceSettings', () => {
     });
   });
 
+  it.each([
+    ['happier', HAPPIER_HOSTED_VOICE_PROVIDER_ID],
+    ['byo', elevenLabsProviderId],
+  ])('reads a 0.2 choice paid as %s once, and keeps the own ElevenLabs key and Agent', (billingMode, providerId) => {
+    const voice = structuredClone(capturedPredecessorVoice('e2ee')) as { adapters: { realtime_elevenlabs: Record<string, unknown> } };
+    voice.adapters.realtime_elevenlabs.billingMode = billingMode;
+
+    const account = settingsParse({ voice });
+    // The stored 0.2 value stays until the next save, and the saved form is read again.
+    for (const read of [voiceSettingsParse(voice), account.voice, voiceSettingsParse(account.voiceSettingsV1), voiceSettingsParse(account.voice)]) {
+      expect(read.providerId).toBe(providerId);
+    }
+    expect(readVoiceProviderSettingsConfig(account.voice, elevenLabsProviderId)).toMatchObject({ billingMode: 'byo', agentId: 'agent-real' });
+    expect(voiceSettingsParse({ ...account.voice, providerId: elevenLabsProviderId }).providerId).toBe(elevenLabsProviderId);
+  });
+
+  it('leaves another 0.2 selection alone when only the unused ElevenLabs block says Happier', () => {
+    const voice = structuredClone(capturedPredecessorVoice('plain')) as { adapters: { realtime_elevenlabs: Record<string, unknown> } };
+    voice.adapters.realtime_elevenlabs.billingMode = 'happier';
+    expect(voiceSettingsParse({ ...voice, providerId: 'local_conversation' }).providerId).toBe('local_conversation');
+    expect(voiceSettingsParse({ ...voice, providerId: 'off' }).providerId).toBeNull();
+  });
+
   it('does not expose legacy adapters on canonical parse results while preserving legacy boundary migration', () => {
     const canonical = voiceSettingsParse({ providerId: 'realtime_elevenlabs' });
 
@@ -742,7 +767,8 @@ describe('voiceSettings', () => {
       },
     });
 
-    expect(parsed.providerId).toBe(elevenLabsProviderId);
+    // A 0.2 block without a stored mode was paid by Happier.
+    expect(parsed.providerId).toBe(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
   });
 
   it('does not migrate an inactive realtime welcome preference onto local-direct voice', () => {

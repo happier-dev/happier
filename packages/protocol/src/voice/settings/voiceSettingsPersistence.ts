@@ -16,6 +16,7 @@ import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '../../backend
 import { stripMigratedSessionOrganizationSettings } from '../../account/settings/accountSettingsLegacyCleanup.js';
 import type { VoiceSettings, VoiceSettingsOwner } from './voiceSettings.js';
 import { VoiceLocalConversationSchema } from './localConversation.js';
+import { QUALIFIED_ELEVENLABS_PROVIDER_ID } from './providerSettings.js';
 import { migrateLegacySpeechProviderConfig } from './migrations/speechProviders.js';
 import { migrateLegacyVoiceOpenAiChatProvider, resolveLegacyVoiceOpenAiChatImportState } from './legacyOpenAiChatProviderMigration.js';
 import {
@@ -48,7 +49,6 @@ const PREDECESSOR_VOICE_PROVIDER_IDS = new Set([
     'local_conversation',
 ]);
 const PREDECESSOR_OWNED_CREDENTIAL_PROVIDER_ID = 'realtime_elevenlabs';
-const QUALIFIED_ELEVENLABS_PROVIDER_ID = 'happier.voice.elevenlabs/realtime-elevenlabs';
 const QUALIFIED_OPENAI_COMPAT_STT_PROVIDER_ID = 'happier.voice.openai-compat/stt';
 const QUALIFIED_OPENAI_COMPAT_TTS_PROVIDER_ID = 'happier.voice.openai-compat/tts';
 const PREDECESSOR_SPEECH_CONFIGS = [

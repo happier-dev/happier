@@ -62,6 +62,17 @@ export function migrateHostedVoiceProviderEnvelope(
   return true;
 }
 
+export const QUALIFIED_ELEVENLABS_PROVIDER_ID = 'happier.voice.elevenlabs/realtime-elevenlabs';
+
+/** 0.2 stored Happier Voice as ElevenLabs paid by Happier. The envelope keeps the own Agent; the mode is read once. */
+export function migrateReleasedHostedVoiceEnvelope(providers: Record<string, VoiceProviderSettingsEnvelopeV1>): boolean {
+  const released = providers[QUALIFIED_ELEVENLABS_PROVIDER_ID];
+  if (!released || typeof released.config !== 'object' || released.config === null
+    || !('billingMode' in released.config) || released.config.billingMode !== 'happier') return false;
+  providers[QUALIFIED_ELEVENLABS_PROVIDER_ID] = { ...released, config: { ...released.config, billingMode: 'byo' } };
+  return true;
+}
+
 export type VoiceProviderLegacyRootMigration = ReleasedVoiceLegacyRootMigration;
 
 export type VoiceProviderLegacyProjectionContext = Omit<ReleasedVoiceLegacyProjectionContext, 'resolveCredential'> & Readonly<{

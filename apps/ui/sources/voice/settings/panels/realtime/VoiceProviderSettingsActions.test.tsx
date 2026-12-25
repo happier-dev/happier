@@ -233,7 +233,7 @@ describe('VoiceProviderSettingsActions', () => {
             state.conflict = null;
             const current = storage.getState().settings;
             accountFixture.replaceSettings(providerChanged
-              ? withProviderConfig(current, { ...state.config, billingMode: 'happier' })
+              ? withProviderConfig(current, { ...state.config, tts: { ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS.tts, modelId: 'model-from-another-device' } })
               : settingsParse({ ...current, analyticsOptOut: !current.analyticsOptOut }),
               { version: state.settingsVersion + 1, publish: false });
           }
@@ -577,7 +577,7 @@ describe('VoiceProviderSettingsActions', () => {
       if (!state.advanceDuringPreparation || snapshot.settingsVersion !== beforePreparationVersion + 1) return;
       state.advanceDuringPreparation = false;
       accountFixture.replaceSettings(withProviderConfig(snapshot.settings, {
-        ...state.config, billingMode: 'happier', tts: {
+        ...state.config, tts: {
           ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS.tts,
           voiceSettings: { ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS.tts.voiceSettings, stability: 0.25 },
         },
@@ -622,7 +622,6 @@ describe('VoiceProviderSettingsActions', () => {
     expect(await providerBody(created?.[1])).toMatchObject({ conversation_config: { tts: { stability: 0.25 } } });
     expect(revisionAtProvisioning).toBeTypeOf('number');
     expect(accountFixture.writes.at(-1)).toMatchObject({ expectedVersion: revisionAtProvisioning });
-    expect(state.config.billingMode).toBe('happier');
     expect(state.mutationAttempts).toBe(1);
   });
 
@@ -675,7 +674,7 @@ describe('VoiceProviderSettingsActions', () => {
     });
     expect(state.mutationApplied).toBe(false);
     expect(state.config.agentId).toBe('');
-    expect(state.config.billingMode).toBe('happier');
+    expect(state.config.tts).toMatchObject({ modelId: 'model-from-another-device' });
     expect(state.mutationAttempts).toBe(1);
     expect(nativeAlert.mock.calls.map(call => call.slice(0, 2))).toContainEqual([
       t('common.error'),
