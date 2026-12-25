@@ -28,6 +28,11 @@ export class InitialChangesCursor {
         await this.acquisition?.pending;
     }
 
+    /** The cut this start already read or is reading; null when there is none. */
+    async readCapture(): Promise<string | null> {
+        return this.acquisition?.cursor ?? await this.acquisition?.pending ?? null;
+    }
+
     async capture(params: Readonly<{
         serverId: string;
         serverUrl: string;

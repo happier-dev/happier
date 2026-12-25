@@ -9608,6 +9608,13 @@ class Sync {
                   if (reason === 'app-foreground' && this.socketStatus !== 'connected') {
                       this.postSubscriptionChangesCatchUpPending = true;
                   }
+                  // A connection can be up before bootstrap adopts its feed position. The lists are read
+                  // after that position, so a catch-up starts from it and doesn't read everything again.
+                  if (this.changesCursor === null) {
+                      const cursor = await this.initialChangesCursor.readCapture();
+                      if (!shouldContinue()) return;
+                      if (cursor !== null) this.changesCursor ??= cursor;
+                  }
                   const { status, refreshedByCatchUp } = await this.resumeViaChanges({
                       accountId,
                       shouldContinue,
