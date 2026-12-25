@@ -392,7 +392,8 @@ export function buildReviewPublicationSummaryV1(input: ReviewPublicationSummaryI
   const links = [openHref && publicationLink('Open in Happier', openHref),
     fixHref && publicationLink('Fix in Happier', fixHref)].filter(Boolean).join(' · ');
   return {
-    headingMarkdown: `**${verdictLabel} · ${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}**`,
+    // A review can hold only answers to earlier comments, or words: a count of none would deny them.
+    headingMarkdown: `**${[verdictLabel, findings.length > 0 && `${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}`].filter(Boolean).join(' · ')}**`,
     headRevision: input.headRevision,
     bodyMarkdown: [
       range ? `Review range: ${range.baseOid}..${range.headOid}` : '',

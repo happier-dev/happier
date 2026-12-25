@@ -116,6 +116,11 @@ Quality: 3/5 (median of 2). Reviewer scores: Claude 2, Codex 5.
 Reviewed with Happier`);
   });
 
+  it('leaves the count out of the headline when the review holds no new finding', () => {
+    expect(buildReviewPublicationSummaryV1({ verdict: { kind: 'comment', body: 'Round 3.' }, headRevision: '4f2c1a9', findings: [] })
+      .headingMarkdown).toBe('**Comment**');
+  });
+
   it('names the aggregation only when several reviewers scored the round', () => {
     const summary = (reviewers: readonly { displayName: string; score: number }[]) => buildReviewPublicationSummaryV1({
       verdict: { kind: 'comment', body: 'Looks fine.' }, headRevision: '4f2c1a9', findings: [],
