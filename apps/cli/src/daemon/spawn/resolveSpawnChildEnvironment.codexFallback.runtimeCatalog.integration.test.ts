@@ -4,6 +4,7 @@ import { basename, dirname } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveAgentCliManagedCommandPath } from '@/packagedRuntime/managedTools/agentCliResolution';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { resolveSpawnChildEnvironment } from './resolveSpawnChildEnvironment';
 import {
@@ -12,10 +13,9 @@ import {
 } from '@/rpc/handlers/registerSessionHandlers';
 
 const tempDirs = new Set<string>();
-const emptyPluginRuntimeRegistry = Object.freeze({
-  contributes: Object.freeze({ activationTargets: Object.freeze([]) }),
-  hookHandlersByHookId: new Map(),
-});
+const catalogRuntimeRegistry = () => ({
+  contributes: readAgentCatalogSnapshot(), agentRuntimesByAgentId: new Map(), hookHandlersByHookId: new Map(),
+}) as never;
 
 async function writeManagedExecutable(filePath: string, contents: string): Promise<void> {
   await writeExecutableShim({
@@ -61,6 +61,8 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
           ...(runtimeDescriptorV1?.agent.backendMode === 'acp' ? { HAPPIER_CODEX_BACKEND_MODE_CONFIRMED: 'acp' } : {}),
         }),
       },
+      // These starts are about what follows the Agent's own program and sign-in.
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
@@ -68,7 +70,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       connectedServiceAuth: null,
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
     if (!result.ok) return;
 
     expect(resolveRuntimePrerequisites).toHaveBeenCalledTimes(1);
@@ -99,6 +101,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       daemonSpawnHooks: {
         resolveRuntimePrerequisites,
       },
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
@@ -110,7 +113,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       },
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(resolveRuntimePrerequisites).toHaveBeenCalledTimes(1);
   });
 
@@ -143,6 +146,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
         resolveRuntimePrerequisites,
         augmentEnv: () => ({ HAPPIER_CODEX_BACKEND_MODE_AFTER_FALLBACK: 'mcp' }),
       },
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
@@ -177,7 +181,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
 
     expect(result).toEqual(expect.objectContaining({
       ok: false,
-      errorMessage: expect.stringContaining('Qwen CLI (qwen) is not available'),
+      errorMessage: expect.stringContaining('Qwen is not installed on this computer'),
     }));
   });
 
@@ -196,7 +200,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       profileEnvironmentVariables: {},
       daemonSpawnHooks: null,
       runtimePrerequisitesAlreadyResolved: true,
-      pluginRuntimeRegistry: emptyPluginRuntimeRegistry as never,
+      pluginRuntimeRegistry: catalogRuntimeRegistry(),
       processEnv: {
         HAPPIER_HOME_DIR: happyHomeDir,
         PATH: '',
@@ -207,7 +211,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       connectedServiceAuth: null,
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
   });
 
   it('uses the configured happy home when validating hookless managed provider CLIs', async () => {
@@ -225,7 +229,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       profileEnvironmentVariables: {},
       daemonSpawnHooks: null,
       runtimePrerequisitesAlreadyResolved: true,
-      pluginRuntimeRegistry: emptyPluginRuntimeRegistry as never,
+      pluginRuntimeRegistry: catalogRuntimeRegistry(),
       processEnv: {
         PATH: '',
       },
@@ -235,7 +239,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       connectedServiceAuth: null,
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
   });
 
   it('uses profile-provided provider CLI overrides when validating hookless built-in providers', async () => {
@@ -265,7 +269,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       connectedServiceAuth: null,
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
   });
 
   it('retains the exact non-secret launch spec selected by a profile Agent CLI override', async () => {
@@ -291,6 +295,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       daemonSpawnHooks: null,
       processEnv: {
         HAPPIER_CLAUDE_PATH: process.execPath,
+        ANTHROPIC_API_KEY: 'fixture-key',
         PATH: '',
       },
       logDebug: () => {},
@@ -299,7 +304,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       connectedServiceAuth: null,
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
     const launchSpec = (result as unknown as {
       agentCliLaunchSpec?: unknown;
     }).agentCliLaunchSpec;
@@ -308,6 +313,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       resolvedPath: profileClaudePath,
       command: profileClaudePath,
       args: [],
+      providerExitOwnership: 'direct',
     });
   });
 
@@ -344,7 +350,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
 
     expect(result).toEqual(expect.objectContaining({
       ok: false,
-      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
       errorMessage: expect.stringContaining('HAPPIER_CLAUDE_PATH is set but does not point'),
     }));
   });
@@ -443,7 +449,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
 
     expect(result).toEqual(expect.objectContaining({
       ok: false,
-      errorMessage: expect.stringContaining('Qwen CLI (qwen) is not available'),
+      errorMessage: expect.stringContaining('Qwen is not installed on this computer'),
     }));
     expect(augmentEnv).not.toHaveBeenCalled();
   });
@@ -475,6 +481,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
           ...(runtimeDescriptorV1?.agent.backendMode === 'appServer' ? { HAPPIER_CODEX_BACKEND_MODE: 'appServer' } : {}),
         }),
       },
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
@@ -482,7 +489,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       connectedServiceAuth: null,
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
     if (!result.ok) return;
 
     expect(resolveRuntimePrerequisites).toHaveBeenCalledTimes(1);
@@ -523,6 +530,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
           ...(runtimeDescriptorV1?.agent.backendMode === 'appServer' ? { HAPPIER_CODEX_BACKEND_MODE: 'appServer' } : {}),
         }),
       },
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
@@ -530,7 +538,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       connectedServiceAuth: null,
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
     if (!result.ok) return;
 
     expect(result.extraEnvForChild.HAPPIER_CODEX_BACKEND_MODE).toBe('appServer');
@@ -584,6 +592,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
         resolveRuntimePrerequisites,
         augmentEnv,
       },
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
@@ -591,7 +600,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       connectedServiceAuth: null,
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
     if (!result.ok) return;
 
     expect(resolveRuntimePrerequisites).toHaveBeenCalledTimes(1);
@@ -621,6 +630,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
           ...(runtimeDescriptorV1?.agent.backendMode === 'appServer' ? { HAPPIER_CODEX_BACKEND_MODE: 'appServer' } : {}),
         }),
       },
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
@@ -628,7 +638,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       connectedServiceAuth: null,
     });
 
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
     if (!result.ok) return;
 
     expect(result.extraEnvForChild.HAPPIER_CODEX_BACKEND_MODE).toBe('appServer');
@@ -660,6 +670,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
         },
         augmentEnv: () => ({ HAPPIER_CODEX_BACKEND_MODE_CONFIRMED: 'acp' }),
       },
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
@@ -695,6 +706,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
           errorMessage: 'workspace setup failed',
         } as const),
       },
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
@@ -735,6 +747,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
           return { ok: true };
         },
       },
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
@@ -769,6 +782,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       daemonSpawnHooks: {
         resolveRuntimePrerequisites: async () => ({ ok: false, errorMessage: 'codex-acp is missing' }),
       },
+      admittedAgentCliLaunch: { ok: true },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},

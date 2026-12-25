@@ -414,7 +414,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   const spawnHookBackendId = resolvedAgentId ?? backendTarget?.backendId;
   const createToolResolutionContext = (signal?: AbortSignal) =>
     createDaemonSpawnToolResolutionContext({
-      processEnv: params.processEnv,
+      // A prerequisite runs the program this start selects, also when its Preset names it.
+      get processEnv() { return { ...params.processEnv, ...runtimeSelectionEnv }; },
       ...(params.pluginRuntimeRegistry ? { catalogSnapshot: params.pluginRuntimeRegistry.contributes } : {}),
       ...(signal ? { signal } : {}),
       readAdmittedAgentCli: () => params.memberAgentCliLaunch && resolvedAgentId && agentCliLaunchSpec

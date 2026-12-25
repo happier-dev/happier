@@ -28,6 +28,7 @@ function registryWithAgentAuthEnvironment(
       activationTargets: Object.freeze([]),
       managedDependencies: Object.freeze([]),
     },
+    agentRuntimesByAgentId: new Map(),
     hookHandlersByHookId: new Map(),
   } as unknown as ResolvedExecutablePluginRuntimeRegistry;
 }
@@ -53,7 +54,7 @@ describe('resolveSpawnChildEnvironment (profile template expansion)', () => {
         },
         logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
       });
-      expect(result).toMatchObject({ ok: true, extraEnvForChild: { HAPPIER_CLAUDE_PATH: script } });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, extraEnvForChild: { HAPPIER_CLAUDE_PATH: script } });
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -96,12 +97,12 @@ describe('resolveSpawnChildEnvironment (profile template expansion)', () => {
     expect(diagnostics).not.toContain(privateEnvironmentValue);
   });
 
-  it('keeps raw cleanup errors out of spawn diagnostics while rethrowing the original failure', async () => {
-    const privateCleanupError = 'cleanup failed for /private/customer/worktree';
-    const originalFailure = new Error('original spawn hook failure');
+  it('names a failed environment hook and hands the prepared credentials to their cleanup', async () => {
+    const privateHookError = 'hook failed for /private/customer/worktree';
+    const cleanupOnFailure = vi.fn();
     const logWarn = vi.fn();
 
-    await expect(resolveSpawnChildEnvironment({
+    const result = await resolveSpawnChildEnvironment({
       options: {
         directory: '.',
         environmentVariables: {},
@@ -109,23 +110,23 @@ describe('resolveSpawnChildEnvironment (profile template expansion)', () => {
       profileEnvironmentVariables: {},
       daemonSpawnHooks: {
         augmentEnv: () => {
-          throw originalFailure;
+          throw new Error(privateHookError);
         },
       },
       processEnv: {},
       logDebug: () => {},
       logInfo: () => {},
       logWarn,
-      connectedServiceAuth: {
-        env: {},
-        cleanupOnFailure: () => {
-          throw new Error(privateCleanupError);
-        },
-        cleanupOnExit: null,
-      },
-    })).rejects.toBe(originalFailure);
+      connectedServiceAuth: { env: {}, cleanupOnFailure, cleanupOnExit: null },
+    });
 
-    expect(JSON.stringify(logWarn.mock.calls)).not.toContain(privateCleanupError);
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorDetail: { code: 'agent_spawn_environment_hook_failed' },
+      cleanupOnFailure,
+    });
+    expect(JSON.stringify([result, logWarn.mock.calls])).not.toContain(privateHookError);
   });
 
   it('expands profile env templates from injected profile env', async () => {
@@ -170,6 +171,7 @@ describe('resolveSpawnChildEnvironment (profile template expansion)', () => {
         }),
       },
       resolvedAgentId: 'claude',
+      admittedAgentCliLaunch: { ok: true },
       pluginRuntimeRegistry: registryWithAgentAuthEnvironment('claude', [
         'ANTHROPIC_AUTH_TOKEN',
       ]),
@@ -199,6 +201,7 @@ describe('resolveSpawnChildEnvironment (profile template expansion)', () => {
     const result = await resolveSpawnChildEnvironment({
       options: { directory: '.' },
       resolvedAgentId: agentId,
+      admittedAgentCliLaunch: { ok: true },
       pluginRuntimeRegistry: registryWithAgentAuthEnvironment(agentId, [environmentVariable]),
       profileEnvironmentVariables: { [environmentVariable]: '${MISSING_SECRET}' },
       daemonSpawnHooks: { resolveRuntimePrerequisites: async () => ({ ok: true }) },
@@ -221,6 +224,7 @@ describe('resolveSpawnChildEnvironment (profile template expansion)', () => {
     const result = await resolveSpawnChildEnvironment({
       options: { directory: '.' },
       resolvedAgentId: 'claude',
+      admittedAgentCliLaunch: { ok: true },
       pluginRuntimeRegistry: registryWithAgentAuthEnvironment('claude', ['ANTHROPIC_API_KEY']),
       profileEnvironmentVariables: { CODEX_API_KEY: '${MISSING_CODEX_SECRET}' },
       daemonSpawnHooks: { resolveRuntimePrerequisites: async () => ({ ok: true }) },
@@ -246,6 +250,7 @@ describe('resolveSpawnChildEnvironment (profile template expansion)', () => {
     const result = await resolveSpawnChildEnvironment({
       options: { directory: '.' },
       resolvedAgentId: 'claude',
+      admittedAgentCliLaunch: { ok: true },
       pluginRuntimeRegistry: registryWithAgentAuthEnvironment('claude', ['ANTHROPIC_API_KEY']),
       profileEnvironmentVariables: { ANTHROPIC_API_KEY: '${MISSING_SECRET}' },
       daemonSpawnHooks: { resolveRuntimePrerequisites: async () => ({ ok: true }) },
@@ -271,6 +276,7 @@ describe('resolveSpawnChildEnvironment (profile template expansion)', () => {
     const result = await resolveSpawnChildEnvironment({
       options: { directory: '.' },
       resolvedAgentId: 'claude',
+      admittedAgentCliLaunch: { ok: true },
       pluginRuntimeRegistry: registryWithAgentAuthEnvironment('claude', ['ANTHROPIC_API_KEY']),
       profileEnvironmentVariables: { ANTHROPIC_API_KEY: '${MISSING_SECRET}' },
       daemonSpawnHooks: { resolveRuntimePrerequisites: async () => ({ ok: true }) },
@@ -296,6 +302,7 @@ describe('resolveSpawnChildEnvironment (profile template expansion)', () => {
     const result = await resolveSpawnChildEnvironment({
       options: { directory: '.' },
       resolvedAgentId: 'claude',
+      admittedAgentCliLaunch: { ok: true },
       pluginRuntimeRegistry: registryWithAgentAuthEnvironment('claude', ['ANTHROPIC_API_KEY']),
       profileEnvironmentVariables: { ANTHROPIC_API_KEY: '${MISSING_PROFILE_SECRET}' },
       daemonSpawnHooks: { resolveRuntimePrerequisites: async () => ({ ok: true }) },
