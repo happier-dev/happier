@@ -13,9 +13,11 @@ import { resolveWorkspaceRefById, resolveWorkspaceRefForMachineRoot } from '@/wo
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { buildWorkspaceSyncRelationshipV1, commitWorkspaceSyncRelationshipV1, resolveWorkspaceSyncEndpointPairV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { materializeWorkspaceSyncEndpointsV1, type WorkspaceSyncEndpointSelectionV1 } from '@happier-dev/protocol/workspaces/workspaceRefMaterializationV1';
+import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { ProjectAccountSnapshotMutation, ProjectAccountSnapshotMutationResult } from '@/workspaces/projectAccountRows';
 import type { ProjectWorkerDependency } from '@/workspaces/execution/projectWorkerAdmission';
+import { isManagedSessionDirectoryPath } from '@/session/creation/managedSessionDirectories';
 import { deriveWorkspaceSyncRelationshipId } from './workspaceSyncRelationshipIdentity';
 import type { WorkspaceSyncRelationshipPreparation, WorkspaceSyncRequesterTarget } from './workspaceSyncTypes';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -245,7 +247,12 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
       sourceRef = pair.source;
       targetRef = pair.target;
       targetCreated = pair.targetCreated;
-      return { ...settings, workspaceRefs: pair.workspaceRefs };
+      // A Session's own copy sits in a folder named by a hash, so it takes the name of the folder it was made from.
+      const copiedName = pair.source.label ?? resolveWorkspacePathBasenameV1(pair.source.rootPath);
+      if (targetCreated && copiedName && !isManagedWorkspaceRefV2(targetRef) && isManagedSessionDirectoryPath(targetRef.rootPath)) {
+        targetRef = { ...targetRef, label: copiedName };
+      }
+      return { ...settings, workspaceRefs: pair.workspaceRefs.map(ref => ref === pair.target ? targetRef : ref) };
     }, input.signal);
     if (!isSettledMutation(result)) throw mutationFailure(result);
     try {

@@ -197,6 +197,19 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     expect(prepared.relationship).toMatchObject({ alphaWorkspaceRefId: 'native-source', betaWorkspaceRefId: 'native-target' });
   });
 
+  it.each([
+    { label: undefined, name: 'source' },
+    { label: 'Shop', name: 'Shop' },
+  ])('names a Session’s own copy after the folder it was made from ($name)', async ({ label, name }) => {
+    const { workspaceRefs, relationships } = parseProjectAccountSnapshotV1({ workspaceRefs: [
+      { id: 'source-ref', serverId: 'server', machineId: 'machine_source', rootPath: '/source', createdAtMs: 1, ...(label ? { label } : {}) },
+    ], relationships: [] });
+    const harness = createHarness({}, { workspaceRefs, relationships });
+    const copy = `/home/.happier/session-directories/${'a1'.repeat(32)}`;
+    const input = { serverId: 'server', sourceMachineId: 'machine_source', sourceRootPath: '/source', targetMachineId: 'machine_target' };
+    await expect(harness.owner.materializeEndpoints({ ...input, targetRootPath: copy })).resolves.toMatchObject({ target: { rootPath: copy, label: name } });
+    expect((await harness.owner.materializeEndpoints({ ...input, targetRootPath: '/chosen' })).target.label ?? null).toBeNull();
+  });
   it('refuses a prepared endpoint identity when its root already names another Workspace', async () => {
     const harness = createHarness({}, { workspaceRefs: [
       { id: 'source-ref', serverId: 'server', machineId: 'machine_source', rootPath: '/source', createdAtMs: 1 },
