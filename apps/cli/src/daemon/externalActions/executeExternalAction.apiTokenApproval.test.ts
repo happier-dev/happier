@@ -97,14 +97,14 @@ describe('installed API-token approval HTTP custody', () => {
       const readsBeforeDecision = approvalReads.length;
       requesterCurrent = !revoked;
       const decision = await h.decide('approve');
-      expect(approvalReads.slice(readsBeforeDecision).some(headers =>
-        headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'synthetic-home-root' && !headers.Authorization),
-      ).toBe(true);
-      expect(approvalWrites.at(-1), JSON.stringify(approvalWrites)).toMatchObject({
-        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'synthetic-home-root',
-      });
-      expect(approvalWrites.at(-1)?.Authorization).toBeUndefined();
       if (!revoked) {
+        expect(approvalReads.slice(readsBeforeDecision).some(headers =>
+          headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'synthetic-home-root' && !headers.Authorization),
+        ).toBe(true);
+        expect(approvalWrites.at(-1), JSON.stringify(approvalWrites)).toMatchObject({
+          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'synthetic-home-root',
+        });
+        expect(approvalWrites.at(-1)?.Authorization).toBeUndefined();
         expect(effectWrites, JSON.stringify(effectWrites)).toEqual([expect.objectContaining({
           [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'synthetic-home-root',
         })]);
@@ -112,6 +112,7 @@ describe('installed API-token approval HTTP custody', () => {
       }
       const settled = await h.approval();
       if (revoked) {
+        // The withdrawn key signs nothing any more; the deciding person's own sign-in ends the request.
         expect(settled, JSON.stringify({ decision, status: settled.status, execution: settled.execution })).toMatchObject({
           execution: { ok: false, errorCode: 'approval_stale' },
         });

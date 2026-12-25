@@ -581,11 +581,8 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
         } },
       } });
       expect(h.spawned).toHaveLength(1);
-      expect(await h.approval()).toMatchObject({ actionArgs: { setupReview: {
-        reviewedEffectDigest: reviewed.plan.reviewedEffectDigest, reviewedEffect: reviewed.plan.reviewedEffect,
-      } }, preview: { hostReviewedChildren: { children: expect.arrayContaining([
-        expect.objectContaining({ action: 'projects.prepare', role: 'service.setup' }),
-      ]) } } });
+      // The setup ran above, so its consent was carried; a finished Move keeps a receipt without the reviewed commands (ddbce367980).
+      expect(await h.approval()).toMatchObject({ status: 'executed', actionId: 'projects.service.relocate' });
       expect(h.serviceInstances().filter(instance => instance.workspace.rootPath === h.workerRef.rootPath)
         .map(instance => instance.snapshot().state)).toEqual(['running']);
       expect(h.finiteIngress).toContainEqual(expect.objectContaining({ rootActionId: 'projects.service.relocate',
@@ -954,17 +951,17 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       const get = vi.mocked(axios.get).getMockImplementation()!;
       let profiles = 0;
       vi.mocked(axios.get).mockImplementation(async (url, config) => {
-        // The deciding invocation opens first. Reopening the original reviewed
-        // requester is a separate HTTP read at the same real admission owner.
-        if (new URL(String(url)).pathname === '/v1/account/profile' && ++profiles >= 2) {
+        // Only reopening the original reviewed requester reads its profile here.
+        if (new URL(String(url)).pathname === '/v1/account/profile') {
+          profiles += 1;
           return { status: 503, data: { error: 'database_connection_unavailable' } };
         }
         return get(url, config);
       });
       const decided = await h.decide('approve');
-      const failureCause = { phase: 'requester.home_read', errorClass: 'Error',
+      const failureCause = { phase: 'requester.home_read', errorClass: 'HttpStatusError',
         errorCode: 'project_requester_home_unavailable', nativeErrorReason: 'server_error', httpStatus: 503 };
-      expect(profiles).toBeGreaterThanOrEqual(2);
+      expect(profiles).toBeGreaterThanOrEqual(1);
       expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: {
         ok: false, errorCode: 'project_requester_home_unavailable', failureCause,
       } } });
@@ -2172,7 +2169,8 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
           : { kind: 'named', name: 'lint' },
         ...(worker ? { choice: { kind: 'workers', destination: { kind: 'machine', machineId: h.workerRef.machineId } } }
           : surface === 'ui' ? { choice: { kind: 'primary' } } : {}) };
-      const proposal = await h.run(input, surface, surface === 'cli', 'account_automation');
+      // A person's own command. A script on another computer that an Agent proposes goes to their App instead (f4dc24c4f16).
+      const proposal = await h.run(input, surface, surface === 'cli', surface === 'cli' ? 'present_user' : 'account_automation');
       expect(proposal, JSON.stringify({ proposal, finiteIngress: h.finiteIngress, rpcOutcomes: h.rpcOutcomes, networkPaths: h.networkPaths }))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       const beforeReplay = [...h.finiteIngress];
@@ -2247,7 +2245,8 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
     try {
       const input = { workspace: { serverId: h.ref.serverId, workspaceId: h.ref.id,
         machineId: h.ref.machineId, rootPath: h.rootPath }, selection: { kind: 'named', name: 'lint' }, choice: { kind: 'primary' } };
-      expect(await h.run(input, 'cli', true)).toMatchObject({ ok: false, errorCode: 'machine_inventory_unavailable' });
+      expect(await h.run(input, 'cli', true)).toMatchObject({ ok: false, errorCode: 'admission_unavailable',
+        effectAttempted: false, failureCause: { phase: 'dispatch.requester_installation_key' } });
       expect(h.hasApproval()).toBe(false);
       expect(h.spawned).toEqual([]);
       expect(h.networkPaths).not.toContain('POST /v1/actions/projects.script.run');
@@ -2390,8 +2389,9 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       expect(await readFile(join(h.rootPath, 'original'))).toEqual(bytes);
       if (approval === 'allowed') {
         h.disconnectInstalledMachine();
+        // Nothing was sent to the computer, so the person reads a refusal and not an unknown outcome.
         expect(await h.run(input, surface, false, 'account_automation', 'projects.open', 'disconnected-open'))
-          .toMatchObject({ ok: true, result: { kind: 'outcomeUnknown' } });
+          .toMatchObject({ ok: true, result: { kind: 'refused', code: 'project_open_unavailable', effectAttempted: false } });
         expect(JSON.stringify(h.rows)).toBe(accepted);
       }
     } finally { await h.close(); }

@@ -72,6 +72,7 @@ import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { listQualifiedConnectedAccountsV4, listQualifiedConnectedAccountGroupsV4, readQualifiedConnectedAccountGroupV4,
   resolveQualifiedConnectedAccountAtomicV4Negotiation } from '@/api/client/qualifiedConnectedAccountApi';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { createConnectedAccountDaemonConfigurationOwner } from '@/daemon/connectedServices/ConnectedAccountDaemonRuntime';
 import { createRequesterTeamCredentialDirectMaterialClient } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
@@ -92,7 +93,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
-import { readStoredCredentialsForServerId, sameStoredCredentials, updateSettings, writeStoredCredentialsForServerId, encodeStoredCredentials, writeDaemonState } from '@/persistence';
+import { readStoredCredentialsForServerId, sameStoredCredentials, updateSettings, writeStoredCredentialsForServerId, encodeStoredCredentials, writeDaemonState, type StoredCredentials } from '@/persistence';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createExternalActionSourceMachineRpcExecution, projectExternalActionRequesterHttpAuthorization, verifyExternalActionExecutionAuthorizationCurrent, resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -272,7 +273,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     sub: cliPolicy.approvalDecisionActorAccountId, tokenEpoch: 1,
     provenance: { v: 1, kind: 'account', authority: 'present_user' },
   })).toString('base64url') + '.reviewer-signature' : undefined;
-  const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+  const credentials: StoredCredentials & { token: string; credentialProvenance: 'stored_session' } =
+    { token, encryption: null, credentialProvenance: 'stored_session' };
   await updateSettings(settings => ({ ...settings, activeServerId: 'srv_n2', servers: { srv_n2: { id: 'srv_n2', name: 'Home',
     homeConnectionDescriptorAuthority: 'exact', homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: homeId,
       canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] }),
@@ -382,6 +384,9 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
     const recipientPublicKey = new Uint8Array(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     protectedMoveCredentials = { token: credentials.token, encryption: { ...material, publicKey: recipientPublicKey } };
+    // The computer of an encrypted Account holds the Account's key itself; a request only proves it.
+    credentials.encryption = protectedMoveCredentials.encryption;
+    await writeStoredCredentialsForServerId('srv_n2', credentials);
     const sealMachineKey = () => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
       recipientPublicKey, randomBytes: tweetnacl.randomBytes })).toString('base64');
     protectedMachineKeys = { source: sealMachineKey(), worker: sealMachineKey() };
@@ -426,7 +431,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   let artifact: Readonly<Record<string, unknown>> | undefined;
   let servicePlacementContent: WorkspaceExecutionConfigContentV1 | null = null;
   let servicePlacementRevision = 0;
-  let source: ProjectSourceV1 | null = { id: 'source', revision: 2, name: 'App', repository, audience: [], createdByAccountId: 'account' };
+  const sourceOwner = { kind: 'account' as const, accountId: 'account' };
+  let source: ProjectSourceV1 | null = { id: 'source', revision: 2, name: 'App', repository, owner: sourceOwner, audience: [], createdByAccountId: 'account' };
   const networkPaths: string[] = [];
   const rpcOutcomes: unknown[] = [];
   let originalMoveIngress: ((request: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>) => Promise<Awaited<ReturnType<typeof executeExternalAction>>>) | undefined;
@@ -530,7 +536,11 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     networkPaths.push('POST ' + path);
     const admitted = homeRequest('POST', path, body, options?.headers);
     if (admitted) return await admitted;
-    if (actionId === 'machines.agents.list' && path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+    // Work for another person's computer takes a sign-in that Home makes for that computer.
+    const otherComputer = answerOtherComputerSignIn(String(url), body, options);
+    if (otherComputer) return otherComputer;
+    // Home answers which plugins this Account uses; without that answer the computer serves no plugin's Agent.
+    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
       expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
       const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
       if (!pluginIds) throw new Error('Expected named plugin availability');
@@ -775,7 +785,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     if (path === '/v1/projects/sources') {
       if (request.method === 'GET') return { status: 200, data: { ok: true, sources: source ? [source] : [], coverage: { complete: true, nextCursor: null } } };
       const input = ProjectSourcesCreateInputV1Schema.parse(request.data);
-      source = { id: 'created-source', revision: 1, name: input.name, repository: input.repository, audience: input.audience ?? [], createdByAccountId: 'account' };
+      source = { id: 'created-source', revision: 1, name: input.name, repository: input.repository, owner: input.owner ?? sourceOwner, audience: input.audience ?? [], createdByAccountId: 'account' };
       return { status: 201, data: { ok: true, source, canManage: true } };
     }
     if (path === '/v1/projects/sources/source' && source) {
@@ -879,7 +889,9 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     await rm(directory, { recursive: true, force: true });
   })();
   onTestFinished(close);
-  const client = new ApiMachineClient(token, { id: target.machineId, encryptionMode: 'plain', metadata: null,
+  // A connected computer has read its own metadata; without it nobody knows whose user an Agent runs as.
+  const client = new ApiMachineClient(token, { id: target.machineId, encryptionMode: 'plain', metadata: returnFixture
+    ? { host: target.machineId, platform: process.platform, happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory, happyLibDir: directory } : null,
     metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined, {
       installedCredentials: credentials,
       ...(returnFixture ? { openManagedProjectWorkspace: returnFixture.openTarget } : {}),
@@ -1556,8 +1568,16 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       if (!service) throw new Error('Missing worker Sync controller');
       await service.relationshipOwner.setEnabled(relationship.relationshipId, true);
       await service.controller.get(relationship.relationshipId);
-      const status = await service.controller.resume(relationship.relationshipId);
-      expect(status).toMatchObject({ state: 'watching' });
+      // Starting the runtime also re-takes the folder of a prepared link for a moment. The product converges by itself;
+      // this direct call waits for that one reason and passes every other refusal through.
+      let status: Awaited<ReturnType<typeof service.controller.resume>> | undefined;
+      await expect.poll(async () => {
+        status = await service.controller.resume(relationship.relationshipId).catch((error: unknown) => {
+          if (error instanceof Error && 'code' in error && error.code === 'workspace_root_in_use') return undefined;
+          throw error;
+        });
+        return status?.state;
+      }, { timeout: 10_000 }).toBe('watching');
       const definitions = (await harness.syncRelationships()).flatMap(result => result.relationships);
       const current = definitions.find(definition => definition.relationshipId === relationship.relationshipId);
       if (!current) throw new Error('Missing enabled worker relationship');
@@ -1650,7 +1670,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         return await createCliActionExecutorFromCredentials({ credentials: cliCredentials,
           serverId: 'srv_n2', serverApiUrl: params.serverHttpBaseUrl, serverIdentityId: homeId,
           actionsSettingsProvider: originalCliSettings, readCredentials: async () => cliCredentials,
-        }).execute(actionId, input, { surface: 'cli', authority: 'account_automation', actionRequestId: 'standalone-script' });
+        }).execute(actionId, input, { surface: 'cli', authority: 'present_user', actionRequestId: 'standalone-script' });
       } finally { await app.close(); }
     },
     async runPublicCli(input: unknown, requestedActionId: ActionId,

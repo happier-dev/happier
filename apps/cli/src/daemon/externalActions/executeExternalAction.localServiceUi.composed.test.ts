@@ -1,5 +1,7 @@
 import '../../../../ui/sources/dev/vitestSetup';
 import axios from 'axios';
+import { readOtherComputerSignIn } from '@happier-dev/protocol/auth/authToken';
+import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DaemonLocalServicePreviewOpenOrCreateResponseV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 import { createLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
@@ -27,6 +29,13 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
 const { createDefaultActionExecutor } = await import('../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
+
+/** The guest's sign-in as Home makes it for work on the host's computer. */
+function expectSignInForHostComputer(authorization: unknown): void {
+  const token = String(authorization).replace(/^Bearer /, '');
+  expect(readAccountIdFromToken(token)).toBe('account');
+  expect(readOtherComputerSignIn(decodeJwtPayload(token))).toMatchObject({ machineId: 'machine' });
+}
 
 beforeEach(async () => {
   await homes.reset();
@@ -67,7 +76,8 @@ it.each(['localServices.actions.stopManaged', 'machines.services.control', 'loca
       vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
         if (new URL(String(url)).pathname !== '/v1/local-services/preview') return await post(url, body, config);
         // Home HTTP is the real credential boundary: a guest Open must mint the guest's viewer admission.
-        expect(config?.headers?.Authorization).toBe('Bearer ' + h.humanToken);
+        // The host's computer holds the guest's sign-in made for that computer, not the one of their own device.
+        expectSignInForHostComputer(config?.headers?.Authorization);
         return { status: 200, data: { resource: body, accessUrl: 'https://guest.preview.example.test/', expiresAt: 61_000 } };
       });
     }
@@ -140,7 +150,7 @@ it.each(['localServices.actions.stopManaged', 'machines.services.control', 'loca
       await homes.requireUiApproval(serverId, 'localServices.preview.revoke');
       vi.spyOn(axios, 'delete').mockImplementation(async (url, config) => {
         expect(new URL(String(url)).pathname).toBe('/v1/local-services/preview/' + opened.preview.previewId);
-        expect(config?.headers?.Authorization).toBe('Bearer ' + h.humanToken);
+        expectSignInForHostComputer(config?.headers?.Authorization);
         return { status: 200, data: { ok: true } };
       });
       const revoked = await createDefaultActionExecutor().execute('localServices.preview.revoke', {
