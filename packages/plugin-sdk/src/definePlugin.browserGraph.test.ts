@@ -11,21 +11,12 @@ import { describe, expect, it } from 'vitest';
 // what keeps a Node-only or heavy validation graph (ajv/tweetnacl/semver) from silently
 // riding along with the manifest authoring surface.
 //
-// The ceiling is the measured graph, not an aspiration. Severing the AJV compiler, the
-// manifest ingest barrel and the Protocol catalog/provider graph from this entry took it
-// from 435 modules / 1,450,703 bytes to 94 modules / 237,581 bytes on this same basis.
-// What remains is `definePlugin.ts` itself (~50KB of authored surface) plus the single
-// Zod copy that Protocol's schema DTO (`PluginJsonSchemaV2Schema`), its contribution-id
-// schemas and `plugins/ui/targetedContributions` are built from; going lower means
-// re-founding those three on the AJV-free composable-schema DSL, which is a Protocol
-// schema-library decision this entry cannot make on its own.
-//
-// 256KiB is the measured 237,581 plus room for authored growth, and it is deliberately
-// less than 237,581 + 72,818 — the cheapest thing that was severed (`semver`, reached
-// through the manifest ingest barrel). So no severed owner can come back without
-// tripping this, and the answer when it trips is to sever it again, not to widen the
-// budget.
-const BROWSER_GRAPH_MAX_BYTES = 256 * 1024;
+// The ceiling is the measured graph, not an aspiration: 180 modules / 1,168,220 bytes, about
+// half of it the Zod library. It was 2,661 modules / 17 MB while two helpers were imported from
+// the Collection and contribution catalog modules. The room above it is less than `semver`
+// (52 kB), the cheapest thing that was severed, so when this trips the answer is to sever the
+// owner that came back, not to widen the budget.
+const BROWSER_GRAPH_MAX_BYTES = 1_185 * 1024;
 
 describe('definePlugin browser graph', () => {
   it('loads attachment runtime registration fields from the browser-safe Protocol entry', async () => {

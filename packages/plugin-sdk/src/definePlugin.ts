@@ -1,9 +1,9 @@
 import type { PluginCrewContributionV1 } from '@happier-dev/protocol/plugins/contributions/crews';
-import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionContractV1';
 import { CONNECTED_ACCOUNT_CONNECTION_TEST_CAPABILITY } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { EXTERNAL_SESSION_HOOKS_CATALOG_METADATA_KEY } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type { ProtocolCollectionContractRefV1 } from './protocol/collectionContractRef.js';
-import { declaresCloudRuntimeBesideAcp } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { declaresCloudRuntimeBesideAcp } from '@happier-dev/protocol/plugins/contributions/agentCloudRuntimeDeclaration';
 import type { PluginDatabaseEngineDefinitionV1 } from './databaseEngines.js';
 import type { PluginEventAutomationDeclarationV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import type { PluginServiceLaunchEnvironmentDefinitionV1 } from './serviceLaunchEnvironments.js';

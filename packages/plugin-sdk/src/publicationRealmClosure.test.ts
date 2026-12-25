@@ -18,10 +18,6 @@ const protocolAutomationActionSpecs = resolve(
     import.meta.dirname,
     '../../protocol/src/automations/automationActionSpecsV1.ts',
 );
-const protocolPluginCollections = resolve(
-    import.meta.dirname,
-    '../../protocol/src/plugins/data/collectionsV1.ts',
-);
 const protocolSessionSpawnNewInput = resolve(
     import.meta.dirname,
     '../../protocol/src/sessions/creation/sessionSpawnNewInputV2.ts',
@@ -247,7 +243,7 @@ describe('Plugin SDK publication realm closure', () => {
             if (bundleCase.name === 'Events publication projection') {
                 expect(bundle.moduleIds).toContain(protocolAutomationEventSetupResult);
                 expect(bundle.moduleIds).toContain(protocolAutomationActionSpecs);
-                expect(bundle.moduleIds).not.toContain(protocolPluginCollections);
+                // Whether Collection code is written out is checked in browserExports.test.ts.
                 expect(bundle.moduleIds).not.toContain(protocolRoot);
             }
             if (bundleCase.name === 'Connected Accounts projection') {

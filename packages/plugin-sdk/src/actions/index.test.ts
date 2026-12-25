@@ -101,6 +101,7 @@ import type {
     ContributedActionExecutionWithOriginResult as PublicContributedActionExecutionWithOriginResult,
     ContributedActionReadObservationOptions as PublicContributedActionReadObservationOptions,
 } from './index.js';
+import { isUnsupportedBrowserBuiltin } from '../test-support/browserBuiltins.js';
 import type { ActionHandler as ActivationActionHandler } from '../activation.js';
 import type { PluginContributionRef } from '../identity.js';
 import type {
@@ -159,11 +160,7 @@ async function bundleGetActionSpecProjection(): Promise<readonly string[]> {
         visited.add(current.id);
         for (const importedId of moduleGraph.get(current.id) ?? []) {
             const path = [...current.path, importedId];
-            if (
-                importedId.includes('/tweetnacl/')
-                || importedId.startsWith('node:')
-                || importedId.includes('__vite-browser-external')
-            ) {
+            if (isUnsupportedBrowserBuiltin(importedId)) {
                 forbiddenReach.push(path.join(' -> '));
                 continue;
             }
@@ -415,7 +412,8 @@ describe('ActionsService source contract', () => {
             .toEqualTypeOf<CanonicalSessionTranscriptGetExternalShareableResultV1>();
     });
 
-    it('keeps getActionSpec free of TweetNaCl and Node runtime reach', async () => {
+    // The full Action list names inputs whose Protocol modules also seal, so TweetNaCl comes along.
+    it('keeps getActionSpec free of Node runtime reach', async () => {
         expect(await bundleGetActionSpecProjection()).toEqual([]);
     }, 60_000);
 

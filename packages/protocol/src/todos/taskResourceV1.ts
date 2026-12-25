@@ -8,24 +8,8 @@ import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema, ResourceAcce
   ResourceRecipientKeyEnvelopeCommitInputV1Schema, ResourceRecipientKeyEnvelopeCommitResponseV1Schema,
   ResourceAccessRecipientCensusV1Schema, ResourceRecipientReadinessSummaryV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
-import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
-
-/** Closed V1 addresses locate one owner's incumbent todo.<id> row. Home routing is external. */
-export const TaskResourceAddressV1Schema = lazyZodSchema(() => z.strictObject({
-  ownerAccountId: z.string().check(z.minLength(1)),
-  taskId: z.string().check(z.minLength(1), z.refine(id => id !== 'index')),
-}));
-export type TaskResourceAddressV1 = z.infer<typeof TaskResourceAddressV1Schema>;
-
-/** One string per Task, whoever owns it: two owners can have Tasks with the same id. The owner's share record stores it. */
-export const buildTaskAddressKeyV1 = ({ ownerAccountId, taskId }: TaskResourceAddressV1): string => JSON.stringify([ownerAccountId, taskId]);
-
-/** Bare and personal blocker references are relative to the Task owner. */
-export function readTaskBlockerAddressV1(blocker: string | TriageEntryRefV1, ownerAccountId: string): TaskResourceAddressV1 | null {
-  if (typeof blocker === 'string') return blocker === 'index' ? null : { ownerAccountId, taskId: blocker };
-  return isInternalTaskReferenceV1(blocker) && blocker.entryId !== 'index'
-    ? { ownerAccountId: internalTaskOwnerAccountIdV1(blocker, ownerAccountId)!, taskId: blocker.entryId } : null;
-}
+import { TaskResourceAddressV1Schema } from './taskResourceAddressV1.js';
+export * from './taskResourceAddressV1.js';
 
 /** Selection is additive; omission retains the incumbent Account inventory. */
 export const TaskResourceSelectionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -34,18 +18,6 @@ export const TaskResourceSelectionV1Schema = lazyZodSchema(() => z.strictObject(
 export type TaskResourceSelectionV1 = z.infer<typeof TaskResourceSelectionV1Schema>;
 export const TaskResourcesListQueryV1Schema = lazyZodSchema(() => z.strictObject({ selection: z.optional(z.string()) }));
 
-/** Content-free AccountChange identity; the kv change owner retains delivery/cursor semantics. */
-export function buildTaskResourceChangeEntityIdV1(address: TaskResourceAddressV1): string {
-  return `task:${encodeURIComponent(address.ownerAccountId)}:${encodeURIComponent(address.taskId)}`;
-}
-export function readTaskResourceChangeEntityIdV1(entityId: string): TaskResourceAddressV1 | null {
-  const parts = entityId.split(':');
-  if (parts.length !== 3 || parts[0] !== 'task') return null;
-  try {
-    const parsed = TaskResourceAddressV1Schema.safeParse({ ownerAccountId: decodeURIComponent(parts[1]!), taskId: decodeURIComponent(parts[2]!) });
-    return parsed.success ? parsed.data : null;
-  } catch { return null; }
-}
 export const TaskResourceContentV1Schema = lazyZodSchema(() => z.union([
   TaskResourceStoredJsonContentEnvelopeSchema, StoredJsonContentEnvelopeSchema,
 ]));

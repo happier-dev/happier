@@ -26,6 +26,8 @@ import { PluginSettingFieldV2Schema } from './settings.js';
 import {
   declaresHostSynthesizedAgentResumeOnlyExternalSources,
 } from './agentResumeOnlySources.js';
+import { declaresCloudRuntimeBesideAcp } from './agentCloudRuntimeDeclaration.js';
+export { declaresCloudRuntimeBesideAcp };
 import {
   readComposerAttachmentRuntimeRegistrationFieldsV1,
   type ComposerAttachmentRuntimeRegistrationFieldV1,
@@ -951,11 +953,6 @@ function assertExclusiveAgentPrimaryLifecycle(value: Readonly<Record<string, unk
       `Session-primary Agent '${String(value.id ?? '<unknown>')}' cannot declare Execution Run capabilities`,
     );
   }
-}
-
-export function declaresCloudRuntimeBesideAcp(runtime: unknown): runtime is Readonly<{ kind: 'acp'; cloud: true }> {
-  return typeof runtime === 'object' && runtime !== null
-    && 'kind' in runtime && runtime.kind === 'acp' && 'cloud' in runtime && runtime.cloud === true;
 }
 
 function declaresAgentCliAuth(value: Readonly<Record<string, unknown>>): boolean {
