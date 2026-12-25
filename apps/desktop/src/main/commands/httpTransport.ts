@@ -58,7 +58,7 @@ type ClientConfig = Readonly<{
     method: string;
     url: string;
     headers: readonly (readonly [string, string])[];
-    data: Uint8Array | null;
+    data: Uint8Array<ArrayBuffer> | null;
     maxRedirections?: number;
 }>;
 
@@ -99,7 +99,7 @@ export function decodeRequestFrame(value: unknown): Readonly<{ requestId: number
     const requestId = (head as { requestId?: unknown } | null)?.requestId;
     const config = parseClientConfig(head);
     if (typeof requestId !== 'number' || !Number.isInteger(requestId) || config === null) return null;
-    const body = value.subarray(bodyStart);
+    const body = value.slice(bodyStart);
     return { requestId, config: { ...config, data: body.byteLength === 0 ? null : body } };
 }
 

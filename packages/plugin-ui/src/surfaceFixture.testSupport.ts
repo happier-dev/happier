@@ -87,6 +87,7 @@ export function createHostApiStub(
     readStoredImage: async () => unsupportedHostMethod(),
     watchSession: async () => unsupportedHostMethod(),
     watchLiveStream: async () => unsupportedHostMethod(),
+    watchPresence: async () => unsupportedHostMethod(),
     respondToSessionPermission: async () => unsupportedHostMethod(),
     ...overrides,
   } satisfies PluginUiHostApi;

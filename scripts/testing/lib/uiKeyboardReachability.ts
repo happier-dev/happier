@@ -191,6 +191,7 @@ export function collectUiKeyboardReachability(files: readonly UiParitySource[], 
 export function readMainDestinationFiles(files: readonly UiParitySource[]): string[] {
   const catalog = files.find(file => file.filePath.endsWith('/destinations/compactAppDestinationCatalog.ts'));
   if (!catalog) throw new Error('Destination catalog source missing');
+  const catalogPath = catalog.filePath;
   const paths = new Set(files.map(file => file.filePath));
   const result = new Set<string>();
   const index = createParitySourceIndex(files);
@@ -200,7 +201,10 @@ export function readMainDestinationFiles(files: readonly UiParitySource[]): stri
       const property = (key: string) => node.properties.find((member): member is ts.PropertyAssignment =>
         ts.isPropertyAssignment(member) && member.name.getText(source) === key)?.initializer;
       let route = property('routePath');
-      if (route && ts.isIdentifier(route)) route = index.symbol(catalog.filePath, route.text, 'values');
+      if (route && ts.isIdentifier(route)) {
+        const value = index.symbol(catalogPath, route.text, 'values');
+        route = value && ts.isExpression(value) ? value : undefined;
+      }
       const activation = property('activation');
       if (route && ts.isStringLiteral(route) && activation && ts.isStringLiteral(activation) && activation.text === 'navigate') {
         const stem = `apps/ui/sources/app/(app)${route.text === '/' ? '' : route.text}`;

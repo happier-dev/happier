@@ -83,10 +83,10 @@ export function readKeptAccountVersionV1(account: Readonly<{ credentialRevision:
 
 /** Whether the copy another person's computer keeps holds an AI account as it no longer is. `null`: there is no such copy. */
 export function readKeptAccountsStateV1(set: Readonly<{ enabled: boolean; arming?: unknown;
-  context?: Readonly<{ armedWorkflow?: ArmedWorkflowVersionsV1 }> | undefined; placements: readonly Readonly<{ machineId: string }>[] }>,
+  context?: Readonly<{ armedWorkflow?: ArmedWorkflowVersionsV1 }> | undefined; placements?: readonly Readonly<{ machineId: string }>[] }>,
 accounts: readonly Readonly<{ ref: QualifiedConnectedAccountRef; credentialRevision: string | null }>[]): 'current' | 'outdated' | null {
   const { holder, accounts: held = [] } = set.context?.armedWorkflow ?? {};
-  if (!set.enabled || set.arming || holder?.kind !== 'computer' || !set.placements.some(({ machineId }) => machineId === holder.machineId)) return null;
+  if (!set.enabled || set.arming || holder?.kind !== 'computer' || !set.placements?.some(({ machineId }) => machineId === holder.machineId)) return null;
   return held.every(({ account, credentialRevision }) =>
     readKeptAccountVersionV1(accounts.find(({ ref }) => sameQualifiedConnectedAccountRef(ref, account))) === credentialRevision) ? 'current' : 'outdated';
 }

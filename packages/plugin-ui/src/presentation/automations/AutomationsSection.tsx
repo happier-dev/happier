@@ -33,7 +33,7 @@ export type HappierAutomationsSectionBindings = Readonly<{
   StateLine: ComponentType<Readonly<{
     testID: string; size: 'line'; kind: 'unavailable' | 'empty'; title: string; action?: HappierSurfaceStateAction;
   }>>;
-  FreshnessLine: ComponentType<Readonly<{ testID: string; tone: 'warning'; reason: string; action: HappierSurfaceStateAction }>>;
+  FreshnessLine: ComponentType<Readonly<{ testID: string; tone: 'warning'; reason: string; action?: HappierSurfaceStateAction }>>;
   MoreRow: ComponentType<Readonly<{ testID: string; title: string; showChevron: false; onPress: VoidAction }>>;
   SectionButton: ComponentType<Readonly<{
     testID?: string; icon: 'link' | 'plus'; title: string; expanded?: boolean; disabled?: boolean; onPress: VoidAction;
@@ -77,7 +77,7 @@ export function HappierAutomationsSection(props: Readonly<{
   emptyTitle?: string;
   notSharedTitle?: string;
   more?: HappierSurfaceStateAction;
-  freshness?: Readonly<{ reason: string; action: HappierSurfaceStateAction }>;
+  freshness?: Readonly<{ reason: string; action?: HappierSurfaceStateAction }>;
   also?: Readonly<{ title: string; rows: ReactNode }>;
 }>): ReactElement {
   const { Group, PagePresentation, RowDensity, WidgetDescription, WidgetHeaderActions, ActionBar,

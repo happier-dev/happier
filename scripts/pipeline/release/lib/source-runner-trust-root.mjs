@@ -16,7 +16,10 @@ export const SOURCE_RUNNER_PUBLIC_KEY_EXPO_ENV = 'EXPO_PUBLIC_HAPPIER_SOURCE_RUN
 /** The source builders' explicit option: a path to a minisign public key file, never the key itself. */
 export const SOURCE_RUNNER_PUBLIC_KEY_FILE_OPTION = 'HAPPIER_BUILD_SOURCE_RUNNER_PUBLIC_KEY_FILE';
 
-/** Where build-runner-binaries.mjs writes archives and checksums (the source publication). */
+/**
+ * Where build-runner-binaries.mjs writes archives and checksums (the source publication).
+ * @param {string} repoRoot
+ */
 export function resolveRunnerReleaseAssetsDir(repoRoot) {
   return join(repoRoot, 'dist', 'release-assets', 'runner');
 }
@@ -24,7 +27,7 @@ export function resolveRunnerReleaseAssetsDir(repoRoot) {
 /**
  * @template {Record<string, string | undefined>} T
  * @param {T} env
- * @returns {T & Record<string, string>}
+ * @returns {T & { EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY: string }}
  */
 export function withoutSourceRunnerPublicKey(env) {
   return { ...env, [SOURCE_RUNNER_PUBLIC_KEY_EXPO_ENV]: '' };
