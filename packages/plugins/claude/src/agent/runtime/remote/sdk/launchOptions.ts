@@ -31,6 +31,7 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
         ...(state.ultracode && isClaudeUltracodeSupportedModelId(state.modelId, state.providerModel)
             ? { ultracode: true } : {}),
     };
+    const model = state.modelId || params.ownModelAfterProvider;
     const args = resolveClaudeLaunchSettingsOverlayArgs({
         args: [], interactionKind: 'noninteractive_sdk', permissionMode: state.permissionMode,
         launchSettings, workspaceWrites: state.workspaceWrites,
@@ -49,7 +50,7 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
             cwd: params.directory, env: params.launchEnv, skills: state.skills, abort: params.abortSignal,
             allowDangerouslySkipPermissions: shouldAllowClaudePermissionBypass(params.launchEnv),
             permissionMode: resolveClaudePermissionModeFromRuntimeMode({ permissionMode: state.permissionMode }),
-            ...(state.modelId || params.ownModelAfterProvider ? { model: state.modelId || params.ownModelAfterProvider } : {}),
+            ...(model ? { model } : {}),
             ...(state.fallbackModel ? { fallbackModel: state.fallbackModel } : {}),
             ...(state.effort ? { effort: state.effort } : {}),
             extraArgs: [
