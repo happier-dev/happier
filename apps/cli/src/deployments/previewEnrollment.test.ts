@@ -1113,11 +1113,12 @@ it.each([
                 deploymentId: { kind: 'trigger_event', event, path: ['deploymentId'] },
             } },
         }]);
-        const storedOperation = readTriggerApprovedOperationForRun(status.context?.actionApprovals, receipt.id, 'preview-reviewer');
-        expect(storedOperation).toEqual(approval.operation);
-        expect(readTriggerApprovedOperationForRun(status.context?.actionApprovals, receipt.id, 'other-account'))
-            .toBeUndefined();
         const definition = status.target.definition;
+        const written = { source: { kind: 'inline' as const }, authoredDefinition: definition, frozenChildren: {}, materializedLeaves: [] };
+        const storedOperation = readTriggerApprovedOperationForRun(status.context ?? {}, receipt.id, 'preview-reviewer', written);
+        expect(storedOperation).toEqual(approval.operation);
+        expect(readTriggerApprovedOperationForRun(status.context ?? {}, receipt.id, 'other-account', written))
+            .toBeUndefined();
         const authoring = f.calls.find(call => call.actionId === 'workflow.trigger.add'
             && readRecord(readRecord(call.input).trigger).sourceInstanceId === 'preview-receipts');
         expect(authoring?.input).toMatchObject({ actionApproval: 'automatic' });

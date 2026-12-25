@@ -38,7 +38,7 @@ const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
 export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
-  'workflowReason', 'workflowReasonChannel', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonTrigger', 'workflowReasonViewer',
+  'workflowReason', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonViewer',
   'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
   'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
   'homeDefaultsLeftOut', 'homeDefaultsCleared', 'teamDefaultsLeftOut', 'teamDefaultsCleared', 'groupDefaultsLeftOut',
@@ -85,10 +85,10 @@ function readPolicyDefaultsScene(scene: ApprovalCardScene, serverId: string) {
   }
 }
 
-/** Where a waiting request's approval profile came from; by default, from a pull request comment that started its Run. */
+/** Where a waiting request's approval profile came from; by default, from the trigger that started its Run. */
 const REASON_SOURCES: Readonly<Partial<Record<ApprovalCardScene, string>>> = {
-  workflowReason: 'outside_start', workflowReasonChannel: 'outside_start', workflowReasonUnnamed: 'outside_start',
-  workflowReasonViewer: 'outside_start', workflowReasonStep: 'step', workflowReasonWorkflow: 'workflow', workflowReasonTrigger: 'trigger',
+  workflowReason: 'trigger', workflowReasonUnnamed: 'trigger', workflowReasonViewer: 'trigger',
+  workflowReasonStep: 'step', workflowReasonWorkflow: 'workflow',
 };
 const REASON_RUN_ID = '00000000-0000-4000-8000-0000000d3a50';
 
@@ -410,7 +410,7 @@ export function ApprovalCardSpecimen(
       runs: [createWorkflowRunSummaryFixture({ id: REASON_RUN_ID, state: 'running',
         ownerAccountId: props.scene === 'workflowReasonViewer' ? 'dev-other-account' : scope.accountId,
         origin: { kind: 'automation', automationId: 'dev-automation', cause: { kind: 'conversation',
-          ...(props.scene === 'workflowReasonChannel' ? {} : { triggerId: 'dev-trigger' }),
+          triggerId: 'dev-trigger',
           occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } })] });
   }, [props.scene, scope]);
   const requests = React.useMemo<

@@ -77,6 +77,7 @@ describe('workflow progress v1', () => {
       'workflow_trigger_target_mismatch',
       'workflow_trigger_placement_mismatch',
       'inline_trigger_team_not_allowed',
+      'trigger_stranger_choice_required',
     ]) {
       const failure = { ok: false, errorCode: 'invalid_input', error: 'Invalid trigger input', details: { code } };
       expect(WorkflowActionFailureV1Schema.parse(failure)).toEqual(failure);

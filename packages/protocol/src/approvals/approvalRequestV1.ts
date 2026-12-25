@@ -312,7 +312,7 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   /** The admitted Workflow profile was the reason this Action asked. The Run retains its typed cause. */
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
-  /** Accepted Workflow agent birth default, separate from the approved Action's profile. */
+  /** No longer written or read. Requests stored while outside events were restricted by default still hold it. */
   newSessionApprovalProfileId: z.optional(ApprovalProfileIdV1Schema),
   /** Host-admitted native Workflow leaf depth, retained through its approval: of the started work, or of the turn a message starts. */
   agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
