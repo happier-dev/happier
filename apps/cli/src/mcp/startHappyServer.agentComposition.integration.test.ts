@@ -46,6 +46,7 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol';
 
 const daemonCatalogBoundary = vi.hoisted(() => ({
@@ -54,7 +55,7 @@ const daemonCatalogBoundary = vi.hoisted(() => ({
 }));
 
 const sessionSystemRecordsBoundary = vi.hoisted(() => ({
-  readStoredCredentials: vi.fn(),
+  readStoredCredentials: vi.fn(async (): Promise<unknown> => null),
   fetchServerFeaturesSnapshot: vi.fn(),
   fetchAccountEncryptionCurrentness: vi.fn(),
   fetchSessionById: vi.fn(),
@@ -97,13 +98,13 @@ vi.mock('@/features/serverFeaturesClient', async (importOriginal) => {
   };
 });
 
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>();
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>();
+  const read = (...args: unknown[]) => sessionSystemRecordsBoundary.fetchAccountEncryptionCurrentness(...args);
   return {
     ...actual,
-    fetchAccountEncryptionCurrentness: (...args: unknown[]) => (
-      sessionSystemRecordsBoundary.fetchAccountEncryptionCurrentness(...args)
-    ),
+    fetchAccountEncryptionCurrentness: read,
+    fetchAccountEncryptionCurrentnessFromServer: read,
   };
 });
 
@@ -137,15 +138,29 @@ import { startHappyServer, type HappyMcpSessionClient } from '@/mcp/startHappySe
 import { sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 
 const COMPANION_PLUGIN_ID = 'examples.public-sdk-review-assistant';
+/** The host addresses an installed Agent by its plugin and its name in it; the bare name alone finds nothing. */
+const COMPANION_AGENT_ID = `${COMPANION_PLUGIN_ID}/review-agent`;
 const COMPANION_TOOL_ID = 'review-summary';
 const COMPANION_TOOL_NAME = 'review_summary';
 const COMPANION_ACTION_SETTINGS_ID = `${COMPANION_PLUGIN_ID}/actions/review-summary` as const;
+/** The host calls the Action by this id; its settings are kept under the longer one. */
+const COMPANION_ACTION_ID = `${COMPANION_PLUGIN_ID}/${COMPANION_TOOL_ID}` as const;
 const UNMANAGED_TOOL_NAME = 'always_visible';
 const COMPANION_SESSION_ID = 'composition-turn-session';
 const getTestServerBinding = () => ({
   serverId: 'test-home',
   serverUrl: 'https://test-home.example.test',
 } as const);
+
+/** What a live Session says about its current turn; the server admits a tool call only with it. */
+const COMPANION_HOST_TURN = {
+  getWorkDepth: () => 0,
+  getHostTurnWorkDepth: () => 0,
+  getActiveTurnPermissionWitness: () => ({
+    turnId: 'composition-turn',
+    causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const },
+  }),
+};
 
 type CompositionResolutionRegistry = Parameters<typeof resolveAgentCompositionThroughRuntimeRegistry>[0];
 
@@ -193,10 +208,12 @@ function configureCompanionSystemRecordsBoundary() {
   };
 
   for (const mock of Object.values(sessionSystemRecordsBoundary)) mock.mockReset();
-  sessionSystemRecordsBoundary.readStoredCredentials.mockResolvedValue(Object.freeze({
-    token: 'companion-account-token',
+  const credentials = Object.freeze({
+    // The records belong to this Account, which the host reads from the token.
+    token: `test.${Buffer.from(JSON.stringify({ sub: 'companion-account' })).toString('base64url')}.test`,
     encryption: Object.freeze({ type: 'legacy' as const, secret: new Uint8Array(32).fill(7) }),
-  }));
+  });
+  sessionSystemRecordsBoundary.readStoredCredentials.mockResolvedValue(credentials);
   sessionSystemRecordsBoundary.fetchServerFeaturesSnapshot.mockResolvedValue(Object.freeze({
     status: 'ready' as const,
     features: Object.freeze({
@@ -297,6 +314,22 @@ function configureCompanionSystemRecordsBoundary() {
 
   return Object.freeze({
     address,
+    /** The person whose Session is composed; a hook reads Sessions only for this Account. */
+    sessionRequester: {
+      sessionId: COMPANION_SESSION_ID,
+      account: createInvocationSavedSecretOperationContextV1({
+        credentials,
+        snapshot: null,
+        serverHttpBaseUrl: 'https://test-home.example.test',
+        isCurrent: async () => true,
+      }),
+      attribution: {
+        serverId: 'test-home',
+        accountId: 'companion-account',
+        machineId: 'companion-machine',
+        installationId: 'companion-installation',
+      },
+    },
     record: () => record,
     conflictOnNextUpsert: () => { conflictOnNextUpsert = true; },
   });
@@ -492,11 +525,13 @@ function createModeQueue(): MessageQueue2<{
 function createUnmanagedDaemonTool(): ProjectedPluginToolCatalogEntry {
   const tool = {
     toolId: 'unmanaged.plugin/always-visible',
-    actionId: 'always-visible-action',
+    actionId: 'unmanaged.plugin/actions/always-visible',
     name: UNMANAGED_TOOL_NAME,
     title: 'Always visible',
     description: 'An unmanaged control tool.',
     inputSchema: { type: 'object', additionalProperties: false },
+    // A contributed tool is only searchable unless its Action asks to be listed.
+    toolExposure: { agent: 'direct' },
     surfaces: Object.freeze(['agent', 'mcp']),
   } satisfies ProjectedPluginToolCatalogEntry;
   return Object.freeze(tool);
@@ -652,6 +687,7 @@ describe('startHappyServer Agent composition turn', () => {
       const server = await startHappyServer({
         sessionId: COMPANION_SESSION_ID,
         getServerBinding: getTestServerBinding,
+        ...COMPANION_HOST_TURN,
         rpcHandlerManager: {
           registerHandler: () => undefined,
           invokeLocal: async () => ({}),
@@ -698,6 +734,7 @@ describe('startHappyServer Agent composition turn', () => {
     const disabledServer = await startHappyServer({
       sessionId: COMPANION_SESSION_ID,
       getServerBinding: getTestServerBinding,
+      ...COMPANION_HOST_TURN,
       rpcHandlerManager: { registerHandler: () => undefined, invokeLocal: async () => ({}) },
       updateMetadata: () => undefined,
     }, {
@@ -718,6 +755,7 @@ describe('startHappyServer Agent composition turn', () => {
     const approvalServer = await startHappyServer({
       sessionId: COMPANION_SESSION_ID,
       getServerBinding: getTestServerBinding,
+      ...COMPANION_HOST_TURN,
       rpcHandlerManager: { registerHandler: () => undefined, invokeLocal: async () => ({}) },
       updateMetadata: () => undefined,
     }, {
@@ -735,7 +773,7 @@ describe('startHappyServer Agent composition turn', () => {
       expect(await listToolNames(approvalServer)).toContain(COMPANION_TOOL_NAME);
       await expect(callTool(approvalServer, COMPANION_TOOL_NAME, {
         transcript: 'This handler must not run without canonical approval custody.',
-      })).resolves.toMatchObject({ isError: true });
+      })).resolves.toMatchObject({ isError: true, content: [{ text: expect.stringContaining('plugin_action_current_intent_unavailable') }] });
     } finally {
       approvalServer.stop();
     }
@@ -743,6 +781,7 @@ describe('startHappyServer Agent composition turn', () => {
     const retiredServer = await startHappyServer({
       sessionId: COMPANION_SESSION_ID,
       getServerBinding: getTestServerBinding,
+      ...COMPANION_HOST_TURN,
       rpcHandlerManager: { registerHandler: () => undefined, invokeLocal: async () => ({}) },
       updateMetadata: () => undefined,
     }, {
@@ -755,7 +794,7 @@ describe('startHappyServer Agent composition turn', () => {
       await lease.release();
       await expect(callTool(retiredServer, COMPANION_TOOL_NAME, {
         transcript: 'A released generation must fail closed.',
-      })).resolves.toMatchObject({ isError: true });
+      })).resolves.toMatchObject({ isError: true, content: [{ text: expect.stringContaining('plugin_action_generation_retired') }] });
       expect(daemonCatalogBoundary.read).not.toHaveBeenCalled();
       expect(daemonCatalogBoundary.execute).not.toHaveBeenCalled();
     } finally {
@@ -807,6 +846,7 @@ describe('startHappyServer Agent composition turn', () => {
         const happyClient: HappyMcpSessionClient = {
           sessionId: 'composition-turn-session',
           getServerBinding: getTestServerBinding,
+          ...COMPANION_HOST_TURN,
           rpcHandlerManager,
           updateMetadata: () => undefined,
           getActiveAgentCompositionToolSelection: () => selection.current,
@@ -820,7 +860,7 @@ describe('startHappyServer Agent composition turn', () => {
           // capability owner, so this external ACP Agent must not inherit the
           // Companion tool merely because it selected the asset.
           const companionTurnG = await runComposedTurn({
-            agentId: 'review-agent',
+            agentId: COMPANION_AGENT_ID,
             runtimeRegistry: runtimeG.runtimeRegistry,
             mcpServer: server,
             selection,
@@ -882,9 +922,9 @@ describe('startHappyServer Agent composition turn', () => {
             isError: false,
           }));
           expect(daemonCatalogBoundary.execute).toHaveBeenNthCalledWith(1, expect.objectContaining({
-            actionId: 'review-summary',
+            actionId: COMPANION_ACTION_ID,
             expectedContributorOccurrenceId: runtimeG.occurrenceId,
-          }));
+          }), expect.anything());
           expect(selection.current).toBeNull();
 
           // With G's selection cleared, the next composition reads the real
@@ -915,9 +955,9 @@ describe('startHappyServer Agent composition turn', () => {
             isError: false,
           }));
           expect(daemonCatalogBoundary.execute).toHaveBeenNthCalledWith(2, expect.objectContaining({
-            actionId: 'review-summary',
+            actionId: COMPANION_ACTION_ID,
             expectedContributorOccurrenceId: runtimeH.occurrenceId,
-          }));
+          }), expect.anything());
           expect(selection.current).toBeNull();
 
           const cancelledTurnH = await runComposedTurn({
@@ -950,8 +990,9 @@ describe('startHappyServer Agent composition turn', () => {
     const resolveCompanion = async (runtime: CompositionResolutionRegistry) => (
       await resolveAgentCompositionThroughRuntimeRegistry(runtime, {
         sessionId: COMPANION_SESSION_ID,
-        agentId: 'review-agent',
+        agentId: COMPANION_AGENT_ID,
         runtimeFamily: 'hostSession',
+        sessionRequester: boundary.sessionRequester,
       })
     );
     const firstRuntime = await createPublicAuthoringRuntimeRegistry();
@@ -975,7 +1016,7 @@ describe('startHappyServer Agent composition turn', () => {
               t: 'plain',
               v: expect.objectContaining({
                 version: 1,
-                cursor: 'review-agent',
+                cursor: COMPANION_AGENT_ID,
                 annotation: expect.stringContaining('review cursor'),
               }),
             },
@@ -986,7 +1027,7 @@ describe('startHappyServer Agent composition turn', () => {
         address: boundary.address,
         content: {
           t: 'plain',
-          v: expect.objectContaining({ cursor: 'review-agent' }),
+          v: expect.objectContaining({ cursor: COMPANION_AGENT_ID }),
         },
       });
 
@@ -1025,7 +1066,7 @@ describe('startHappyServer Agent composition turn', () => {
       expect(boundary.record()).toMatchObject({
         content: {
           t: 'plain',
-          v: expect.objectContaining({ cursor: 'review-agent' }),
+          v: expect.objectContaining({ cursor: COMPANION_AGENT_ID }),
         },
       });
     } finally {
