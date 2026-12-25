@@ -5,6 +5,7 @@ import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceB
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import type { SkillRuleV1 } from '../../reach/reachRuleV1.js';
+import { FIRST_PARTY_SKILLS_V1 } from '../../prompts/library/skills/firstPartySkillsV1.js';
 import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
 import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
@@ -20,8 +21,12 @@ const agentEntry = (env: Record<string, unknown> = {}) => AcpCatalogRecordV1Sche
 const profile = (fields: Record<string, unknown> = {}, source: Partial<AiLaunchProfile> = {}): AiLaunchProfile => ({
   ...LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Work', createdAt: 1, updatedAt: 1, ...fields }), ...source });
 
+const noSkills = { machineId: 'other-machine', readProjectKey: async () => null, isFeatureEnabled: () => true,
+  rules: FIRST_PARTY_SKILLS_V1.map(({ skillId }): SkillRuleV1 => ({ id: skillId, skillId, target: { t: 'allMachines' }, enabled: false, createdAt: 1, updatedAt: 1 })) };
+
 function prepare(input: Readonly<{
   agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null; poolAccount?: string; signInDefault?: ConnectedServiceBindingsV2;
+  /** Left out: a person without Skills, who also turned Happier's own off. Null: the rules can't be read. */
   skillRules?: Awaited<ReturnType<Parameters<typeof prepareRestrictedSessionStartV1>[0]['readSkillRules']>>;
   skillArtifacts?: Readonly<Record<string, Readonly<{ header: unknown; body?: unknown }>>>;
   /** Null: the list can't be read. */
@@ -36,7 +41,7 @@ function prepare(input: Readonly<{
     readSavedSecretValues: vi.fn(async (refs: readonly string[]) => new Map(input.revision === null ? [] : refs.map(ref => [ref, `value-of-${ref}`]))),
     readAgentSignInDefault: vi.fn(async (): Promise<ConnectedServiceBindingsV2 | null> => input.signInDefault ?? null),
     readPoolAccount: vi.fn(async () => input.poolAccount ?? null),
-    readSkillRules: vi.fn(async () => input.skillRules ?? null),
+    readSkillRules: vi.fn(async () => input.skillRules === undefined ? noSkills : input.skillRules),
     readSkillArtifact: vi.fn(async (skillId: string) => input.skillArtifacts?.[skillId] ?? null),
     readAccountPrompts: vi.fn(async () => {
       if (input.accountPrompts === null) throw new Error('offline');
@@ -54,6 +59,10 @@ function prepare(input: Readonly<{
 }
 
 describe('start values for another person\'s Machine', () => {
+  it('says that Skills may be missing when the rules could not be read, also when none was chosen', async () => {
+    await expect(prepare({ skillRules: null }).result).resolves.toEqual({ ok: true, startValues: { skillsIncomplete: true } });
+  });
+
   it('reads only the rules for Skills and the list of prompts, and adds nothing when the start selected neither an Agent entry nor a profile', async () => {
     const { reads, result } = prepare({});
     await expect(result).resolves.toEqual({ ok: true });
@@ -227,7 +236,7 @@ describe('start values for another person\'s Machine', () => {
   it('names the Skills chosen for the start in the packet and brings the files of the readable ones beside it', async () => {
     const files = [{ path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: Buffer.from('---\nname: release-notes\ndescription: Writes them\n---\nPrivate steps').toString('base64') },
       { path: 'scripts/run.sh', contentKind: 'utf8' as const, contentBase64: Buffer.from('echo hi').toString('base64'), unixMode: 0o755 }];
-    const { reads, result } = prepare({
+    const { reads, result } = prepare({ skillRules: null,
       skillArtifacts: { library: { header: { v: 1, kind: 'prompt_bundle.v2', title: 'Release notes', bundleSchemaId: 'skills.skill_md_v1',
         skillLock: { provenance: { kind: 'upload', importedAt: 1 }, updatePolicy: 'manual', sourceFolderName: 'Release_Notes' } },
       body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: files }) } },
@@ -299,7 +308,7 @@ describe('start values for another person\'s Machine', () => {
     const ports = { readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map<string, number>(),
       readSavedSecretValues: async () => new Map<string, string>(), readPoolAccount: async () => null,
       readAgentSignInDefault: async () => null,
-      readSkillArtifact: async () => null, readSkillRules: async () => null, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) };
+      readSkillArtifact: async () => null, readSkillRules: async () => noSkills, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) };
 
     const reads = (accountId: string, credentialKind: 'token' | null = 'token') => ({
       readConnectedAccountModels: async (_ref: unknown, services: unknown) => ({ status: 'success' as const,

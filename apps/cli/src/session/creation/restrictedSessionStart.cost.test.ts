@@ -112,7 +112,8 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'review' },
     connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool-1' } } },
   } })).resolves.toEqual(expect.objectContaining({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} },
-    secretEnvironmentNames: ['AGENT_HEADER'], prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: [] } },
+    // This Home fixture has no Skill rules to read, and the start says so.
+    secretEnvironmentNames: ['AGENT_HEADER'], prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: [] }, skillsIncomplete: true },
     secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` },
     connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'account-now' } } } }));
   expect(materialRequests).toEqual([[selections[0]!.resourceId]]);

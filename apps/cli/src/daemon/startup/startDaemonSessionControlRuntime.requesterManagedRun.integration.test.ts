@@ -114,9 +114,15 @@ it("starts an E2EE guest's Session and its Run without the skills and tool serve
         skills: true, agentId: 'claude', directory: fixture.directory, capabilitySelection: SessionCapabilitySelectionV1Schema.parse(capabilitySelection) }))
         .toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
     }
-    // The Session is told that its skills are missing.
-    expect.soft(await read({ kind: 'selected_skills', lifecycle: 'start' }))
-      .toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+    // The start brought no skills, so the Session has none and nothing is missing.
+    expect.soft(await read({ kind: 'selected_skills', lifecycle: 'start' })).toMatchObject({ ok: true, result: { facts: {
+      kind: 'selected_skills', plan: { plan: 'none', items: [], diagnostics: [] }, indexItems: [] } } });
+    // It is told so when the rules couldn't be read, and when a daemon restart lost the files the start brought.
+    for (const startValues of [{ skillsIncomplete: true as const }, { skills: [{ skillId: 'library', name: 'release-notes', digest: 'version' }] }]) {
+      fixture.tracked.scopedSessionRequester = { attribution: requester.bootstrap.attribution, homeServerIdentityId: 'home', startValues };
+      expect.soft(await read({ kind: 'selected_skills', lifecycle: 'start' }))
+        .toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+    }
 
     await fixture.runtime.onChildExited(fixture.tracked.pid, { reason: 'process-exited', code: 1, signal: null });
     expect(await fixture.context.isCurrent()).toBe(false);

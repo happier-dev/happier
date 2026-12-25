@@ -2,6 +2,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import { ActionExecuteFailureSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SkillReadResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
+import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 
 import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SelectedSkillsFactsSchema } from '@/agent/runtime/session/process/selectedSessionCapabilityProtocol';
@@ -56,12 +57,14 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
   projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
   /** The Skills that came with this Session's start, whose person's Account is closed here. */
   startSkills?: StartSkills;
+  /** What that start said about them. Unlike their files, a daemon restart keeps it. */
+  startValues?: Pick<RestrictedSessionStartValuesV1, 'skills' | 'skillsIncomplete'>;
 }>): Promise<SelectedSkillsFacts | null> {
   if (input.bootstrap.settingsWithheld) {
-    // Without them the Session tells its person that their skills are missing here. A Run in it starts without them,
-    // unless it was asked for with a skill or Project of its own.
-    const { startSkills, runId } = input;
-    if (runId === undefined && !startSkills) return null;
+    // A start that brought no skills means there are none. When skills it named are gone, or its person's rules couldn't be
+    // read, the Session says so. A Run in it starts without them, unless it was asked for with a skill or Project of its own.
+    const { startSkills, startValues, runId } = input;
+    if (runId === undefined && !startSkills && (startValues?.skills || startValues?.skillsIncomplete)) return null;
     const skills = await resolveRunnerSkills({ ownerKey: runId === undefined ? input.sessionId : `${input.sessionId}/runs/${runId}`,
       agentId: input.agentId, machineId: input.machineId, directory: input.directory, sessionMetadata: null,
       run: { kind: 'sealed', ...(startSkills ? { startSkills } : {}) }, lifecycle: input.lifecycle, contributes: input.contributes,

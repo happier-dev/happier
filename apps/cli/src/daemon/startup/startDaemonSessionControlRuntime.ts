@@ -14680,6 +14680,7 @@ export async function startDaemonSessionControlRuntime(
                     agentHasActionChannel: attached !== undefined || (contributes?.catalogEntriesById[agentId]?.toolDelivery ?? 'unsupported') !== 'unsupported',
                     ...(params.skillStore ? { skillStore: params.skillStore } : {}),
                     startSkills: trackedSession.startSkills,
+                    startValues: trackedSession.scopedSessionRequester?.startValues,
                     ...(attached?.capabilitySelection ? { capabilitySelection: attached.capabilitySelection } : {}),
                     ...(attached?.projectContext ? { projectContext: attached.projectContext } : {}),
                   }));

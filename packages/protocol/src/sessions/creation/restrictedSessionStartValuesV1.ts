@@ -399,12 +399,12 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     ...(startSkills.length > 0 ? { startSkills } : {}),
     ...(connectedServices ? { connectedServices } : {}),
     ...(secretEnvironmentNames.length > 0 ? { secretEnvironment } : {}),
-    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 || prompts ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
+    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 || skillsIncomplete || prompts ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
       ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}),
       ...(connectedAccountModel ? { connectedAccountModel } : {}),
       ...(secretEnvironmentNames.length > 0 ? { secretEnvironmentNames } : {}),
       ...(prompts ? { prompts } : {}),
-      ...(skills.length > 0 ? { skills: skills.map(({ skillId, name, rule, ...item }) => ({ skillId, name, ...('digest' in item ? { digest: item.digest } : {}), ...(rule ? { rule } : {}) })),
-        ...(skillsIncomplete ? { skillsIncomplete } : {}) } : {}) }) } : {}),
+      ...(skills.length > 0 ? { skills: skills.map(({ skillId, name, rule, ...item }) => ({ skillId, name, ...('digest' in item ? { digest: item.digest } : {}), ...(rule ? { rule } : {}) })) } : {}),
+      ...(skillsIncomplete ? { skillsIncomplete } : {}) }) } : {}),
     ...(Object.keys(bindings).length > 0 ? { secretReferenceOverlay: { v: 1, bindings } } : {}) };
 }

@@ -341,7 +341,7 @@ requester's own rules add. Their device applies the rules, as their own Machine 
 skills from the requester's own library travel from there in the Session's `startSkills` grant.
 `startValues.skillsIncomplete` says that the rules may add more: the device couldn't read them, or
 only the Machine can tell whether a folder is the one a rule names. The Session then also says that
-skills may be missing.
+skills may be missing. A start with neither field brought none, and the Session says nothing.
 The daemon keeps them in memory for that Session, where the Session, its Runs and its
 Agent use them. A plugin's skill, and one that can't be read, is named without files, and
 the Session says which skill is missing. After a daemon restart, the grant is read again
