@@ -98,22 +98,32 @@ store configuration and default to SQLite WAL.
 
 The monthly event allowance controls billing and admission, not capacity. Size
 your ClickHouse deployment for the events you keep, and verify that you can
-restore its data on a separate node. Each server runs its ClickHouse reads one
+restore its data on a separate node. The smallest size, 2 GiB, is good for up to
+1 million stored events. Each server process runs its ClickHouse reads one
 after another, so people wait for each other instead of running out of memory,
-and arriving events never wait for a read. Measured with the shipped
-configuration on 2 GiB and 2 CPUs, with 100 events arriving per second and half
-of all events in the Environment being read:
+and arriving events never wait for a read. Measured over 30 days with the shipped
+configuration on 2 GiB and 2 CPUs of a shared machine, with 100 events arriving per
+second, 88 days of events, and half of them in the Environment being read:
 
 | Stored events | Whole Product page, one person | Four people at once |
 | --- | --- | --- |
-| 1 million | 2 seconds | 4 seconds, at most 8 |
-| 10 million | 10 seconds | 20 seconds, at most 40 |
+| 1 million | 4 seconds | 7 seconds, at most 13 |
+| 10 million | 16 seconds | 32 seconds, at most 65 |
 
-No read failed and no event was refused. To plan another size, run the
+None of these reads failed and no event was refused. At 10 million events,
+2 of 8 pages had a refused part while four saved Views were read at the same time.
+A read over all 88 days needs more memory than 2 GiB allows. ClickHouse refuses it
+and keeps running. The person sees that the part is unavailable and can retry.
+To plan another size, run the
 [benchmark](../../scripts/benchmarks/analytics-store/benchmark.ts) with its
 `--memory`, `--cpus` and `--events` options. Homes that
 already run ClickHouse with the low-RAM configuration keep their old memory
 share until you copy the current template and restart ClickHouse.
+
+Set the variables in `CLICKHOUSE_ANALYTICS_ENVIRONMENT` from the
+[template](../plugins/telemetry/src/analytics/clickhouseTemplate.ts) on the
+ClickHouse container. Without them, repeated reads over long periods can make the
+system end ClickHouse on a 2 GiB container.
 
 Send `{ "events": [...] }` to `POST /v1/hosted/analytics/events` with the
 Environment's `pub_…` key as a bearer credential or the `key` query parameter.

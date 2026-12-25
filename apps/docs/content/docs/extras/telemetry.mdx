@@ -149,6 +149,11 @@ Open the Environment from **Insights** or **Telemetry** to view trends,
 breakdowns, retention, live activity, and saved funnels. Leave **Product**
 open during setup and it updates when the first event is stored.
 
+If you run the Home yourself, the smallest ClickHouse size, 2 GiB of memory, is
+good for up to 1 million stored events. With more events, pages take longer to
+load. If a part shows that it is unavailable, choose a shorter period or give
+ClickHouse more memory.
+
 In these development builds, the **Insights** list also shows each Hosted
 Environment’s event and pageview totals for the recent live window. Zero means
 the Home measured an empty window. Collector counts and error counts are

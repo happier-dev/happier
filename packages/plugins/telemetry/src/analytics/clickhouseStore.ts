@@ -142,6 +142,15 @@ function createSerializer() {
     };
 }
 
+// One page asks for many reads at once, and saved Views read beside it. Together they need several times the memory of
+// the largest one, and the store then refuses them all or is ended by the system. So all reads of one store wait in one line.
+const readLines = new Map<string, ReturnType<typeof createSerializer>>();
+function readLine(url: string) {
+    const line = readLines.get(url) ?? createSerializer();
+    readLines.set(url, line);
+    return line;
+}
+
 export function createClickHouseAnalyticsStore(options: {
     url: string | URL;
     retentionDays?: number;
@@ -171,11 +180,13 @@ export function createClickHouseAnalyticsStore(options: {
         return { endpoint, headers };
     }
     let connected: ReturnType<typeof connection> | undefined;
-    async function send(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal, queryId?: string) {
+    async function send(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal, queryId?: string,
+        settings: Readonly<Record<string, string>> = {}) {
         try { connected ??= connection(); }
         catch { throw httpError(); }
         const { endpoint, headers } = connected;
         const url = new URL(endpoint);
+        for (const [name, value] of Object.entries(settings)) url.searchParams.set(name, value);
         for (const [name, value] of Object.entries(params)) {
             url.searchParams.set(`param_${name}`, encodeParameter(value));
         }
@@ -212,13 +223,14 @@ export function createClickHouseAnalyticsStore(options: {
         return { body, headers: response.headers };
     }
 
+    // ClickHouse finishes a read that nobody waits for any more, beside the next one, unless it is asked to stop.
+    // It listens for that only in reads that are marked as such.
+    const readSettings = { readonly: '2', cancel_http_readonly_queries_on_client_close: '1' };
     async function lookup<Row>(sql: string, params: Bindings, signal?: AbortSignal) {
-        const { body } = await request(`${sql} FORMAT JSONEachRow`, params, undefined, signal);
+        const { body } = await request(`${sql} FORMAT JSONEachRow`, params, undefined, signal, undefined, readSettings);
         return body.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Row);
     }
-    // One page asks for many reads at once. Together they need several times the memory of the largest
-    // one, and ClickHouse then ends them all, so each read starts when the one before it has finished.
-    const serializeRead = createSerializer();
+    const serializeRead = readLine(String(options.url));
     function query<Row>(sql: string, params: Bindings, signal?: AbortSignal) {
         return serializeRead(() => lookup<Row>(sql, params, signal));
     }
@@ -237,9 +249,10 @@ export function createClickHouseAnalyticsStore(options: {
         }
     }
 
-    async function request(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal, queryId?: string) {
+    async function request(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal, queryId?: string,
+        settings?: Readonly<Record<string, string>>) {
         await (ready ??= initialize(signal).catch(error => { ready = undefined; throw error; }));
-        return send(sql, params, incoming, signal, queryId);
+        return send(sql, params, incoming, signal, queryId, settings);
     }
 
     const serializeClear = createSerializer();

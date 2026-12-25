@@ -26,6 +26,10 @@ export const CLICKHOUSE_ANALYTICS_LOW_RAM_CONFIG = `
 </clickhouse>
 `.trimStart();
 
+// Set these variables on the container. They make ClickHouse return freed memory at once. In the benchmark with 2 GiB,
+// repeated reads that were too big made the system end the store without them, and were only refused with them.
+export const CLICKHOUSE_ANALYTICS_ENVIRONMENT = { MALLOC_CONF: 'dirty_decay_ms:0,muzzy_decay_ms:0' };
+
 // Merge these elements inside <clickhouse> in low-ram.xml. Use an AWS S3 bucket URL
 // or https://<account-id>.r2.cloudflarestorage.com/<bucket>/analytics/ as the endpoint.
 // Mount the backup configuration only on the ClickHouse operator's instance.

@@ -106,4 +106,27 @@ describe('readAnalyticsOverview ClickHouse query batching cost contract', () => 
         await failed;
         expect(mostReads).toBe(1);
     });
+
+    it('shares one line of reads between everything in a process that reads the same store', async () => {
+        let reading = 0;
+        let mostReads = 0;
+        const settings: (string | null)[] = [];
+        // A saved View opens a store of its own beside the page's.
+        const open = () => createClickHouseAnalyticsStore({
+            url: 'http://shared.clickhouse.test',
+            fetch: (async (url, init) => {
+                if (!String(init?.body).includes('FINAL')) return new Response('');
+                settings.push(new URL(String(url)).searchParams.get('cancel_http_readonly_queries_on_client_close'));
+                mostReads = Math.max(mostReads, ++reading);
+                await new Promise(resolve => setTimeout(resolve, 1));
+                reading -= 1;
+                return new Response('');
+            }) satisfies typeof fetch,
+        });
+        const window = { partition: 'env-1', since: 1_000, until: 2_000, bucketMs: 1_000 };
+        await Promise.all([open(), open(), open()].map(store => store.queryTrend(window)));
+        expect(mostReads).toBe(1);
+        // The next read starts when this one is given up, so the store has to end it too.
+        expect(settings).toEqual(['1', '1', '1']);
+    });
 });
