@@ -379,17 +379,19 @@ function executeScmCommand(input: ScmCommandInput, useGitIdentity: boolean): Pro
         // SCM route, keep the typed cause instead of flattening it into stderr; library
         // callers outside a route keep their command-result contract.
         if (error instanceof ScmExecutionRefusedError) throw error;
-        if (isWithinScmCommandOperation() && error && typeof error === 'object'
+        const failureCode = typeof code === 'string' ? code : typeof dataCode === 'string' ? dataCode : undefined;
+        // A folder that was renamed or deleted is a fact about the checkout, not a refusal by this computer.
+        const workingDirectoryMissing = !targetSource && (failureCode === 'plugin_exec_cwd_unavailable' || failureCode === 'plugin_exec_spawn_failed')
+            && isSpawnWorkingDirectoryMissing(input.cwd);
+        if (!workingDirectoryMissing && isWithinScmCommandOperation() && error && typeof error === 'object'
             && (Reflect.get(error, 'execLaunch') === 'notStarted'
                 || (targetSource && (code === 'agent_cli_target_unavailable' || code === 'managed_power_required')))
             && typeof code === 'string') {
             throw new ScmExecutionRefusedError(code);
         }
-        const failureCode = typeof code === 'string' ? code : typeof dataCode === 'string' ? dataCode : undefined;
         return { success: false, stdout: '', exitCode: -1,
             stderr: failureCode ?? 'SCM command execution is unavailable',
-            ...(!targetSource && (failureCode === 'plugin_exec_cwd_unavailable' || failureCode === 'plugin_exec_spawn_failed')
-                && isSpawnWorkingDirectoryMissing(input.cwd) ? { workingDirectoryMissing: true as const } : {}) };
+            ...(workingDirectoryMissing ? { workingDirectoryMissing: true as const } : {}) };
     };
     const requester = readScmRequesterCredentials();
     const executeRawCommand: ScmCommandRunner = command => {

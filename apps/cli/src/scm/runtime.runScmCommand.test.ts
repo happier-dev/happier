@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 import { runWithAdmittedScmRequesterCredentials } from './accountScope';
+import { runWithScmCommandOperation } from './commandOperation';
 
 import {
     resolveTildePath, createHostScmCommandRunner, probeScmExecutableAvailable as probeCanonicalScmExecutableAvailable,
@@ -454,6 +455,14 @@ describe('workingDirectoryMissing error-code gating', () => {
             expect(result.workingDirectoryMissing).toBe(true);
         },
     );
+
+    it('says inside a Machine route that the folder is gone, instead of refusing to run', async () => {
+        const missingCwd = join(tmpdir(), `happier-scm-missing-route-${Date.now()}`);
+        const result = await runWithScmCommandRunner(async () => {
+            throw Object.assign(new Error('gone'), { code: 'plugin_exec_cwd_unavailable', execLaunch: 'notStarted' });
+        }, () => runWithScmCommandOperation(undefined, () => runCanonicalScmCommand({ bin: 'git', cwd: missingCwd, args: ['status'] })));
+        expect(result.workingDirectoryMissing).toBe(true);
+    });
 
     it.each([
         { diagnosticCode: 'PLUGIN_EXEC_PROCESS_FAILED', expectedMissing: true },
