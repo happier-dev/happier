@@ -2,6 +2,7 @@ import * as React from 'react';
 import { TEAM_MEMBERS_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/teams';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { homeAdministrationOverviewPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -21,6 +22,8 @@ import {
   teamMembersPath,
   teamsCreatePath,
 } from '../teamsRoutes';
+import { teamsCreateRefusalText } from '../collection/teamsCreateGuidanceText';
+import { useTeamsCollection } from '../collection/useTeamsCollection';
 import { TeamMemberRow } from './TeamMemberRow';
 import { matchesPeopleQuery } from '@/components/friends/peopleQuery';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -35,7 +38,6 @@ export const TeamPeopleSections = React.memo(function TeamPeopleSections(props: 
   query?: string;
 }>) {
   const query = props.query ?? '';
-  const router = useRouter();
   const directory = useTeamsDirectory();
   // No Home the viewer can reach offers Teams: there is nothing to invite them to here.
   if (directory.scopes.length === 0 && directory.unavailableHomes.length === 0)
@@ -89,15 +91,7 @@ export const TeamPeopleSections = React.memo(function TeamPeopleSections(props: 
     return (
       unavailableLines ?? (
         <ItemGroup title={t('teams.title')}>
-          <EmptyState
-            testID="people-teams-empty"
-            layout="line"
-            title={t('friends.peopleTeamsEmpty')}
-            primaryAction={{
-              label: t('friends.peopleCreateTeam'),
-              onPress: () => router.push(teamsCreatePath() as never),
-            }}
-          />
+          <PeopleTeamsEmpty />
         </ItemGroup>
       )
     );
@@ -124,6 +118,29 @@ export const TeamPeopleSections = React.memo(function TeamPeopleSections(props: 
     </>
   );
 });
+
+/** No Team yet: the Teams page's own answer decides whether this person can start one, and who can otherwise. */
+function PeopleTeamsEmpty() {
+  const router = useRouter();
+  const { showCreateTeam, canCreateTeam, createGuidance: { refusal } } = useTeamsCollection({ query: '' });
+  return (
+    <EmptyState
+      testID="people-teams-empty"
+      layout="line"
+      title={refusal ? teamsCreateRefusalText(refusal) : t('friends.peopleTeamsEmpty')}
+      primaryAction={showCreateTeam ? {
+        testID: 'people-teams-create',
+        label: t('friends.peopleCreateTeam'),
+        disabled: !canCreateTeam,
+        onPress: () => router.push(teamsCreatePath() as never),
+      } : refusal?.kind === 'unowned' ? {
+        testID: 'people-teams-claim-home',
+        label: t('homeGovernance.claim.codeTitle'),
+        onPress: () => router.push(homeAdministrationOverviewPath(refusal.serverId) as never),
+      } : undefined}
+    />
+  );
+}
 
 /** A section's rows wait for the Home: placeholders in the rows' shape, never a text line. */
 const ROSTER_LOADING = Object.freeze({ kind: 'loading' as const });

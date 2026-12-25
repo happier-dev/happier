@@ -279,6 +279,23 @@ describe('People page teammates (owner ruling Q6)', () => {
     expect(harness.requestsFor(MEMBERS_LIST_PATH)).toHaveLength(0);
   });
 
+  it.each([true, false])('offers to create a Team only to somebody who may, and otherwise says who can (may create: %s)', async (createTeam) => {
+    const home = await memberHome(teamSummaryFixture({ id: 'unused', name: 'Unused' }));
+    harness.answer(home, TEAMS_LIST_PATH, { body: { items: [], nextCursor: null } });
+    harness.answer(home, ELIGIBILITY_PATH, {
+      body: { teamsEnabled: true, createTeam, createTeamForChosenAccount: false,
+        teamCreationPolicy: createTeam ? 'self_service' : 'managed_only', administratorNames: ['Ada Lovelace'], showTeams: true },
+    });
+    const screen = await renderScreen(<TeamPeopleSections />);
+
+    const { t } = await import('@/text');
+    const answer = createTeam ? t('friends.peopleCreateTeam') : t('teams.directory.createAdministered', { names: 'Ada Lovelace' });
+    await vi.waitFor(() => expect(renderedText(screen)).toContain(answer));
+    const ids = collectRenderedTestIds(screen.tree.toJSON());
+    expect(ids).toContain('people-teams-empty');
+    expect(ids.includes('people-teams-create')).toBe(createTeam);
+  });
+
   it('a roster that fails says so in its section with Retry', async () => {
     const home = await memberHome(teamSummaryFixture({
       id: 'team-1', name: 'Studio',
