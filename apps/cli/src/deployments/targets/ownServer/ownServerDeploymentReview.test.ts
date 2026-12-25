@@ -36,6 +36,29 @@ describe('own-server deployment review reference changes', () => {
         expect(reviewOf(basisFor(), { services: { app: {} } }))
             .toMatchObject({ variableUseWarnings: [{ kind: 'unusedBinding', name: 'API_URL' }] });
     });
+    it('does not suspect a misspelling in the connection variables a database template declares itself', () => {
+        const base = createDeploymentEnvironmentDetailV1();
+        const link = base.targetLinks[0]!.targetLink;
+        const receipt = createDeploymentReceiptDetailV1();
+        const environment = createDeploymentEnvironmentDetailV1({ ...base, content: { ...base.content, template: {
+            templateRef: { sourceId: 'apps', itemId: 'postgresql', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+            definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` }, services: ['database'],
+            data: [{ engine: 'postgres', service: 'database', port: 5432, variables: { host: 'DB_HOST' } }],
+        } } });
+        const variable = (name: string) => ({ purpose: 'variable' as const, name, phase: 'runtime' as const,
+            source: { kind: 'value' as const, value: 'database' } });
+        const inputBasis = OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
+            environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
+            targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: receipt.content.sourceIntent,
+            members: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+            bindings: [variable('DB_HOST'), variable('DB_HOTS')], images: [], manifestFingerprint: 'review-fixture', configInputDigests: [],
+            physicalProjectName: 'review-fixture', toolVersion: '2.39.4', services: ['database'], profiles: [] });
+        const model = { services: { database: {} } };
+        expect(projectOwnServerDeploymentReview({ machineId: 'runtime-a', environment, inputBasis, servingReceipt: null,
+            nativeReview: projectNativeComposeReview(model, '/release', value => value, nativeComposeSourceVariables(model)),
+            target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } }).variableUseWarnings)
+            .toEqual([{ kind: 'unusedBinding', name: 'DB_HOTS' }]);
+    });
     it('reviews requested build platforms without claiming that a different CPU means emulation', () => {
         const environment = createDeploymentEnvironmentDetailV1();
         const receipt = createDeploymentReceiptDetailV1();

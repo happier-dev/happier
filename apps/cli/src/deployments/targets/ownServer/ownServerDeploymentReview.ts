@@ -51,10 +51,12 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
     // Railpack's generated Compose file hands every bound variable to the app, so there is no authored use to compare.
     const readNames = composeVariables && railpack === undefined ? composeVariables : undefined;
     const usedNames = readNames?.used ? new Set(readNames.used) : undefined;
+    // A database's connection variables are there for the apps that connect to it; its own service needn't read them.
+    const databaseNames = new Set((environmentContent.template?.data ?? []).flatMap(data => Object.values(data.variables ?? {})));
     const variableUseWarnings = readNames && [
         // Happier adds its own managed variables; only what a person set can be a mistake of theirs.
         ...(usedNames ? [...new Set(inputBasis.bindings.flatMap(binding => binding.purpose === 'variable' && binding.managedBy === undefined
-            && !usedNames.has(binding.name) ? [binding.name] : []))] : []).map(name => ({ kind: 'unusedBinding' as const, name })),
+            && !usedNames.has(binding.name) && !databaseNames.has(binding.name) ? [binding.name] : []))] : []).map(name => ({ kind: 'unusedBinding' as const, name })),
         ...readNames.withoutDefault.filter(name => !boundNames.has(name)).map(name => ({ kind: 'unboundVariable' as const, name })),
     ];
     // A whole deploy or rollback removes the services its Compose project no longer has.
