@@ -146,6 +146,33 @@ describe('useProviderModelProjection', () => {
         expect(asked('providers.models.refresh')).toBe(1);
     });
 
+    it('names a model of the person\'s own Provider in a whole picker on somebody else\'s computer, and sends no accounts there', async () => {
+        await account.reset();
+        const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
+            access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
+        rpc.state.machines.splice(0, rpc.state.machines.length, shared);
+        const connectionId = ProviderConnectionIdSchema.parse('pc_mine');
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Mine',
+            baseUrl: 'https://models.example/v1', requiresApiKey: false });
+        const guest = await account.restore({ accountId: 'projection-guest', currentAccount: true,
+            serverIdentityId: 'srv_provider_whole_picker_guest', machines: [shared],
+            catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1, id: connectionId, source: { kind: 'custom', template },
+                role: 'named', displayName: 'Mine', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] } });
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const whole = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: shared.id,
+            serverId: guest.serverId, agentTargetKey, includeSavedConnections: true,
+            currentSelection: { agentTargetKey, providerConnectionId: connectionId, modelId: 'mine-large' },
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.muse/muse-account': { source: 'connected', selection: 'profile', profileId: 'journey' },
+            } } }));
+        const path = bindExternalActionExecutionAuthorizationHttpPathV1('providers.models.projection');
+        await waitForHomeGovernance(() => expect(account.home.requestsFor(path).length).toBeGreaterThan(0));
+        expect(whole.getCurrent().combinedProjectionRequested).toBe(false);
+        const inputs = account.home.requestsFor(path).map(request => JSON.stringify(request.input));
+        expect(inputs.every(input => input.includes('pc_mine') && !input.includes('muse-account'))).toBe(true);
+    });
+
     it('leaves broad picker discovery disabled on a shared Machine with selected managed bindings', async () => {
         await account.reset();
         const machine = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,

@@ -63,7 +63,7 @@ export function useProviderPickerMachineIsShared(serverId: string | null | undef
         state => machineId ? resolveServerScopedMachine(state, serverId, machineId)?.isShared === true : false);
 }
 
-export function useProviderModelProjection(input: Readonly<{
+export function useProviderModelProjection(query: Readonly<{
     enabled: boolean;
     active?: boolean;
     /** When a retained panel closes, its next logical open reads again. */
@@ -85,8 +85,11 @@ export function useProviderModelProjection(input: Readonly<{
     /** One gathered Home catalog; only the exact execution Machine resolves delivery. */
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
 }>) {
-    const sharedMachine = useProviderPickerMachineIsShared(input.serverId, input.enabled ? input.machineId : null);
-    const combinedProjectionRequested = input.includeSavedConnections === true && !sharedMachine;
+    const sharedMachine = useProviderPickerMachineIsShared(query.serverId, query.enabled ? query.machineId : null);
+    // The person's accounts stay off somebody else's computer: a whole picker there reads only the chosen Provider.
+    const input = sharedMachine && query.includeSavedConnections
+        ? { ...query, connectedServices: undefined, includeSavedConnections: undefined } : query;
+    const combinedProjectionRequested = input.includeSavedConnections === true;
     // Provider projection accepts Account/native refs. A Team source is already
     // represented by its resource catalog; it must never become a native tuple.
     const currentSelection = input.currentSelection;
@@ -104,8 +107,7 @@ export function useProviderModelProjection(input: Readonly<{
     const emptyConnectedSources = input.connectedServices !== undefined
         && Object.keys(input.connectedServices.bindingsByServiceId).length === 0;
     const unselectedGuestSources = sharedMachine && ((personalProjection && !sourceConnectionId) || emptyConnectedSources);
-    const scopeEnabled = Boolean(input.enabled && input.agentTargetKey && !unselectedGuestSources
-        && (input.includeSavedConnections !== true || combinedProjectionRequested));
+    const scopeEnabled = Boolean(input.enabled && input.agentTargetKey && !unselectedGuestSources);
     const { describeProviderModels, ready, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(scopeEnabled ? input.serverId : []);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const [state, setState] = React.useState<ProjectionState>({
