@@ -46,6 +46,8 @@ import { discussionFailure, discussionSuccess, type DiscussionFailureCode } from
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 
 const subjectQuery = z.object({ subjectKind: z.enum(["session", "artifact"]), subjectId: z.string().check(z.minLength(1)) });
+// Admission in front of a route answers with these statuses too, so its other fields stay.
+const routeError = z.looseObject({ error: z.optional(z.string()) });
 const shareParams = z.object({ shareId: z.string().check(z.minLength(1)) });
 type Authentication = ReturnType<typeof readSessionAccessAuthenticationFromRequest>;
 
@@ -84,10 +86,10 @@ async function admitFragmentPublicShareInTx(tx: Tx, input: Readonly<{
     let artifactDelivery: Readonly<{ mode: 'plain' | 'e2ee'; header: Uint8Array; headerVersion: number }> | null = null;
     if (share.artifactId) {
         const artifact = share.artifact;
-        if (!artifact || artifact.accountId !== share.createdByUserId) return { type: 'missing' as const };
+        if (!artifact?.account || artifact.accountId !== share.createdByUserId) return { type: 'missing' as const };
         const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
         if (mode.status !== 'ready') return { type: 'missing' as const };
-        const header = openArtifactStoredContentBytes({ ...artifact, artifactId: artifact.id,
+        const header = openArtifactStoredContentBytes({ accountId: artifact.accountId, artifactId: artifact.id, dataEncryptionKey: artifact.dataEncryptionKey,
             mode: mode.mode, field: 'header', content: artifact.header });
         if (!header) return { type: 'missing' as const };
         const plain = mode.mode === 'plain' ? decodePlainArtifactStoredContent(header) : undefined;
@@ -179,7 +181,7 @@ function registerArtifactReviewRoutes(app: Fastify): void {
 
     app.get('/v1/artifacts/:artifactId/public-review-discussions', { preHandler: app.authenticate, schema: {
         params: z.object(exactArtifact), querystring: z.object({ after: z.optional(commentId), limit: pageQueryShape.limit }),
-        response: { 200: PublicShareReviewDiscussionHistoryV1Schema },
+        response: { 200: PublicShareReviewDiscussionHistoryV1Schema, 404: routeError },
     } }, async (request, reply) => {
         const result = await inReadSnapshot(tx => listOwnedArtifactReviewDiscussionsInTx(tx, {
             ...request.params, ...request.query, accountId: request.userId,
@@ -190,7 +192,7 @@ function registerArtifactReviewRoutes(app: Fastify): void {
 
     app.get('/v1/public-shares/:shareId/review-comments', { preHandler: app.authenticate, schema: {
         params: shareParams, querystring: z.safeExtend(artifactReviewOwnerPageQuerySchema, exactArtifact),
-        response: { 200: PublicShareReviewOwnerCommentsV1Schema },
+        response: { 200: PublicShareReviewOwnerCommentsV1Schema, 403: routeError },
     } }, async (request, reply) => {
         const result = await inReadSnapshot(async tx => {
             const share = await readOwnedArtifactReviewShareInTx(tx, { ...request.params, ...request.query, accountId: request.userId });
@@ -298,14 +300,17 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
     });
     app.patch("/v1/public-shares/:shareId", { preHandler: app.authenticate, schema: {
         params: shareParams, body: ArtifactPublicShareUpdateRequestV1Schema,
-        response: { 200: ArtifactPublicShareUpdateResponseV1Schema },
+        response: { 200: ArtifactPublicShareUpdateResponseV1Schema,
+            400: routeError,
+            403: routeError,
+            409: routeError },
     } }, async (request, reply) => {
         const updated = await updateArtifactPublicShare({ ...request.body, shareId: request.params.shareId, userId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (updated.type === 'forbidden') return reply.code(403).send({ error: "artifact_access_forbidden" });
         if (updated.type === 'review-key-required') return reply.code(409).send({ error: 'public_share_review_key_required' });
         if (updated.type === 'invalid-review-key') return reply.code(400).send({ error: 'public_share_invalid_review_key' });
-        return reply.send({ publicShare: projectStoredContentPublicShare(updated.share) });
+        return reply.send(ArtifactPublicShareUpdateResponseV1Schema.parse({ publicShare: projectStoredContentPublicShare(updated.share) }));
     });
     app.get("/v1/public-shares", { preHandler: app.authenticate, schema: { querystring: subjectQuery } }, async (request, reply) => {
         const subject = { kind: request.query.subjectKind, id: request.query.subjectId };
@@ -391,7 +396,6 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                     where: { id: share.artifactId, accountId: share.createdByUserId, ...artifactVisibleWhere },
                     select: {
                         id: true,
-                        accountId: true,
                         body: true,
                         bodyVersion: true,
                         dataEncryptionKey: true,
@@ -401,12 +405,12 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                 if (!artifact || !admitted.artifactDelivery) return { type: "missing" as const };
                 const delivery = admitted.artifactDelivery;
                 encryptionMode = delivery.mode;
-                const body = openArtifactStoredContentBytes({ ...artifact, artifactId: artifact.id,
+                const body = openArtifactStoredContentBytes({ accountId: share.createdByUserId, artifactId: artifact.id, dataEncryptionKey: artifact.dataEncryptionKey,
                     mode: encryptionMode, field: 'body', content: artifact.body });
                 if (!body) return { type: "missing" as const };
                 if (guestSecretHash) review = await projectPublicArtifactReview(tx, share, encryptionMode, true);
                 content = { kind: "artifact" as const, header: Buffer.from(delivery.header).toString("base64"), body: Buffer.from(body).toString("base64"), headerVersion: delivery.headerVersion, bodyVersion: artifact.bodyVersion };
-                if (artifact.currentBlobId) artifactBlob = { actorAccountId: artifact.accountId, artifactId: artifact.id, blobId: artifact.currentBlobId };
+                if (artifact.currentBlobId) artifactBlob = { actorAccountId: share.createdByUserId, artifactId: artifact.id, blobId: artifact.currentBlobId };
             } else if (share.sessionId && !share.artifactId) {
                 const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: withSessionContentSelect({
                     id: true, encryptionMode: true, runtimeMachineTarget: true, metadata: true, metadataVersion: true,
