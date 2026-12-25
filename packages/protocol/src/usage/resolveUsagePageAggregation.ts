@@ -23,7 +23,7 @@ import { createUsagePricingReuse, projectUsageAnalyticsSummary, repriceUsageAnal
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
 import { projectUsagePoolHeadline, projectUsageQuotaRefusals } from './usagePoolHeadline.js';
 import { projectUsagePlanInsights } from './usagePlanInsights.js';
-import { hasSameUsageQueryWorkEvidenceMembership, type NormalizeUsageAgentRoutingId } from './usageWorkEvidence.js';
+import { hasSameUsageQueryWorkEvidenceMembership, usageQueryNeedsSessionCandidates, type NormalizeUsageAgentRoutingId } from './usageWorkEvidence.js';
 import { projectUsageAgentAccountingCalendar, resolveUsageAccountingCalendarPeriod, type UsageAgentAccountingCalendar } from './usageAgentCalendar.js';
 import type { OperationUpdateRequiredV1 } from '../compat/operationUpdateRequiredV1.js';
 import { readUsageAccountingSessionMembership } from './usageAccountingMembership.js';
@@ -617,6 +617,9 @@ export function projectUsageQuotaCoverage(reads: readonly UsageQuotaCoverageRead
         value, sources, ...(clocks.length ? { asOfMs: Math.min(...clocks) } : {}) };
 }
 
+/** A finished read of a period without any work: nothing was said in it, and that is known. */
+const noWorkDetail: UsageHowYouWorkDetailInput = { status: 'available', acceptedInputs: [] };
+
 export type UsagePageAggregationInput = Readonly<{
   queries: readonly UsageQuery[];
   normalizeAgentRoutingId?: NormalizeUsageAgentRoutingId;
@@ -954,13 +957,16 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const retainedHowYouWork = retainedDetail?.howYouWork;
     const detailNowMs = input.nowMs ?? detailSnapshot?.asOfMs;
     const sessionCoverage = detailAuthorized ? detailSnapshot?.sessionCoverage : undefined;
+    const hadNoWork = observedDetail?.status === 'unknown' && !detailSnapshot?.errorCode && sessionCoverage?.selected === 0
+      && snapshot?.value?.totals.eventCount === 0 && usageQueryNeedsSessionCandidates(query);
+    const howYouWorkDetail = hadNoWork ? noWorkDetail : observedDetail;
     const calendarStartMs = endMs === undefined ? undefined
       : resolveUsageQueryPeriod(query, endMs).startMs === undefined ? undefined : startMs;
     const priorDetailPeriod = admitted?.howYouWork.period;
     const detailPeriod = endMs === undefined || endMs < startMs ? undefined
       : priorDetailPeriod?.startMs === startMs && priorDetailPeriod.endMs === endMs ? priorDetailPeriod : { startMs, endMs };
     const projectedDetailFacts = projectAdmittedUsageInputs(admitted?.howYouWork, {
-      accounting: snapshot?.value, detail: observedDetail, calendar: calendar.value, startMs, endMs, calendarStartMs,
+      accounting: snapshot?.value, detail: howYouWorkDetail, calendar: calendar.value, startMs, endMs, calendarStartMs,
       selectedSessions: sessionCoverage?.selected, admittedSessions: sessionCoverage?.admitted, unreadSessions: sessionCoverage?.notRead,
       // The resolver uses this clock only to select today's calendar day.
       todayStartMs: detailNowMs === undefined ? undefined
@@ -971,7 +977,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
         ? admitted.howYouWork.inputs.retained : retainedHowYouWork,
     }, () => !detailPeriod ? undefined : retainUsageHowYouWorkReferences(resolveUsageHowYouWork({
       period: detailPeriod, timeZoneOffsetMinutes: query.timeZoneOffsetMinutes,
-      accounting: snapshot?.value, detail: observedDetail,
+      accounting: snapshot?.value, detail: howYouWorkDetail,
       accountingCalendar: calendar.value,
       calendarPeriod: { startMs: calendarStartMs, endMs: detailPeriod.endMs },
       includeSteering: query.includeTranscriptEvidence,

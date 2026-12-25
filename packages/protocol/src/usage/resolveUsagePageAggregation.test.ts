@@ -719,6 +719,26 @@ describe('resolveUsagePageAggregation', () => {
         { metric: 'permission_wait', value: 80, unit: 'milliseconds' }]));
     expect(UsageQueryBatchResultSchema.safeParse(result).success).toBe(true);
   });
+  it('reads a period without any work as no messages, and stays unknown where messages could have been missed', () => {
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 100 } });
+    const none = { selected: 0, admitted: 0, notRead: 0 };
+    const read = (input: Readonly<{ query?: typeof query; eventCount?: number; sessionCoverage?: typeof none; errorCode?: string }>) => {
+      const { query: asked = query, eventCount = 0, ...snapshot } = input;
+      const slice = UsageQueryBatchResultSchema.parse(resolveUsagePageAggregation({ queries: [asked],
+        accounting: [{ query: asked, status: 'available', value: { ...accounting, totals: { ...accounting.totals, eventCount } } }],
+        howYouWork: [{ query: asked, asOfMs: 200, detail: { status: 'unknown' }, ...snapshot }] }, bundledUsageModelPriceCatalog)).results[0]!;
+      return { inputs: slice.howYouWork?.inputs, permissions: slice.howYouWork?.permissions, intervals: slice.howYouWork?.intervals,
+        status: slice.sources.find(source => source.source === 'how_you_work')?.status };
+    };
+    expect(read({ sessionCoverage: none })).toEqual({ permissions: null, intervals: null, status: 'available',
+      inputs: { acceptedCount: 0, steeringCount: 0, byDeliveryKind: { newTurn: 0, followUp: 0, steer: 0 } } });
+    // Work outside Happier has usage without a Session, and a project finds its Sessions only through usage.
+    expect(read({ sessionCoverage: none, eventCount: 1 }).inputs).toBeNull();
+    expect(read({ sessionCoverage: none, query: normalizeUsageQuery({ ...query, projects: ['project'] }) }).inputs).toBeNull();
+    expect(read({ sessionCoverage: { ...none, selected: 2 } }).inputs).toBeNull();
+    expect(read({ sessionCoverage: none, errorCode: 'usage_history_read_failed' }).inputs).toBeNull();
+    expect(read({}).inputs).toBeNull();
+  });
   it('carries separate Activity and Coach Session coverage through retry and retirement', () => {
     const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, includeTranscriptEvidence: false });
     const project = (selected: number, admitted: number, coachUnread = 0) => resolveUsagePageAggregation({ queries: [query],
