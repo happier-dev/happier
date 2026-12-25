@@ -21,6 +21,7 @@ import { admitExternalActionRequesterInvocationAttributionV1 } from '@happier-de
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { OwnSessionHere } from '@/daemon/spawn/resolveRestrictedDaemonSessionAttach';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutor>[0];
 
@@ -33,6 +34,8 @@ type HostRequesterContext = Pick<RpcHandlerContext, 'authorization' | 'machineAd
     | 'settleHandoffWorkspaceEndpoints'>;
 
 export type RpcActionExecutorContext = ActionExecutorContext & HostRequesterContext & Readonly<{
+    /** In-process only. Opens a retained Session key for this admitted requester on this computer. */
+    openRequesterSessionHere?: (sessionId: string, signal?: AbortSignal) => Promise<OwnSessionHere | undefined>;
     /** In-process only. Session admission has already opened the requester's owner metadata. */
     readAdmittedSessionMemoryEnabled?: (sessionId: string, requestId?: ActionExecutorContext['actionRequestId']) => boolean | undefined;
     /** Local read of the admitted Session's Account catalogs. Never carried by RPC input. */

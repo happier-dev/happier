@@ -17,6 +17,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema, DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/actions/actionSettings';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRequestPluginChangesV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
@@ -706,7 +707,8 @@ it.each<Begins>(['the Agent goes on by itself', 'somebody types in its terminal'
 }, 180_000);
 
 /** A Session a person's own device started here: the Home signed its start, and the device sealed its key to this computer. */
-async function startSessionHere({ home, serverId, cleanups }: Home, guest: Awaited<ReturnType<typeof addGuest>>, active: boolean, pid = 12_372) {
+async function startSessionHere({ home, serverId, cleanups }: Home, guest: Awaited<ReturnType<typeof addGuest>>, active: boolean, pid = 12_372,
+  existing?: Readonly<{ sessionId: string; key: Uint8Array }>) {
   if (!guest.keys || !guest.secret) throw new Error('Missing guest keys');
   const requestId = randomUUID();
   const target = { kind: 'machine' as const, machineId: home.machineId };
@@ -726,8 +728,8 @@ async function startSessionHere({ home, serverId, cleanups }: Home, guest: Await
   expect(minted.status, JSON.stringify(minted.data)).toBe(200);
   const { v, token, binding } = ExternalActionExecutionAuthorizationV1Schema.parse(minted.data);
   expect(binding).toMatchObject({ accountId: guest.accountId, custodianAccountId: home.accountId, restrictedTarget: true });
-  const key = randomBytes(32);
-  const sessionId = await createSession(home, { accountId: guest.accountId, machineId: home.machineId, active, recipientPublicKey: guest.keys.publicKey,
+  const key = existing?.key ?? randomBytes(32);
+  const sessionId = existing?.sessionId ?? await createSession(home, { accountId: guest.accountId, machineId: home.machineId, active, recipientPublicKey: guest.keys.publicKey,
     ownerSecret: guest.secret, key });
   await db.session.update({ where: { id: sessionId }, data: { ...readRestrictedSpawnSessionIdentityV1(binding), runtimeMachineTarget: {
     homeId: home.serverId, accountId: guest.accountId, sessionId, machineId: home.machineId, installationId: home.installationId } } });
@@ -744,7 +746,7 @@ async function startSessionHere({ home, serverId, cleanups }: Home, guest: Await
       attribution: { serverId: home.serverId, accountId: guest.accountId, machineId: home.machineId, installationId: home.installationId },
       sessionKeyDigest: digestScopedSessionKey(sessionId, key) } });
   await keepRunner(pid);
-  if (active) await runSession({ home, serverId, cleanups } as Home, { token: guest.credentials.token, sessionId, machineId: home.machineId, key });
+  if (active && !existing) await runSession({ home, serverId, cleanups } as Home, { token: guest.credentials.token, sessionId, machineId: home.machineId, key });
   return { sessionId, key, keepRunner };
 }
 
@@ -1306,6 +1308,32 @@ it('keeps a refused signature refused, and keeps asking for one in the owner\'s 
   const owners = await openSessionActions(fixture);
   await owners.run('session.status.get', { sessionId: owners.sessionId });
   expect(fixture.signatures).toHaveLength(2);
+}, 180_000);
+
+it("reads the encrypted guest's Session for database discovery on its computer", async () => {
+  const fixture = await openHome();
+  const guest = await addGuest(fixture, 'e2ee', 'admin');
+  const key = randomBytes(32);
+  const { sessionId, createExecutor, run } = await openSessionActions(fixture, guest, {
+    key, serve: calls => calls.registerHandler('abort', async () => null),
+  });
+  await startSessionHere(fixture, guest, true, undefined, { sessionId, key });
+  const otherGuest = await startSessionHere(fixture, await addGuest(fixture, 'e2ee'), false, 12_373);
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: [DATABASE_PLUGIN_ID_V1] } });
+  fixture.cleanups.push(() => runtime.dispose());
+  const device = await openGuestDevice(fixture, guest, createExecutor);
+  await device.sendAnyRequest();
+
+  const listed = await run('action.invoke', {
+    action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1) },
+    input: { scope: { kind: 'session' } },
+  });
+  expect(listed, JSON.stringify(listed)).toMatchObject({ ok: false, errorCode: 'database_target_unavailable' });
+  const status = await run('session.status.get', { sessionId, includeAcceptedWorkspace: true });
+  expect(status, JSON.stringify(status)).toMatchObject({ ok: true, result: { session: { id: sessionId } } });
+  expect(await run('session.status.get', { sessionId: otherGuest.sessionId, includeAcceptedWorkspace: true }))
+    .toMatchObject({ ok: false, errorCode: 'session_not_found' });
 }, 180_000);
 
 // Last in this file: afterwards the process no longer finds the bundled plugins, which other tests here need.

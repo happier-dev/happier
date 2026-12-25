@@ -340,6 +340,14 @@ resolveServerFeaturesSnapshot?: () =>
         if (!snapshot) throw new Error('requester_account_context_retired');
         return snapshot;
       };
+      const openRequesterSessionHere: RpcActionExecutorContext['openRequesterSessionHere'] = requesterRuntime
+        ? async (sessionId, signal) => {
+            const { attribution, homeServerIdentityId } = requesterRuntime.bootstrap;
+            if (!homeServerIdentityId) return undefined;
+            return (await import('../spawn/resolveRestrictedDaemonSessionAttach')).openOwnSessionHere({ sessionId, person: { attribution, homeServerIdentityId },
+              home: { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl }, signal });
+          }
+        : undefined;
       let executionContext = context;
       let executeAdmittedSessionCollectorRead: Parameters<NonNullable<typeof externalActionContributedInvoker>>[2];
       let admittedBackupSetup: Pick<Parameters<typeof invokeHostAdmittedSignedReviewedChildV1>[0], 'child' | 'receivingAdmission'> | undefined;
@@ -1584,12 +1592,7 @@ resolveServerFeaturesSnapshot?: () =>
           } : {}),
         ...(requesterRuntime
           ? { requesterSessionBootstrap: requesterRuntime.bootstrap,
-              openRequesterSessionHere: async (sessionId: string, signal?: AbortSignal) => {
-                const { attribution, homeServerIdentityId } = requesterRuntime.bootstrap;
-                if (!homeServerIdentityId) return undefined;
-                return (await import('../spawn/resolveRestrictedDaemonSessionAttach')).openOwnSessionHere({ sessionId, person: { attribution, homeServerIdentityId },
-                  home: { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl }, signal });
-              } }
+              openRequesterSessionHere }
           : {}),
         ...(projectAction ? { projectAction } : {}),
         ...(deploymentDeps ? { deploymentAction: deploymentDeps.deploymentAction,
@@ -1944,7 +1947,7 @@ resolveServerFeaturesSnapshot?: () =>
         transcriptFollowLeaseRegistry:
           externalActionTranscriptFollowLeaseRegistry!,
       }));
-      const executeAccepted = async (acceptedContext: ActionExecutorContext | undefined) => {
+      const executeAccepted = async (acceptedContext: RpcActionExecutorContext | undefined) => {
         const release = requesterAccountContext?.retain();
         try {
           const authorization = acceptedContext?.externalActionExecutionAuthorization;
@@ -1952,6 +1955,9 @@ resolveServerFeaturesSnapshot?: () =>
             acceptedContext = { ...acceptedContext,
               externalActionExecutionAuthorization: decorateRequesterAuthorization(authorization),
             };
+          }
+          if (acceptedContext && openRequesterSessionHere) {
+            acceptedContext = { ...acceptedContext, openRequesterSessionHere };
           }
           if (!confidential && !replay && !preparation && actionId === REVIEW_START_ACTION_ID_V1) {
             await pluginRuntimeController.recoverFailedAccountCensus(acceptedContext?.signal);

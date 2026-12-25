@@ -999,6 +999,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.callerInputAuthorization ? { callerInputAuthorization: source.callerInputAuthorization } : {}),
             ...(source?.sessionActionOrigin ? { sessionActionOrigin: source.sessionActionOrigin } : {}),
             ...(source?.requesterSessionBootstrap ? { requesterSessionBootstrap: source.requesterSessionBootstrap } : {}),
+            ...(source?.openRequesterSessionHere ? { openRequesterSessionHere: source.openRequesterSessionHere } : {}),
             ...(source?.externalActionExecutionAuthorization
                 ? { externalActionExecutionAuthorization: source.externalActionExecutionAuthorization } : {}),
             ...(source?.externalActionCredential ? { externalActionCredential: source.externalActionCredential } : {}),

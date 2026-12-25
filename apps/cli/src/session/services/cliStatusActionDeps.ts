@@ -22,6 +22,7 @@ import type { createCliMachineInventoryActionDeps } from '@/session/actions/cliA
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionStatusGet' | 'sessionWorkStateGet' | 'sessionWaitIdle'>;
 export function createCliSessionStatusActionDeps(
@@ -75,7 +76,8 @@ export function createCliSessionStatusActionDeps(
         && params.token === credentials.token;
       const serverFeaturesSnapshot = await readServerFeaturesSnapshot();
       const { getSessionStatus } = await import("@/session/services/getSessionStatus");
-      const read = () => getSessionStatus({ credentials, idOrPrefix: sessionId, live: live === true, ...provenSessionKey(context, sessionId),
+      const read = (exactSessionMaterial: Parameters<typeof getSessionStatus>[0]['exactSessionMaterial']) => getSessionStatus({
+        credentials, idOrPrefix: sessionId, live: live === true, exactSessionMaterial,
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
         ...(context?.workflowAutomationCause ? { workflowAutomationCause: context.workflowAutomationCause } : {}),
         ...(includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true, readAcceptedWorkspaceContext: async (metadata: unknown, resolvedSessionId: string) => {
@@ -221,7 +223,18 @@ export function createCliSessionStatusActionDeps(
           },
         } : {}),
       });
-      return await withProjectHome(read);
+      const { exactSessionMaterial } = provenSessionKey(context, sessionId);
+      const openRequesterSessionHere = (context as RpcActionExecutorContext | undefined)?.openRequesterSessionHere;
+      const scopedSession = !credentials.encryption && !readProvenLimitedApiToken(context?.externalActionExecutionAuthorization)
+        ? await openRequesterSessionHere?.(sessionId, operationSignal)
+        : undefined;
+      try {
+        return await withProjectHome(() => read(scopedSession
+          ? { sessionId, material: scopedSession.material }
+          : exactSessionMaterial));
+      } finally {
+        scopedSession?.material.dataEncryptionKey.fill(0);
+      }
     },
 
     sessionWorkStateGet: async ({ sessionId }) => {
