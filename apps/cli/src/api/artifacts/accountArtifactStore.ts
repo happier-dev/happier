@@ -1323,6 +1323,9 @@ export function createAccountArtifactStore(params: Readonly<{
         : sharedWriteContext(stored, header as Readonly<Record<string, unknown>>, header as Readonly<Record<string, unknown>>, options?.signal,
           undefined, options?.authorizationHeaders),
     ]);
+    // What runs by itself on an encrypted Account names the saver only from the Account's own copy: nobody vouches for a shared one.
+    const namesSaver = !options?.ownerAuthorshipRecovery || stored.access === 'owner' || codec.authoredBy === 'account'
+      || await readPassiveAccountMode(options) === 'plain';
     options?.signal?.throwIfAborted();
     return { artifactId: stored.id, header: header as Readonly<Record<string, unknown>>,
       ...projectOwnerAccess(stored),
@@ -1333,7 +1336,7 @@ export function createAccountArtifactStore(params: Readonly<{
       body,
       encryptionMode: codec.mode,
       ...(codec.authoredBy ? { authoredBy: codec.authoredBy } : {}),
-      ...(provenance ? { provenance } : {}),
+      ...(provenance && namesSaver ? { provenance } : {}),
       revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion },
       seq: stored.seq, createdAt: stored.createdAt, updatedAt: stored.updatedAt };
   };

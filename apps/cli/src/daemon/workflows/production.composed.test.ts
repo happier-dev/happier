@@ -5183,6 +5183,47 @@ describe('production workflow coordinator', () => {
     }
   });
 
+  it.each([
+    { who: 'the person', access: 'owner', stored: 'self', savedBy: { kind: 'person', accountId } },
+    { who: 'nobody known, for one shared with them', access: 'edit', stored: 'legacy', savedBy: undefined },
+    { who: 'nobody known, for one shared with them unencrypted', access: 'edit', stored: 'plain', savedBy: undefined },
+  ] as const)('names $who as the one who saved a Workflow that starts by itself on an encrypted Account', async ({ access, stored, savedBy }) => {
+    const machineKey = new Uint8Array(32).fill(7);
+    const credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: {
+      type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot: new Uint8Array(32).fill(17),
+    } };
+    const material = createCliAccountScopedCryptoMaterialSnapshot(credentials);
+    if (!material) throw new Error('Expected the Account key snapshot');
+    const plain = stored === 'plain';
+    const key = await createResourceDataKey({ mode: 'e2ee', suite: plain ? 'legacy' : stored, purpose: 'artifact', credentials });
+    const noteKey = await createResourceDataKey({ mode: 'e2ee', suite: 'legacy', purpose: 'artifact-provenance', credentials });
+    if (key.mode !== 'e2ee' || noteKey.mode !== 'e2ee') throw new Error('Expected the encrypted Artifact fixture');
+    const encode = (value: unknown) => plain ? encodePlainArtifactStoredContent(value) : encodeBase64(encryptWithDataKey(value, key.dataKey));
+    const note = { v: 1, artifactId: runId, bodyVersion: 3, provenance: { savedBy: { kind: 'person', accountId } } };
+    const release = publishServerHttpRuntimeOrigin('https://claim-home.example.test/', 'https');
+    const get = vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: {
+      id: runId, ownerAccountId: access === 'owner' ? accountId : 'account-2', access,
+      ...(plain ? { encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, provenance: encodePlainArtifactStoredContent(note) }
+        : { encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey, provenanceDataEncryptionKey: noteKey.dataEncryptionKey,
+          provenance: encodeBase64(encryptWithDataKey(note, noteKey.dataKey)) }),
+      headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3,
+      header: encode({ kind: 'workflow-definition.v1', definitionId: runId,
+        revision: { headerVersion: 3, bodyVersion: 3 }, metadata: { title: 'Current source' } }),
+      body: encode({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, inputs: [], defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [onlyStep] } }) }),
+    } }));
+    try {
+      const source = await resolveWorkflowTriggerClaimSource({ target: { kind: 'workflow', ref: runId }, credentials,
+        encryption: { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint }, material } });
+      if (source?.kind !== 'saved') throw new Error('Expected the saved Workflow');
+      expect(source.definition.blocks).toMatchObject([{ id: onlyStep.id }]);
+      expect(source.savedBy).toEqual(savedBy);
+    } finally {
+      get.mockRestore();
+      release();
+    }
+  });
+
   it('reads a saved trigger source again after an edit through the real definition and Artifact owners', async () => {
     const release = publishServerHttpRuntimeOrigin('https://claim-home.example.test/', 'https');
     let version = 2;

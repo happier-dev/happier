@@ -22,7 +22,8 @@ For transport and event shapes, see `protocol.md`. For HTTP endpoints, see `api.
 Automatic execution of personal E2EE saved Workflows, Machine Presets and
 Deployment Environments requires a SELF data-key envelope that opens under the
 Account’s current content root or a verified predecessor root. The opened
-content must match the requested kind and identity. Finish updating the device
+content must match the requested kind and identity. The content is proven, the
+name of who saved it isn't. Finish updating the device
 if it lacks the content root. If proof is missing, open and save the Preset
 once, copy the Workflow using **Copy to → Yours** and use the copy, or create
 the Environment again. The creating device chooses the Environment ID
