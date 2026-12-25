@@ -639,7 +639,7 @@ export const en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: 'Preview domain',
-            description: 'Domain that serves each preview on its own address. Empty serves previews under this Home’s address.',
+            description: 'Domain that serves each preview on its own address. Without one, services open in the managed browser or by a shared link.',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: 'Public preview modes',

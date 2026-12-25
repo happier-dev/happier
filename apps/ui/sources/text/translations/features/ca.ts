@@ -8601,7 +8601,7 @@ const ca: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: 'Domini de previsualització',
-            description: 'Domini que serveix cada previsualització a la seva pròpia adreça. Buit serveix les previsualitzacions sota l’adreça d’aquest Home.',
+            description: 'Domini que serveix cada previsualització a la seva pròpia adreça. Sense cap domini, els serveis s’obren al navegador gestionat o amb un enllaç compartit.',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: 'Modes de previsualització pública',

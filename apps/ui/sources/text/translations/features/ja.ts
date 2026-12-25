@@ -8558,7 +8558,7 @@ const ja: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: 'プレビューのドメイン',
-            description: '各プレビューを個別のアドレスで提供するドメイン。空欄の場合は、この Home のアドレス配下でプレビューを提供します。',
+            description: '各プレビューを個別のアドレスで提供するドメイン。ドメインがない場合、サービスは管理ブラウザまたは共有リンクで開きます。',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: '公開プレビューのモード',

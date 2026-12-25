@@ -8610,7 +8610,7 @@ const de: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: 'Vorschaudomain',
-            description: 'Domain, die jede Vorschau unter einer eigenen Adresse bereitstellt. Leer stellt Vorschauen unter der Adresse dieses Home bereit.',
+            description: 'Domain, die jede Vorschau unter einer eigenen Adresse bereitstellt. Ohne Domain öffnen sich Dienste im verwalteten Browser oder über einen geteilten Link.',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: 'Modi für öffentliche Vorschauen',

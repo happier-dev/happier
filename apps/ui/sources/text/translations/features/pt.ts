@@ -8595,7 +8595,7 @@ const pt: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: 'Domínio de pré-visualização',
-            description: 'Domínio que serve cada pré-visualização no seu próprio endereço. Vazio serve as pré-visualizações no endereço deste Home.',
+            description: 'Domínio que serve cada pré-visualização no seu próprio endereço. Sem um domínio, os serviços abrem no navegador gerenciado ou por um link compartilhado.',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: 'Modos de pré-visualização pública',

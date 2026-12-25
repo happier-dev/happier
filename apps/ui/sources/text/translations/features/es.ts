@@ -8496,7 +8496,7 @@ const es: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: 'Dominio de vistas previas',
-            description: 'Dominio que sirve cada vista previa en su propia dirección. Vacío sirve las vistas previas bajo la dirección de este Home.',
+            description: 'Dominio que sirve cada vista previa en su propia dirección. Sin un dominio, los servicios se abren en el navegador administrado o con un enlace compartido.',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: 'Modos de vista previa pública',

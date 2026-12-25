@@ -8609,7 +8609,7 @@ const it: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: 'Dominio delle anteprime',
-            description: 'Dominio che serve ogni anteprima al proprio indirizzo. Vuoto serve le anteprime sotto l’indirizzo di questo Home.',
+            description: 'Dominio che serve ogni anteprima al proprio indirizzo. Senza un dominio, i servizi si aprono nel browser gestito o con un link condiviso.',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: 'Modalità di anteprima pubblica',

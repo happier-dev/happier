@@ -8518,7 +8518,7 @@ const zhHant: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: '預覽網域',
-            description: '為每個預覽提供獨立位址的網域。留空則在這個 Home 的位址下提供預覽。',
+            description: '為每個預覽提供獨立位址的網域。沒有網域時，服務會在受管理的瀏覽器中或透過分享連結開啟。',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: '公開預覽模式',

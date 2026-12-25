@@ -8633,7 +8633,7 @@ const ru: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: 'Домен превью',
-            description: 'Домен, который отдаёт каждое превью по собственному адресу. Пустое значение отдаёт превью по адресу этого Home.',
+            description: 'Домен, который отдаёт каждое превью по собственному адресу. Без домена сервисы открываются в управляемом браузере или по общей ссылке.',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: 'Режимы публичного превью',

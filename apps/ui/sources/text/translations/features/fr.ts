@@ -8634,7 +8634,7 @@ const fr: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: 'Domaine des aperçus',
-            description: 'Domaine qui sert chaque aperçu à sa propre adresse. Vide sert les aperçus sous l’adresse de ce Home.',
+            description: 'Domaine qui sert chaque aperçu à sa propre adresse. Sans domaine, les services s’ouvrent dans le navigateur géré ou par un lien partagé.',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: 'Modes d’aperçu public',

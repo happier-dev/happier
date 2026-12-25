@@ -8625,7 +8625,7 @@ const pl: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: 'Domena podglądów',
-            description: 'Domena, która serwuje każdy podgląd pod własnym adresem. Puste serwuje podglądy pod adresem tego Home.',
+            description: 'Domena, która serwuje każdy podgląd pod własnym adresem. Bez domeny usługi otwierają się w zarządzanej przeglądarce lub przez udostępniony link.',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: 'Tryby publicznego podglądu',

@@ -8498,7 +8498,7 @@ const zhHans: typeof en = {
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: {
             title: '预览域名',
-            description: '为每个预览提供独立地址的域名。留空则在这个 Home 的地址下提供预览。',
+            description: '为每个预览提供独立地址的域名。没有域名时，服务会在托管浏览器中或通过共享链接打开。',
         },
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: {
             title: '公开预览模式',
