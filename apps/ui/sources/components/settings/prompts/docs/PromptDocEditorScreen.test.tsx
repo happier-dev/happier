@@ -133,6 +133,11 @@ describe('PromptDocEditorScreen', () => {
     await vi.waitFor(() => expect(f.boundary.list()).toHaveLength(1));
     const [created] = f.boundary.list();
     expect(created?.owner).toEqual({ kind: 'team', teamId: team.id });
+    // The Home lets this person share it, so its own page offers Share as the Artifacts list does.
+    const saved = await renderScreen(<PromptDocEditorScreen artifactId={created!.id} />);
+    await vi.waitFor(async () => { await flushHookEffects(); expect(saved.findByTestId('promptDoc.title')?.props.value).toBe('Release instructions'); });
+    expect((saved.findByType(PageHeaderMenu).props.actions as readonly PageHeaderMenuAction[]).map(action => action.id)).toContain('share');
+    await saved.unmount();
     expect(JSON.parse(f.boundary.readPlainBody(created!.id)!).markdown).toBe('# Release checklist');
     await draft.unmount();
 

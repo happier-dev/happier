@@ -6,7 +6,7 @@ import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/
 import { deriveAccountPrivateArtifactCreateIdentityV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
-import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { ArtifactContentRead, LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { artifactContentUnavailable, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { awaitPendingArtifactInventory } from '@/sync/engine/artifacts/syncArtifacts';
 import { encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
@@ -196,7 +196,7 @@ export function createUiPromptLibraryArtifactStore(
   artifacts: WorkflowDefinitionArtifactOperations,
   account?: LazyActionAccountContext,
 ): PromptLibraryArtifactStore {
-  const storedArtifact = (artifact: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>): PromptLibraryStoredArtifact | null => artifact ? {
+  const storedArtifact = (artifact: ArtifactContentRead | Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>): PromptLibraryStoredArtifact | null => artifact ? {
     id: artifact.artifactId, revision: artifact.revision, header: artifact.header,
     body: typeof artifact.body === 'string' ? artifact.body : null,
     ...(artifact.provenance ? { provenance: artifact.provenance } : {}),
@@ -204,6 +204,8 @@ export function createUiPromptLibraryArtifactStore(
     ...(artifact.owner ? { owner: artifact.owner } : {}),
     ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
     ...(artifact.canDelete === undefined ? {} : { canDelete: artifact.canDelete }),
+    ...('artifact' in artifact ? { storageMode: artifact.storageMode,
+      ...(artifact.artifact.canManageGrants === undefined ? {} : { canManageGrants: artifact.artifact.canManageGrants }) } : {}),
   } : null;
   const organization: ArtifactFolderActionPortV1 | undefined = account ? {
     serverId: account.serverId,

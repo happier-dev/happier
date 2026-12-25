@@ -23,7 +23,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { createArtifactActionsClient, createMountedArtifactActionExecute } from './artifactActionsClient';
-import { artifactViewRoute, classifyArtifactViewKind } from './artifactBrowserModel';
+import { artifactViewRoute, classifyArtifactViewKind, type ArtifactBrowserArtifact } from './artifactBrowserModel';
 import { artifactKindLabel } from './artifactKindPresentation';
 import { homeShareLinkPath } from './homeShareLinkPath';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
@@ -48,22 +48,43 @@ function canDeleteLockedArtifact(artifact: DecryptedArtifact | null): boolean {
         && canDeleteArtifactV1(artifact) && getArtifactKindPolicyV1(readArtifactKindFromHintV1(artifact.kindHint)).ownerDeleteAllowed;
 }
 
+/** What sharing reads of an item: a listed row has it, and so does a Prompt Document opened in its editor. */
+export type ShareableArtifact = ArtifactBrowserArtifact
+    & Pick<DecryptedArtifact, 'owner' | 'canManageGrants' | 'canDelete' | 'storageMode'>
+    & Readonly<{ isDecrypted?: boolean; revision?: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
+
+export function canShareArtifact(artifact: ShareableArtifact | null): boolean {
+    if (artifact === null || artifact.isDecrypted === false || !readArtifactAccessCapabilities(artifact).canShare) return false;
+    const header = artifact.rawHeader ?? artifact.header ?? {};
+    const sharing = getArtifactKindPolicyV1(header.kind);
+    // A kind its owner lets people share and open by its address (a Review) is shared from its own page even when the
+    // Artifacts browser does not list it; a kind shared through its own owner's flow (a Deployment) is not.
+    return (sharing.browserListed || (sharing.peopleSharingAllowed && sharing.addressedReadAllowed)
+            || classifyArtifactViewKind(artifact) === 'dashboard'
+            || getArtifactUseTargetV1({ artifactId: artifact.id, header, body: artifact.body ?? null }, 'signed_in').publicLinkAllowed)
+        && (sharing.peopleSharingAllowed || sharing.publicLinkAllowed);
+}
+
+/** `anchor`: the Share control (or ⋯) it came from; the sheet hangs from it on wide layouts. */
+export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableArtifact, anchor?: ShareSheetAnchor): void {
+    if (!canShareArtifact(target)) return;
+    const header = target.rawHeader ?? target.header ?? {};
+    const projectKey = readArtifactAccessCapabilities(target).isOwner ? header.projectKey : undefined;
+    showDocumentShareSheet({ artifactId: target.id, kind: typeof header.kind === 'string' ? header.kind : null,
+        kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
+        name: target.title || t('artifacts.untitled'), linkPath: homeShareLinkPath(artifactViewRoute(target.id), scope.serverId), ...(anchor ? { anchor } : {}),
+        ...(target.revision ? { revision: target.revision } : {}),
+        ...(typeof projectKey === 'string' ? { projectKey } : {}),
+        ...(target.storageMode === 'e2ee' ? { sealed: true } : {}) });
+}
+
 /** Pure access & shareability policy shared by row actions, panes, and pages without per-row hooks. */
 export function readArtifactOperationCapabilities(artifact: DecryptedArtifact | null): ArtifactOperationCapabilities {
     const canRead = artifact !== null && artifact.isDecrypted !== false;
     const access = readArtifactAccessCapabilities(artifact);
     const canEdit = canRead && access.canEdit;
     const canManage = isManageableArtifact(artifact) || canDeleteLockedArtifact(artifact);
-    const header = artifact?.rawHeader ?? artifact?.header ?? {};
-    const sharing = getArtifactKindPolicyV1(header.kind);
-    // A kind its owner lets people share and open by its address (a Review) is shared from its own page even when the
-    // Artifacts browser does not list it; a kind shared through its own owner's flow (a Deployment) is not.
-    const canShare = canRead && access.canShare
-        && (sharing.browserListed || (sharing.peopleSharingAllowed && sharing.addressedReadAllowed)
-            || classifyArtifactViewKind(artifact) === 'dashboard'
-            || getArtifactUseTargetV1({ artifactId: artifact.id, header, body: artifact.body ?? null }, 'signed_in').publicLinkAllowed)
-        && (sharing.peopleSharingAllowed || sharing.publicLinkAllowed);
-    return { canRead, canEdit, canManage, canShare };
+    return { canRead, canEdit, canManage, canShare: canShareArtifact(artifact) };
 }
 
 /** The same access, sharing, history and confirmed delete operations for a row, pane and page. */
@@ -81,17 +102,9 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     const deletions = usePendingRows();
     const deleting = deletions.pending.size > 0;
     const { canRead, canEdit, canManage, canShare } = readArtifactOperationCapabilities(artifact);
-    /** `anchor`: the Share control (or ⋯) it came from; the sheet hangs from it on wide layouts. */
     const shareArtifact = (target: DecryptedArtifact, anchor?: ShareSheetAnchor) => {
-        if (!scope || !readArtifactOperationCapabilities(target).canShare) return;
-        const targetHeader = target.rawHeader ?? target.header ?? {};
-        const projectKey = readArtifactAccessCapabilities(target).isOwner ? targetHeader.projectKey : undefined;
-        showDocumentShareSheet({ artifactId: target.id, kind: typeof targetHeader.kind === 'string' ? targetHeader.kind : null,
-            kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
-            name: target.title || t('artifacts.untitled'), linkPath: homeShareLinkPath(artifactViewRoute(target.id), scope.serverId), ...(anchor ? { anchor } : {}),
-            ...(target.bodyVersion !== undefined ? { revision: { headerVersion: target.headerVersion, bodyVersion: target.bodyVersion } } : {}),
-            ...(typeof projectKey === 'string' ? { projectKey } : {}),
-            ...(target.storageMode === 'e2ee' ? { sealed: true } : {}) });
+        if (scope) shareArtifactFrom(scope, { ...target, ...(target.bodyVersion !== undefined
+            ? { revision: { headerVersion: target.headerVersion, bodyVersion: target.bodyVersion } } : {}) }, anchor);
     };
     const share = (anchor?: ShareSheetAnchor) => {
         if (artifact) shareArtifact(artifact, anchor);

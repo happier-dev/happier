@@ -54,7 +54,9 @@ export type PromptLibraryStoredArtifact = Readonly<{
   access?: ArtifactCallerAccessV1;
   owner?: ArtifactOwnerV1;
   ownerDisplayName?: string | null;
+  canManageGrants?: boolean;
   canDelete?: boolean;
+  storageMode?: 'plain' | 'e2ee';
 }>;
 
 export type PromptLibraryArtifactStore = Readonly<{
