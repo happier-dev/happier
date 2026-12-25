@@ -75,13 +75,10 @@ export async function expectColdHomeLaunch(
     const isInterruptedFirstKey = connection === 'interrupted-first-key' || connection === 'interrupted-first-key-unanswered';
     const isSecondTabKey = connection === 'second-tab-key' || connection === 'second-tab-key-revoked';
     const isRefusedKey = connection === 'refused-key' || connection === 'refused-key-request';
-    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || isInterruptedFirstKey || isSecondTabKey || connection === 'second-tab-home-list' || connection === 'refused-paired' || connection === 'refused-0.2'
-        || isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-challenge') {
-        // App boot prepares local draft persistence before rendering the Home composer.
-        await import('fake-indexeddb/auto');
-        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
-        await prepareSessionDraftPersistenceStorage();
-    }
+    // App boot prepares local draft persistence before it draws anything (`runAppBootSequence`).
+    await import('fake-indexeddb/auto');
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
     const previousHref = window.location.href;
     route.pathname = destination === 'home' ? '/' : '/session/uncached-session';
     window.history.replaceState(null, '', route.pathname);
@@ -258,7 +255,7 @@ export async function expectColdHomeLaunch(
                     <AppShellPluginUiProjectionProvider>
                         <WorkspaceAppShellProvider>
                             <MainAppTabStateProvider>
-                                {machineBoundary || refusedSignIn || isSecondTabKey || connection === 'second-tab-home-list' ? <InboxSummaryBoundary><Destination /></InboxSummaryBoundary> : <Destination />}
+                                <InboxSummaryBoundary><Destination /></InboxSummaryBoundary>
                             </MainAppTabStateProvider>
                         </WorkspaceAppShellProvider>
                     </AppShellPluginUiProjectionProvider>
