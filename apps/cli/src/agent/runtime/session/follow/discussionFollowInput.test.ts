@@ -745,7 +745,7 @@ it.each(['plain', 'e2ee'] as const)('returns a published answer to the asking %s
   // The Home holds only ciphertext; the asking Session opens it with its own key.
   if (mode === 'e2ee') expect(JSON.stringify(admission.mock.calls)).not.toContain('smaller change');
   const sessionKey = await openSessionEncryptionContextFromCredentials(credentials, { id: sessionId, ...askingSession });
-  const body = openSessionMessageContent({ ...(mode === 'e2ee' ? { mode, ctx: sessionKey } : { mode }), content }) as { content: { text: string }; meta: unknown };
+  const body = openSessionMessageContent({ ...(mode === 'e2ee' ? { mode, ctx: sessionKey! } : { mode, ctx: null }), content }) as { content: { text: string }; meta: unknown };
   expect(body.content.text).toBe('Use the smaller change.');
   expect(readSessionInputRequest(body.meta)).toMatchObject({ discussionAddressing: addressing, returnedAnswer: {
     requestSessionId: reviewerId, requestLocalId: 'review-input', outcome: 'answer', delivery: 'next_turn', senderSessionId: reviewerId } });

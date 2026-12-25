@@ -6,7 +6,7 @@ import { AuthoredExecutableParticipantSelectionV1Schema } from './executablePart
 import { DiscussionIdSchema, DiscussionSessionParticipantRefV1Schema } from './references.js';
 import { DiscussionInitialAccountParticipantsV1Schema } from './participants.js';
 import { DiscussionDocPassageReplyTargetV1Schema } from './replyTargets.js';
-import { DiscussionErrorCodeV1Schema, DiscussionErrorResponseV1Schema } from './api.js';
+import { DiscussionErrorResponseV1Schema } from './api.js';
 
 export const DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1 = '/v1/discussions/second-opinion/preview';
 
@@ -102,6 +102,6 @@ export function resolveDiscussionSecondOpinionSourceGrantsV1(preview: Discussion
 }
 export const DiscussionSecondOpinionPreviewResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), value: DiscussionSecondOpinionPreviewV1Schema }),
-  z.strictObject({ ok: z.literal(false), error: DiscussionErrorCodeV1Schema, signInTeamId: DiscussionErrorResponseV1Schema.shape.signInTeamId }),
+  z.strictObject({ ok: z.literal(false), ...DiscussionErrorResponseV1Schema.shape }),
 ]));
 export type DiscussionSecondOpinionPreviewResponseV1 = z.infer<typeof DiscussionSecondOpinionPreviewResponseV1Schema>;

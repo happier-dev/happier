@@ -191,8 +191,9 @@ export function registerDiscussionRoutes(app: Fastify) {
         schema: { body: DiscussionSecondOpinionPreviewInputV1Schema,
             response: { 200: DiscussionSecondOpinionPreviewResponseV1Schema, ...DiscussionErrorResponses } },
     }, async (request, reply) => {
-        return reply.send(await previewDiscussionSecondOpinion({ actorAccountId: request.userId, request: request.body,
-            authentication: readSessionAccessAuthenticationFromRequest(request) }));
+        const result = await previewDiscussionSecondOpinion({ actorAccountId: request.userId, request: request.body,
+            authentication: readSessionAccessAuthenticationFromRequest(request) });
+        return reply.send(result.ok ? result : { ok: false as const, ...discussionFailureBody(result) });
     });
 
     discussionsApp.get(DISCUSSION_HTTP_PATHS_V1.collection, {
