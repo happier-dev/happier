@@ -8,6 +8,7 @@ import {
     type LayoutChangeEvent,
     TextInput as RNTextInput,
     View,
+    useWindowDimensions,
     type StyleProp,
     type ViewStyle,
 } from 'react-native';
@@ -1279,6 +1280,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 ].join(':'))
                 .join('|')
     ), [renderPlan, virtualizedOptionSource]);
+    // A height held from a taller window would push the last rows out of a card that got lower.
+    const windowHeight = useWindowDimensions().height;
     React.useEffect(() => {
         if (!stabilizeHeight) {
             clearStabilizedHeightTimer();
@@ -1292,6 +1295,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         holdHeight,
         heightStabilityKey,
         inputValue,
+        windowHeight,
         clearStabilizedHeightTimer,
         releaseStabilizedHeight,
         scheduleStabilizedHeightRelease,
