@@ -176,7 +176,7 @@ vi.mock('./useMcpServersSettings', () => {
             scope,
             loading: false,
             unavailable: false,
-            writable: true,
+            writable: settings,
             reload,
             mutate,
             approval,
