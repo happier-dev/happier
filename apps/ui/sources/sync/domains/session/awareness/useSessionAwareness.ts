@@ -52,7 +52,8 @@ export function useSessionAwareness(sessionId: string, serverId: string | null, 
     }, [accountLifetime]);
     const readCurrentScope = React.useCallback(() => enabled && (!scopeRequired
         || (accountLifetime?.isCurrent() === true && areServerProfileIdentifiersEquivalent(accountLifetime.scope.serverId, serverId)
-            && areServerAccountScopesEqual(accountLifetime.scope, activeScope))),
+            // The focused Home must hold this very Account; for any other Home its own lifetime decides alone.
+            && (activeScope === null || areServerAccountScopesEqual(accountLifetime.scope, activeScope)))),
     [accountLifetime, activeScope, enabled, scopeRequired, serverId]);
     const currentScope = React.useSyncExternalStore(subscribeScope, readCurrentScope, readCurrentScope);
     const resetVersion = React.useSyncExternalStore(subscribeSessionSurfaceVisibilityReset,

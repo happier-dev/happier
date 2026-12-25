@@ -67,3 +67,20 @@ it('projects exact scoped native requests from the real store through add, settl
     await hook.unmount();
     await scopes.unmount();
 });
+
+it('reads a Session of a signed-in Home while another Home is focused, and stops when that Account leaves', async () => {
+    const focused = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused.test', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ name: 'Other Home', serverUrl: 'https://other.test', accountId: 'alice-elsewhere' });
+    activeScope = await activateStorageAccountScope({ serverId: focused, accountId: 'alice' }, storage);
+    const session = createSessionFixture({ id: 'elsewhere', serverId, encryptionMode: 'plain', active: true, presence: 'online' });
+    storage.setState({ sessions: { [session.id]: session } });
+    const scopes = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
+    await vi.waitFor(() => expect(scopes.getCurrent().get(serverId)).toBeDefined());
+    const accountLifetime = scopes.getCurrent().get(serverId)!;
+    const hook = await renderHook(() => useSessionAwareness(session.id, serverId, undefined, { accountLifetime }));
+    expect(hook.getCurrent().session?.id).toBe(session.id);
+    await act(async () => { await homes.switchAccount(serverId, 'bob'); });
+    expect(hook.getCurrent().session).toBeNull();
+    await hook.unmount();
+    await scopes.unmount();
+});
