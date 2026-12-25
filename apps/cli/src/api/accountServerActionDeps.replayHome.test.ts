@@ -6,6 +6,7 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { reloadConfiguration } from '@/configuration';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -46,7 +47,7 @@ async function replay(probe: Readonly<{ actionId: string; input: unknown; path: 
     const app = fastify();
     const requests: string[] = [];
     app.addHook('onRequest', async request => { requests.push(request.url.split('?')[0]!); });
-    app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     app.setNotFoundHandler(async (_, reply) => reply.code(501).send());
     const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
     try {

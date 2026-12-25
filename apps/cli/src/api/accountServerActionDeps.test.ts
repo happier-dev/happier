@@ -329,6 +329,8 @@ describe('Account API token HTTP adapter', () => {
 
   it('dispatches preset Actions to the fixed Home and retains typed revision/refusal outcomes', async () => {
     const bodies: unknown[] = [];
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     const preset = { id: 'preset-a', homeId: 'srv_preset', revision: 1,
       owner: { kind: 'account', accountId: 'owner' },
       contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: { v: 1, name: 'Guest',
@@ -346,7 +348,7 @@ describe('Account API token HTTP adapter', () => {
     } } } as const;
     let presetAvailable = false;
     app.post('/v1/machines/presets/list', async (request) => {
-      expect(request.headers.authorization).toBe('Bearer interactive');
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
       bodies.push(request.body);
       return { kind: 'listed', presets: [] };
     });
@@ -363,7 +365,7 @@ describe('Account API token HTTP adapter', () => {
     for (const verb of ['create', 'restore']) {
       app.post(`/v1/machines/presets/${verb}`, async (request) => { bodies.push(request.body); return { kind: 'saved', preset }; });
     }
-    const deps = createAccountServerActionDeps({ token: 'interactive', serverId: 'route-preset', serverIdentityId: 'srv_preset', serverHttpBaseUrl: 'http://account.test' });
+    const deps = createAccountServerActionDeps({ token, serverId: 'route-preset', serverIdentityId: 'srv_preset', serverHttpBaseUrl: 'http://account.test' });
     const executor = createActionExecutor(deps as Parameters<typeof createActionExecutor>[0]);
     const context = { surface: 'cli', serverId: 'route-preset', authority: 'present_user', bypassApprovals: true } as const;
     expect(await executor.execute('machines.presets.list', { homeId: 'srv_preset' }, context))
@@ -627,7 +629,7 @@ describe('Account API token HTTP adapter', () => {
   });
 
   it('reads workspace worker preferences through the Action owner for a keyless Account', async () => {
-    app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     app.post('/v1/projects/execution/config/read', async (request) => {
       expect(request.body).toEqual({ address: { serverId: 'home', refId: 'checkout' } });
       return { status: 'present', revision: 3, content: { t: 'plain', v: {
@@ -739,14 +741,17 @@ describe('Account API token HTTP adapter', () => {
     });
   });
 
+  // This executor has no Automation matching, and a change says so.
+  const automationNotices = [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }];
+
   it('does not claim worker effect custody when Account-mode preflight retires before mutation', async () => {
     const controller = new AbortController();
     let effectIssued = false;
     let rowReads = 0;
     let mutations = 0;
-    app.get('/v1/account/encryption', async () => {
+    app.get('/v1/account/encryption/currentness', async () => {
       controller.abort();
-      return { mode: 'plain', updatedAt: 0 };
+      return createAccountEncryptionCurrentnessFixture();
     });
     app.post('/v1/projects/execution/config/read', async () => {
       rowReads++;
@@ -765,7 +770,7 @@ describe('Account API token HTTP adapter', () => {
       next: { enabled: false, unavailable: 'ask', allowAdHoc: true, scriptOverrides: {} },
     }, { surface: 'cli', serverId: 'home', signal: controller.signal,
       presentUserConfirmation: { actionId: 'projects.worker.preferences.set' } });
-    expect(outcome).toEqual({ ok: true, result: { status: 'unavailable' } });
+    expect(outcome).toEqual({ ok: true, result: { status: 'unavailable' }, automationNotices });
     expect(controller.signal.aborted).toBe(true);
     expect(effectIssued).toBe(false);
     expect(rowReads).toBe(0);
@@ -779,9 +784,9 @@ describe('Account API token HTTP adapter', () => {
     let effectIssued = false;
     let rowReads = 0;
     let mutations = 0;
-    app.get('/v1/account/encryption', async () => {
+    app.get('/v1/account/encryption/currentness', async () => {
       expect(effectIssued).toBe(false);
-      return { mode: 'plain', updatedAt: 0 };
+      return createAccountEncryptionCurrentnessFixture();
     });
     app.post('/v1/projects/execution/config/read', async (request) => {
       expect(current).toBe(true);
@@ -811,7 +816,7 @@ describe('Account API token HTTP adapter', () => {
       presentUserConfirmation: { actionId: 'projects.worker.preferences.set' } });
     expect(outcome).toEqual({ ok: true, result: acknowledgement === 'confirmed'
       ? { status: 'applied', preference: next, provenance: 'saved', revision: 1 }
-      : { status: 'outcomeUnknown' } });
+      : { status: 'outcomeUnknown' }, automationNotices });
     expect(effectIssued).toBe(true);
     expect(current).toBe(false);
     expect(rowReads).toBe(1);
@@ -825,7 +830,7 @@ describe('Account API token HTTP adapter', () => {
       services: { api: { runsOn: { kind: 'primary' }, unavailable: 'primary' } } };
     let content: unknown = { t: 'plain', v: prior };
     let revision = 3;
-    app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     app.post('/v1/projects/execution/config/read', async (request) => {
       expect(request.body).toEqual({ address: workspace });
       return { status: 'present', revision, content };
@@ -868,17 +873,18 @@ describe('Account API token HTTP adapter', () => {
       desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
     } satisfies ManagedMachineV1;
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-    const graph = { relationships: [{ v: 1, relationshipId: 'linked', controllerMachineId: 'source',
-      alphaWorkspaceRefId: sourceParent.id, betaWorkspaceRefId: workerParent.id, mode: 'keep_synced', enabled: false,
+    const graph = { relationships: [{ v: 1, relationshipId: 'linked', controllerMachineId: source.machineId,
+      alphaWorkspaceRefId: source.id, betaWorkspaceRefId: worker.id, mode: 'keep_synced', enabled: false,
       contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 }] };
     let graphRevision = 1;
     app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     let machineReadFails = false;
-    app.get('/v1/machines', async (_request, reply) => machineReadFails ? reply.code(503).send({ error: 'unavailable' })
-      : [sourceParent, workerParent, ...(kind === 'ordinary' ? [] : [child]), unrelated]
+    app.get('/v1/machines', async () => [sourceParent, workerParent, ...(kind === 'ordinary' ? [] : [child]), unrelated]
       .map(ref => ({ id: ref.machineId, active: true, revokedAt: null, replacedByMachineId: null,
         devcontainerChild: ref.machineId === child.machineId ? projection : null })));
-    app.get('/v1/machines/:id', async request => {
+    app.get('/v1/machines/:id', async (request, reply) => {
+      if (machineReadFails) return reply.code(503).send({ error: 'unavailable' });
       const id = (request.params as { id: string }).id;
       return { machine: { id, active: true, installationId: `${id}-installation`, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         devcontainerChild: kind !== 'ordinary' && id === child.machineId ? projection : null,
@@ -986,6 +992,7 @@ describe('Account API token HTTP adapter', () => {
         alphaWorkspaceRefId: source.id, betaWorkspaceRefId: worker.id, mode: 'keep_synced', enabled: false,
         contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 }];
       app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
+      app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
       app.get('/v1/machines', async () => [source, worker].map(ref => ({ id: ref.machineId,
         active: true, revokedAt: null, replacedByMachineId: null })));
       app.get('/v1/machines/:id', async request => {
@@ -3028,7 +3035,7 @@ describe('Session access HTTP adapter', () => {
     app.post('/v2/sessions/responsibility/set', async (_request, reply) => reply.code(403).send({ error: 'Forbidden', token: 'PRIVATE_BEARER' }));
     const deps = createAccountServerActionDeps({ token: 'bound-home-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test' });
     const result = await deps.sessionAccessAction!({ actionId: 'session.responsibility.set', input: { sessionId: 'session', responsibleAccountId: null }, context: { surface: 'cli', serverId: 'home' } }).catch((error: unknown) => error);
-    expect(result).toMatchObject({ code: 'not_authenticated', response: { status: 403 } });
+    expect(result).toMatchObject({ code: 'Forbidden', response: { status: 403 } });
     expect(JSON.stringify(result)).not.toContain('PRIVATE_BEARER');
   });
 
