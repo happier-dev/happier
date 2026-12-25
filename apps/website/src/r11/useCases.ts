@@ -516,10 +516,10 @@ export const USE_CASES: UseCaseRecord[] = [
             mcrop: [792, 360, 1386, 1224],
             alt: 'Happier workflow run showing staged implementation, independent code review, and preview deployment.',
         },
-        heroCaption: 'Deterministic multi-stage runs on your own machines. Every merge and production release still waits for you.',
+        heroCaption: 'Follow the work from issue to checked PR on your own machines. Production asks by default.',
         stepsEyebrow: 'FIVE STEPS',
         stepsTitle: 'From a labelled issue to a reviewed merge.',
-        stepsLede: 'Each stage keeps the work isolated and checked, and waits for you before a merge or a release.',
+        stepsLede: 'Review the checked PR and choose how to merge it. Production follows the approval rules you set for the release.',
         metaTitle: 'Autonomous Software Factory · End-to-End Agents | Happier',
         metaDescription:
             'Turn agent-ok issues into parallel worktrees, automated approval gates, multi-model reviews, preview deploys, and live monitoring triage.',
@@ -625,7 +625,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     'Hand failing alerts straight to a read-first diagnostic session before touching production.',
                     'Trigger a verified rollback and open a follow-up fix PR from the same timeline.',
                 ],
-                fact: 'Production rollbacks and merges always stay explicit human decisions.',
+                fact: 'Review the incident fix before merging. On GitHub, you can ask it to merge when ready if the PR offers that option.',
                 caption: 'Incident investigation timeline showing an alert diagnosed and safely rolled back.',
                 palette: 'orchid',
                 disc: '0.24,0.24,0.92',
@@ -1179,7 +1179,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 q: 'Can I connect Claude or ChatGPT to my self-hosted Home?',
-                a: 'In 0.3 development, give your Home a public HTTPS address and copy its MCP address from Connect an assistant on the API tokens page. Add it in Claude or ChatGPT, then approve the connection in Happier and choose what it can do.',
+                a: 'Copy your Home’s address from API tokens → Connect an assistant. Claude and ChatGPT need a public HTTPS address. Approve the connection in Happier and choose what the assistant can do.',
             },
             {
                 q: 'Is the self-hosted Home open source?',
@@ -1527,7 +1527,7 @@ export const USE_CASES: UseCaseRecord[] = [
         convergence: {
             eyebrow: 'WHERE IT ALL MEETS',
             title: 'Code, deploys, analytics, search, social, and design in one place.',
-            lede: 'The whole launch lives in one Project: its design, pull requests, releases, funnel, crawl, Search Console history, and posts, all marked against the same deploys. Associated sessions receive the context you attach and allow, and nothing ships, merges, or publishes until a person says so.',
+            lede: 'The whole launch lives in one Project: its design, pull requests, releases, funnel, crawl, Search Console history, and posts, all marked against the same deploys. Review the post and approve its publish time. The release follows the environment’s approval rules.',
             caption: 'One question, six sources, and two results that wait for you.',
             palette: 'indigo',
             disc: '0.5,0.2,1.05',
@@ -1640,8 +1640,8 @@ export const USE_CASES: UseCaseRecord[] = [
         palette: 'orchid',
         featured: true,
         eyebrow: 'USE CASE · PROJECT COORDINATOR',
-        title: 'Make an existing session your project coordinator.',
-        lede: 'Make an existing session a coordinator, organize workers under it, and keep questions and approvals visible. The lead answers what it can; decisions and tool approvals stay with you.',
+        title: 'Turn a running session into your agent lead.',
+        lede: 'Give a running session workers to coordinate, open their sessions as they work, and decide what needs to reach you.',
         heroShot: {
             kind: 'media',
             id: 'agents/work-W2-top',
@@ -1661,9 +1661,9 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsEyebrow: 'SIX STEPS',
         stepsTitle: 'From one running session to a coordinated Project.',
         stepsLede: 'Start from a session that already knows the work. Nothing restarts, and every worker keeps its machine and transcript.',
-        metaTitle: 'Make a Session Your Project Coordinator · Happier',
-        metaDescription: 'Make an existing session the coordinator, put workers under it, let the lead answer routine questions, and keep decisions and tool approvals with you.',
-        ogTitle: 'Make an existing session your project coordinator',
+        metaTitle: 'Multi-agent orchestration with a project lead · Happier',
+        metaDescription: 'Give a running session workers to coordinate, open their sessions as they work, and decide what needs to reach you.',
+        ogTitle: 'Turn a running session into your agent lead',
         ogDescription: 'Make coordinator, Put under and roles: the lead answers routine worker questions while decisions and tool approvals stay with you.',
         steps: [
             {
@@ -1798,8 +1798,8 @@ export const USE_CASES: UseCaseRecord[] = [
         setupDocLabel: 'Set up an Orchestrator session',
         faq: [
             {
-                q: 'Can I reuse the same lead and workers?',
-                a: 'Save them as a Crew. Give each Session or Subagent a job, and put assignments under the Session that will use them.',
+                q: 'Can a Crew contain another Crew?',
+                a: 'Yes. A Release lead can give the Web lead a builder and reviewer, and let the API lead start a saved API Crew. Each lead reports back up the tree.',
             },
             {
                 q: 'Do the workers have to use the same agent as the lead?',
@@ -3794,8 +3794,8 @@ export const USE_CASES: UseCaseRecord[] = [
         mood: 'blue',
         palette: 'glacier',
         eyebrow: 'USE CASE · CONNECT YOUR ASSISTANT',
-        title: 'Let ChatGPT or Claude work with your sessions.',
-        lede: 'Ask the assistant you already use what your coding agents are doing, or have it start one. You choose what it may see and do, and you can take that back at any time.',
+        title: 'Connect Claude or ChatGPT to Happier with MCP.',
+        lede: 'Choose which sessions and actions your assistant can use, then review what it asks to do.',
         heroShot: {
             kind: 'media',
             id: 'cli-sdk/connect-c-claude',
@@ -3808,9 +3808,9 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsEyebrow: 'FIVE STEPS',
         stepsTitle: 'Connected in a few minutes, on your terms.',
         stepsLede: 'This example uses Claude. ChatGPT, Cursor and other assistants that support MCP work the same way.',
-        metaTitle: 'Connect ChatGPT or Claude to Your Coding Agents · Happier',
+        metaTitle: 'Connect an MCP assistant to your coding agents · Happier',
         metaDescription: 'Connect ChatGPT, Claude or any MCP assistant to Happier, choose which sessions and actions it may use, approve its requests and revoke it any time.',
-        ogTitle: 'Let ChatGPT or Claude work with your sessions',
+        ogTitle: 'Connect Claude or ChatGPT to Happier with MCP',
         ogDescription: 'Sign in, choose what it may do, approve the first request, and revoke it whenever you like.',
         steps: [
             {

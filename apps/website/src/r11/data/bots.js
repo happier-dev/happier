@@ -752,7 +752,7 @@ export default {
         // Delegate
         { icon: 'agent', href: '#how-it-works', title: 'Give a Bot a standing job', text: 'Any session becomes a Bot with its own instructions, memory, skills, Machine and agent.' },
         { icon: 'palette', href: '#identity', title: 'A name and a face you recognise', text: 'Pick a body, let it draw its own, and choose how lively it is.' },
-        { icon: 'subagents', href: '#workers', title: 'Lead parallel workers on any agent', text: 'One Bot splits a goal across worker sessions and Machines.' },
+        { icon: 'subagents', href: '#workers', title: 'Lead parallel workers', text: 'One Bot splits a goal across worker sessions and Machines.' },
         { icon: 'sessions', href: '#workers', title: 'Put any session under a Bot', text: '“Report to…” hands ongoing work to a Bot’s Work tab.' },
         // Wake
         { icon: 'clock', href: '#wake-sim', title: 'Wake on schedules and one-time follow-ups', text: 'Cron, intervals or “Once at 14:00”; missed runs never pile up.' },
@@ -844,7 +844,7 @@ export default {
           id: 'workers',
           eyebrow: 'PARALLEL WORKERS',
           title: 'One goal, many workers, only real decisions.',
-          text: 'Let one Bot split a goal across worker sessions on any agent or machine, attach ongoing sessions with Report to…, and answer only the decisions that land in Needs you.',
+          text: 'Split a goal across worker sessions using agents and machines the Bot can run on. Attach ongoing sessions with Report to… and see which decisions need you.',
           points: [
             'Split one goal across parallel worker sessions on any installed agent or connected machine',
             'Attach existing sessions to a Bot’s Work tab with “Report to…”',

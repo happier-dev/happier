@@ -104,7 +104,7 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Every question your agents have, in one place',
+    title: 'See what’s blocking your agents',
     lede: 'Come back to twenty working agents and see who stopped, what each question holds up and what the agent suggests. Answer one, or all of them in one go.',
     desk: beside(
       'went-ahead',

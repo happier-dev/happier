@@ -399,7 +399,7 @@ export default {
           label: `${SURFACE_COUNTS.mcp.toLocaleString('en-US')} Actions over MCP`,
           icon: 'workflow',
           title: 'Drive Happier from Cursor, Claude Desktop or CI',
-          text: "One command exposes Happier’s MCP Action catalog to any MCP client. The client looks up what it needs instead of loading everything, and anything that needs a person waits in your Inbox. <a class=\"ed-inline-link\" href=\"/features/cli-sdk\">CLI, MCP and SDK →</a>",
+          text: "One command exposes Happier’s MCP Action catalog to any MCP client. The client looks up what it needs instead of loading everything, and anything that needs a person waits in your Inbox. <a class=\"ed-inline-link\" href=\"/features/cli-sdk\">CLI, MCP and SDK →</a> <a class=\"ed-inline-link\" href=\"/use-cases/connect-your-assistant\">Connect an assistant to Happier →</a>",
           pic: { html: EDITOR_MCP, ar: 1.1, w: 540, alt: 'Cursor connected to the Happier MCP server: it messages the api session, waits for the reply, and finds the staging deploy, which waits for approval.' },
           cap: 'Your editor reaches your sessions and Actions; anything set to Ask first still waits for you.',
         },

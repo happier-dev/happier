@@ -117,9 +117,9 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'bots',
-        title: 'Bots — proactive coding teammates on schedules | Happier',
+        title: 'Background coding agents and Bots · Happier',
         description:
-            'Turn coding agents into autonomous Bots with their own face, schedule, PR CI watch, multi-person chat policies, and shareable templates.',
+            'Keep a session as a Bot with a standing job. Choose when it runs, follow its workers, and step in from your phone or desk.',
         ogTitle: 'Proactive coding Bots on your calendar, repos and chat',
         ogDescription:
             'Give a Bot a job, a schedule, and a machine of its own. Pause or review its runs from your phone or desktop.',
@@ -159,10 +159,10 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'software-factory',
         title: 'Software factory — from a goal to checked work | Happier',
         description:
-            'Give a session a goal. It proposes the plan, tries it with one worker, then a Crew of agents finishes it. Accept, request changes or ship.',
+            'Give a session a goal and decide how to check it. Start with one worker, bring in a Crew when the work can split, and review the result.',
         ogTitle: 'Give your agents a goal and get back work you can accept',
         ogDescription:
-            'A plan you save before anything runs, a first try, a Crew that finishes it, results with their proof, and queues that keep working overnight.',
+            'Save a plan, start with one worker, and review the work against your checks. Bring in a Crew when it helps.',
         data: softwareFactoryData,
     },
     {
@@ -189,7 +189,7 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'teams',
         title: 'Teams & sharing — sessions, machines & keys | Happier',
         description:
-            'Share live Sessions, Machines, and scoped credentials with your team. Encrypted Accounts protect supported Session content end to end.',
+            'Work with a teammate’s session or Crew. Choose who can see and steer a live branch, or keep it private and share a report you’ve reviewed.',
         ogTitle: 'Share sessions, machines and credentials without sharing keys',
         ogDescription:
             'Collaborate across your team with E2EE sharing, role-scoped access, and clear audit trails.',
@@ -427,12 +427,12 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'decisions',
-        title: 'Decisions inbox — answer all your agents | Happier',
+        title: 'Agent Inbox for questions and approvals · Happier',
         description:
-            'See every question your coding agents have, what each one holds up and what they suggest. Answer several in one go and see who is working again.',
-        ogTitle: 'Every question your agents have, in one place',
+            'Review the questions and approvals that need you, answer the ones you choose, and see which agents get moving again.',
+        ogTitle: 'See what’s blocking your agents',
         ogDescription:
-            'See what waits and why, ask for a second opinion, answer a whole set at once by typing or voice, and look back at every decision.',
+            'See what waits and why, ask for a second opinion, and answer the requests you choose by typing or speaking.',
         data: decisionsData,
     },
     {

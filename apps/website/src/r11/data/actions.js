@@ -1700,7 +1700,7 @@ export default {
           id: 'answer-card',
           eyebrow: 'IN THE SESSION',
           title: 'Answer right under the agent’s message',
-          text: 'The card says what the agent wants to do and where. Approve or deny it, and pick what happens next time in this session: ask again, or always allow it.',
+          text: 'The card shows what the agent wants to do and where. Approve it, decline it, or use Decline &amp; redirect to tell the agent what to try instead.',
           fact: 'People you share the session with can answer its requests too. A change to approval rules themselves never offers Always.',
           pic: {
             real: 'action-approval-next-time',
