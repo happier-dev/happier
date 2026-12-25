@@ -1,8 +1,9 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { deploymentOperationForRootActionV1, isDeploymentDataSizeActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { createDeploymentEnvironmentOwnerDeployRefusalV1, createDeploymentOwnEnvironmentClosedToComputerRefusalV1, deploymentEnvironmentNeedsOwnerV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { admitEnvironmentDeployersV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readItemShareAdmissionsIfReadable } from '@/api/client/readShareRecord';
@@ -119,6 +120,18 @@ export function explainEnvironmentLockedForAnotherPerson(error: unknown, context
     const operation = deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
     return operation !== undefined && operation !== 'teardown' || isDeploymentDomainChildActionIdV1(binding.actionId)
         ? createActionExecuteFailureError(createDeploymentEnvironmentOwnerDeployRefusalV1()) : error;
+}
+
+/**
+ * That ask makes no sense to the Environment's own owner: they share the Project with whoever owns this computer.
+ * An address change keeps it, because this computer uses its own keys for a deployment only.
+ */
+export function explainLockedEnvironmentToItsOwner(error: unknown, context: ActionExecutorContext, owner: ArtifactOwnerV1): unknown {
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    const details = error instanceof Error && 'details' in error ? error.details : undefined;
+    return binding && owner.kind === 'account' && owner.accountId === binding.accountId && !isDeploymentDomainChildActionIdV1(binding.actionId)
+        && details && typeof details === 'object' && 'requiredFact' in details && details.requiredFact === deploymentEnvironmentNeedsOwnerV1.requiredFact
+        ? createActionExecuteFailureError(createDeploymentOwnEnvironmentClosedToComputerRefusalV1()) : error;
 }
 
 /**

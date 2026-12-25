@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 
 import { isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ArtifactEncryptionMaterialUnavailableError } from '@/api/artifacts/accountArtifactStore';
 import { resolveActionFailureMessage } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { projectDeploymentFailure } from './deploymentFailure';
 import { explainEnvironmentLockedForAnotherPerson, openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
+import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 
 const askOwner = 'Your Team can make changes here, but the encrypted Environment can’t be opened for you yet. Ask its owner to do this. To let you deploy, they can also choose again who may deploy here.';
+
+const shareProject = 'This computer belongs to somebody else and can’t open your encrypted Environment. Share the Project with its owner, then deploy again.';
 
 /** The change as the Home admitted it: who asked, on whose computer, for which Action. */
 function admitted(accountId: string, actionId: string): ActionExecutorContext {
@@ -60,6 +64,22 @@ describe('an encrypted Environment that cannot be opened for the person who chan
             admitted('computer-owner', 'deployments.domains.add'), { token, encryption: null });
         expect(refused instanceof ArtifactEncryptionMaterialUnavailableError).toBe(!remedy);
         if (remedy) expect(refused).toMatchObject({ details: { remedy } });
+    });
+
+    it.each([
+        ['to share the Project when the Environment is their own', 'deployments.deploy', { kind: 'account', accountId: 'member' }, shareProject],
+        ['to ask the owner when it is another person\u2019s', 'deployments.deploy', { kind: 'account', accountId: 'somebody' }, askOwner],
+        ['to ask the owner when it is their Team\u2019s', 'deployments.deploy', { kind: 'team', teamId: 'team' }, askOwner],
+        // This computer's own keys open an Environment for a deployment only, so sharing would not help here.
+        ['what an address change said before', 'deployments.domains.verify', { kind: 'account', accountId: 'member' }, askOwner],
+    ] as const)('tells the person %s', async (_name, actionId, owner, remedy) => {
+        const { environment } = createDeploymentEnvironmentDetailV1();
+        const context = admitted('member', actionId);
+        await expect(readDeploymentEnvironmentForHost({ environmentId: environment.id, context }, {
+            readMetadata: async () => ({ ok: true, environment: { ...environment, owner }, targetLinks: [] }),
+            open: async () => { throw explainEnvironmentLockedForAnotherPerson(new ArtifactEncryptionMaterialUnavailableError(), context); },
+            assertCurrent: async () => {},
+        })).rejects.toMatchObject({ errorCode: 'artifact_encryption_material_unavailable', effectAttempted: false, details: { remedy } });
     });
 
     it('keeps another cause of a member\u2019s failed deploy as it is', async () => {

@@ -52,6 +52,7 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
         else if (at?.storedDefinition ?? storedDefinition) openEnvironmentTab({ tab: 'settings', section: null });
         else router.push(projectSourceRoute(sourceId));
         return;
+      case 'project': router.push(projectSourceRoute(sourceId)); return;
       case 'machineAdminAccess': router.push(machineId ? machinePageHref({ door: 'rail',
         target: { machineId, serverId }, tab: { id: 'security', reveal: 'admin' } }) : SETTINGS_ROUTES.machines); return;
       case 'machines': case 'buildMachineSetup': router.push(machineId ? machinePageHref({ door: 'rail',

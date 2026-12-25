@@ -46,11 +46,12 @@ export function describeDeploymentImageResolutionFailureV1(failure: z.infer<type
 
 /** Presentation intents open existing editors/readers; they never execute or retry a mutation.
  * `source` opens the deployment's existing Source detail, including Repository and checkouts.
+ * `project` opens the Project itself, where it is shared, also when its definition is stored here.
  * `deploy` is the Environment's own Deploy: a surface that already shows it draws no second button.
  * `reinstall` opens the Environment's "Reinstall on this Machine" review (DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1).
  */
 export type DeploymentFailureRecoveryDestinationV1 =
-    | 'source' | 'domains' | 'variables' | 'permissions' | 'settings' | 'history' | 'logs'
+    | 'source' | 'project' | 'domains' | 'variables' | 'permissions' | 'settings' | 'history' | 'logs'
     | 'machines' | 'machineAdminAccess' | 'buildMachineSetup' | 'connectedAccounts' | 'registryCredentials' | 'store' | 'review' | 'deploy' | 'reinstall'
     | 'databaseRecovery' | 'previewParent' | 'backupSetup';
 export type DeploymentFailureRecoveryNextActionV1 = Readonly<{
@@ -403,6 +404,13 @@ export function createDeploymentEnvironmentOwnerDeployRefusalV1() {
     return { ok: false as const, errorCode, error: errorCode, effectAttempted: false as const,
         details: { requiredFact, remedy: cases.environment_deploy_needs_owner.remedy } };
 }
+/** The person's own encrypted Environment, deployed from somebody else's computer that can't open it. */
+const environmentClosedToComputerFactV1 = 'projectSharedWithComputerOwner';
+export function createDeploymentOwnEnvironmentClosedToComputerRefusalV1() {
+    const { errorCode } = deploymentEnvironmentNeedsOwnerV1;
+    return { ok: false as const, errorCode, error: errorCode, effectAttempted: false as const,
+        details: { requiredFact: environmentClosedToComputerFactV1, remedy: cases.environment_project_needs_sharing.remedy } };
+}
 
 export const DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 = 'machine_installation_replaced';
 
@@ -474,6 +482,7 @@ const cases = {
     preview_parent_required: previewParentRecovery,
     checkout_destination_occupied: occupiedCheckoutRecovery,
     domain_id_in_use: recovery(deploymentDomainIdInUseV1.remedy, 'domains', 'Open Domains'),
+    environment_project_needs_sharing: recovery('This computer belongs to somebody else and can’t open your encrypted Environment. Share the Project with its owner, then deploy again.', 'project', 'Open Project'),
     environment_deploy_needs_owner: recovery('Your Team can make changes here, but the encrypted Environment can’t be opened for you yet. Ask its owner to do this. To let you deploy, they can also choose again who may deploy here.', 'permissions', 'View permissions'),
     compose_file_unreadable: recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file'),
     folder_compose_missing: recovery('The folder has no Compose file at the chosen path. Add it there and deploy again, or deploy from a repository: Happier can build an app without a Compose file from one.', 'review', 'Review deployment'),
@@ -601,6 +610,8 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     }
     if (errorCode === deploymentEnvironmentNeedsOwnerV1.errorCode && fact === deploymentEnvironmentNeedsOwnerV1.requiredFact)
         return cases.environment_deploy_needs_owner;
+    if (errorCode === deploymentEnvironmentNeedsOwnerV1.errorCode && fact === environmentClosedToComputerFactV1)
+        return cases.environment_project_needs_sharing;
     return code ? recoveries[code] : fallback;
 }
 

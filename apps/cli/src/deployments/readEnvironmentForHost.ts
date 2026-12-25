@@ -11,6 +11,7 @@ import { deploymentUnavailableError } from './deploymentFailure';
 import { requireSavedContentAuthorship } from '@/api/encryption/resourceDataKey';
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 import { sameArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { explainLockedEnvironmentToItsOwner } from './openEnvironmentArtifactForHost';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 
 type OpenedEnvironmentArtifact = DeploymentArtifactDocumentV1 & Pick<AccountArtifact, 'authoredBy' | 'encryptionMode'>
@@ -82,7 +83,9 @@ export async function readDeploymentEnvironmentForHost(
     }
     if (request.expectedOwner && !sameArtifactOwnerV1(request.expectedOwner, detail.environment.owner))
         throw createActionExecuteFailureError({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
-    const opened = await host.open(detail.environment.contentArtifactId, request.context);
+    const opened = await host.open(detail.environment.contentArtifactId, request.context).catch((error: unknown) => {
+        throw explainLockedEnvironmentToItsOwner(error, request.context, detail.environment.owner);
+    });
     const content = readDeploymentEnvironmentContentForHost(detail.environment, opened, request.context);
     if (!content.ok) return refuseDeploymentArtifactRead(content);
     await host.assertCurrent(request.context);
