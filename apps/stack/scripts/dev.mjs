@@ -121,7 +121,7 @@ import {
 } from './utils/server/mobile_api_url.mjs';
 import { hasExplicitStackRuntimeModeArg, isCommittedSourceMode, resolveStackRuntimeMode } from './runtime/shared/runtime_mode.mjs';
 import { isDirectSourceRuntimeMode } from './runtime/launch/directSourceRuntime.mjs';
-import { prepareCommittedStackWorktree, publishAnsweringHomeRevision, readCommittedHead, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
+import { describeWayBack, prepareCommittedStackWorktree, publishAnsweringHomeRevision, readCommittedHead, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
 import { formatSourceCaptureIdentity } from './runtime/shared/source_bundle_record.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv } from './runtime/shared/borrowed_expo.mjs';
 
@@ -1569,5 +1569,10 @@ main().catch(async (err) => {
   }
   if (err?.name === 'AbortError') process.exit(0);
   console.error('[local] failed:', err);
+  if (isCommittedSourceMode(process.env)) {
+    const wayBack = await describeWayBack({ repoDir: getRepoDir(getRootDir(import.meta.url), process.env),
+      stackName: getDefaultAutostartPaths().stackName });
+    if (wayBack) console.error(wayBack);
+  }
   process.exit(1);
 });

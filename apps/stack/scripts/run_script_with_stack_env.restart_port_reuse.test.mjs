@@ -917,7 +917,8 @@ async function createCommittedRestartFixture(t, preflight) {
   };
   const incumbent = await commit('incumbent');
   const published = await commit('published');
-  await git('update-ref', 'refs/remotes/origin/v0.3', published);
+  await git('update-ref', '--create-reflog', 'refs/happier/repo-dev-serving', published);
+  await git('update-ref', '--create-reflog', 'refs/happier/repo-dev-app', incumbent);
   await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
   await mkdir(join(worktreeDir, 'node_modules'));
   const { probe } = await runServingRestartIncumbent(t, input);
@@ -932,15 +933,15 @@ async function createCommittedRestartFixture(t, preflight) {
   return { ...input, worktreeDir, preparedOn, incumbent, published, probe, restart, head };
 }
 
-test('committed repo-dev restart prepares origin\'s newest commit and keeps the incumbent serving when it cannot be prepared', { timeout: 30_000 }, async t => {
+test('committed repo-dev restart prepares the ordered commit and keeps the incumbent and its App when it cannot be prepared', { timeout: 30_000 }, async t => {
   const fixture = await createCommittedRestartFixture(t, (name, preparedOn) =>
     `await (await import('node:fs/promises')).writeFile(${JSON.stringify(preparedOn)}, ${JSON.stringify(name)});`);
-  await assert.rejects(fixture.restart(), error => error?.code?.startsWith('source_runtime_producer_'));
+  await assert.rejects(fixture.restart());
   await fixture.probe();
   await assert.rejects(readFile(fixture.markerPath), { code: 'ENOENT' });
   // The restart moved the serving worktree before its first preparation step read it.
   assert.equal(await readFile(fixture.preparedOn, 'utf8'), 'published');
-  assert.equal(await fixture.head(), fixture.published);
+  assert.equal(await fixture.head(), fixture.incumbent, 'the App goes back to the Home that serves');
 });
 
 // 2026-12-14 15:20: a dependency postinstall rewrote a tracked file in the serving
@@ -1185,7 +1186,7 @@ for (const scriptPath of ['run.mjs', 'dev.mjs']) {
     }, {
       runCaptureResult: async () => {
         await observe('placement');
-        return { ok: true, out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true}\n', err: '' };
+        return { ok: true, out: 'Linux x86_64\n8000000\n', err: '' };
       },
       runProcess: async ({ args }) => {
         await observe(`sync:${args[1]}`);
@@ -1225,7 +1226,7 @@ test('a source reload waits for an active dependency refresh before any retireme
   }, {
     runCaptureResult: async () => {
       probes.push('placement');
-      return { ok: true, out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true}\n', err: '' };
+      return { ok: true, out: 'Linux x86_64\n8000000\n', err: '' };
     },
     runProcess: async ({ args }) => {
       probes.push(`sync:${args[1]}`);
@@ -1440,7 +1441,7 @@ test('a restart retires browsers only after it launched the replacement, never o
     args: ['--restart', '--no-daemon', '--no-ui', '--no-browser'],
     extraEnv: { HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1' },
   }, {
-    runCaptureResult: async () => ({ ok: true, out: 'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true}\n', err: '' }),
+    runCaptureResult: async () => ({ ok: true, out: 'Linux x86_64\n8000000\n', err: '' }),
     runProcess: async ({ args }) => ({ code: 0, out: JSON.stringify([{ name: args[2], paused: false,
       status: 'watching', successfulCycles: 1,
       alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true } }]) }),

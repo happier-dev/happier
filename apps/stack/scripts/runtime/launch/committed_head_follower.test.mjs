@@ -17,7 +17,7 @@ import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
 import { recordStackRuntimeUpdate } from '../../utils/stack/runtime_state.mjs';
 import { resolveStackBaseDir } from '../../utils/paths/paths.mjs';
 import { readSourceSelectionRollbackFailure, recordSourceSelectionRollback, restoreSourceSelectionRollback } from '../shared/source_selection_rollback.mjs';
-import { postCommittedAdvanceRefusal, prepareCommittedStackWorktree, publishAnsweringHomeRevision, readCommittedHead, resolveCommittedServingRevision, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
+import { describeWayBack, postCommittedAdvanceRefusal, prepareCommittedStackWorktree, publishAnsweringHomeRevision, readCommittedHead, resolveCommittedServingRevision, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
 
 const execFileAsync = promisify(execFile);
 const quiet = { log() {}, warn() {}, error() {} };
@@ -467,6 +467,22 @@ test('a restart moves a clean serving worktree to the serving commit before anyt
   assert.equal((await prepare({ advance: true })).loadedRevision, published);
   assert.equal(await readCommittedHead(worktreeDir), published);
   assert.notEqual(published, unpublished);
+
+  // The published revision did not start: its checkout goes back with the Home before anything runs from it.
+  const wayBack = () => describeWayBack({ repoDir: worktreeDir, stackName: 'repo-dev-a1cc5e0671' });
+  assert.equal((await prepare({ goBack: true })).loadedRevision, published, 'no Home has answered yet');
+  assert.equal(await wayBack(), null);
+  await git('update-ref', '--create-reflog', 'refs/happier/repo-dev-app', incumbent);
+  assert.equal((await prepare({ goBack: true })).loadedRevision, incumbent);
+  // Without a Home to go back to, a person needs one command; it must do what it says.
+  const command = (await wayBack()).split('\n').at(-1).trim();
+  const [moveRef, start] = command.split(' && ');
+  assert.match(start, /stack dev repo-dev-a1cc5e0671 --restart$/);
+  await execFileAsync('bash', ['-c', moveRef]);
+  assert.equal(await git('rev-parse', tracked), incumbent);
+  assert.equal(await wayBack(), null, 'the ordered revision is the one that answered');
+  await git('update-ref', tracked, published);
+  assert.equal((await prepare({ advance: true })).loadedRevision, published);
 
   await git('update-ref', tracked, unpublished, published);
   await writeFile(join(worktreeDir, 'file.txt'), 'worktree edit\n');
