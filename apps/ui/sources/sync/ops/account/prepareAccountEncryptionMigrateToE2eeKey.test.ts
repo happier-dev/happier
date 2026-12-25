@@ -47,6 +47,21 @@ describe('prepareAccountEncryptionMigrateToE2eeKey', () => {
         expect(prepared.credentials).toBe(credentials);
     });
 
+    it.each([4, 5])('accepts only the matching secret when no content key was ever stored (secret %i)', async fill => {
+        const { deriveAccountSigningPublicKey } = await import('@/auth/flows/challenge');
+        const { buildContentKeyBinding } = await import('@/auth/oauth/contentKeyBinding');
+        const prepared = prepareAccountEncryptionMigrateToE2eeKey({
+            credentials: legacyCredentials(fill),
+            expectedSigningKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+                deriveAccountSigningPublicKey(new Uint8Array(32).fill(4))),
+            expectedContentKeyFingerprint: null,
+        });
+        if (fill !== 4) return await expect(prepared).rejects.toMatchObject({ code: 'restore_required', status: 400 });
+        const { contentPublicKey } = await buildContentKeyBinding(new Uint8Array(32).fill(4));
+        await expect(prepared).resolves.toMatchObject({ credentials: legacyCredentials(4), requiresExternalAuthProof: false,
+            keyProof: { contentPublicKey } });
+    });
+
     it('uses an entered recovery key to prove retained bindings from a content-key device', async () => {
         const recoverySecret = new Uint8Array(32).fill(4);
         const publicKey = (await import('@/auth/flows/challenge')).deriveAccountSigningPublicKey(recoverySecret);

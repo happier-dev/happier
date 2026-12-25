@@ -43,6 +43,11 @@ export function accountEncryptionRestoreRequired(): HappyError {
     );
 }
 
+/** The signing key names the Account's key. A content key that was never stored comes from the same secret at the switch. */
+export function isAccountKeyRegistered(signingKeyFingerprint: string | null): signingKeyFingerprint is string {
+    return signingKeyFingerprint !== null;
+}
+
 export async function prepareAccountEncryptionMigrateToE2eeKey(
     params: Readonly<{
         credentials: AuthCredentials;
@@ -51,13 +56,8 @@ export async function prepareAccountEncryptionMigrateToE2eeKey(
         recoverySecret?: Uint8Array;
     }>,
 ): Promise<PreparedAccountEncryptionMigrateToE2eeKey> {
-    const isKeylessAccount =
-        params.expectedSigningKeyFingerprint === null
-        && params.expectedContentKeyFingerprint === null;
-    if (
-        (params.expectedSigningKeyFingerprint === null)
-        !== (params.expectedContentKeyFingerprint === null)
-    ) {
+    const isKeylessAccount = !isAccountKeyRegistered(params.expectedSigningKeyFingerprint);
+    if (isKeylessAccount && params.expectedContentKeyFingerprint !== null) {
         throw accountEncryptionRestoreRequired();
     }
     if (

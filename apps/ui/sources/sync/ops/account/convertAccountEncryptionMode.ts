@@ -47,7 +47,7 @@ import { fetchAccountEncryptionMigrationPrivateLabelInventory } from '@/sync/ops
 import { fetchAccountEncryptionMigrationManagedMachinePresetsInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationManagedMachinePresetsInventory';
 import { fetchReviewCommentAccountEncryptionMigrationInventory } from '@/sync/domains/reviews/comments/accountEncryptionMigrationApi';
 import { fetchSessionOrganizationAccountEncryptionMigrationInventory } from '@/sync/ops/account/fetchSessionOrganizationAccountEncryptionMigrationInventory';
-import { accountEncryptionRestoreRequired, prepareAccountEncryptionMigrateToE2eeKey } from '@/sync/ops/account/prepareAccountEncryptionMigrateToE2eeKey';
+import { accountEncryptionRestoreRequired, isAccountKeyRegistered, prepareAccountEncryptionMigrateToE2eeKey } from '@/sync/ops/account/prepareAccountEncryptionMigrateToE2eeKey';
 import { openAccountEncryptionFirstKeyExternalAuthUrl, requestAccountEncryptionFirstKeyPasswordProof, retryPendingAccountEncryptionFirstKeyExternalAuth, resumeAccountEncryptionFirstKeyExternalAuth, startAccountEncryptionFirstKeyExternalAuth, shouldRetainAccountEncryptionMigrationArtifactUploads } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { ensureSessionDraftRepositoryHydrated, listNewSessionDraftEncryptionMigrationCandidates } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates } from '@/sync/ops/account/fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates';
@@ -145,9 +145,9 @@ export async function refuseEncryptionWithoutAccountKey({ credentials, currentne
 }>): Promise<void> {
     const { mode, signingKeyFingerprint, contentKeyFingerprint } = currentness;
     if (mode !== 'plain') return;
-    const halfRegistered = (signingKeyFingerprint === null) !== (contentKeyFingerprint === null);
-    if (!halfRegistered && (signingKeyFingerprint === null || !isTokenOnlyAuthCredentials(credentials))) return;
-    if (!halfRegistered) await readRetainedRecipient(request, signal);
+    const registered = isAccountKeyRegistered(signingKeyFingerprint);
+    if (registered ? !isTokenOnlyAuthCredentials(credentials) : contentKeyFingerprint === null) return;
+    if (registered) await readRetainedRecipient(request, signal);
     throw accountEncryptionRestoreRequired();
 }
 
@@ -270,7 +270,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 return await prepareAccountEncryptionMigrateToE2eeKey(keyParams);
             } catch (error) {
                 if (!(error instanceof HappyError) || error.code !== 'restore_required'
-                    || !expectedSigningKeyFingerprint || !expectedContentKeyFingerprint) throw error;
+                    || !isAccountKeyRegistered(expectedSigningKeyFingerprint)) throw error;
                 requireCurrentScope();
                 await prepareRetainedRecipient();
                 requireCurrentScope();
@@ -321,7 +321,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     throw accountEncryptionRestoreRequired();
                 }
             } else {
-                if (!currentness.signingKeyFingerprint || !currentness.contentKeyFingerprint) {
+                if (!isAccountKeyRegistered(currentness.signingKeyFingerprint)) {
                     throw accountEncryptionRestoreRequired();
                 }
                 temporaryRecoverySecret = (await prepareKey()).seed;

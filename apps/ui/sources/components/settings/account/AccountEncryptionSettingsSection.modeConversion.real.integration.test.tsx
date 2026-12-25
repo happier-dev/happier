@@ -121,7 +121,7 @@ const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/
 const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
 const { resolveAccountScopedStorageContext } = await import('@/sync/encryption/accountStorageContext');
 const { convertAccountEncryptionMode } = await import('@/sync/ops/account/convertAccountEncryptionMode');
-const { enrollAccountPassword, prepareE2eeAccountPasswordEnroll } = await import('@/sync/api/auth/accountSecurity');
+const { enrollAccountPassword, prepareE2eeAccountPasswordEnroll, preparePlainAccountPasswordEnroll } = await import('@/sync/api/auth/accountSecurity');
 const { resolveHomeKeyChallengeExpectedAudience } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
 const { loginEmailPassword } = await import('@/auth/password/loginEmailPassword');
 const { createAutomationDefinition, getAutomationDefinition } = await import('@/sync/api/automations/apiAutomations');
@@ -1580,6 +1580,35 @@ async function enrollPassword({ scope, credentials, request }: CurrentAccount): 
     }));
     return email.normalizedEmail;
 }
+
+// 0.2 created such Accounts until February 2026: the Home knows the signing key, and no content key was ever stored.
+it.each([false, true])('turns encryption on for a Plain Account whose content key was never stored, password %s', async password => {
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+    try {
+        await withCurrentAccount(async fixture => {
+            const { scope: { accountId }, request } = fixture;
+            const stored = () => db.account.findUniqueOrThrow({ where: { id: accountId },
+                select: { encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true } });
+            const { contentPublicKey } = await stored();
+            await db.account.update({ where: { id: accountId }, data: { contentPublicKey: null, contentPublicKeySig: null } });
+            if (password) {
+                const email = normalizeVerifiedEmail(`${accountId}@example.test`)!;
+                await inTx(tx => upsertVerifiedMailboxEvidenceInTx(tx, { accountId, email }));
+                installPasswordKdfWorkerBoundary();
+                await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email.normalizedEmail } });
+                await db.accountPasswordCredential.create({ data: { accountId, credential: await preparePlainAccountPasswordEnroll(request,
+                    { normalizedNativeEmail: email.normalizedEmail, newPassword: accountPassword }) } });
+            }
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                await toggle(true);
+                expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) })).toEqual([200]);
+            });
+            expect(prompt).toHaveBeenCalledTimes(password ? 1 : 0);
+            expect(contentPublicKey).not.toBeNull();
+            expect(await stored()).toEqual({ encryptionMode: 'e2ee', contentPublicKey, contentPublicKeySig: expect.any(Uint8Array) });
+        }, 'plain-created');
+    } finally { prompt.mockRestore(); }
+});
 
 // The Home checks a password change against the Account's original signing key, which a rotated secret no longer derives.
 it.each([

@@ -156,6 +156,8 @@ async function mount(params: Readonly<{
     managedMachinePresetsInventory?: ManagedMachinePresetAccountEncryptionMigrationInventoryV1;
     /** This device's custody of its keys; a plain fixture defaults to retained history. */
     initialCustody?: 'active' | 'historical';
+    /** A Plain Account gives another device a sign-in and no key. */
+    signedInWithoutKey?: true;
     currentnessOverride?: () => ReturnType<typeof createPlainAccountEncryptionCurrentnessFixture> | null;
     readAccountVersion?: () => number;
     afterCommitArchivedSessions?: ReturnType<typeof retainedSession>[];
@@ -190,7 +192,8 @@ async function mount(params: Readonly<{
     let settingsVersion = params.settingsVersion ?? 0;
     const accountVersion = () => committedAccountVersion ?? params.readAccountVersion?.() ?? 1;
     const createdSessions: Array<Omit<ReturnType<typeof retainedSession>, 'dataEncryptionKey'> & { dataEncryptionKey: string | null }> = [];
-    const initialCredentials: AuthCredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
+    const token = 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature';
+    const initialCredentials: AuthCredentials = params.signedInWithoutKey ? { token } : { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
         ...((params.initialCustody ?? (mode === 'plain' ? 'historical' : 'active')) === 'historical' ? { custody: 'historical' as const } : {}) };
     const seed = new Uint8Array(32).fill(7);
     const contentBinding = await buildContentKeyBinding(seed);
@@ -1160,7 +1163,7 @@ describe('Account encryption historical material custody', () => {
     });
 
     it('offers only Recovery Key restore when re-enabling encryption requires a restore', async () => {
-        const h = await mount({ currentnessOverride: () => ({ ...createPlainAccountEncryptionCurrentnessFixture(),
+        const h = await mount({ signedInWithoutKey: true, currentnessOverride: () => ({ ...createPlainAccountEncryptionCurrentnessFixture(),
             signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(deriveAccountSigningPublicKey(new Uint8Array(32).fill(7))),
             contentKeyFingerprint: null,
         }) });
