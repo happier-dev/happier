@@ -202,3 +202,53 @@ it.each(['fresh', 'continued'] as const)('hands an Agent the refusal of a tool o
         },
     });
 });
+
+it('names the missing sign-in of an Agent that refuses to open a Run', { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({
+        parentRuntime: true, directOwner: true, resume: true,
+        parentMetadata: { permissionMode: 'default', permissionModeUpdatedAt: 1 },
+        runtimePluginIds: ['happier.agent.custom-acp'],
+        acpCatalog(directory) {
+            // Droid 1.42.0 without credentials: initialize answers, session/new asks to sign in.
+            const script = writeAcpTestAgentScript({ dir: directory, fileName: 'signed-out-run.mjs', source: `
+                import { createInterface } from 'node:readline';
+                const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+                for await (const line of createInterface({ input: process.stdin })) {
+                    const request = JSON.parse(line);
+                    if (request.method === 'initialize') send({ id: request.id, result: { protocolVersion: 1, authMethods: [
+                        { id: 'device-pairing', name: 'Login' }, { id: 'factory-api-key', name: 'Factory API Key' },
+                    ] } });
+                    else if (request.method === 'session/new') send({ id: request.id, error: { code: -32000,
+                        message: 'Authentication required: \\n\\nYour code: ABCD-EFGH\\n\\nClick the "Login" button to authenticate, or set a FACTORY_API_KEY environment variable.' } });
+                    else if (request.id != null) send({ id: request.id, result: {} });
+                }
+            ` });
+            return AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'signed-out', name: 'signed-out',
+                title: 'Signed out', launch: { kind: 'command', command: process.execPath, args: [script] }, env: {},
+                runtime: { permissionModeMapping: {} },
+                capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown',
+                    supportsConfigOptions: 'unknown', promptImageSupport: 'no' }, createdAt: 1, updatedAt: 2,
+            }] });
+        },
+        run: async fixture => {
+            const sessionId = fixture.session.sessionId;
+            const { actions, bridge, context } = admittedRunActions(fixture);
+            const caller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+            const rawStart = await actions.execute('execution.run.start', {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'configuredAcpBackend', backendId: 'signed-out' },
+                instructions: 'Write the release notes', permissionMode: 'workspace_write', retentionPolicy: 'ephemeral',
+                runClass: 'bounded', ioMode: 'request_response', modelSelection: null, connectedServices: null,
+            }, { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+                callerPermissionMode: 'safe-yolo', defaultSessionId: sessionId,
+                defaultSessionMachineId: context.machineId,
+                agentStartContext: { caller, baseline: { machineId: context.machineId, directory: context.cwd },
+                    ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'safe-yolo' } });
+            if (!rawStart.ok) throw new Error(JSON.stringify(rawStart));
+            const { runId } = ExecutionRunStartResponseSchema.parse(rawStart.result);
+            await bridge.waitForTerminal(runId);
+            expect(bridge.getPublic(runId)).toMatchObject({ status: 'failed', error: { runtimeIssueV1: {
+                code: 'provider_endpoint_auth_required', source: 'auth_error',
+                failureCause: { failureReason: 'authentication_required' } } } });
+        },
+    });
+});

@@ -2589,7 +2589,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 throw error;
             }
         })().catch(error => {
-            throw sanitizeThrownError(error, sanitize, { runId });
+            throw sanitizeThrownError(error, sanitize, { runId, openingAgentId: params.lease.agentId });
         });
         return await openPromise;
     };
