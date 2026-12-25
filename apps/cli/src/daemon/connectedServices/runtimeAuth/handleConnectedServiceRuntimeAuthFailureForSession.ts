@@ -286,13 +286,24 @@ export async function authorizeConnectedServiceRuntimeAuthFailureSource(input: R
   return input.withOrdinarySourceResolvers ? await input.withOrdinarySourceResolvers(authorize) : await authorize(input);
 }
 
+/** No process is left to compare the failure with, so the wait holds while the ended Session still chooses the same pool. */
+function isDuePoolWaitOfEndedSession(
+  { classification, recoveryInvocationSource }: Pick<RuntimeAuthFailureSourceInput, 'classification' | 'recoveryInvocationSource'>,
+  inactive: InactiveRuntimeAuthSession,
+): boolean {
+  if (recoveryInvocationSource !== 'scheduler_retry' || classification?.kind !== 'usage_limit' || !classification.groupId) return false;
+  const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(classification.serviceId);
+  return parseConnectedServiceBindingSelections(inactive.connectedServices).some(selection =>
+    selection.kind === 'group' && selection.serviceId === serviceId && selection.groupId === classification.groupId);
+}
+
 async function authorizeOrdinaryRuntimeAuthFailureSource(
   input: RuntimeAuthFailureSourceInput,
   tracked: TrackedSession | null,
 ): Promise<RuntimeAuthFailureSourceAuthorization> {
   const inactive = tracked ? null : await input.resolveInactiveSession?.({ sessionId: input.sessionId }) ?? null;
   if (!tracked && !inactive) return { status: 'session_not_found' };
-  if (input.requestedSwitch && inactive) return { status: 'authorized', tracked, inactive };
+  if (inactive && (input.requestedSwitch || isDuePoolWaitOfEndedSession(input, inactive))) return { status: 'authorized', tracked, inactive };
   let classification = input.classification;
   let providerQualifiedSourceBinding: RuntimeAuthFailureSourceBinding | null = null;
   if (
@@ -716,11 +727,12 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   failedProfileId: string | null;
   failedCredentialRevision: string | null;
   result: ConnectedServiceAuthGroupSwitchResult;
-  requestedSwitch?: true;
+  /** The owner's request or the Session's own due wait. */
+  startsEndedSession?: boolean;
   continueAfterRuntimeAuthSwitch?: RuntimeAuthSwitchContinuation | null;
 }>): Promise<void> {
-  // The message its owner's request sends starts an ended Session; a late failure report doesn't.
-  if (!input.tracked && !input.requestedSwitch) return;
+  // The message these send starts an ended Session; a late failure report doesn't.
+  if (!input.tracked && !input.startsEndedSession) return;
   if (!input.continueAfterRuntimeAuthSwitch) return;
   const observedUsableReplacement = input.result.status === 'observed_generation'
     && (
@@ -909,7 +921,7 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
       result = settledRuntimeGroupRecoveryResult(result, settled);
     }
   }
-  await maybeContinueAfterRuntimeGroupGeneration({ ...input, serviceId: input.selection.serviceId, groupId: input.selection.groupId,
+  await maybeContinueAfterRuntimeGroupGeneration({ ...input, startsEndedSession: true, serviceId: input.selection.serviceId, groupId: input.selection.groupId,
     result, failedProfileId: normalizeNullableProfileId(input.classification.profileId),
     failedCredentialRevision: input.classification.expectedCredentialRevision ?? null });
   return { status: 'switch_attempted', result };
@@ -1298,7 +1310,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       failedProfileId: normalizeNullableProfileId(observedProfileId),
       failedCredentialRevision: classification.expectedCredentialRevision ?? null,
       result: result.result,
-      ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
+      startsEndedSession: input.requestedSwitch === true || input.recoveryInvocationSource === 'scheduler_retry',
       // An unqualified inactive-profile report never restarts the runner, so it must not arm a
       // continuation that assumes the runner moved.
       continueAfterRuntimeAuthSwitch: unqualifiedInactiveFailure

@@ -392,6 +392,43 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             expect(scheduler.readForSession('stopped')[0]).toMatchObject({ status: 'recovered' });
         } finally { scheduler.dispose(); }
     });
+    it.each([
+        ['the limit itself', null, 'pool', true], ['a press on "Switch account now"', 'A', 'pool', true],
+        ['the limit itself, in a pool the Session left', null, 'other', false], ['a press, in a pool the Session left', 'A', 'other', false],
+    ] as const)('goes on with an ended Session when its pool is free again (wait from %s)', async (_from, profileId, groupId, goesOn) => {
+        const serviceId = 'happier.agent.claude/claude-subscription';
+        const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+        const continued: unknown[] = [];
+        let nowMs = 1_000;
+        const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+            leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => nowMs,
+            loadState: async () => ({ serviceId, groupId: 'pool', activeProfileId: 'A', generation: 4, credentialRevision,
+                policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
+                members: ['A', 'B'].map((id, priority) => ({ profileId: id, priority, enabled: true, createdAtMs: 1 })),
+                memberStatesByProfileId: new Map([['A', { quotaSnapshot: { capturedAtMs: nowMs, staleAfterMs: 60_000, effectiveRemainingPercent: nowMs < 5_000 ? 0 : 100 } }],
+                    ['B', { quotaSnapshot: { capturedAtMs: nowMs, staleAfterMs: 60_000, effectiveRemainingPercent: 0 } }]]) }),
+            commitSwitch: async () => { throw new Error('No other account is free'); },
+            applyGeneration: async () => ({ ok: true, mode: 'spawn_next_turn' }),
+        });
+        const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => nowMs, jitterMs: () => 0,
+            recover: async input => await handleConnectedServiceRuntimeAuthFailureForSession({ ...input, getChildren: () => [], switchCoordinator: coordinator,
+                resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: { v: 2, bindingsByServiceId: {
+                    [serviceId]: { source: 'connected', selection: 'group', groupId } } } }),
+                settleSupersedingRuntimeGroupGeneration: async ({ result }) => ({ serviceId, groupId: 'pool', profileId: result.activeProfileId!, generation: result.generation!,
+                    credentialRevision, proof: { status: 'verified', source: 'spawn', providerAccountId: 'A', credentialRevision } }) as never,
+                continueAfterRuntimeAuthSwitch: async continuation => { continued.push(continuation); } }),
+        });
+        try {
+            await scheduler.enqueueHandlerFailure({ reportId: 'runtime-auth-report:ended', sessionId: 'ended', switchesThisTurn: 0,
+                classification: { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', serviceId, groupId: 'pool', profileId,
+                    resetsAtMs: 5_000, planType: null, rateLimits: null, source: 'provider_runtime_marker' },
+                error: Object.assign(new Error('network unavailable'), { code: 'ECONNRESET' }) });
+            nowMs = 6_000;
+            await scheduler.wake({ sessionId: 'ended', reason: 'timer' });
+            expect(continued).toHaveLength(goesOn ? 1 : 0);
+            expect(scheduler.readForSession('ended').map(intent => intent.status)).toEqual(goesOn ? ['resumed_awaiting_proof'] : []);
+        } finally { scheduler.dispose(); }
+    });
     it('declines an unattributed native-login failure without creating account recovery', async () => {
         const tracked = { trackingKey: legacyPidSessionTrackingKey(112), startedBy: 'daemon' as const, pid: 112, happySessionId: 'native-session',
             spawnOptions: { directory: '/project' } };
