@@ -83,7 +83,8 @@ async function dispatchPlans(turns: readonly PlanTurn[], nativePlans?: (string |
       waitForTurnCompletion: async () => undefined,
       subscribeRuntimeEvents: (listener) => { runtimeListeners.add(listener); return () => { runtimeListeners.delete(listener); }; },
       cancelTurn: async () => undefined,
-      readSessionIdentity: () => ({ sessionId: 'native-session' }),
+      // A resumed Agent may name its conversation only with its first answer.
+      readSessionIdentity: () => ({ sessionId: initialResumeId && prompts.length === 0 ? null : 'native-session' }),
       readSessionStartupInstructions: () => nativeInstructions,
       readSessionStartupInstructionsSupport: () => !turns[index].nativeStartupRefused,
       updateSessionRuntimeConfig: async () => undefined,
@@ -208,6 +209,13 @@ describe('session prompt-plan re-delivery', () => {
     ], nativePlans, 'PLAN_V2', undefined, 'native-session'))
       .toEqual(['unchanged V2', 'apply V3', 'unchanged V3', 'apply V4', 'remove plan', 'still empty']);
     expect(nativePlans).toEqual(['PLAN_V3', 'PLAN_V4', null]);
+  });
+  it('keeps the conversation when the first message after a resume brings a changed plan', async () => {
+    const nativePlans: (string | null)[] = [];
+    expect(await dispatchPlans([
+      { text: 'first', plan: 'PLAN_V3', deliveryState: { startupInstructionsSupported: true, revisionChanges: 'resume' } },
+    ], nativePlans, 'PLAN_V2', undefined, 'native-session')).toEqual(['first']);
+    expect(nativePlans).toEqual(['PLAN_V3']);
   });
   it('uses the initial native full plan without reopening, then keeps unsupported resume revisions on prefix fallback', async () => {
     const nativePlans: string[] = [];

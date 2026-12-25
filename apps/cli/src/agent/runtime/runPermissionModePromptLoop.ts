@@ -872,6 +872,14 @@ export async function runPermissionModePromptLoop(opts: {
   // Opaque Agent identity: used for presence here and reported verbatim.
   const normalizedResumeId = readNonBlankOpaqueIdentifier(opts.initialResumeId) ?? '';
   let nextSessionIsFresh = normalizedResumeId.length === 0;
+  // An Agent may name its conversation only with its first answer. Until then the one it was opened with counts.
+  let openedProviderSessionId = normalizedResumeId || null;
+  const readReopenIntent = (keepsConversation = true): RuntimeTurnSessionOpenIntent => {
+    const providerSessionId = opts.runtime.readSessionIdentity().sessionId ?? openedProviderSessionId;
+    return providerSessionId && keepsConversation
+      ? { kind: 'resume', providerSessionId, importHistory: false }
+      : { kind: 'create' };
+  };
   // The host opened the native process in this permission before the loop started.
   const openedPermissionMode = opts.getCurrentPermissionMode?.() ?? opts.explicitPermissionMode
     ?? opts.session.getMetadataSnapshot()?.permissionMode;
@@ -1004,17 +1012,16 @@ export async function runPermissionModePromptLoop(opts: {
     reason?: Parameters<RuntimeTurnOperations['resetOrDisposeRuntime']>[0],
   ): Promise<void> => {
     await opts.runtime.resetOrDisposeRuntime(reason, intent);
+    openedProviderSessionId = intent.kind === 'resume' ? intent.providerSessionId : null;
     modelRequestScope = createPromptCompositionScope();
     runtimeNeedsTeamBindingRecovery = false;
   };
 
   const reopenRuntimeForRecovery = async (admittedPermissionMode: PermissionMode): Promise<void> => {
-    const providerSessionId = opts.runtime.readSessionIdentity().sessionId;
     const startupInstructions = opts.runtime.readSessionStartupInstructions?.();
-    const intent: RuntimeTurnSessionOpenIntent = providerSessionId
-      ? { kind: 'resume', providerSessionId, importHistory: false, ...(startupInstructions ? { startupInstructions } : {}) }
-      : { kind: 'create' };
-    await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode }, 'runtime_recovery');
+    const intent = readReopenIntent();
+    await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode,
+      ...(intent.kind === 'resume' && startupInstructions ? { startupInstructions } : {}) }, 'runtime_recovery');
     wasStarted = false;
     nextSessionIsFresh = intent.kind === 'create';
     if (nextSessionIsFresh) lastDeliveredSessionSystemPrompt = null;
@@ -1241,20 +1248,8 @@ export async function runPermissionModePromptLoop(opts: {
     // A selected model and permission/settings change share one admitted
     // replacement, after the model owner has admitted the requested target.
     if (runtimeRestartRequired && !readRequestedModelSelection()) {
-      const resumeId = opts.runtime.readSessionIdentity().sessionId;
+      const nextSessionOpenIntent = readReopenIntent(opts.runtime.shouldResumeAfterPermissionModeChange?.() ?? true);
       currentRuntimeRestartModeHash = runtimeRestartModeHash;
-      const shouldResumeAfterPermissionModeChange =
-        typeof opts.runtime.shouldResumeAfterPermissionModeChange === 'function'
-          ? opts.runtime.shouldResumeAfterPermissionModeChange()
-          : true;
-      const nextSessionOpenIntent: RuntimeTurnSessionOpenIntent =
-        resumeId && shouldResumeAfterPermissionModeChange
-          ? {
-              kind: 'resume',
-              providerSessionId: resumeId,
-              importHistory: false,
-            }
-          : { kind: 'create' };
 
       opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (permission settings changed)…`, 'status');
       await opts.onBeforeReset?.({ reason: 'mode_change' });
@@ -1493,12 +1488,8 @@ export async function runPermissionModePromptLoop(opts: {
           { required: runtimeRestartRequired,
             getRuntimeLifetimeSignal: () => opts.runtime.getRuntimeLifetimeSignal?.(),
             run: async () => {
-            const providerSessionId = opts.runtime.readSessionIdentity().sessionId;
-            const shouldResume = !runtimeRestartRequired
-              || opts.runtime.shouldResumeAfterPermissionModeChange?.() !== false;
-            const intent: RuntimeTurnSessionOpenIntent = providerSessionId && shouldResume
-              ? { kind: 'resume', providerSessionId, importHistory: false }
-              : { kind: 'create' };
+            const intent = readReopenIntent(!runtimeRestartRequired
+              || opts.runtime.shouldResumeAfterPermissionModeChange?.() !== false);
             opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (model settings changed)…`, 'status');
             await opts.onBeforeReset?.({ reason: 'mode_change' });
             resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
@@ -1728,10 +1719,6 @@ export async function runPermissionModePromptLoop(opts: {
         const lostNativePlan = lastDeliveredSessionSystemPrompt?.native === true && !nativePlanMatches();
         if (resolveSessionPlan && canReopenForNativePlan
           && !preparedNativePlan && (planChanged || lostNativePlan)) {
-          const providerSessionId = opts.runtime.readSessionIdentity().sessionId;
-          const nextIntent: RuntimeTurnSessionOpenIntent = providerSessionId
-            ? { kind: 'resume', providerSessionId, importHistory: false }
-            : { kind: 'create' };
           const startupInstructions = effectiveAppendSystemPrompt
             ? AgentSessionStartupInstructionsV1Schema.parse({
                 ...(marker ?? { v: 1, id: 'happier.coding_session_plan', revision: ++nativeSessionPlanRevision }),
@@ -1741,7 +1728,7 @@ export async function runPermissionModePromptLoop(opts: {
           // incarnation and reopen the same conversation through its canonical factory.
           opts.resolveFreshSessionSystemPrompt?.assertPreparedPlanCurrent?.();
           await replaceRuntimeForPrompt({
-            ...nextIntent, startupInstructions, admittedPermissionMode: message.mode.permissionMode,
+            ...readReopenIntent(), startupInstructions, admittedPermissionMode: message.mode.permissionMode,
           }, 'session_closed');
           if (startupInstructions) {
             nativeSessionPlanRevision = startupInstructions.revision;
