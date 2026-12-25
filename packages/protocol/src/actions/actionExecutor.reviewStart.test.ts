@@ -858,6 +858,24 @@ describe('createActionExecutor (review.start)', () => {
       reason: { errorCode: 'provider_auth_required' },
     }]);
   });
+  it('reads the saved comparison in the reviewed Session when the caller stands in none', async () => {
+    const source = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'example/repository', number: 42 } } as const;
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => createInMemoryReviewRecordPortV1(),
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-1' } }),
+      // A computer finds a saved comparison through its Session or through the computer the caller named.
+      scmActionExecute: async ({ context }) => context.defaultSessionId !== 's1' && !context.externalActionTarget
+        ? { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' }
+        : { success: true, comparison: { id: comparisonId, source, repository: { rootPath: '/repo' }, endpoints: {},
+          inventory: { state: 'complete', files: [], reasons: [] } }, metadata: { source, sourceKey: comparisonId } },
+      executionRunStart: async () => ({ runId: 'typed-review-run', callId: 'call', sidechainId: 'call' }),
+    } as ActionExecutorDeps);
+    expect(await executor.execute('review.start', { sessionId: 's1', cwd: '/repo', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }], source, comparisonId }, { surface: 'cli' })).toMatchObject({ ok: true });
+  });
   it('settles the round when the computer refused the reviewer before it began', async () => {
     const records = createInMemoryReviewRecordPortV1();
     const starts = vi.spyOn(records, 'start');

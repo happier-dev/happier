@@ -110,7 +110,10 @@ type RoundActionInvocation = Readonly<{
 
 async function readReviewCapture(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureActionInput,
   context: ActionExecutorContext) {
-  const response = await inv.executeHostChild('scm.diffSummary.capture', request, context);
+  // A saved comparison is found through the caller's Session or computer. A command typed outside both means the Review's Session.
+  const target = request.sessionId && !context.defaultSessionId && !context.externalActionTarget
+    ? { ...context, defaultSessionId: request.sessionId } : context;
+  const response = await inv.executeHostChild('scm.diffSummary.capture', request, target);
   if (!response.ok) throw createActionExecuteFailureError(response);
   const parsed = ScmComparisonCaptureActionOutputSchema.safeParse(response.result);
   if (!parsed.success) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
