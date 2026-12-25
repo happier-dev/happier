@@ -58,7 +58,7 @@ const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/fro
 const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
 const { createPluginSurfaceActionControls } = await import('@/components/plugins/surfaces/pluginSurfaceActionControls');
-const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+const { createMountedPluginUiPresentationHost } = await import('@/components/plugins/surfaces/mountedPluginUiPresentationHost');
 const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -393,7 +393,7 @@ it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact 
     } }, options);
   } };
   const screen = await renderScreen(<PluginUiHostPresentationScope environment={projectHappierUiEnvironment(surface)}
-    presentationHost={createPluginUiPrivatePresentationHost(undefined, { actionControls: controls })}>
+    presentationHost={createMountedPluginUiPresentationHost(undefined, { actionControls: controls })}>
     {renderNativeException({ plugin: { id: action.pluginId, version: '0.0.0' }, surface, hostApi, signal, launchInput })}
   </PluginUiHostPresentationScope>);
   try {
