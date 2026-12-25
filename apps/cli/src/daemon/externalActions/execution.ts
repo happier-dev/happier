@@ -681,6 +681,7 @@ resolveServerFeaturesSnapshot?: () =>
       // as the live Run transport and the contributed replay do.
       let workflowReplayRequester: Awaited<ReturnType<typeof acquireWorkflowApprovalRequester>> = null;
       let workflowReplayAuthorization: ActionExecutorContext['externalActionExecutionAuthorization'];
+      let workflowReplayRunId: string | undefined;
       const readWorkflowReplayRequester = (context?: Pick<RpcActionExecutorContext, 'executionRunWorkflowRunId' | 'actionRequestId'>) => {
         const admitted = workflowReplayRequester?.context;
         return admitted && context && context.executionRunWorkflowRunId === admitted.executionRunWorkflowRunId
@@ -903,7 +904,10 @@ resolveServerFeaturesSnapshot?: () =>
             let admitted: AdmittedWorkflowApprovalRequester | undefined;
             if (!await invocationApprovalCurrentness({ ...args, replayArtifactId: replay?.artifactId ?? args.replayArtifactId,
               onWorkflowRequesterAdmitted: requester => { admitted = requester; } })) return false;
-            if (admitted) workflowReplayAuthorization = args.origin.externalActionExecutionAuthorization;
+            if (admitted) {
+              workflowReplayAuthorization = args.origin.externalActionExecutionAuthorization;
+              workflowReplayRunId = admitted.runId;
+            }
             if (admitted && externalActionInstallationIdentity && !workflowReplayRequester) {
               workflowReplayRequester = await acquireWorkflowApprovalRequester({ requester: admitted,
                 serverHttpBaseUrl: params.serverBaseUrl, happyHomeDir: configuration.happyHomeDir,
@@ -920,10 +924,10 @@ resolveServerFeaturesSnapshot?: () =>
         prepareWorkflowRequester: ({ authorization }) => {
           if (!workflowReplayAuthorization || authorization.token !== workflowReplayAuthorization.token
             || !sameStrictJsonValue(authorization.binding, workflowReplayAuthorization.binding)) return undefined;
-          if (!workflowReplayRequester) throw createActionExecuteFailureError({ ok: false,
+          if (!workflowReplayRequester || !workflowReplayRunId) throw createActionExecuteFailureError({ ok: false,
             errorCode: 'project_requester_credentials_unavailable', error: 'Project launch requester custody is unavailable', effectAttempted: false });
           const snapshot = workflowReplayRequester.context.requesterSessionBootstrap.savedSecretOperationContext.readSnapshot();
-          return { authorization, actionsSettings: snapshot?.settings.actionsSettingsV1 };
+          return { authorization, actionsSettings: snapshot?.settings.actionsSettingsV1, runId: workflowReplayRunId };
         },
         resolveEncryption: externalActionIngressOwner?.resolveEncryption,
         admitPlainOwnAccount: externalActionIngressOwner?.admitPlainOwnAccount,

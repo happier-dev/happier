@@ -5,6 +5,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openInstalledControllerCodec } from './openInstalledControllerCodec';
 import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput } from '@/api/externalActionExecutionAuthorization';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
+import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
@@ -27,7 +28,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
   /** Signed native Workflow custody already reopened by the exact approval origin. */
   prepareWorkflowRequester?: (request: Parameters<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>[0]) =>
     Pick<NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>>>,
-      'authorization' | 'actionsSettings'> | undefined;
+      'authorization' | 'actionsSettings'> & Readonly<{ runId: string }> | undefined;
   resolveEncryption?: ResolveExternalActionEncryption;
   admitPlainOwnAccount?: (accountId: string) => Promise<void>;
   /** Snapshot from this admitted requester's Account/Home owner, never the deciding caller's policy. */
@@ -196,6 +197,8 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         authorization = projected;
       }
       authorization = retainVerifiedExternalActionRequester({ authorization, isCurrent });
+      // The approved step names its Run to Home, as a step without an Ask does.
+      if (workflowRequester) authorization = admitAcceptedWorkflowRunAuthorization(authorization, workflowRequester.runId);
       if (authorization.invocationTransportKey && await readReviewedExternalActionInput({ authorization,
         envelope: request.originalActionEnvelope, ...(request.signal ? { signal: request.signal } : {}) }) == null) {
         await prepared.dispose?.();

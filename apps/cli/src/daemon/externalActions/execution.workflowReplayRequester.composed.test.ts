@@ -12,7 +12,7 @@ import { deriveWorkflowSessionInputAskRequestIdV1, deriveWorkflowSessionInputLoc
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
-import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1,
   ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -114,6 +114,8 @@ const custodyCases = [
   { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', nativeInput: 'session' },
   { custody: 'this Run', signedStart: false, normalizedAsk: 'different', nativeInput: 'session' },
   { custody: 'this Run', signedStart: true, normalizedAsk: 'different' },
+  // A step's own request to Home after the yes: Home admits it only for the Run it names.
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'session.unarchive' },
   { custody: 'a Run owned by another Account', signedStart: true, normalizedAsk: 'recorded' },
   // An unsigned Start leaves the Ask without a signed root or input signature, so the
   // step's recorded receipt is the only link from that Ask to its Run.
@@ -160,6 +162,7 @@ it.each(custodyCases)(
     const approvedActionId = sessionInput ? SESSION_MESSAGE_SEND_ACTION_ID_V1 : nativeInput ? EXECUTION_RUN_SEND_ACTION_ID_V1
       : 'approvedAction' in scenario ? scenario.approvedAction : EXECUTION_RUN_START_ACTION_ID_V1;
     const nestedReview = approvedActionId === REVIEW_START_ACTION_ID_V1;
+    const homeAction = approvedActionId === 'session.unarchive';
     const profileFrom = 'profileFrom' in scenario ? scenario.profileFrom : undefined;
     const approvalProfileId = profileFrom === 'step' ? 'step-profile' : profileFrom === 'deleted' ? 'deleted-profile' : profileFrom ? 'team-profile' : undefined;
     const verifiedRound = 'verifies' in scenario ? { reviewId: 'verified-review', roundOrdinal: 1 } : undefined;
@@ -204,6 +207,13 @@ it.each(custodyCases)(
       // An approved Review reads its own accepted Run, which Home serves only with Workflows on.
       const features = FeaturesResponseSchema.parse({ ...home, features: { ...home.features,
         automations: { enabled: true }, workflows: { enabled: true } } });
+      const stepRequests: unknown[] = [];
+      if (homeAction) app.post('/v2/sessions/existing-session/unarchive', async (request, reply) => {
+        stepRequests.push(request.headers[EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1]);
+        return request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'signed-start-root'
+          && request.headers[EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1] === runId
+          ? { success: true, archivedAt: null } : reply.code(403).send({ error: 'forbidden' });
+      });
       const asked: string[] = [];
       app.addHook('onResponse', async (request, reply) => {
         if (request.method === 'POST' && request.url === '/v1/artifacts' && reply.statusCode === 200) asked.push(request.url);
@@ -263,7 +273,7 @@ it.each(custodyCases)(
         writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'fixture',
           controlToken: 'fixture-control-token' });
       }
-      const authoredInput = sessionInput ? { sessionId: 'existing-session', message: 'Send the approved message' } : nativeInput ? { runId: 'retained-conversation', runtimeSelection: {} }
+      const authoredInput = homeAction ? { sessionId: 'existing-session' } : sessionInput ? { sessionId: 'existing-session', message: 'Send the approved message' } : nativeInput ? { runId: 'retained-conversation', runtimeSelection: {} }
         : nestedReview ? { target: { kind: 'detached' }, cwd, scope: 'repository',
         reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
           ...(frozenRole ? { roleId: frozenRole.roleId } : runEnds === 'refused' ? { roleId: 'never-accepted' } : {}) }],
@@ -274,11 +284,11 @@ it.each(custodyCases)(
         instructions: normalizedAsk ? 'Presented to the Workflow' : 'Review the pinned change', permissionMode: normalizedAsk ? 'read-only' : 'read_only', retentionPolicy: 'ask' in scenario ? 'ephemeral' : 'resumable',
         runClass: 'bounded', ioMode: 'request_response' };
       const spec = await loadActionSpecAsync(approvedActionId);
-      const input = sessionInput ? authoredInput : nativeInput ? spec.inputSchema?.parse({ runId: 'retained-conversation', sessionId: null,
+      const input = homeAction || sessionInput ? authoredInput : nativeInput ? spec.inputSchema?.parse({ runId: 'retained-conversation', sessionId: null,
         message: 'Send the approved message', delivery: 'prompt', resume: true, localInputId })
         : normalizedAsk ? spec.inputSchema?.parse({ ...authoredInput, instructions: 'Review the pinned change' }) : authoredInput;
       if (nestedReview) expect(input).not.toEqual({ ...authoredInput, instructions: 'Review the pinned change' });
-      else if (normalizedAsk && !nativeInput) {
+      else if (normalizedAsk && !nativeInput && !homeAction) {
         expect('permissionMode' in authoredInput && authoredInput.permissionMode).toBe('read-only');
         expect(input).toMatchObject({ permissionMode: 'read_only' });
       }
@@ -580,6 +590,11 @@ it.each(custodyCases)(
           runStorage: runStorage.operations(), relayed,
           machineCalls: machineCalls.map(call => ({ method: call.method, rpcContextKeys: Object.keys(call.rpcContext ?? {}),
             ...(call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START ? { answer: call.answer } : {}) })) });
+        if (homeAction) {
+          expect(stepRequests, evidence).toEqual([runId]);
+          expect(settled, evidence).toMatchObject({ status: 'executed', execution: { ok: true } });
+          return;
+        }
         if (sessionInput) {
           if (normalizedAsk === 'recorded') expect(settled, evidence).toMatchObject({ status: 'executed',
             execution: { ok: true, result: { status: 'accepted', localId: localInputId } } });
