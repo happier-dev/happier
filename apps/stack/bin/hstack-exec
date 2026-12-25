@@ -137,9 +137,24 @@ esac
 # Removes a folder. Tests leave read-only folders behind; files keep their mode, they are links to shared copies.
 discard() { find "$1" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null; rm -rf "$1"; }
 
+# Ends the programs of this user that work in a folder. A test can start one in a systemd scope of its own, which
+# stays when the scope of the run is stopped.
+end_programs() { # folder
+  local at left try
+  [ -d /proc/self ] && at=$(cd "$1" 2>/dev/null && pwd -P) || return 0
+  for try in {1..12}; do
+    left=$(find /proc/[0-9]*/cwd -maxdepth 0 -user "$(id -u)" -printf '%h %l/\n' 2>/dev/null \
+      | awk -v at="$at/" 'index(substr($0, index($0, " ") + 1), at) == 1 { print substr($1, 7) }')
+    [ -n "$left" ] || return 0
+    case $try in 1) kill -TERM $left ;; 1?) kill -KILL $left ;; esac
+    sleep 0.5
+  done
+}
+
 # Starts a command in a scope with a memory limit, so that a test dies when memory ends and not an agent.
 # A watcher reads a pipe that only this shell holds open. When the shell ends, however it ends, the watcher
-# stops everything the command started, removes the given folders and with them frees the locks it inherited.
+# stops everything the command started, also what works in one of the given folders, removes these folders and
+# with them frees the locks it inherited.
 run_scoped() { # memory-limit folders(newline separated) command...
   limit=$1 folders=$2; shift 2
   unit=hstack-run-$$-$(date +%s)
@@ -161,8 +176,8 @@ run_scoped() { # memory-limit folders(newline separated) command...
   fi
   # A pipe with a name, because bash 3.2 hands its own end of `>(...)` on to the command.
   mkfifo "/tmp/$unit.pipe" || return 1
-  (trap '' HUP INT TERM; exec >/dev/null 2>&1; cat; eval "$stop"
-    printf '%s\n' "$folders" | while IFS= read -r folder; do [ -z "$folder" ] || discard "$folder"; done) <"/tmp/$unit.pipe" &
+  (trap '' HUP INT TERM; exec >/dev/null 2>&1; cd /; cat; eval "$stop"
+    printf '%s\n' "$folders" | while IFS= read -r folder; do [ -z "$folder" ] || { end_programs "$folder"; discard "$folder"; }; done) <"/tmp/$unit.pipe" &
   exec 9>"/tmp/$unit.pipe"; rm "/tmp/$unit.pipe"
   "$@" <&0 9>&- & child=$!
   wait "$child" 2>/dev/null; status=$?
@@ -496,7 +511,7 @@ run_there() {
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard link_modules lock free_disk_mb disk_left_mb memory_gb default_places needed_memory gives_way probe_worker list_files list_mirror names run_scoped build_native serve)
+  functions=$(declare -f say discard end_programs link_modules lock free_disk_mb disk_left_mb memory_gb default_places needed_memory gives_way probe_worker list_files list_mirror names run_scoped build_native serve)
   while :; do
     # name, ssh host, ssh config, places for large and for small runs, PATH, and whether it takes part in the automatic choice. Read again at each
     # try: a worker may be taken off the list while a run waits.

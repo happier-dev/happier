@@ -101,6 +101,28 @@ test('a run that waited for its turn ends with everything it started when its ca
   await gone(marker);
 });
 
+test('a run ends the programs left in its folders, also those in a scope of their own, and no others', { skip }, async t => {
+  const { run, base, repo } = checkout(t);
+  const leave = (name, folder, ignore = '') => `(mkdir -p "${folder}" && cd "${folder}" && $own sh -c '${ignore} echo $$ >${base}/${name}; exec sleep 300' &) >/dev/null 2>&1 </dev/null; while [ ! -s ${base}/${name} ]; do sleep 0.1; done; `;
+  const own = 'if systemctl --user show-environment >/dev/null 2>&1; then own="systemd-run --user --scope --quiet --collect --expand-environment=no"; else own=setsid; fi; ';
+  const pid = name => Number(readFileSync(join(base, name), 'utf8'));
+  const alive = name => { try { process.kill(pid(name), 0); return true; } catch { return false; } };
+  const ended = async names => { for (let i = 0; i < 100 && names.some(alive); i++) await sleep(100); return names.filter(alive); };
+  t.after(() => { for (const name of ['deaf', 'plain', 'next', 'temporary', 'checkout']) if (existsSync(join(base, name)) && alive(name)) process.kill(pid(name), 'SIGKILL'); });
+  const there = run('--target=w', '--', 'sh', '-c', own + leave('deaf', '$PWD', 'trap "" TERM;') + leave('plain', '$PWD/packages')
+    + leave('next', '${PWD}0') + 'echo done');
+  assert.equal(there.stdout, 'done\n', there.stderr);
+  assert.deepEqual(await ended(['deaf', 'plain']), []);
+  assert.equal(alive('next'), true, 'small-10 is not small-1');
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
+  execFileSync('git', ['config', 'happier.directTestFreeMemory', '0'], { cwd: repo });
+  // A test gets a temporary folder of its own.
+  const here = run('--', 'sh', '-c', own + leave('temporary', '$TMPDIR/home') + leave('checkout', '$PWD/packages') + 'echo done', '--test');
+  assert.equal(here.stdout, 'done\n', here.stderr);
+  assert.deepEqual(await ended(['temporary']), []);
+  assert.equal(alive('checkout'), true);
+});
+
 test('a worker gets the files as they are now and keeps nothing of the run', { skip }, async t => {
   const { run, start, write, repo, worker } = checkout(t);
   const show = ['--cwd=packages/b', '--target=w', '--', 'sh', '-c',
