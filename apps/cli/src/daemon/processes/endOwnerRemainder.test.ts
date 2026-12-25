@@ -854,7 +854,8 @@ it('preserves unrelated left-behind candidates and confirmation timers when a fi
 });
 
 it('observeEnd skips unrelated host UIDs via allowedUids and omits unused cmdline/cwd/exe/auxv fields while preserving setsid and member-UID survivors', async () => {
-    vi.useFakeTimers();
+    // The process reader pauses with setImmediate between groups; only the clock and the timers stand still.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     vi.setSystemTime(20_000);
     const scope = '123456789abc';
     const owner = { kind: 'terminal', terminalId: 'term-uid-filter' } as const;
@@ -949,7 +950,7 @@ it('observeEnd skips unrelated host UIDs via allowedUids and omits unused cmdlin
 
         // Left-behind confirmation after 60s confirms the setsid survivor without touching unrelated UIDs.
         await vi.advanceTimersByTimeAsync(60_000);
-        expect(leftBehind.confirmed()).toMatchObject([{ pid: setsidSurvivorPid, owner }]);
+        await vi.waitFor(() => expect(leftBehind.confirmed()).toMatchObject([{ pid: setsidSurvivorPid, owner }]));
         expect(readFiles.filter(path => {
             const match = /^\/proc\/(\d+)\//u.exec(path);
             return match ? unrelatedPidSet.has(Number(match[1])) : false;

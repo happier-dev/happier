@@ -18,12 +18,12 @@ describe('processOwnershipRuntime root observation boundary', () => {
         for (const unavailable of ['denied', 'unsupported-layout'] as const) {
             const procfs = localServiceProcfsFixture([{ pid: 20 }, { pid: 30 }, { pid: 31, ppid: 30 }]);
             const runtime = createProcessOwnershipRuntime({ daemonScopeKey: '123456789abc', platform: 'linux',
-                censusDependencies: { platform: 'linux', linuxBoundary: { ...procfs, readFile: async path => {
+                censusDependencies: { platform: 'linux', linuxBoundary: { ...procfs, readFileSync: path => {
                     if (/^\/proc\/(20|31)\/cgroup$/u.test(path)) {
                         if (unavailable === 'denied') throw Object.assign(new Error('procfs denied'), { code: 'EACCES' });
                         return `11:memory:/docker/${id}\n10:cpu,cpuacct:/docker/${id}\n`;
                     }
-                    return procfs.readFile(path);
+                    return procfs.readFileSync(path);
                 } } },
                 listRoots: snapshot => listHappierProcessRoots({ snapshot, platform: 'linux', trackedSessions: [{ pid: 30,
                     happySessionId: 'ordinary-session', processStartTimeMs: snapshot.rows.find(row => row.pid === 30)!.start.startTimeMs }],
@@ -37,6 +37,27 @@ describe('processOwnershipRuntime root observation boundary', () => {
             expect(read.rows.find(row => row.pid === 31)).toMatchObject({ owner: { kind: 'session', sessionId: 'ordinary-session' }, level: 'proven' });
         }
     });
+    it('keeps every living process with its owner when others end in the middle of the read', async () => {
+        const procfs = localServiceProcfsFixture([{ pid: 30 }, { pid: 31, ppid: 30 }, { pid: 32, ppid: 30 },
+            { pid: 33, ppid: 32 }, { pid: 40 }, { pid: 41, ppid: 40 }]);
+        const gone = (path: string) => { throw Object.assign(new Error(`Absent process ${path}`), { code: 'ENOENT' }); };
+        const runtime = createProcessOwnershipRuntime({ daemonScopeKey: '123456789abc', platform: 'linux',
+            censusDependencies: { platform: 'linux', linuxBoundary: { ...procfs, readFileSync: path => {
+                // 32 ends after the directory was listed. 31 and 41 end after their first two files were read.
+                if (path.startsWith('/proc/32/') || /^\/proc\/(31|41)\/(?!stat$|status$)/u.test(path)) return gone(path);
+                // 33 lost its parent 32 and is known by its marker only.
+                if (path === '/proc/33/environ') return 'HAPPIER_PROCESS_OWNER=v1.123456789abc.session.living\0';
+                return procfs.readFileSync(path);
+            }, readlinkSync: path => /^\/proc\/(31|32|41)\//u.test(path) ? gone(path) : procfs.readlinkSync(path) } },
+            listRoots: snapshot => listHappierProcessRoots({ snapshot, platform: 'linux', daemonScopeKey: '123456789abc', trackedSessions: [{
+                pid: 30, happySessionId: 'living', processStartTimeMs: snapshot.rows.find(row => row.pid === 30)!.start.startTimeMs }] }) });
+        const read = await runtime.readOwners({ freshness: 'fresh' });
+        if (read.status !== 'ok') throw new Error('One ended process must not make the whole read fail');
+        const owned = Object.fromEntries(read.rows.filter(row => row.pid !== process.pid).map(row => [row.pid, [row.owner, row.level]]));
+        const living = { kind: 'session', sessionId: 'living' };
+        expect(owned).toEqual({ 30: [living, 'proven'], 31: [living, 'proven'], 33: [living, 'proven'],
+            40: [null, 'not_happier'], 41: [null, 'unknown'] });
+    });
     it('requires current Environment read before native process disclosure and refuses raw controls without another census owner', async () => {
         const id = 'b'.repeat(64);
         const nativeOwner = { kind: 'container' as const, serverId: 'home', machineId: 'machine',
@@ -47,8 +68,8 @@ describe('processOwnershipRuntime root observation boundary', () => {
         let signals = 0;
         const censusDependencies = { platform: 'linux' as const, linuxBoundary: { ...procfs,
             readdir: async (path: string) => { nativeReads++; return procfs.readdir(path); },
-            readFile: async (path: string) => path.endsWith('/cgroup') && /^\/proc\/(20|21)\//u.test(path)
-                ? `0::/system.slice/docker-${id}.scope` : procfs.readFile(path) } };
+            readFileSync: (path: string) => path.endsWith('/cgroup') && /^\/proc\/(20|21)\//u.test(path)
+                ? `0::/system.slice/docker-${id}.scope` : procfs.readFileSync(path) } };
         const runtime = createProcessOwnershipRuntime({ platform: 'linux', daemonScopeKey: '123456789abc', censusDependencies,
             listRoots: snapshot => listHappierProcessRoots({ snapshot, platform: 'linux', nativeContainers: [{ owner: nativeOwner, pid: 20 }] }) });
         const vitals = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No metrics demand'); } },
@@ -157,9 +178,9 @@ describe('processOwnershipRuntime root observation boundary', () => {
                 platform: 'linux',
                 linuxBoundary: {
                     ...procfs,
-                    readlink: async path => {
+                    readlinkSync: path => {
                         if (path.endsWith('/cwd')) cwdReads.push(path);
-                        return procfs.readlink(path);
+                        return procfs.readlinkSync(path);
                     },
                 },
             },
