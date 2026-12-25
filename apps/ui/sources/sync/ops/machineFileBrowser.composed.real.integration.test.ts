@@ -68,7 +68,7 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         if (database) await database.close();
     });
 
-    it('opens the recipient envelope and lists real files without confusing Account and Machine keys', async () => {
+    it.each(['full', 'restricted'] as const)('opens the recipient envelope and lists real files without confusing Account and Machine keys (%s access)', async accessClass => {
         const ownerSecret = new Uint8Array(randomBytes(32));
         const requesterSecret = new Uint8Array(randomBytes(32));
         const ownerEncryption = await Encryption.create(ownerSecret);
@@ -83,9 +83,10 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         const owner = await account(ownerEncryption);
         const requester = await account(requesterEncryption);
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-        const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
-        const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user' });
+        const installed = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal', method: 'approval' } });
+        const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'terminal', authority: 'account_automation', signIn: { existing: installed.id } });
+        const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const installationKeys = tweetnacl.sign.keyPair();
         const installationId = crypto.randomUUID();
         const installationPrivateKey = encodeBase64(installationKeys.secretKey, 'base64url');
@@ -94,7 +95,7 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         const requesterEnvelope = await requesterEncryption.encryptEncryptionKey(machineKey, { suite: 'legacy', purpose: 'machine' });
         const root = join(database.baseDir, 'project');
         await mkdir(join(root, 'src'), { recursive: true });
-        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, active: true,
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, signInId: installed.id, active: true,
             installationId, installationPublicKey: new Uint8Array(installationKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
@@ -104,7 +105,7 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
             })) } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
             actorAccountId: owner.id, machineId: machine.id,
-            principal: { kind: 'account', accountId: requester.id }, level: 'view',
+            principal: { kind: 'account', accountId: requester.id }, level: 'view', accessClass,
         }))).toMatchObject({ kind: 'saved' });
         await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: requester.id,
             encryptedDataKey: new Uint8Array(requesterEnvelope), machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
@@ -201,6 +202,8 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         expect(result, JSON.stringify({ result, daemonReceipts })).toMatchObject({ ok: true, path: root,
             entries: [expect.objectContaining({ name: 'src', type: 'directory' })] });
         expect(DaemonFilesystemListDirectoryResponseSchema.parse(result)).toEqual(result);
+        // Only this device is signed in: the look into a folder made no sign-in for the other person's computer.
+        expect(await db.accountSignIn.count({ where: { accountId: requester.id } })).toBe(1);
         expect(daemonReceipts).toBe(1);
         const outsiderSocket = io(endpoint, { path: '/v1/updates', transports: ['websocket'], reconnection: false, autoConnect: false,
             auth: { ...currentAccountStoredContentCompatibilitySocketAuth, token: outsiderToken, clientType: 'user-scoped' } });

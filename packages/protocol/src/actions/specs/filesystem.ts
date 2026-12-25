@@ -221,6 +221,8 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: FILESYSTEM_BROWSER_ACTION_IDS_V1.listRoots, executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'required'},
+    // Folder names come from the computer itself, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     title: 'List filesystem roots',
     description: 'List bounded machine file-browser roots resolved from daemon filesystem access policy.',
     safety: 'danger',
@@ -234,6 +236,8 @@ function createFilesystemActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory, executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'required'},
+    // Folder names come from the computer itself, so a guest's request brings none of their sign-in.
+    originalExecution: { requesterCredentials: 'none' },
     title: 'Browse filesystem directory',
     description: 'List a machine file-browser directory constrained to a configured browse root.',
     safety: 'danger',

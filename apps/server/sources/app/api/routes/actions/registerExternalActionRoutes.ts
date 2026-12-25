@@ -474,7 +474,10 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
             && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== authorization.token) return refuseRootRelay('proof_shape');
     const collectorAdmission = request.externalActionSessionCollectorAdmission;
     if (readForeignSessionCollectorRelaySourceV1(root) && !collectorAdmission) return refuseRootRelay('machine_signature');
-    if (authorization.requesterAccountContext) {
+    const rootAction = PublicActionIdSchema.safeParse(root.actionId);
+    // An Action that takes no sign-in can't bring one: its sealer refuses it. A Restricted computer may get it too.
+    const bringsNoSignIn = rootAction.success && getActionSpec(rootAction.data).originalExecution?.requesterCredentials === 'none';
+    if (authorization.requesterAccountContext && !bringsNoSignIn) {
         const effectiveAccessClass = root.restrictedTarget ? 'restricted'
             : root.fullRequesterStart ? 'full'
             : await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx, { machineId: root.machineId, actorAccountId: root.accountId }));

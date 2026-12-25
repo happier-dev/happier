@@ -4916,8 +4916,11 @@ The host-private Action declaration may set
 `originalExecution.requesterCredentials: 'none'` for an Action that needs no
 requester Account credentials. `machines.agents.signIn.status`,
 `machines.agents.list`, `machines.agents.install.status`,
-`machines.agents.install.cancel`, `machines.work.summary.get` and
-`localServices.actions.stopManaged` opt in.
+`machines.agents.install.cancel`, `machines.work.summary.get`,
+`localServices.actions.stopManaged`, `daemon.filesystem.listRoots` and
+`daemon.filesystem.browseDirectory` opt in. The last two are the folder choice before
+a start, so it also works for a person with Restricted access. The App, their CLI and
+the other person's computer need the same build for it.
 The shared credential-carrier policy also selects credential-free transport for
 Services inventory reads (`machines.services.list`, `machines.services.discovery`
 and `machines.services.detail`). CLI and browser dispatch consume that same

@@ -4474,6 +4474,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { actionId: 'machines.agents.signIn.status' as const, input: { machineId: 'alice-machine', agentId: 'codex' },
       result: { status: 'signedIn', checkedAt: 1, nativeLogin: 'status_only', connectedServices: [], signInScope: 'machineOwner' } },
     { actionId: 'machines.agents.list' as const, input: { machineId: 'alice-machine' }, result: { items: [] } },
+    { actionId: 'daemon.filesystem.listRoots' as const, input: {}, result: { ok: true, roots: [{ id: 'home', label: 'Home', path: '/home/alice' }] } },
+    { actionId: 'daemon.filesystem.browseDirectory' as const, input: { path: '/home/alice' },
+      result: { ok: true, path: '/home/alice', entries: [{ name: 'src', path: '/home/alice/src', type: 'directory' }], truncated: false } },
   ].flatMap(read => (['plain', 'e2ee'] as const).map(mode => ({ ...read, mode }))))('delivers the identity-free $actionId read without requester credentials ($mode)', async ({ actionId, input, result, mode }) => {
     const events: string[] = [];
     const execution = { ok: true as const, result };
@@ -4483,9 +4486,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
       serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, machineId: 'alice-machine',
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) } });
-    // Cancellation approval is independent of credential transport. Enter its
-    // existing signed carrier directly; read cases exercise the public factory.
-    const delivered = actionId === 'machines.agents.install.cancel'
+    // The question before a cancellation or a look into folders is independent of credential transport.
+    // Enter their existing signed carrier directly; the other reads exercise the public factory.
+    const delivered = actionId === 'machines.agents.install.cancel' || actionId.startsWith('daemon.filesystem.')
       ? dispatchOriginalAccountAction({ actionId, input, requestId: 'request-1',
         target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
         serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' })
