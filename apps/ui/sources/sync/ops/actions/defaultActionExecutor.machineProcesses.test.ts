@@ -1,3 +1,4 @@
+import type { DesktopPresentedNotification } from '@/activity/notifications/channels/tauriNotificationPlugin';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -17,7 +18,7 @@ const nativeNotifications = vi.hoisted(() => ({ listener: null as ((response: un
     desktop: false,
     received: new Set<() => void>(),
     onDismiss: undefined as (() => void) | undefined,
-    presented: [] as import('expo-notifications').Notification[], dismissed: [] as string[] }));
+    presented: [] as (DesktopPresentedNotification | import('expo-notifications').Notification)[], dismissed: [] as string[] }));
 vi.mock('@tauri-apps/plugin-notification', () => ({ isPermissionGranted: async () => true,
     requestPermission: async () => 'granted', sendNotification: vi.fn() }));
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
@@ -395,7 +396,8 @@ describe('machine process Actions through the captured UI Home', () => {
             const data = { ...buildGuardStopWarningPushDataV1({ topic: 'guard_stop_warning', machineId: 'm', terminalId: 'terminal',
                 terminalKey: 'key', rule: 'idle_terminals', stopAt: 300_000 }), serverUrl: 'https://process-actions.test' };
             nativeNotifications.presented = [{ date: 1, request: { identifier: 'new-terminal-os-id', trigger: null,
-                content: { title: null, subtitle: null, body: null, data, sound: null, categoryIdentifier: null } } }];
+                content: { title: null, subtitle: null, body: null, data, sound: null, categoryIdentifier: null,
+                    launchImageName: null, badge: null, attachments: [], threadIdentifier: null } } }];
             for (const listener of nativeNotifications.received) listener();
             // Await the actual boundary outcome, not a guessed number of async Account-admission turns.
             await Promise.race([freshRead.promise, withdrawn.promise]);
@@ -410,7 +412,8 @@ describe('machine process Actions through the captured UI Home', () => {
         const data = { ...buildGuardStopWarningPushDataV1({ topic: 'guard_stop_warning', machineId: 'm', terminalId: 'terminal',
             terminalKey: 'key', rule: 'idle_terminals', stopAt: 300_000 }), serverUrl: 'https://process-actions.test' };
         nativeNotifications.presented = [{ date: 1, request: { identifier: 'terminal-os-id', trigger: null,
-            content: { title: null, subtitle: null, body: null, data, sound: null, categoryIdentifier: null } } }];
+            content: { title: null, subtitle: null, body: null, data, sound: null, categoryIdentifier: null,
+                launchImageName: null, badge: null, attachments: [], threadIdentifier: null } } }];
         const read = createDeferred<void>();
         const change = createDeferred<unknown>();
         const withdrawn = createDeferred<void>();
