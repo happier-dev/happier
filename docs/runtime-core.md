@@ -2019,8 +2019,10 @@ the serving registry. Configured startup activates registered contributions
 without reading dynamic Resource bytes. The Resource owner reads them when a
 consumer requests the Resource, so its producer can call an Action that waits
 for restoration.
-Reload uses the same startup
-activation predicate as cold start; demand-only Agents stay dormant. Primary
+A
+plugin that was installed or changed is started once while its new version is
+prepared, so a version that can't start is reported at once. After a cold start,
+demand-only plugins stay dormant until their first use. Primary
 Agent runtimes are constructed on demand, not as a publication readiness probe.
 A valid update adopts the new version; if its Agent constructor fails on first
 use, that request reports the new version's error without restoring the prior

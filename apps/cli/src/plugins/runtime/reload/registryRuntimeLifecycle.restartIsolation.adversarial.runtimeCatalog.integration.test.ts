@@ -170,7 +170,7 @@ async function count(path: string, value: string): Promise<number> {
 }
 
 describe('daemon plugin restart isolation', () => {
-  it('keeps a changed demand-only plugin dormant on reload until its first invocation', async () => {
+  it('starts a changed demand-only plugin once while its new version is prepared, and its first invocation reuses that', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-demand-reload-'));
     const pluginId = 'acme.demand-reload';
     const plugin = await createPluginFixture(happyHomeDir, pluginId, 'demand');
@@ -185,7 +185,7 @@ describe('daemon plugin restart isolation', () => {
       await plugin.writeManifest('2.0.0');
       await expect(installFixtureCandidate(store, plugin.createInput('2.0.0')))
         .resolves.toMatchObject({ status: 'committed' });
-      expect(await count(plugin.counterPath, 'activate')).toBe(initialActivations);
+      expect(await count(plugin.counterPath, 'activate')).toBe(initialActivations + 1);
       const lease = await controller.acquireRuntimeRegistry();
       try {
         await expect(lease.registry.targetActionInvocations?.invoke({
