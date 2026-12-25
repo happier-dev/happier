@@ -26,6 +26,7 @@ import { registerSessionReadStateRoutes } from './registerSessionReadStateRoutes
 import { registerSessionReadBatchRoute } from './registerSessionReadBatchRoute';
 import { registerSessionCreateOrLoadRoute } from './registerSessionCreateOrLoadRoute';
 import { observePostgresSessionRows } from './sessionDetailSql.postgres.testkit';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
 // Reuses the canonical disposable provider, HTTP and physical SQL testkits.
 // Bearer authentication, admission, transactions and publication all run.
@@ -44,6 +45,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
         await db.$connect();
         await auth.init();
         await initEncrypt();
+        // A Home decides an Account's Session key format under its own identity.
+        await getOrCreateServerIdentityId();
     });
     afterAll(async () => {
         await shutdownDbClient();

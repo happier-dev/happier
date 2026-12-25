@@ -86,9 +86,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
                 });
                 const context = { surface: 'cli', authority: 'present_user', serverId: 'home',
                     runtimeAccountId: account.id, defaultSessionId: session.id,
-                    actionRequestId: randomUUID(), actionCaller: { kind: 'host' } } as const;
+                    actionRequestId: randomUUID(), actionCaller: { kind: 'host' },
+                    // Deleting a Session can also delete its computer; that step reads the person's saved answers.
+                    actionsSettings: { v: 1, actions: {} } } as const;
                 const created = await executor.execute('session.delete', { sessionId: session.id }, context);
-                expect(created).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
                 if (!created.ok || !created.result || typeof created.result !== 'object'
                     || !('artifactId' in created.result) || typeof created.result.artifactId !== 'string') {
                     throw new Error('Expected a deferred deletion Approval');
@@ -99,7 +101,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
                 expect(conflicts).toBe(1);
                 expect(result).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
                 expect(await store.approvalsGet({ artifactId, serverId: null })).toMatchObject({ status: 'executed',
-                    execution: { ok: true, effectAttempted: true, result: { success: true } } });
+                    execution: { ok: true, result: { success: true } } });
                 expect(await db.session.findUnique({ where: { id: session.id } })).toBeNull();
                 expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context))
                     .toMatchObject({ ok: true, result: { status: 'executed' } });

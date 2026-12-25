@@ -735,12 +735,7 @@ async function createMigrationFixture() {
             templateVersion: true,
         },
     });
-    const sourceAccountVersion = (
-        await db.account.findUniqueOrThrow({
-            where: { id: account.id },
-            select: { seq: true },
-        })
-    ).seq;
+    const sourceAccountVersion = await signInForMigration(account.id);
 
     return {
         account,
@@ -1158,6 +1153,12 @@ async function mintMigrationBearer(accountId: string): Promise<string> {
     });
 }
 
+/** The person signs in first; a sign-in advances the Account they then convert. */
+async function signInForMigration(accountId: string): Promise<number> {
+    await mintMigrationBearer(accountId);
+    return (await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } })).seq;
+}
+
 async function injectMigration(
     app: ReturnType<typeof createTestApp>,
     accountId: string,
@@ -1407,7 +1408,7 @@ describe(
             try {
                 const transport = { trackAccount: (accountId: string) => { createdAccountIds.add(accountId); },
                     request: async (accountId: string, input: Readonly<{ method: "GET" | "POST"; url: string; payload?: object }>) => {
-                        const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+                        const token = await mintMigrationBearer(accountId);
                         return historyApp.inject({ ...input, headers: { authorization: `Bearer ${token}`,
                             ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
                     } };
@@ -1722,10 +1723,10 @@ describe(
                         },
                         select: {
                             id: true,
-                            seq: true,
                         },
                     });
                 createdAccountIds.add(keyless.id);
+                const keylessSeq = await signInForMigration(keyless.id);
                 const signing =
                     tweetnacl.sign.keyPair();
                 const content = tweetnacl.box.keyPair();
@@ -1739,7 +1740,7 @@ describe(
                     {
                         toMode: "e2ee",
                         expectedAccountVersion:
-                            keyless.seq,
+                            keylessSeq,
                         expectedSigningKeyFingerprint:
                             null,
                         expectedContentKeyFingerprint:
@@ -1827,10 +1828,10 @@ describe(
                         },
                         select: {
                             id: true,
-                            seq: true,
                         },
                     });
                 createdAccountIds.add(sameMode.id);
+                const sameModeSeq = await signInForMigration(sameMode.id);
                 const sameModeResponse =
                     await injectMigration(
                         app,
@@ -1838,7 +1839,7 @@ describe(
                         {
                             toMode: "plain",
                             expectedAccountVersion:
-                                sameMode.seq,
+                                sameModeSeq,
                             expectedSigningKeyFingerprint:
                                 null,
                             expectedContentKeyFingerprint:
@@ -1907,7 +1908,7 @@ describe(
                 ).resolves.toEqual([
                     {
                         id: keyless.id,
-                        seq: 0,
+                        seq: keylessSeq,
                         encryptionMode: "plain",
                         publicKey: null,
                         settings: null,
@@ -1915,7 +1916,7 @@ describe(
                     },
                     {
                         id: sameMode.id,
-                        seq: 0,
+                        seq: sameModeSeq,
                         encryptionMode: "plain",
                         publicKey: null,
                         settings: null,
@@ -1941,8 +1942,10 @@ describe(
         it(
             "rejects an authenticated oversized complete request before migration mutation",
             async () => {
-                const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
-                createdAccountIds.add(account.id);
+                const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+                createdAccountIds.add(accountId);
+                await signInForMigration(accountId);
+                const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
                 const templateCiphertext =
                     "x".repeat(220_000);
                 const response = await injectMigration(
@@ -1950,7 +1953,7 @@ describe(
                     account.id,
                     {
                         toMode: "plain",
-                        expectedAccountVersion: 0,
+                        expectedAccountVersion: account.seq,
                         expectedSigningKeyFingerprint:
                             null,
                         expectedContentKeyFingerprint:

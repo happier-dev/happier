@@ -482,8 +482,10 @@ export async function exerciseSettingsHistoryMigrationPagingContract(transport: 
     expect(pageSizes).toEqual([ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, 1]);
     expect(items.length).toBe(total);
     const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+    // Signing in for the requests above advanced the Account.
+    const { seq } = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
     const payload: AccountEncryptionMigrateRequest = {
-        toMode: "plain", expectedAccountVersion: account.seq,
+        toMode: "plain", expectedAccountVersion: seq,
         expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
         expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
         expectedSettingsVersion: account.settingsVersion, settingsContent: null, settingsHistory: { items },

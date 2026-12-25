@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createLegacyLayout0SessionInTx } from '@/app/session/create/createLegacyLayout0Session';
 import { writeLegacySessionTupleInTx } from '@/app/session/metadata/writeLegacySessionTuple';
@@ -23,6 +24,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         }
         initDbPostgres();
         await db.$connect();
+        // A Home decides an Account's Session key format under its own identity.
+        await getOrCreateServerIdentityId();
         connected = true;
     });
     afterAll(async () => { if (connected) await shutdownDbClient(); });

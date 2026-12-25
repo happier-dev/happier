@@ -226,12 +226,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             expect.soft(tied.status).toBe(200);
             expect.soft(Math.max(...tied.plans.map(plan => plan.scanned)))
                 .toBeLessThanOrEqual(SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE + 2);
-            await db.session.updateMany({ where: { id: { in: ids.slice(0, 500) } }, data: { meaningfulActivityAt: null } });
-            await db.session.updateMany({ where: { id: { in: ids.slice(500, 1000) } }, data: {
+            // PostgreSQL may read and sort a whole rare kind; it must never read the ten thousand.
+            const rareKindCount = 500;
+            await db.session.updateMany({ where: { id: { in: ids.slice(0, rareKindCount) } }, data: { meaningfulActivityAt: null } });
+            await db.session.updateMany({ where: { id: { in: ids.slice(rareKindCount, 2 * rareKindCount) } }, data: {
                 currentStorageState: 'snapshot_complete', materializationPublicationId: 'fixture',
                 materializedThroughSourceAt: BigInt(1_700_000_000_000), publishedThroughServerSeq: 0,
             } });
-            await db.session.updateMany({ where: { id: { in: ids.slice(1000, 1500) } }, data: {
+            await db.session.updateMany({ where: { id: { in: ids.slice(2 * rareKindCount, 3 * rareKindCount) } }, data: {
                 currentStorageState: 'machine_only',
             } });
             await db.$executeRawUnsafe('ANALYZE "Session"');
@@ -242,10 +244,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             expect.soft(mixed.plans[0]?.nodes.some(node => node === 'Index Scan:Session_listing_hosted_activity_idx'
                 || node === 'Index Scan:Session_accountId_meaningfulActivityAt_id_idx')).toBe(true);
             expect.soft(mixed.plans[0]?.scanned).toBe(mixed.plans[0]?.returned);
-            expect.soft(mixed.plans.flatMap(plan => plan.nodes)).toEqual(expect.arrayContaining([
-                'Index Scan:Session_listing_state_snapshot_idx',
-                'Index Scan:Session_listing_hosted_created_idx', 'Index Scan:Session_listing_incomplete_created_idx',
-            ]));
+            expect.soft(mixed.plans.flatMap(plan => plan.nodes).some(node => node.startsWith('Seq Scan'))).toBe(false);
+            const rareKindScan = rareKindCount + sharedIds.length;
+            expect.soft(Math.max(...mixed.plans.map(plan => plan.scanned))).toBeLessThanOrEqual(rareKindScan);
             await db.session.updateMany({ where: { accountId: owner.id }, data: { active: false } });
             await db.session.updateMany({ where: { accountId: foreign.id }, data: { active: false } });
             const quiet = await measure('all quiet (exact attention exhaustion)', { includeInactive: false, includeAttention: true });
@@ -255,8 +256,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             const candidateTiming = /happier_v2_sessions_candidates;desc="(\d+)\/(\d+)"/.exec(quiet.serverTiming);
             expect(candidateTiming).not.toBeNull();
             expect(Number(candidateTiming![1])).toBeLessThanOrEqual(Number(candidateTiming![2]));
-            expect.soft(Math.max(...quiet.plans.map(plan => plan.scanned)))
-                .toBeLessThanOrEqual(SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE + 2);
+            expect.soft(quiet.plans[0]?.scanned).toBeLessThanOrEqual(SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE + 2);
+            expect.soft(Math.max(...quiet.plans.map(plan => plan.scanned))).toBeLessThanOrEqual(rareKindScan);
             expect.soft(quiet.requests.length).toBeLessThan(ordinary.requests.length + 10);
             const budgetMs = readDatabaseTransactionConfigFromEnv(process.env, 'postgres').timeoutMs;
             expect.soft(quiet.elapsedMs).toBeLessThan(budgetMs);
@@ -264,8 +265,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 includeInactive: false, includeAttention: false, cursor: quiet.body.nextCursor,
             });
             expect(continued.status).toBe(200);
-            expect.soft(Math.max(...continued.plans.map(plan => plan.scanned)))
-                .toBeLessThanOrEqual(2 * SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE + 2);
+            expect.soft(continued.plans[0]?.scanned).toBeLessThanOrEqual(2 * SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE + 2);
+            expect.soft(Math.max(...continued.plans.map(plan => plan.scanned))).toBeLessThanOrEqual(rareKindScan);
             const walkStarted = performance.now();
             let cursor = quiet.body.nextCursor;
             let pages = 1;

@@ -5,7 +5,7 @@ import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machine
 import { db, initDbPostgres } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { storeOpaquePresetLaunch } from './managedRows';
 import { listMachinePresets, readMachinePresetRecipientCensus, readOwedMachinePresetRecipientCensuses } from './machinePresetService';
@@ -53,9 +53,8 @@ describe('preset projection cost on disposable PostgreSQL', () => {
 
     it('reads shared controller and Pool custody once each for owed E2EE Presets', async () => {
         const homeId = `srv_${'a'.repeat(32)}`;
-        const [manager, joining] = await Promise.all(Array.from({ length: 2 }, () => db.account.create({
-            data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() }, select: { id: true },
-        })));
+        const manager = await createEnrolledE2eeFixtureAccount();
+        const joining = await createEnrolledE2eeFixtureAccount();
         const team = await db.team.create({ data: { name: 'Owed Preset custody' }, select: { id: true } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'owner' } });
         const controller = { id: randomUUID(), installationId: randomUUID() };
@@ -67,8 +66,8 @@ describe('preset projection cost on disposable PostgreSQL', () => {
         const census = await readMachinePresetRecipientCensus({ accountId: manager.id, input: { homeId, owner } });
         if (census.kind !== 'ready') throw new Error('Expected manager census');
         const ids = Array.from({ length: 32 }, () => randomUUID()).sort();
-        await db.managedMachinePreset.createMany({ data: ids.map((id, index) => {
-            const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+        await db.managedMachinePreset.createMany({ data: await Promise.all(ids.map(async (id, index) => {
+            const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null,
                 content: { v: 1, name: 'Owed', setup: { scripts: [{ body: 'echo ready' }] } },
                 recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
             return {
@@ -79,7 +78,7 @@ describe('preset projection cost on disposable PostgreSQL', () => {
                     content: sealed.content, recipients: [...sealed.recipients],
                 }),
             };
-        }) });
+        })) });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: joining.id, role: 'member' } });
         const custodyReads: string[] = [];
         const stopObserving = observePrismaRequests(db, { before: ({ model, action }) => {

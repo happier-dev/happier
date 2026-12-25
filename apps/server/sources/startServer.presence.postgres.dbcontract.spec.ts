@@ -3,8 +3,12 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { io, type Socket } from 'socket.io-client';
+import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 
+import { encodeBase64 } from '@happier-dev/protocol';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { createStartServerHarness } from '@/testkit/startServerHarness';
 
 vi.mock(import('@/storage/db'), async importOriginal => {
@@ -56,12 +60,15 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Home boot with 
             const fixture = createDefaultPrismaClient(databaseUrl).client;
             const disconnected = randomUUID();
             const connected = randomUUID();
+            const installationId = randomUUID();
+            const installation = tweetnacl.sign.keyPair();
             let accountId: string;
             try {
                 ({ id: accountId } = await fixture.account.create({ data: { publicKey: randomUUID() } }));
                 await fixture.machine.createMany({ data: [
                     { id: disconnected, accountId, metadata: 'opaque', active: true, lastActiveAt: new Date(0) },
-                    { id: connected, accountId, metadata: 'opaque', active: false },
+                    { id: connected, accountId, metadata: 'opaque', active: false,
+                        installationId, installationPublicKey: new Uint8Array(installation.publicKey) },
                 ] });
             } finally {
                 await fixture.$disconnect();
@@ -69,6 +76,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Home boot with 
 
             const { db } = await import('@/storage/db');
             const { auth } = await import('@/app/auth/auth');
+            const { createMachineTerminalTokenForTests } = await import('@/testkit/machineTerminal.testkit');
             const { initiateShutdown } = await import('@/utils/process/shutdown');
             const logging = await import('@/utils/logging/log');
             const warning = vi.spyOn(logging, 'warn');
@@ -86,7 +94,13 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Home boot with 
 
             socket = io(baseUrl, {
                 path: '/v1/updates', transports: ['websocket'], reconnection: false, autoConnect: false,
-                auth: { token, clientType: 'machine-scoped', machineId: connected },
+                // A daemon signs in with its own bearer and proves its installation.
+                auth: buildMachineScopedSocketAuth({
+                    token: await createMachineTerminalTokenForTests({ accountId, machineId: connected }), machineId: connected,
+                    installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+                    installationProof: signMachineInstallationProof({ privateKey: installation.secretKey,
+                        payload: { version: 1, installationId, machineId: connected, accountId } }),
+                }),
             });
             await new Promise<void>((resolve, reject) => {
                 socket!.once('connect', resolve).once('connect_error', reject).connect();

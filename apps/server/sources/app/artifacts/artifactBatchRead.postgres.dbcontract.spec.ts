@@ -12,6 +12,7 @@ import type { Tx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { readArtifactBatchForCaller } from "./artifactAccessService";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("Artifact batch PostgreSQL connection occupancy", () => {
@@ -23,6 +24,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST = "none";
         initDbPostgres();
         await db.$connect();
+        // A Home decides an Account's Artifact key format under its own identity.
+        await getOrCreateServerIdentityId();
     });
     afterAll(async () => { await db.$disconnect(); });
 
@@ -40,7 +43,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
             await withAuthenticatedTestApp(artifactsRoutes, async app => {
                 const headers = { "x-test-user-id": owner.id };
                 const rows = [
-                    { id: malformedId, dataEncryptionKey: randomBytes(32).toString("base64") },
+                    { id: malformedId, dataEncryptionKey: privacyKit.encodeBase64(validKey) },
                     { id: readableId, dataEncryptionKey: privacyKit.encodeBase64(validKey) },
                 ];
                 for (const row of rows) {
@@ -48,6 +51,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                         payload: { ...row, header, body } });
                     expect(seed.statusCode, seed.body).toBe(200);
                 }
+                // A write refuses such a key today; an older row can still hold one.
+                await db.artifact.update({ where: { id: malformedId }, data: { dataEncryptionKey: new Uint8Array(randomBytes(32)) } });
                 const response = await app.inject({ method: "POST", url: "/v1/artifacts/read", headers,
                     payload: { artifactIds: [malformedId, readableId] } });
                 expect(response.statusCode, response.body).toBe(200);

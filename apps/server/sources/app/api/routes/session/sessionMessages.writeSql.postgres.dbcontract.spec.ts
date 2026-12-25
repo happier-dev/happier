@@ -36,10 +36,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
     afterAll(async () => { await harness?.close(); });
 
     it.each([
-        { shared: false, ready: false, sqlCount: 24 },
-        { shared: true, ready: false, sqlCount: 27 },
-        { shared: false, ready: true, sqlCount: 43 },
-        { shared: true, ready: true, sqlCount: 47 },
+        { shared: false, ready: false, sqlCount: 9 },
+        { shared: true, ready: false, sqlCount: 11 },
+        { shared: false, ready: true, sqlCount: 20 },
+        { shared: true, ready: true, sqlCount: 22 },
     ])('writes and delivers with a fixed SQL cost (shared=$shared, ready=$ready)', async ({ shared, ready, sqlCount }) => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', name: 'Author' } });
         const session = await db.session.create({ data: {

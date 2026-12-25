@@ -153,9 +153,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                 }
                 const responses = await Promise.all([first, second!]);
                 expect(responses.map(response => response.statusCode)).toEqual([200, 200]);
-                // Both snapshot attempts belong to the CAS winner, after its
+                // The CAS winner writes both snapshots at once, after its
                 // Account version advances. The loser never attempts history.
-                expect(settingsVersionsAtSnapshotInsert).toEqual([1, 1]);
+                expect(settingsVersionsAtSnapshotInsert).toEqual([1]);
                 expect(AccountSettingsV2UpdateResponseSchema.parse(responses[0].json())).toEqual({ success: true, version: 1 });
                 expect(AccountSettingsV2UpdateResponseSchema.parse(responses[1].json())).toEqual({
                     success: false, error: "version-mismatch", currentVersion: 1,
@@ -169,7 +169,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
                     { version: 1, settingsDbValue: JSON.stringify({ t: "plain", v: { preferredLanguage: "de" } }) },
                 ]);
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).toEqual({ seq: 1 });
-                expect(emitted.mock.calls.filter(([event]) => event.payload.body.t === "account-settings-changed")).toHaveLength(1);
+                // One wake for the person's computers and one for devices that read stored content.
+                expect(emitted.mock.calls.flatMap(([event]) => event.payload.body.t === "account-settings-changed" ? [event.recipientFilter?.type] : []).sort())
+                    .toEqual(["account-stored-content-v3", "user-machine-scoped-only"]);
             });
         } finally {
             release.release();

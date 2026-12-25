@@ -49,9 +49,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 get(inner, property, innerReceiver) {
                     if (property !== 'accessKey') return Reflect.get(inner, property, innerReceiver);
                     return new Proxy(inner.accessKey, { get(model, method, modelReceiver) {
-                        if (method !== 'findUnique') return Reflect.get(model, method, modelReceiver);
+                        // POST reads the binding first. PUT compares and writes in one statement, so its peer commits right before it.
+                        if (method !== 'findUnique' && method !== 'updateMany') return Reflect.get(model, method, modelReceiver);
                         return async (...queryArgs: unknown[]) => {
-                            const row: unknown = await Reflect.apply(model.findUnique, model, queryArgs);
+                            const row: unknown = method === 'findUnique' ? await Reflect.apply(model.findUnique, model, queryArgs) : undefined;
                             if (peerBinding === 'same' && siblingCommits > 0) return row;
                             await Reflect.apply(transaction, db, [async (peer: Tx) => {
                                 await peer.accessKey.findUnique({ where: { accountId_machineId_sessionId: binding } });
@@ -59,7 +60,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                                 else await peer.accessKey.update({ where: { id: siblingKey.id }, data: { dataVersion: { increment: 1 } } });
                             }, { isolationLevel: 'Serializable' }]);
                             siblingCommits += 1;
-                            return row;
+                            return method === 'findUnique' ? row : Reflect.apply(model.updateMany, model, queryArgs);
                         };
                     } });
                 },
