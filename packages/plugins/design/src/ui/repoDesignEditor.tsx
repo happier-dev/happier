@@ -57,15 +57,22 @@ export async function readRepoDesignEditor(
   };
 }
 
-function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown): unknown {
+function checkoutDraftOverlap(): never {
+  throw new PluginError({ code: 'design_invalid_edit',
+    message: say('plugins.design.ui.theDraftOverlapsChangesIn', 'The draft overlaps changes in the checkout. Save a copy to keep it.') });
+}
+
+function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown, key?: string): unknown {
   if (previous === draft || pluginJsonValuesEqual(previous, draft)) return refreshed;
+  if ((key === 'roots' || key === 'children') && Array.isArray(previous) && Array.isArray(draft) && Array.isArray(refreshed)
+    && !pluginJsonValuesEqual(previous, refreshed) && !pluginJsonValuesEqual(draft, refreshed)) checkoutDraftOverlap();
   if (!isRecord(previous) || !isRecord(draft) || !isRecord(refreshed)) return draft;
   const keys = new Set([...Object.keys(previous), ...Object.keys(draft), ...Object.keys(refreshed)]);
   return Object.fromEntries([...keys].flatMap(key => {
     const current = Object.hasOwn(refreshed, key) ? refreshed[key] : undefined;
     const before = Object.hasOwn(previous, key) ? previous[key] : undefined;
     const after = Object.hasOwn(draft, key) ? draft[key] : undefined;
-    const value = applyDraftChanges(before, after, current);
+    const value = applyDraftChanges(before, after, current, key);
     return value === undefined ? [] : [[key, value]];
   }));
 }
@@ -73,8 +80,7 @@ function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown
 /** Apply the recovered draft's changes to the checkout Studio opened during Refresh. */
 export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, refreshed: DesignWorkV1): DesignWorkV1 {
   const merged = DesignWorkV1Schema.safeParse(applyDraftChanges(previous, draft, refreshed));
-  if (!merged.success) throw new PluginError({ code: 'design_invalid_edit',
-    message: say('plugins.design.ui.theDraftOverlapsChangesIn', 'The draft overlaps changes in the checkout. Save a copy to keep it.') });
+  if (!merged.success) checkoutDraftOverlap();
   return merged.data;
 }
 

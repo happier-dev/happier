@@ -1054,7 +1054,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(repoHeadline(studio.root).textContent).toBe('Edit five');
 });
 
-it.each(['save the draft', 'delete after Undo', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+it.each(['save the draft', 'delete after Undo', 'conflicting layer order', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-checkout-'));
@@ -1075,8 +1075,10 @@ it.each(['save the draft', 'delete after Undo', 'opens the exact manifest in Fil
     }
     return disk.replaceFile!(request);
   } };
+  const conflictingOrder = recovery === 'conflicting layer order';
+  const extraLayer = conflictingOrder ? '<span data-node-id="extra" data-name="Extra">Extra</span>' : '';
   await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work',
-    work: repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>') });
+    work: repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>' + extraLayer) });
   const manifestPath = join(directory, REPO.path);
   const manifestBytes = await readFile(manifestPath);
   const manifest = decodeDesignRepoManifest(manifestBytes).value;
@@ -1208,8 +1210,16 @@ it.each(['save the draft', 'delete after Undo', 'opens the exact manifest in Fil
     external = external.replace(/(\n<\/div>\s*)$/, '\n  <span data-node-id="checkout-added">Added outside Studio</span>$1');
     expect(external).toContain('Added outside Studio');
   }
+  if (conflictingOrder) {
+    external = external.replace(/(<div\b[^>]*\bdata-node-id="headline"[^>]*>[\s\S]*?<\/div>)(\s*)(<span\b[^>]*\bdata-node-id="subtitle"[^>]*>[\s\S]*?<\/span>)/u, '$3$2$1');
+    expect(external.indexOf('data-node-id="subtitle"')).toBeLessThan(external.indexOf('data-node-id="headline"'));
+  }
   await writeFile(framePath, external);
   await setRepoHeadline(studio.root, 'Unsaved draft');
+  if (conflictingOrder) {
+    await act(async () => button(studio.root, 'Actions for Extra').click());
+    await act(async () => button(studio.root, 'Move up').click());
+  }
   await act(async () => { await expect(pending).rejects.toMatchObject({ code: 'version_mismatch' }); });
   expect(await readFile(framePath, 'utf8')).toBe(external);
   expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
@@ -1244,6 +1254,23 @@ it.each(['save the draft', 'delete after Undo', 'opens the exact manifest in Fil
     const { result } = await refresh.promise;
     await expect(result).resolves.toMatchObject({ title: 'Checkout Work' });
   });
+  if (conflictingOrder) {
+    const layerOrder = () => [...studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)!.shadowRoot!
+      .querySelectorAll('[data-sc-layer]')].map(layer => layer.getAttribute('data-sc-layer'))
+      .filter(id => id === 'headline' || id === 'subtitle' || id === 'extra');
+    expect(layerOrder()).toEqual(['subtitle', 'headline', 'extra']);
+    await act(async () => button(studio.root, 'Undo').click());
+    expect(layerOrder()).toEqual(['headline', 'extra', 'subtitle']);
+    const beforeSave = pending;
+    await act(async () => button(studio.root, 'Save draft').click());
+    expect(pending).toBe(beforeSave);
+    const liveManifest = decodeDesignRepoManifest(await readFile(manifestPath)).value;
+    const liveFrame = join(dirname(manifestPath), liveManifest.frames[FRAME]!.file);
+    await expect(readFile(liveFrame, 'utf8')).resolves.toBe(external);
+    expect(layerOrder()).toEqual(['headline', 'extra', 'subtitle']);
+    expect(button(studio.root, 'Save copy to Happier Home').disabled).toBe(false);
+    return;
+  }
   expect(repoHeadline(studio.root).textContent).toBe('External edit');
   const afterRefresh = pending;
   await act(async () => button(studio.root, 'Undo').click());
