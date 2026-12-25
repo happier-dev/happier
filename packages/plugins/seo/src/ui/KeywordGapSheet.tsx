@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import {
-  Button, Action, FlowSheet, Item, ItemGroup, Select, Stack, Text, TextField,
+  Button, Action, FlowSheet, Item, ItemGroup, ModalCardFooterActions, Select, Stack, Text, TextField,
   useExecutePluginAction, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -84,18 +84,22 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   }
 
   return (
-    <FlowSheet open onOpenChange={open => { if (!open && !busy) onClose(); }} title={text('plugins.seo.ui.competitorKeywordGap', 'Competitor keyword gap')} subtitle={domain}>
+    <FlowSheet open onOpenChange={open => { if (!open && !busy) onClose(); }} title={text('plugins.seo.ui.competitorKeywordGap', 'Competitor keyword gap')} subtitle={domain}
+      footer={
+        <ModalCardFooterActions cancel={{ onPress: onClose, disabled: busy }}>
+          <Button title={text('plugins.seo.ui.runKeywordGap', 'Run keyword gap')} onPress={run} busy={researchPending}
+            disabled={busy || !accountId || !comparisonDomain || !Number.isSafeInteger(locationCode) || locationCode < 1 || !languageCode} />
+        </ModalCardFooterActions>
+      }>
       <Stack gap="medium">
         <DataForSeoAccountPicker accountId={accountId} disabled={busy}
           onSelect={setAccountId} onFailure={setControlFailure} />
         <TextField label={text('plugins.seo.ui.competitorDomain', 'Competitor domain')} value={competitor} onChange={setCompetitor}
           autoCapitalize="none" autoCorrect={false} required />
-        <TextField label={text('plugins.seo.ui.locationCode', 'Location code')} value={location} onChange={setLocation} keyboardType="numeric" required />
-        <TextField label={text('plugins.seo.ui.languageCode', 'Language code')} value={language} onChange={setLanguage}
+        <TextField label={text('plugins.seo.ui.locationCode', 'Location code')} value={location} onChange={setLocation} placeholder="2840" keyboardType="numeric" required />
+        <TextField label={text('plugins.seo.ui.languageCode', 'Language code')} value={language} onChange={setLanguage} placeholder="en"
           autoCapitalize="none" autoCorrect={false} required />
         <Text value={translate(body.key, body.fallback)} tone="secondary" />
-        <Button title={text('plugins.seo.ui.runKeywordGap', 'Run keyword gap')} onPress={run} busy={researchPending}
-          disabled={busy || !accountId || !comparisonDomain || !Number.isSafeInteger(locationCode) || locationCode < 1 || !languageCode} />
         {failure ? <Action.Failure layout="centered" execution={failure} /> : null}
         {keywords?.length ? (
           <ItemGroup title={text('plugins.seo.ui.keywordOpportunities', 'Keyword opportunities')}>

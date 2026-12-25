@@ -10,6 +10,7 @@ import {
   FlowSheet,
   LoadingState,
   ModalCardFooterActions,
+  Row,
   Stack,
   Text,
   TextField,
@@ -326,8 +327,10 @@ export function SeoSiteKeywordsSurface(
 
   return (
     <Stack gap="medium">
-      <Button title={text('plugins.seo.ui.competitorKeywordGap', 'Competitor keyword gap')} variant="secondary" onPress={() => setResearch('gap')} />
-      <Button title={text('plugins.seo.ui.brokenBacklinks', 'Broken backlinks')} variant="secondary" onPress={() => setResearch('backlinks')} />
+      <Row gap="small" wrap>
+        <Button title={text('plugins.seo.ui.competitorKeywordGap', 'Competitor keyword gap')} variant="secondary" onPress={() => setResearch('gap')} />
+        <Button title={text('plugins.seo.ui.brokenBacklinks', 'Broken backlinks')} variant="secondary" onPress={() => setResearch('backlinks')} />
+      </Row>
       {research === 'gap' ? <KeywordGapSheet key={site.id} domain={site.baseUrl} lists={lists}
         onClose={() => setResearch(null)} onSaved={retry} /> : null}
       {research === 'backlinks' ? <BrokenBacklinksSheet key={site.id} site={site}

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Action, ErrorState, FlowSheet, Item, ItemGroup, Stack, Text,
+import { Button, Action, ErrorState, FlowSheet, Item, ItemGroup, ModalCardFooterActions, Stack, Text,
   useExecutePluginAction, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -45,13 +45,17 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
 
   return (
     <FlowSheet open onOpenChange={open => { if (!open && !pending) onClose(); }}
-      title={text('plugins.seo.ui.brokenBacklinks', 'Broken backlinks')} subtitle={site.baseUrl}>
+      title={text('plugins.seo.ui.brokenBacklinks', 'Broken backlinks')} subtitle={site.baseUrl}
+      footer={
+        <ModalCardFooterActions cancel={{ onPress: onClose, disabled: pending }}>
+          <Button title={text('plugins.seo.ui.findBrokenBacklinks', 'Find broken backlinks')} disabled={!accountId || pending} busy={pending} onPress={run} />
+        </ModalCardFooterActions>
+      }>
       <Stack gap="medium">
         <DataForSeoAccountPicker accountId={accountId} disabled={pending}
           onSelect={selected => { setAccountFailure(null); setAccountId(selected); }}
           onFailure={setAccountFailure} />
         <Text value={translate(body.key, body.fallback)} tone="secondary" />
-        <Button title={text('plugins.seo.ui.findBrokenBacklinks', 'Find broken backlinks')} disabled={!accountId || pending} busy={pending} onPress={run} />
         {failure ? <Action.Failure layout="centered" execution={failure} /> : null}
         {review?.redirectEvidenceError ? <ErrorState title={text('plugins.seo.ui.crawlEvidenceForRedirectSuggestions', 'Crawl evidence for redirect suggestions could not be read')}
           details={review.redirectEvidenceError} /> : null}

@@ -165,7 +165,9 @@ export function SeoKeywordLibrary(props: SeoKeywordLibraryProps) {
           title={text('plugins.seo.ui.lists', 'Lists')}
           description={text('plugins.seo.ui.startAListByHand', 'Start a list by hand, or let your agent build one from your Search Console queries.')}
         >
-          <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noListsYet', 'No lists yet.')} />
+          <Stack style={{ paddingHorizontal: 16 }}>
+            <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noListsYet', 'No lists yet.')} />
+          </Stack>
         </ItemGroup>
       ) : (
         <ItemGroup title={text('plugins.seo.ui.lists', 'Lists')}>
