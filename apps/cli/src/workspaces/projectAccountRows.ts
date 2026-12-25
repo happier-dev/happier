@@ -664,18 +664,24 @@ export async function readProjectAccountRowsObservation(input: ProjectAccountRow
     ? bound.selection.key.kind === 'project-keyword-lists'
     : bound.selection.kinds.includes('project-keyword-lists'));
   const heldSlot = bound.selection && !selectedKeywordLists ? heldSessionReadSlot(bound, bound.serverId, bound.selection) : null;
-  const heldSnapshot = heldSlot?.read();
-  if (heldSlot && heldSnapshot) {
+  const readHeldObservation = async (): Promise<ProjectAccountRowsObservation | null> => {
+    const heldSnapshot = heldSlot?.read();
+    if (!heldSlot || !heldSnapshot) return null;
     await assertRequesterCurrent(bound);
     return { snapshot: heldSnapshot, isCurrent: async () => {
       try { await assertRequesterCurrent(bound); }
       catch { return false; }
       return heldSlot.current(heldSnapshot);
     } };
-  }
+  };
+  const heldObservation = await readHeldObservation();
+  if (heldObservation) return heldObservation;
   const observation = await runWithServerHttpBaseUrl(baseUrl(bound), () => withSnapshotReadFailurePolicy(bound, async () => {
       input.signal?.throwIfAborted();
       const mode = await timeWebLatencyPhase('projectRows.mode', () => trace('project_rows.mode', () => readMode(bound, 'identity')));
+      // Another Session may have finished the same list while this one read its Account mode.
+      const heldMeanwhile = await readHeldObservation();
+      if (heldMeanwhile) return heldMeanwhile;
       // Only a complete installed baseline can consume incremental hints.
       // Connect/reconnect, withdrawn state and a changed Account still recover.
       if (bound.changedKeys && (bound.publication !== 'installed' || !canPublish(bound) || bound.selection)) {
