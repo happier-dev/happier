@@ -113,10 +113,15 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 // the surrounding chrome are exercised against the exported browser build.
 installDemoBrowserStorage();
 installWebLayoutBridge();
+// JSDOM can track a selection but has no rendered text boxes.
+Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+    configurable: true, value: () => new DOMRect(),
+});
 const restoreBrowserLocks = installBrowserStorageLockBoundary();
 const startUrl = window.location.href;
 afterAll(() => {
     restoreBrowserLocks();
+    Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
     window.history.replaceState(null, '', startUrl);
 });
 const { bootDemoRuntime } = await import('./demoBoot');
@@ -238,7 +243,7 @@ function resolveRoute(file: string): { pathname: string; params: Record<string, 
 }
 
 const storyCopy = [
-    ...story.sessionSpec.map(({ name }) => name),
+    ...story.sessionSpec.flatMap(({ name }) => name === null ? [] : [name]),
     story.cast.maya.name,
     story.cast.team.name,
     story.board.name,
