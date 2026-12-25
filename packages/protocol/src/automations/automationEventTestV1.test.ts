@@ -64,7 +64,7 @@ describe('supplied Automation Event diagnostics', () => {
     for (const { input, issue } of [
       {
         input: { trigger, observation: { ...observation, occurrenceId: 'claimed-retained' } },
-        issue: { code: 'unrecognized_keys', path: ['observation'] },
+        issue: { code: 'unrecognized_keys', path: ['observation'], message: 'Unrecognized input fields: occurrenceId' },
       },
       {
         input: { trigger, observation: { ...observation, sourceContractVersion: '3' } },
@@ -81,7 +81,6 @@ describe('supplied Automation Event diagnostics', () => {
         details: { issues: expect.arrayContaining([expect.objectContaining(issue)]) },
       });
       expect(JSON.stringify(result)).not.toContain('claimed-retained');
-      expect(JSON.stringify(result)).not.toContain('occurrenceId');
     }
   });
 });
