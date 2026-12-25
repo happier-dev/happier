@@ -43,6 +43,7 @@ import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } f
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { isHeldWorkflowStepSession, readSessionOwnerMetadata } from './heldWorkflowStepSession';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
+import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { classifyWorkflowSessionInputResult, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind } from './stepExecution';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -624,10 +625,14 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         if (approval.kind === 'unresolved' && approval.code === 'approval_required'
           && !input.observationOnly && params.observeApproval) {
           const receipt = ActionApprovalRequestCreatedResultSchema.parse(execution.output);
+          const question = { artifactId: receipt.artifactId, actionRequestId: execution.actionRequestId, actionId: receipt.actionId };
           return { ...approval, waitForCompletion: async () => {
-            await params.observeApproval!({ artifactId: receipt.artifactId,
-              actionRequestId: execution.actionRequestId, actionId: receipt.actionId,
-              ...(input.signal ? { signal: input.signal } : {}) });
+            // The Run was stopped while nobody here watched its question. Withdraw it now; an answer
+            // that came first is observed below like any other.
+            if (input.terminalParent || input.cancellationRequested) {
+              await params.observeApproval!({ ...question, signal: AbortSignal.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON) });
+            }
+            await params.observeApproval!({ ...question, ...(input.signal ? { signal: input.signal } : {}) });
           } };
         }
         if (input.progress.blockKind === 'step' && (execution.actionId === 'discussion.invite' || execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) && approval.kind === 'completed') {

@@ -277,7 +277,8 @@ it.each(['live', 'recorded', 'rejected', 'native'] as const)('finishes an approv
   } finally { abort.abort(); await pending.catch(() => undefined); wire.sockets.length = 0; }
 });
 
-it.each([['cancelled', 'canceled'], ['sibling_failed', 'canceled'], ['daemon_restart', 'open']] as const)(
+it.each([['cancelled', 'canceled'], ['sibling_failed', 'canceled'], ['daemon_restart', 'open'],
+  ['cancelled_before_read', 'canceled'], ['daemon_restart_before_read', 'open']] as const)(
   'leaves no question open for a Workflow that ended (%s: %s)', async (ending, expected) => {
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null };
@@ -313,6 +314,8 @@ it.each([['cancelled', 'canceled'], ['sibling_failed', 'canceled'], ['daemon_res
   let builtInAsk: string | undefined;
   let pluginOutcome: unknown;
   const stop = new AbortController();
+  const endRun = () => stop.abort(ending.startsWith('cancelled') ? WORKFLOW_CANCEL_REQUESTED_ABORT_REASON : new WorkflowRuntimeInterruption());
+  const endsBeforeRead = ending.endsWith('_before_read');
   const coordinator = createTestWorkflowCoordinator({ store,
     executeStep: async () => { await failSibling.promise; return { kind: 'failed', code: 'provider_unavailable' }; },
     resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
@@ -321,6 +324,7 @@ it.each([['cancelled', 'canceled'], ['sibling_failed', 'canceled'], ['daemon_res
         runtimeAccountId: 'account', defaultSessionId: 'origin', defaultSessionMachineId: machineId, approvalProfileId: null }),
       observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
         builtInAsk = artifactId;
+        if (endsBeforeRead) endRun();
         const shouldWithdrawOnAbort = () => stopsWorkflowOwnedWork(signal);
         const [observed, plugin] = await Promise.all([
           harness.observeRecordedApprovalExecution({ artifactId, signal, shouldWithdrawOnAbort, expectedOrigin: {
@@ -343,14 +347,15 @@ it.each([['cancelled', 'canceled'], ['sibling_failed', 'canceled'], ['daemon_res
     authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }));
   void pending.catch(() => undefined);
   try {
-    // Both Asks are being watched before the Run ends.
-    await vi.waitFor(() => expect(wire.sockets.filter(socket => socket.connected)).toHaveLength(2));
+    // Both Asks are being watched before the Run ends, unless it ends as they are asked.
+    if (endsBeforeRead) await vi.waitFor(() => expect(pluginOutcome).toBeDefined());
+    else await vi.waitFor(() => expect(wire.sockets.filter(socket => socket.connected)).toHaveLength(2));
     if (!builtInAsk) throw new Error('Missing approval');
     const statuses = async () => [await runWithServerHttpBaseUrl(home, async () =>
       (await harness.deps.approvalsGet?.({ artifactId: builtInAsk!, serverId: 'home' }))?.status), await pluginStatus()];
-    expect(await statuses()).toEqual(['open', 'open']);
+    if (!endsBeforeRead) expect(await statuses()).toEqual(['open', 'open']);
     if (ending === 'sibling_failed') failSibling.resolve();
-    else stop.abort(ending === 'cancelled' ? WORKFLOW_CANCEL_REQUESTED_ABORT_REASON : new WorkflowRuntimeInterruption());
+    else if (!endsBeforeRead) endRun();
     await vi.waitFor(() => expect(pluginOutcome).toMatchObject({ ok: false, errorCode: 'cancelled' }));
     expect(await statuses()).toEqual([expected, expected]);
   } finally {

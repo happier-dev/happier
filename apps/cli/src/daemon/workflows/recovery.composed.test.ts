@@ -34,6 +34,7 @@ import {
   getActionSpec,
 } from '@happier-dev/protocol';
 
+import { stopsWorkflowOwnedWork } from './coordinator';
 import { createWorkflowRunRecoveryReader, createWorkflowInvocationRecoveryFactWriter } from './recovery';
 import { createWorkflowInvocationRecoveryObserver } from './daemonRuntime';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -64,8 +65,8 @@ const now = '2026-09-08T12:00:00.000Z';
 const availability = { pause: false, resumeBoundary: false,
     restoreWorkspace: false, cancel: false, inspectExecution: true, disabledReasons: [] };
 
-it.each(['deny', 'approve', 'approve_private', 'cancel', 'expiry'] as const)(
-  'retires cancelled Run approval custody once after a pushed %s receipt', async outcome => {
+it.each(['deny', 'approve', 'approve_private', 'cancel', 'expiry', 'withdrawn'] as const)(
+  'retires a stopped Run\'s question once, whether it is withdrawn or an answer came first (%s)', async outcome => {
     const rootId = 'approval-root';
     const childId = 'approval-child';
     // A built-in Action whose result stays with the person who approved it.
@@ -107,7 +108,7 @@ it.each(['deny', 'approve', 'approve_private', 'cancel', 'expiry'] as const)(
       ...(settled ? { decision: { kind: 'approve', decidedAtMs: 2 },
         execution: { executedAtMs: 3, ok: true, effectAttempted: true, result: {} } } : {}) });
     const request = () => privateActionId ? privateRequest() : ({ v: 1, kind: 'plugin_target_action', status: !settled ? 'open'
-      : outcome === 'deny' ? 'rejected' : outcome === 'cancel' ? 'canceled' : outcome === 'approve' ? 'executed' : 'failed',
+      : outcome === 'deny' ? 'rejected' : outcome === 'cancel' || outcome === 'withdrawn' ? 'canceled' : outcome === 'approve' ? 'executed' : 'failed',
       createdAtMs: 1, updatedAtMs: settled ? 3 : 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
       summary: 'Update', qualifiedActionId: execution.actionId, input: {}, secretInputPaths: [],
       sourceCustody: { kind: 'development', registeredRootId: 'root' }, policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
@@ -121,8 +122,14 @@ it.each(['deny', 'approve', 'approve_private', 'cancel', 'expiry'] as const)(
     // Replace only persistent Artifact reads and their external change notification.
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), approvalsGet: async () => request() });
     let waits = 0;
+    let withdrawals = 0;
     const observer = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId,
-      actionExecutor: executor, observeApproval: async () => { waits++; await changed; } });
+      actionExecutor: executor, observeApproval: async ({ signal }) => {
+        // Nobody watched when the Run was stopped: its open question is withdrawn, unless an answer won.
+        if (stopsWorkflowOwnedWork(signal)) { withdrawals++; if (outcome === 'withdrawn') settled = true; return; }
+        waits++;
+        if (!settled) await changed;
+      } });
     const recover = createWorkflowRunRecoveryReader({ accountId, machineId,
       storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
         ? { candidates: kit.run().workflowCustodyState === 'pending' ? [{ run: kit.run(), parentAttempt: 0 }] : [] }
@@ -130,16 +137,18 @@ it.each(['deny', 'approve', 'approve_private', 'cancel', 'expiry'] as const)(
       resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
       reconcileInvocation: observer });
     await recover('reconnect');
-    expect(kit.run().workflowCustodyState).toBe('pending');
-    expect(waits).toBe(1);
-    settled = true;
-    wake?.();
+    if (outcome !== 'withdrawn') {
+      await vi.waitFor(() => expect(waits).toBe(1));
+      expect(kit.run().workflowCustodyState).toBe('pending');
+      settled = true;
+      wake?.();
+    }
     await vi.waitFor(() => expect(kit.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' }));
     if (privateActionId) expect(kit.rowById(childId)?.index.lifecycle).toBe('completed');
     const revision = kit.run().revision;
     await recover('control', undefined, runId);
     expect(kit.run().revision).toBe(revision);
-    expect(waits).toBe(1);
+    expect([withdrawals, waits]).toEqual([1, 1]);
   });
 
 it.each([

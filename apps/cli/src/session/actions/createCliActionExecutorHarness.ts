@@ -727,6 +727,7 @@ export function createCliActionExecutorHarness(
           request: { ...settleApprovalRequestReplayInputs(request), status: 'canceled', updatedAtMs },
         }));
       };
+      const withdrawsOnAbort = () => args.shouldWithdrawOnAbort?.() ?? true;
       const observe = async (): Promise<ActionExecuteResult> => {
         let generation = 0;
         let wake: (() => void) | undefined;
@@ -750,15 +751,15 @@ export function createCliActionExecutorHarness(
             () => { feedFailed = true; invalidate(); });
           while (true) {
             const readGeneration = generation;
-            if (args.signal.aborted) return failure('cancelled');
+            // Cancellation before the first read still withdraws this exact child, so it has to be read once.
+            if (args.signal.aborted && (observed.request || !withdrawsOnAbort())) return failure('cancelled');
             if (!args.signal.aborted && !await current() && !args.signal.aborted) return failure('approval_stale');
             const prior = observed.request;
             const retired = retirement.request;
             const localResult = prior?.v === 2 && retired?.v === 2
               && decideApprovalRequestTransition(prior, retired, { expectedStatus: 'open' }).ok ? retired : null;
             if (prior) retirement.request = null;
-            if (feedFailed && !localResult) return failure('approval_context_unavailable');
-            // Cancellation before the first read still withdraws this exact child.
+            if (feedFailed && !localResult && !args.signal.aborted) return failure('approval_context_unavailable');
             const request = localResult ?? await readApproval();
             if (!request) return failure(args.signal.aborted ? 'cancelled' : 'approval_not_found');
             if (!matchesExpectedOrigin(request)) {
@@ -814,7 +815,7 @@ export function createCliActionExecutorHarness(
       };
       const result = await observe();
       const request = observed.request;
-      if (args.signal.aborted && (args.shouldWithdrawOnAbort?.() ?? true) && request && isWithdrawable(request)) {
+      if (args.signal.aborted && withdrawsOnAbort() && request && isWithdrawable(request)) {
         try {
           const updated = await withdraw(request);
           if (!updated.ok && updated.errorCode !== 'invalid_transition' && updated.errorCode !== 'subject_mismatch') return updated;
