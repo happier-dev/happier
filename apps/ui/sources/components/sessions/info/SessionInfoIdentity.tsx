@@ -8,6 +8,7 @@ import { SharedBotPetOffer } from '@/components/sessions/bots/SharedBotPetOffer'
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { PageHeader, type PageHeaderTextEditor } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
@@ -72,6 +73,8 @@ export const SessionInfoIdentity = React.memo(function SessionInfoIdentity(
   }>,
 ) {
   const { theme } = useUnistyles();
+  // A phone's route header already carries the arrow; the word stands in only where no Back does.
+  const headerCarriesBack = useNavigationBackControl() !== null;
   // The one next step, quiet beside the status it answers (lab csinfo I2min "Resume"): the pane's small
   // labelled action, never a call-to-action slab.
   const action = props.contextAction ? (
@@ -128,7 +131,7 @@ export const SessionInfoIdentity = React.memo(function SessionInfoIdentity(
       <PageHeader
         testID="session-info-header"
         alwaysShowTitle
-        cancelAction={{
+        cancelAction={headerCarriesBack ? undefined : {
           title: t('common.back'),
           testID: 'session-info-close',
           onPress: props.onClose,

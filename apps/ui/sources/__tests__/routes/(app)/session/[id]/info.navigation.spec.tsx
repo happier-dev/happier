@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Dimensions } from 'react-native';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -54,9 +55,13 @@ describe('Session Info departure through its real route', () => {
     it.each([
         { presentation: 'wide retained page', phone: false, hosted: true, history: false },
         { presentation: 'phone retained page', phone: true, hosted: true, history: false },
-        { presentation: 'native overlay with history', phone: true, hosted: false, history: true },
-    ])('offers one accessible exit on $presentation', async ({ phone, hosted, history }) => {
+        { presentation: 'phone retained page with history', phone: true, hosted: true, history: true },
+        { presentation: 'native stack bar with history', phone: true, hosted: false, history: true },
+    ])('offers one accessible exit on $presentation, the arrow on a phone', async ({ phone, hosted, history }) => {
         boundary.history = history;
+        const window = { ...Dimensions.get('window'), ...(phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }) };
+        const size = vi.spyOn(Dimensions, 'get').mockReturnValue(window);
+        onTestFinished(() => size.mockRestore());
         connection = await restoreServerAccountForTest({
             serverUrl: 'https://session-info.example.test', serverIdentityId: 'srv_session_info_home',
             request: async input => {
@@ -84,22 +89,28 @@ describe('Session Info departure through its real route', () => {
         const screen = await renderRealAppRoute(SessionInfo, connection.credentials, { contextWrapper: Context });
         await flushHookEffects();
         expect(screen.findHostByTestId('session-info-header')).not.toBeNull();
-        const nativeLeft = boundary.options.headerLeft;
-        const nativeHeader = !hosted && typeof nativeLeft === 'function'
-            ? await (await import('@/dev/testkit/render/renderScreen')).renderScreen(<>{nativeLeft()}</>)
-            : null;
-        const exitScreen = nativeHeader ?? screen;
-        expect(exitScreen.findAllHostsByTestId('session-info-close')).toHaveLength(1);
-        const close = exitScreen.findHostByTestId('session-info-close');
+        if (!hosted) {
+            // The stack's own bar draws its arrow: the page neither replaces it nor adds a second exit.
+            expect(boundary.options.headerLeft).toBeUndefined();
+            expect(screen.findAllHostsByTestId('session-info-close')).toHaveLength(0);
+            return;
+        }
+        expect(screen.findAllHostsByTestId('session-info-close')).toHaveLength(1);
+        const close = screen.findHostByTestId('session-info-close');
         expect(close).not.toBeNull();
         expect(close?.props.accessibilityRole).toBe('button');
         expect(close?.props.accessibilityLabel).toBe((await import('@/text')).t('common.back'));
-        await exitScreen.pressByTestIdAsync('session-info-close');
+        const { t } = await import('@/text');
+        // A phone page leaves by the arrow its siblings use, never by the word (German "Zurück" stood there alone).
+        if (phone) expect(screen.getTextContent()).not.toContain(t('common.back'));
+        await screen.pressByTestIdAsync('session-info-close');
         if (history) {
             expect(boundary.back).toHaveBeenCalledOnce();
             expect(boundary.replace).not.toHaveBeenCalled();
         } else {
-            expect(boundary.replace).toHaveBeenCalledExactlyOnceWith('/');
+            expect(boundary.replace).toHaveBeenCalledExactlyOnceWith(phone
+                ? (await import('@/hooks/session/sessionRouteServerScope')).buildScopedSessionRouteHref({ sessionId: 'session-info', serverId: boundary.serverId })
+                : '/');
             expect(boundary.back).not.toHaveBeenCalled();
         }
     });

@@ -6,10 +6,12 @@ import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorks
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SessionInfoBody } from '@/components/sessions/info/SessionInfoBody';
 import { SessionHabitsSection } from '@/components/sessions/work/SessionSetupSections';
+import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
+import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
+import { buildScopedSessionRouteHref, createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
 import { useHydrateSessionForRoute } from '@/hooks/session/useHydrateSessionForRoute';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -26,6 +28,20 @@ import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
  * renders the same body the right-rail Info panel does.
  */
 export const WorkspaceRouteBody = () => {
+    const inheritedBack = useNavigationBackControl();
+    const params = useLocalSearchParams<{ id: string; serverId?: string }>();
+    // A phone leaves by the same arrow as its sibling pages; opened straight on Info (no history) it goes to its Session.
+    const phoneBack = usePhoneDestinationBack('session-info-close', buildScopedSessionRouteHref({
+        sessionId: normalizeSessionId(params.id) ?? '', serverId: createSessionRouteServerScope(params).serverId,
+    }));
+    return (
+        <NavigationBackChromeProvider control={phoneBack ?? inheritedBack}>
+            <SessionInfoRouteBody />
+        </NavigationBackChromeProvider>
+    );
+};
+
+function SessionInfoRouteBody() {
     const router = useRouter();
     const params = useLocalSearchParams<{ id: string; serverId?: string; section?: string }>();
     const routeScope = React.useMemo(() => createSessionRouteServerScope(params), [params]);
@@ -78,7 +94,7 @@ export const WorkspaceRouteBody = () => {
         <SessionHabitsSection sessionId={address.sessionId} serverId={address.serverId} />
     </ItemList>;
     return <SessionInfoBody address={address} presentation="route" onRequestClose={close} />;
-};
+}
 
 const styles = StyleSheet.create((theme) => ({
     state: {
