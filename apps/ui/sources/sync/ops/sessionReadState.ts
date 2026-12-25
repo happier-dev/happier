@@ -5,7 +5,7 @@ import {
 } from '@/sync/domains/session/external/externalSessionAttentionMetadata';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { ownerMetadataForAttention } from '@/sync/domains/session/readState/sessionViewerAttention';
-import { getFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { getFocusedSessionAddress, getFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { hasUnreadActivityForSessionViewer } from '@/sync/domains/session/readState/sessionViewer';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import {
@@ -247,14 +247,15 @@ export async function sessionSetManualReadStateWithServerScope(
             viewer: parsed.viewer,
         });
 
-        const isActiveHome = areServerProfileIdentifiersEquivalent(targetServerId, getActiveServerSnapshot().serverId);
-        if (isActiveHome && settledReadState === 'unread' && getFocusedSessionId() === sessionId) {
+        const isOpen = getFocusedSessionId() === sessionId && areServerProfileIdentifiersEquivalent(
+            targetServerId, getFocusedSessionAddress()?.serverId ?? getActiveServerSnapshot().serverId);
+        if (isOpen && settledReadState === 'unread') {
             holdManualUnreadForActivation({
                 sessionId,
-                sessionSeq: storage.getState().sessions[sessionId]?.seq ?? 0,
+                sessionSeq: readCachedSession()?.seq ?? 0,
                 activationId: getCurrentSessionViewingActivationId(sessionId),
             });
-        } else if (isActiveHome && settledReadState === 'read') {
+        } else if (isOpen && settledReadState === 'read') {
             clearManualUnreadHold({ sessionId });
         }
 

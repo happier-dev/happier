@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
 import 'fake-indexeddb/auto';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -18,6 +18,12 @@ import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers'
 (globalThis as any).__DEV__ = false;
 
 let markSessionViewedSpy: MockInstance<typeof import('@/sync/sync')['sync']['markSessionViewed']>;
+let refuseReadCursor = false;
+/** A current Home answers with the reader's own projection; an older one with the position alone. */
+let acknowledgeViewer = false;
+const viewerAt = (lastViewedSessionSeq: number) => createSessionViewerFixture({
+    readState: { state: 'tracking', lastViewedSessionSeq, unreadSince: null },
+});
 const readCursorRequests: Array<{ homeUrl: string; input: unknown }> = [];
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -31,7 +37,9 @@ installDisconnectedServerSocketBoundary((socket, serverUrl) => {
     vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, input: unknown) => {
         if (event === 'update-read-cursor') {
             readCursorRequests.push({ homeUrl: serverUrl, input });
-            return { result: 'success', lastViewedSessionSeq: (input as { lastViewedSessionSeq: number }).lastViewedSessionSeq };
+            if (refuseReadCursor) throw new Error('Socket not connected');
+            const { lastViewedSessionSeq } = input as { lastViewedSessionSeq: number };
+            return { result: 'success', lastViewedSessionSeq, ...(acknowledgeViewer ? { viewer: viewerAt(lastViewedSessionSeq) } : {}) };
         }
         return { v: 1, ok: true, admittedSessionIds: [] };
     });
@@ -136,6 +144,8 @@ describe('SessionView read cursor on blur', () => {
         markSessionViewedSpy = vi.spyOn(sync, 'markSessionViewed');
         markSessionViewedSpy.mockClear();
         readCursorRequests.length = 0;
+        refuseReadCursor = false;
+        acknowledgeViewer = false;
     });
 
     afterEach(async () => {
@@ -441,6 +451,82 @@ describe('SessionView read cursor on blur', () => {
         expect(markSessionViewedSpy).not.toHaveBeenCalled();
 
         await hook.unmount();
+    });
+
+    /** The browser window: hidden or merely behind another one, and back in front. */
+    async function viewSession(attended: boolean) {
+        const listeners = new Map<string, Set<() => void>>();
+        const page = { visibilityState: attended ? 'visible' : 'hidden', hasFocus: () => page.visibilityState === 'visible',
+            addEventListener: (name: string, listener: () => void) => { listeners.set(name, (listeners.get(name) ?? new Set()).add(listener)); },
+            removeEventListener: (name: string, listener: () => void) => { listeners.get(name)?.delete(listener); } };
+        const { Platform } = await import('react-native');
+        const os = Platform.OS;
+        Reflect.set(Platform, 'OS', 'web');
+        vi.stubGlobal('document', page);
+        onTestFinished(() => { Reflect.set(Platform, 'OS', os); vi.unstubAllGlobals(); });
+        const { useSessionViewedLifecycle } = await import('./view/useSessionViewedLifecycle');
+        const props = (visibleReadSeq: number) => ({ address: { serverId: 'server-1', sessionId: 's1' }, visibleReadSeq, surfaceFocused: true });
+        const hook = await renderHook((input: ReturnType<typeof props>) => { useSessionViewedLifecycle(input); return null; }, { initialProps: props(2) });
+        const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
+        await settle();
+        return {
+            settle, unmount: hook.unmount,
+            async show(visible: boolean) {
+                page.visibilityState = visible ? 'visible' : 'hidden';
+                await act(async () => { for (const listener of [...listeners.get('visibilitychange') ?? []]) listener(); });
+                await settle();
+            },
+            async receive(seq: number) { applyVisibleFixtureSeq(seq); await hook.rerender(props(seq)); await settle(); },
+        };
+    }
+    const markedSeqs = () => readCursorRequests.map(request => Reflect.get(Object(request.input), 'lastViewedSessionSeq'));
+
+    it('leaves what arrives while the window is in the background unread, and marks it once on return', async () => {
+        const view = await viewSession(true);
+        expect(markedSeqs()).toEqual([2]);
+        await view.show(false);
+        await view.receive(4);
+        expect(markedSeqs()).toEqual([2]);
+        await view.show(true);
+        expect(markedSeqs()).toEqual([2, 4]);
+        await view.show(false);
+        await view.show(true);
+        expect(markedSeqs()).toEqual([2, 4]);
+        await view.unmount();
+    });
+
+    it('does not mark a Session read that opens or closes behind another window', async () => {
+        const view = await viewSession(false);
+        await view.unmount();
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(markedSeqs()).toEqual([]);
+    });
+
+    it('keeps a Session marked unread by hand unread across the background', async () => {
+        const holds = await import('@/sync/domains/session/readState/sessionManualUnreadHold');
+        const view = await viewSession(true);
+        holds.holdManualUnreadForActivation({ sessionId: 's1', sessionSeq: 2, activationId: holds.getCurrentSessionViewingActivationId('s1') });
+        await view.show(false);
+        await view.receive(3);
+        await view.show(true);
+        expect(markedSeqs()).toEqual([2]);
+        await view.unmount();
+    });
+
+    it('marks again on return when the Home did not take the first mark', async () => {
+        acknowledgeViewer = true;
+        storage.getState().applySessions([{ ...storage.getState().sessions.s1!, viewer: viewerAt(0) }]);
+        refuseReadCursor = true;
+        const view = await viewSession(true);
+        expect(markedSeqs()).toEqual([2]);
+        refuseReadCursor = false;
+        await view.show(false);
+        await view.show(true);
+        expect(markedSeqs()).toEqual([2, 2]);
+        await view.show(false);
+        await view.show(true);
+        expect(markedSeqs()).toEqual([2, 2]);
+        await view.unmount();
     });
 
     it('marks the current session seq when opening a non-chat cockpit surface', async () => {

@@ -8,6 +8,7 @@ import {
     shouldSuppressAutomaticMarkViewed,
 } from '@/sync/domains/session/readState/sessionManualUnreadHold';
 import { sync } from '@/sync/sync';
+import { isAppAttended, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInteractionsWithFallback';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -59,7 +60,8 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
 
     const markSessionViewed = React.useCallback((opts: { sessionSeq: number; activationId: number | null }) => {
         const sessionSeq = normalizeVisibleReadSeq(opts.sessionSeq);
-        if (sessionSeq === null) return;
+        // What arrives behind another window is still unread; returning to this one marks it.
+        if (sessionSeq === null || !isAppAttended()) return;
         if (shouldSuppressAutomaticMarkViewed({
             sessionId,
             sessionSeq,
@@ -171,4 +173,16 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
         if (!input.surfaceFocused || unseenProgress === null || openedWithProgressRef.current === unseenProgress) return;
         markSessionViewed({ sessionSeq: visibleReadSeqRef.current ?? 0, activationId: activationIdRef.current });
     }, [input.surfaceFocused, markSessionViewed, unseenProgress]);
+
+    React.useEffect(() => {
+        if (!input.surfaceFocused) return;
+        let attended = isAppAttended();
+        return subscribeToRuntimeActiveChange(() => {
+            const returned = !attended && isAppAttended();
+            attended = isAppAttended();
+            if (!returned || (visibleReadSeqRef.current === null && unseenProgressRef.current === null)) return;
+            // Nothing is sent when the Home already has this position.
+            markSessionViewed({ sessionSeq: visibleReadSeqRef.current ?? 0, activationId: activationIdRef.current });
+        }, { includeWindowFocus: true });
+    }, [input.surfaceFocused, markSessionViewed]);
 }

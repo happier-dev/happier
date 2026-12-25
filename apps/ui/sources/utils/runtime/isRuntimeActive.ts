@@ -1,7 +1,7 @@
 import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
-import { readHostWindowFocus, subscribeToHostWindowFocus } from './readHostWindowFocus';
+import { isHostWindowFocused, readHostWindowFocus, subscribeToHostWindowFocus } from './readHostWindowFocus';
 
 type AppStateChangeListener = (state: AppStateStatus) => void;
 const appStateChangeListeners = new Set<AppStateChangeListener>();
@@ -60,6 +60,14 @@ export function isRuntimeActive(): boolean {
     }
 
     return true;
+}
+
+/**
+ * Whether the person can be looking at the App: it is active and, on a computer, its window is the
+ * one in front. A window behind another one still reports `visible`.
+ */
+export function isAppAttended(): boolean {
+    return isRuntimeActive() && (Platform.OS !== 'web' || isHostWindowFocused());
 }
 
 function readDocument(): (Document & {

@@ -385,6 +385,17 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
         expect(holds.shouldSuppressAutomaticMarkViewed({ sessionId: 'sid-1', sessionSeq: 7, activationId })).toBe(true);
     });
 
+    it('holds an open Session of another Home unread, and nothing for the same id on this one', async () => {
+        seedRow(otherHome.id, { lastViewedSessionSeq: 7 });
+        const activationId = holds.beginSessionViewingActivation('sid-1');
+        visibility.setFocusedSessionId('sid-1', otherHome.id);
+        const suppressed = () => holds.shouldSuppressAutomaticMarkViewed({ sessionId: 'sid-1', sessionSeq: 7, activationId });
+        await setReadState('sid-1', 'unread', { serverId: home.id });
+        expect(suppressed()).toBe(false);
+        await setReadState('sid-1', 'unread', { serverId: otherHome.id });
+        expect(suppressed()).toBe(true);
+    });
+
     it('returns a structured failure without applying local state', async () => {
         const original = seedSession();
         reply = async () => Response.json(SessionReadStateRouteForbiddenResponseV1Schema.parse({ error: 'Forbidden' }), { status: 403 });
