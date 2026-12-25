@@ -341,6 +341,13 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   A Project made together with its first Environment has the id `project-<Environment id>`, because
   the content is sealed before either exists. Content without a Project name waits for its next
   save, except a Project setup, which its owner names by attaching it.
+- **A Review started in a Project** names that Project in its encrypted header and follows the
+  same rule as a Session started there. In a Team's Project, everybody the Home lists for the
+  Review gets its key, for example through the Team's default for new Reviews. In the author's
+  own Project, the people in the author's record for it get the key. In somebody else's personal
+  Project nobody else gets it until the author shares the Review. A Session there doesn't take
+  the Project's audience either. If the author's device can't read whose Project it is, the
+  Review starts, the CLI and daemon log a warning, and the Team waits until the author shares it.
 
 `Account.encryptionMode` governs Saved Secret writes too (0.3 development
 source). `savedSecretResourceService.ts` is the one writer. On an E2EE Account

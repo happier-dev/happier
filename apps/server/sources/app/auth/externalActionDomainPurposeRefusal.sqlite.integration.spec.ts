@@ -725,3 +725,18 @@ it('requires the bound Machine signer for the managed delete census on its Home'
     await app.close();
   }
 });
+
+it('lets a signed Review start read whose Project it belongs to, and nothing else of the Project', async () => {
+  const { account, app, homeId, mint, verify } = await createFixture();
+  try {
+    const { id } = await db.projectSource.create({ data: { name: 'App', createdByAccountId: account.id,
+      owner: { kind: 'account', accountId: account.id }, audience: [], attachments: [] } });
+    const root = await mint('review.start', { scope: 'repository', instructions: 'Check the login.', cwd: '/home/controller/app',
+      reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: account.id }, required: true }] });
+    if (typeof root === 'string') throw new Error(root);
+    const path = `/v1/projects/sources/${id}?serverId=${encodeURIComponent(homeId)}`;
+    expect(await verify(root, 'review.start', 'GET', path, undefined)).toEqual({ admitted: true });
+    expect((await verify(root, 'review.start', 'PATCH', path.split('?')[0]!, {})).admitted).toBe(false);
+    expect((await verify(root, 'review.start', 'GET', `/v1/projects/sources?serverId=${encodeURIComponent(homeId)}`, undefined)).admitted).toBe(false);
+  } finally { await app.close(); }
+});

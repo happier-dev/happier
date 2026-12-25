@@ -8,8 +8,10 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } f
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput } from '../sessionScope.js';
 import { readReviewRunActionPayload } from '../executionRuns.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
-import type { ReviewRoundComparisonCaptureV1 } from '../../../reviews/reviewArtifactV1.js';
+import type { ReviewRoundComparisonCaptureV1, ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import type { ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '../../specs/projectSourcesActionIdsV1.js';
+import { ProjectSourcesReadOutputV1Schema } from '../../../projects/sources/projectSourceV1.js';
 import { SessionStatusResultSchema, type SessionStatusResult } from '../../../sessions/control/contract.js';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automations/automationStoredContentEnvelopeV1.js';
 import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
@@ -18,7 +20,7 @@ import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import { reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
 import { StrictJsonValueSchema, type JsonObject } from '../../../json/strictJsonValue.js';
-import { createActionExecuteFailureError } from '../../actionExecutionResult.js';
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { WorkspaceRefV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { resolveSessionProjectKeyV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { resolveSessionProjectContextSourceV1, type ProjectContextSourceResolutionV1 } from '../../../projects/projectListProjectionV1.js';
@@ -37,9 +39,9 @@ export async function readReviewSessionStatusV1(ctx: ActionExecutorContext, sess
 /** Initial Review creation consumes the same admitted Project association in native and Workflow paths. */
 export async function resolveReviewProjectSourceV1(deps: ActionExecutorDeps, ctx: ActionExecutorContext,
   sessionId: string | undefined, serverId: string | undefined, cwd: string | undefined,
-  executeHostChild: RoundActionInvocation['executeHostChild'], sessionStatus?: SessionStatusResult): Promise<string | undefined> {
+  executeHostChild: RoundActionInvocation['executeHostChild'], sessionStatus?: SessionStatusResult): Promise<Pick<ReviewRoundStartV1, 'projectSourceId' | 'projectOwner'>> {
   // A scoped Review carries its own data key, not custody of the requester's Project rows.
-  if (ctx.externalActionExecutionAuthorization?.binding.restrictedReviewStartCodec) return undefined;
+  if (ctx.externalActionExecutionAuthorization?.binding.restrictedReviewStartCodec) return {};
   let source: ProjectContextSourceResolutionV1 | undefined;
   if (sessionId && deps.sessionStatusGet) {
     const status = sessionStatus ?? await readReviewSessionStatusV1(ctx, sessionId, executeHostChild, true);
@@ -60,7 +62,25 @@ export async function resolveReviewProjectSourceV1(deps: ActionExecutorDeps, ctx
   if (source?.kind === 'unavailable') throw createActionExecuteFailureError({ ok: false,
     errorCode: 'project_association_unavailable', error: 'project_association_unavailable',
     ...(source.failureCause ? { failureCause: source.failureCause } : {}) });
-  return source?.kind === 'source' ? source.sourceId : undefined;
+  if (source?.kind !== 'source') return {};
+  const { sourceId } = source;
+  // Whose Project it is decides who gets an encrypted Review's key. A failed read never stops the Review, but a Team
+  // then can't open it until its author shares it, so the host's log says why.
+  const input = { serverId: serverId ?? ctx.serverIdentityId ?? '', sourceId };
+  try {
+    const read = await (deps.projectSourcesRead?.(input, ctx)
+      ?? deps.homeDomainAction?.({ actionId: PROJECT_SOURCE_READ_ACTION_ID_V1, input, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) }));
+    const project = ProjectSourcesReadOutputV1Schema.safeParse(read).data;
+    if (project?.ok) return { projectSourceId: sourceId, projectOwner: project.source.owner };
+    throw createActionExecuteFailureError(parseActionExecuteFailure(read)
+      ?? { ok: false, errorCode: project?.error ?? 'invalid_action_output', error: project?.error ?? 'invalid_action_output' });
+  } catch (error) {
+    try {
+      deps.recordActionOutputDiagnostic?.({ source: 'action.review.project_owner', phase: 'action.review.project_owner', issues: [],
+        failureCause: projectActionFailureCauseV1(error, 'action.review.project_owner', { allowUnknownErrorCode: false }) });
+    } catch { /* Diagnostics cannot replace the Review start. */ }
+    return { projectSourceId: sourceId };
+  }
 }
 
 /** Retain the same Machine authority the Review's SCM operation uses. */

@@ -3,6 +3,8 @@ import { readActionErrorCodeV1 } from '../actions/actionErrorClassV1.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { ActionActorV1Schema, type ActionActorV1 } from '../actions/actionActorV1.js';
 import { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
+import type { ArtifactOwnerV1 } from '../artifacts/artifactOwnerV1.js';
+import { ArtifactProjectSourceV1Schema, nameArtifactProjectSourceV1 } from '../artifacts/artifactProjectSourceV1.js';
 import {
   projectReviewReviewerOutcomeV1,
   projectReviewRoundOutcomeV1,
@@ -93,7 +95,9 @@ export type ReviewMetadataWriteV1 = z.infer<typeof ReviewMetadataWriteV1Schema>;
 export const ReviewArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(REVIEW_ARTIFACT_KIND_V1), v: z.literal(1),
   reviewId: z.string(), title: z.string(), requestedBy: z.optional(ActionActorV1Schema),
   // Only the subject's kind goes in the sealed header. Branch names and commit IDs stay in the round.
-  comparisonSubjectKind: z.optional(z.enum(['branch', 'commit'])) });
+  comparisonSubjectKind: z.optional(z.enum(['branch', 'commit'])),
+  /** On an encrypted Account the Project's people get this Review's key, as far as the Home lets them read it. */
+  projectSource: z.optional(ArtifactProjectSourceV1Schema) });
 const ReviewRoundReviewerQualityV1Schema = lazyZodSchema(() => z.strictObject({
   reviewerId: z.string().check(z.minLength(1)),
   displayName: z.optional(z.string().check(z.minLength(1))), ...ReviewQualityV1Schema.shape,
@@ -217,7 +221,8 @@ export interface ReviewArtifactTransportV1 {
 }
 export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; subjectKind: ReviewSubjectKindV1;
   requestedBy?: ActionActorV1;
-  sourceKind: ReviewSourceKindV1; projectSourceId?: string; workflowId?: string; workflowRunId?: string; comparisonId?: string;
+  sourceKind: ReviewSourceKindV1; projectSourceId?: string; projectOwner?: ArtifactOwnerV1;
+  workflowId?: string; workflowRunId?: string; comparisonId?: string;
   /** The composed round can run in a child of the source Workflow. */
   roundWorkflowRunId?: string;
   comparisonCapture?: ReviewRoundComparisonCaptureV1; sourceSessionId?: string; reviewedHead?: string;
@@ -357,7 +362,11 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         const capturedKind = input.comparisonCapture?.input.source.kind;
         const comparisonSubjectKind = previous ? previous.comparisonSubjectKind
           : capturedKind === 'branch' || capturedKind === 'commit' ? capturedKind : undefined;
+        // Only a Team is named as the Project's owner: a personal Project's people are in its owner's own record.
+        const projectSource = previous ? previous.projectSource : !input.projectSourceId ? undefined : input.projectOwner
+          ? nameArtifactProjectSourceV1({}, input.projectSourceId, input.projectOwner).projectSource : { id: input.projectSourceId };
         const next: ReviewArtifactV1 = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: input.reviewId,
+          ...(projectSource ? { projectSource } : {}),
           // Later writers and rounds cannot replace the person who requested this Review.
           ...(requestedBy ? { requestedBy } : {}),
           ...(comparisonSubjectKind ? { comparisonSubjectKind } : {}),

@@ -443,7 +443,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         };
         // SCM capture and display/transcript/Project reads consume the same admitted
         // workspace but none depends on the captured comparison.
-        const [capturedComparison, transcriptAdmission, projectSourceId, reviewerIdentities] = await Promise.all([
+        const [capturedComparison, transcriptAdmission, project, reviewerIdentities] = await Promise.all([
           needsComparison && comparisonCwd && (!reviewInput.comparisonId || !selectedSource
             || selectedSource.kind === 'pullRequest' || selectedSource.kind === 'revisionRange')
             ? captureReviewComparisonV1({ ctx, executeHostChild }, { cwd: comparisonCwd,
@@ -542,7 +542,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           const executableReviewerIds = reviewReviewerIdsForStartV1(reviewInput);
           const reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> = { reviewId: signedReviewId ?? globalThis.crypto.randomUUID(),
               ...(requestedBy ? { requestedBy } : {}),
-              ...(projectSourceId ? { projectSourceId } : {}),
+              ...project,
               subjectKind,
               sourceKind: creatingWorkflowRunId ? 'workflow' : 'direct',
               ...(ctx.actionCaller?.kind === 'workflowRun' ? { workflowId: ctx.actionCaller.workflowId } : {}),
@@ -764,7 +764,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           ...(comparisonCapture ? { comparisonCapture: comparisonCapture.input } : {}),
           reviewStart: { reviewId,
             ...(requestedBy ? { requestedBy } : {}),
-            ...(projectSourceId ? { projectSourceId } : {}),
+            ...project,
             subjectKind,
             sourceKind: creatingWorkflowRunId ? 'workflow' : 'direct',
             ...(ctx.actionCaller?.kind === 'workflowRun' ? { workflowId: ctx.actionCaller.workflowId } : {}),

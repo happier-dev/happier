@@ -157,6 +157,44 @@ describe('createActionExecutor (review.start)', () => {
     expect(statusReads).toHaveLength(1);
     expect(statusReads[0]).toMatchObject({ sessionId: 'source', live: false, includeAcceptedWorkspace: true });
   });
+  it.each([
+    ['native', 'read'], ['workflow', 'read'], ['native', 'refused'], ['native', 'unreachable'],
+  ] as const)('names the Team that owns the Project in the encrypted header of a %s Review (Project: %s)', async (mode, outcome) => {
+    let header: unknown;
+    const diagnostics: unknown[] = [];
+    const executor = createActionExecutor({
+      reviewRecords: () => createReviewRecordPortV1({
+        read: async () => null,
+        // The Artifact store encrypts exactly this header.
+        create: async input => { header = input.header; return { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; },
+        update: async input => ({ ok: true, revision: input.expectedRevision }),
+      }),
+      recordActionOutputDiagnostic: diagnostic => diagnostics.push(diagnostic),
+      sessionStatusGet: async input => ({ session: { id: input.sessionId, createdAt: 1, updatedAt: 1, active: true,
+        activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-1' },
+        projectContextSource: { kind: 'source', sourceId: 'project-source' } }),
+      projectSourcesRead: async ({ sourceId }) => {
+        if (outcome === 'unreachable') throw new Error('socket closed');
+        if (outcome === 'refused') return { ok: false, error: 'source_access_denied' };
+        return { ok: true, canManage: false, source: { id: sourceId, revision: 1, name: 'App', audience: [],
+          createdByAccountId: 'somebody-else', owner: { kind: 'team', teamId: 'team-1' } } };
+      },
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      executionRunStart: async () => ({ runId: 'run', callId: 'call', sidechainId: 'call' }),
+      workflowAction: async () => ({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' }),
+    });
+    const reviewers = [{ kind: 'engine', engineId: 'codex' }];
+    const result = await executor.execute('review.start', { sessionId: 'source', cwd: '/repo',
+      source: { kind: 'workingTree' }, instructions: 'Review.', reviewers,
+      ...(mode === 'workflow' ? { steps: [{ kind: 'review', instructions: 'Review.', reviewers }] } : {}),
+    }, { surface: 'ui', serverId: 'home' });
+    expect(result).toMatchObject(mode === 'native' ? { ok: true } : { ok: false, errorCode: 'content_unavailable' });
+    expect(header).toMatchObject({ projectSource: outcome === 'read'
+      ? { id: 'project-source', owner: { kind: 'team', teamId: 'team-1' } } : { id: 'project-source' } });
+    // A Team that stays locked out is never silent.
+    expect(diagnostics).toEqual(outcome === 'read' ? [] : [expect.objectContaining({ phase: 'action.review.project_owner' })]);
+  });
   it.each(['admitted', 'refused', 'wrong-session'] as const)('consumes each selected Team consent before composing detached reviewers: %s', async outcome => {
     const grants: ReturnType<typeof SessionAccessGrantSetActionInputV1Schema.parse>[] = [];
     let workflow: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse> | undefined;

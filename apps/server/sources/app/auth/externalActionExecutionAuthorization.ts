@@ -5986,6 +5986,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         // The keyholding host signs Review storage requests under the admitted
         // root; Artifact routes retain requester access, mode and revision CAS.
         if (isReadOnlyArtifactHttpPurpose(proof) || isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
+        // Whose Project a new Review belongs to; the route keeps the requester's own access.
+        if (isSelectedProjectSourceReadHttpPurpose(verified.binding.serverIdentityId, proof)) return true;
         if (await isReviewRecordWriteHttpPurpose(proof)) return true;
     }
     if (root === 'review.start' && verified.effectActionId === root && !isRestrictedDetachedReviewStart(verified.binding)

@@ -2116,9 +2116,14 @@ export function createAccountArtifactStore(params: Readonly<{
     const revision = readAcknowledgedRevision(response.data);
     // Some admitted publications are created with an existing resource audience.
     // Reuse the new content key; only its canonical recipient census is read.
-    if (input.prepareRecipients) await prepare({ id: artifactId, header, encryptionMode: codec.mode,
-      dataEncryptionKey: codec.dataEncryptionKey, provenance: provenance.provenance, provenanceDataEncryptionKey: provenance.provenanceDataEncryptionKey },
-      codec, input.signal, input.authorizationHeaders);
+    // A Team's default can share a new Review at once. Its people get the key with it, or at the owner's next look if that fails now.
+    const reviewOfProject = Boolean(input.reviewMetadata && 'projectSourceId' in input.reviewMetadata && input.reviewMetadata.projectSourceId);
+    if (input.prepareRecipients || reviewOfProject) {
+      const prepared = prepare({ id: artifactId, header, encryptionMode: codec.mode,
+        dataEncryptionKey: codec.dataEncryptionKey, provenance: provenance.provenance, provenanceDataEncryptionKey: provenance.provenanceDataEncryptionKey },
+        codec, input.signal, input.authorizationHeaders);
+      await (input.prepareRecipients ? prepared : prepared.catch(() => undefined));
+    }
     // The create response contains the committed incumbent on same-id retries.
     // Decode those acknowledged bytes instead of issuing a second content read.
     const acknowledgedStored = input.includeAcknowledgedContent ? parseStoredArtifact(response.data) : null;

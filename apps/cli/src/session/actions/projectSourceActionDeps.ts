@@ -9,6 +9,7 @@ import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { admitProjectSourceAttachmentV1, changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { isReviewRecordWriteActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import {
   ProjectSourcesListInputV1Schema, ProjectSourcesListOutputV1Schema,
@@ -32,7 +33,7 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
   /** Session preparation consumes the read failure before projecting the public Action result. */
   preserveReadTransportErrors?: true;
   admitAccount(serverId: string, context: ActionExecutorContext): ActionExecuteFailure | null | Promise<ActionExecuteFailure | null>;
-  resolveRequestHeaders(context: ActionExecutorContext, actionId: SourceActionId,
+  resolveRequestHeaders(context: ActionExecutorContext, actionId: ActionId,
     request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null
       | Promise<Readonly<Record<string, string>> | null>;
   readArtifact?(ref: Parameters<SourceArtifactReader>[0], options: Parameters<SourceArtifactReader>[1],
@@ -61,8 +62,9 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
       context.signal?.throwIfAborted();
       let headers: Readonly<Record<string, string>> | null;
       try {
-        const effectActionId = context.externalActionExecutionAuthorization?.binding.actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1
-          ? PROJECT_SOURCE_UPDATE_ACTION_ID_V1 : actionId;
+        const root = context.externalActionExecutionAuthorization?.binding.actionId;
+        const effectActionId = root === PROJECT_SOURCE_UPDATE_ACTION_ID_V1
+          || actionId === 'projects.sources.read' && root !== undefined && isReviewRecordWriteActionIdV1(root) ? root : actionId;
         headers = await params.resolveRequestHeaders(context, effectActionId, { method, path,
           ...(body === undefined ? {} : { body }) });
       } catch (error) {

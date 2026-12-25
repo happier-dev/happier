@@ -63,6 +63,11 @@ details; this list is the overview.
 - **Team membership comes from the Home.** An owner's sealed share record names
   the people and Teams they chose. Who belongs to a named Team is the Home's
   answer. The same is true for the current keys of a person who was named.
+- **Which Team owns a Project is the Home's answer when a Session or Review starts there.**
+  The author's device puts that Team into the encrypted content, and its key then goes to
+  everybody the Home lists for it. A dishonest Home could name a Team at that moment, also for
+  a personal Project, and list readers nobody chose. It can't change the Project or Team named
+  in a Review later. See [Encryption for sharing](encryption-sharing.md).
 - **An older genuine record or request can be repeated.** The content is
   authentic, but encryption alone does not prove that it is the newest one.
 - **A Session key from an older version does not prove its origin.** Sessions
