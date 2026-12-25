@@ -334,7 +334,7 @@ export default {
       type: 'spotlights',
       id: 'how-it-works',
       eyebrow: 'ZERO-INSTALL ATTACHMENT',
-      title: 'Bring any existing workspace to desktop and phone in seconds',
+      title: 'Open a Coder workspace or Linux SSH folder from desktop or phone',
       items: [
         {
           id: 'attach',

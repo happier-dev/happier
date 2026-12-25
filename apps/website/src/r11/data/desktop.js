@@ -1589,8 +1589,8 @@ function mountThemes(sec) {
 export default {
   hero: {
     layout: 'center',
-    title: 'Your agents, one glance away. Right at the top of your screen.',
-    lede: 'Happier’s desktop app lives around your MacBook’s camera, or floats on Windows and Linux. See which Bot needs you, approve a command, answer a question or reply, without leaving the app you’re working in.',
+    title: 'Your agents, one glance away.',
+    lede: 'Dock Happier at the top, left or right edge of your screen. See which Bot needs you, approve a command, answer a question or reply, without leaving the app you’re working in.',
     // The live notch demo is the hero: the same island, docks and panel the desktop app draws.
     stage: notchHTML(),
     mount: mountNotch,

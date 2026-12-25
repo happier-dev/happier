@@ -168,7 +168,7 @@ const PLACES = [
     where: 'Runs in a Docker sandbox on MacBook Pro', href: '#topology', pick: 'laptop', more: 'See a local sandbox on the map',
   },
   {
-    id: 'compute', icon: 'server', title: 'Cloud machines', short: 'Always-on servers your team shares',
+    id: 'compute', icon: 'server', title: 'Cloud machines', short: 'Cloud computers for you or your team',
     text: 'Connect always-on cloud servers and build boxes. Teammates share them without ever seeing your cloud keys.',
     facts: ['Hetzner, DigitalOcean or your own VPC', 'Machine Pools route by Least busy or Fill one first', 'Members create from approved presets'],
     host: { mark: 'hetzner', name: 'team-build', sub: 'Hetzner CX42 · always on' },
@@ -890,10 +890,11 @@ export default {
           flip: false,
           eyebrow: 'MACHINE POOLS',
           title: 'A pool picks the machine with&nbsp;room',
-          text: 'Mix enrolled machines with presets from Happier Cloud, a Team or your own cloud key. Each new session goes to the first group with room; when all are full, the pool starts one.',
+          text: 'A pool looks first at enrolled machines. It can start one from a preset within your limits or use the least busy running machine at the cap when it can take the work.',
           points: [
             '<b>Least busy or Fill one first.</b> Spread sessions out, or fill one machine before using the next.',
             '<b>Your limits.</b> Set how many machines the pool may start, and how many sessions each one takes.',
+            '<b>See where work lands.</b> Happier shows which machine the pool chose and why. A job that can wake a stopped cloud machine can start while your laptop sleeps.',
           ],
           pic: { html: poolHTML, ar: 1.05, w: 480 },
           cap: 'One pool: two enrolled machines first, then a Happier Cloud preset.',

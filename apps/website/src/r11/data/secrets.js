@@ -601,7 +601,7 @@ export default {
           eyebrow: 'Masked approvals',
           title:
             'Answer a missing secret in a masked field. The agent only hears it worked.',
-          text: 'When a deploy, an Action or a browser sign-in needs a token or password, Happier pauses and asks you in a masked field. Type it for this one time, pick a saved secret, or save it for next time. When the request is for Session commands, the composer and Inbox show which variable the commands can read before you confirm private delivery.',
+          text: 'Enter the requested secret in the private approval tray, or choose a saved secret. The value stays out of the conversation, and the Session gets a reference its commands can use.',
           points: [
             'A value echoed by accident is blanked out in text, tool output, runs and voice',
             'The CLI only takes secrets from a hidden prompt or a pipe, never as a typed argument',
@@ -990,7 +990,7 @@ export default {
         ],
         [
           'Does "Sign out everywhere" revoke my API tokens?',
-          'No. Sign out everywhere invalidates interactive user sessions while leaving automation API tokens running so CI does not break unexpectedly. Revoke individual tokens or use Revoke all API tokens separately.',
+          'Sign out everywhere signs out your devices. To stop scripts and integrations that use API tokens too, select “Also revoke all API tokens” before confirming.',
         ],
         [
           'Can a compromised server silently switch my account to plaintext?',

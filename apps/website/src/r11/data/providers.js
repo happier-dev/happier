@@ -116,7 +116,7 @@ const ROUTE_SCENARIOS = [
     routeSource: 'Vercel AI Gateway (Acme Team)',
     routeMeter: '$41.80 credits left',
     effort: 'Reasoning Standard',
-    inheritance: 'Subagents use the Acme Team gateway too',
+    inheritance: 'Compatible attached Sessions inherit the Acme route unless you choose another',
     fallback: 'Stops and tells you why if the gateway is down',
     statusTone: 'live',
   },
@@ -234,8 +234,8 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Any model, from any source, in the agent you already use.',
-    lede: 'Connect OpenRouter, Vercel or Cloudflare AI Gateway, Ollama, LM Studio or your own subscriptions once, and every compatible agent can use them at your provider’s own price. Pool accounts so work keeps going before a limit, use your ChatGPT or Claude plan in other agents, and share access with your team without handing out keys.',
+    title: 'Choose a model and where it runs, in the agent you already use.',
+    lede: 'Connect OpenRouter, Vercel or Cloudflare AI Gateway, Ollama, LM Studio or your own subscriptions once, and every compatible agent can use them at your provider’s own price. Pool accounts to keep work moving, use your ChatGPT or Claude plan with compatible agents, and share access with your team without handing out keys.',
     desk: {
       ...PROV_HOME_FOCUS,
       alt: 'Providers overview in Happier 0.3 showing OpenRouter, DeepSeek, custom gateway, and local Ollama.',
@@ -325,11 +325,11 @@ export default {
           id: 'managed-gateway',
           flip: false,
           eyebrow: 'Subscription gateway',
-          title: 'Use your ChatGPT and Claude plans in any agent',
+          title: 'Bring your ChatGPT or Claude account to a compatible agent',
           text: 'Add ChatGPT, Claude, Muse, Antigravity, Kimi Code, xAI or Gemini accounts, or whole pools, to a gateway, and OpenCode, Pi and other agents can use them. The gateway speaks each agent’s API for it and starts only when a session needs it, on that session’s machine or on one machine you choose.',
           points: [
             'Pick the agent, and Happier matches it to an API it speaks and the models that work through it',
-            'Link an account or a whole pool and test it; each pairing is marked working, experimental or not supported',
+            'Link an account or a whole pool and test whether it works with your agent',
             'Guest sessions get short-lived access, never your sign-in tokens',
             'Nothing to keep running in the background',
           ],

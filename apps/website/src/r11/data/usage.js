@@ -778,8 +778,8 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Keep Claude and Codex running without hitting usage limits.',
-    lede: 'Pool your accounts once. When the active one runs low, Happier moves the running session to the next account with quota left before the limit hits, so the turn carries on. And you see what every agent, machine and app used, what it cost and what is left.',
+    title: 'See where your agent usage goes.',
+    lede: 'See what your agents used, what the work cost, and how much capacity is left. Follow usage to a Project, session or pull request when Git links the work.',
     desk: {
       ...D2_VIEWS_OV,
       crop: [380, 110, 2220, 990],

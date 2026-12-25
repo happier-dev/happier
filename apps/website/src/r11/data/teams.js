@@ -1581,7 +1581,7 @@ export default {
         { icon: 'gauge', title: 'Effort mismatch guidance', text: 'If an agent cannot use an allowed reasoning effort, Happier shows both sets clearly.' },
         { icon: 'lock', title: 'Sandboxes start broker-off', text: 'Sandbox guests launch with the credential broker off by default to prevent leaks.', href: '/features/servers' },
         { mark: 'hetzner', title: 'Hetzner, DigitalOcean, Fly & Docker', text: 'Back Team Machine presets with your own cloud accounts or Docker hosts.', href: '/features/servers' },
-        { icon: 'key', title: 'mTLS sign-in', text: 'Authenticate zero-trust networks via client certificates (SAN email or UPN).' },
+        { icon: 'key', title: 'Client certificates', text: 'Use a client certificate to connect to a private Home. If your admin enables certificate sign-in, Happier can also use it to identify your account.' },
         { icon: 'workflow', title: 'Unattended Team CI tokens', text: 'Renew Team API tokens cleanly for CI pipelines without manual rotation.', href: '/features/workflows' },
         { icon: 'subagents', title: 'Shared Task contributions', text: 'Work on a shared Task from your own Session or Crew. You choose whether the lead sees the work or only your report.' },
         { icon: 'apps', title: 'Team-owned reusable setup', text: 'Give the Team its own Roles, Presets and Workflows. Everyone starts from the same setup, and it stays when someone leaves.' },
