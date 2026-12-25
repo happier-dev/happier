@@ -111,7 +111,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
      */
     accountSignedOut?: Readonly<{ text: string; detail: string; color: string }> | null;
     /**
-     * This Session's Home can't be used (`useHomeUnavailableNotice`): nothing here is current and no message
+     * This Session's Home can't be used (`useSessionHomeUnusableNotice`): nothing here is current and no message
      * leaves, so only a sign-out outranks it.
      */
     homeUnavailable?: Readonly<{ text: string; detail?: string; color: string }> | null;

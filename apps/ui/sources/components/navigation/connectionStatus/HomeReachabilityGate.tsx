@@ -180,18 +180,21 @@ export function useFailureExplainedByUnreachableHome(homeServerIds: readonly str
 }
 
 /**
+ * Why an open Session's Home can't be used: no answer, a refused certificate or another Home at its address. A read
+ * that failed at a Home that answers (its list of computers) is not such a cause: the Session keeps its own status.
+ */
+export function useSessionHomeUnusableNotice(serverId: string | null | undefined) {
+    const unusable = useScopedHomeEndpointStatus(serverId) === 'offline';
+    return useHomeNotice(useReportedHomeServerId(), unusable);
+}
+
+/**
  * Why the Home this device uses can't be used, with its one way out: a refused certificate, another Home at its
  * address, or no answer. A list's notice and a Session's status line say the same words.
  */
-export function useHomeUnavailableNotice(relevantServerIds?: readonly string[]) {
-    const unavailable = useActiveHomeUnavailable();
+function useHomeNotice(serverId: string | null, shown: boolean) {
     const endpointReason = React.useSyncExternalStore(subscribeAppliedHomeSummary,
         readAppliedHomeEndpointReason, readAppliedHomeEndpointReason);
-    // Name the Home whose health this reports: the applied one (during a switch the requested Home
-    // is not yet the one the transport is talking to), as the footer's Home line does.
-    const serverId = useReportedHomeServerId();
-    const shown = unavailable && (relevantServerIds === undefined
-        || (serverId !== null && relevantServerIds.some((id) => areServerProfileIdentifiersEquivalent(id, serverId))));
     // Named in a sentence: the Home's name, else its host (never "This Home" mid-sentence, never a whole address).
     const profile = React.useMemo(() => serverId ? getServerProfileById(serverId) : null, [serverId]);
     const certificate = useHomeCertificateProblem(profile, shown ? endpointReason : null, retryHome);
@@ -227,9 +230,13 @@ export function HomeReachabilityGate(props: Readonly<{
     presentation?: 'inline';
     asOf?: number | null;
 }>) {
-    const notice = useHomeUnavailableNotice(props.relevantServerIds);
-    const shown = notice !== null;
-    const { onUnavailable } = props;
+    const { onUnavailable, relevantServerIds } = props;
+    // Name the Home whose health this reports: the applied one (during a switch the requested Home
+    // is not yet the one the transport is talking to), as the footer's Home line does.
+    const serverId = useReportedHomeServerId();
+    const shown = useActiveHomeUnavailable() && (relevantServerIds === undefined
+        || (serverId !== null && relevantServerIds.some((id) => areServerProfileIdentifiersEquivalent(id, serverId))));
+    const notice = useHomeNotice(serverId, shown);
     React.useLayoutEffect(() => {
         if (shown) onUnavailable?.();
     }, [onUnavailable, shown]);

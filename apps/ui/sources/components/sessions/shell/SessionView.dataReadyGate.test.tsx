@@ -1853,7 +1853,7 @@ describe('SessionView (data ready gating)', () => {
                 publishAppliedActiveServerSnapshot(previous.applied);
                 publishAppliedActiveServerRuntimeAvailability(previous.available);
                 canonicalStorage.setState({ endpointStatus: previous.state.endpointStatus, endpointReason: previous.state.endpointReason,
-                    socketStatus: previous.state.socketStatus });
+                    socketStatus: previous.state.socketStatus, machineListStatusByServerId: previous.state.machineListStatusByServerId });
             });
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
             publishAppliedActiveServerRuntimeAvailability(true);
@@ -1881,6 +1881,13 @@ describe('SessionView (data ready gating)', () => {
         it('says that the Home cannot be reached, with Retry', async () => {
             const { readLine } = await renderComposer(account.home.id, null);
             expect(readLine()).toMatchObject({ text: 'sidebarFooter.homeUnreachableLine', action: { label: 'common.retry' } });
+        });
+
+        it("keeps the Session's own status when the Home answers and only its list of computers failed", async () => {
+            const { readLine } = await renderComposer(account.home.id, null);
+            await act(async () => { canonicalStorage.setState({ endpointStatus: 'online', socketStatus: 'connected',
+                machineListStatusByServerId: { [account.home.id]: 'error' } }); });
+            expect(readLine()?.text).not.toBe('sidebarFooter.homeUnreachableLine');
         });
 
         it("keeps the Session's own status when another Home is the one out of reach", async () => {

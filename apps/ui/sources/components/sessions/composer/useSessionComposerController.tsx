@@ -397,7 +397,7 @@ import { useSessionListRuntimeNowMs } from "@/hooks/session/sessionListRuntimeCl
 import { type ServerCredentialAccountScopeBinding } from "@/sync/domains/scope/useServerCredentialAccountScopes";
 import { presentExternalSessionOperationShell } from "@/components/sessions/shell/../external/progress/externalSessionOperationShellPresentation";
 import { readExternalSessionOperationPresentationFromMetadata } from "@/components/sessions/shell/../transcript/items/externalSessionOperationMetadata";
-import { useHomeUnavailableNotice } from "@/components/navigation/connectionStatus/HomeReachabilityGate";
+import { useSessionHomeUnusableNotice } from "@/components/navigation/connectionStatus/HomeReachabilityGate";
 import { resolveSessionViewRuntimeDisplayState } from "@/components/sessions/shell/view/resolveSessionViewRuntimeDisplayState";
 import { useSessionViewExternalControlFooter } from "@/components/sessions/shell/view/useSessionViewExternalControlFooter";
 import type { resolveExternalSessionRuntimePresentation } from "@/components/sessions/presentation/externalSessionRuntimePresentation";
@@ -6301,7 +6301,7 @@ export function useSessionComposerController({
         }, [activeStatusBadgeKey, composerNotice]);
         const lastTurnFailureText = sessionStatus.awareness.operational.reasons.includes('failed')
             ? describeSessionLastTurnFailure(sessionRuntimeStatusSource.lastRuntimeIssue) : null;
-        const homeNotice = useHomeUnavailableNotice([sessionRouteServerId]);
+        const homeNotice = useSessionHomeUnusableNotice(sessionRouteServerId);
         const homeNoticeText = homeNotice?.line ?? null;
         const homeNoticeDetail = homeNotice?.certificate?.body;
         const homeNoticeActionLabel = homeNotice?.action.label ?? null;
