@@ -164,6 +164,11 @@ export function isHomeProvidedMachine(row: Pick<StoredManagedMachine, 'launch'>)
     return launch?.content?.t === 'plain' && launch.content.v?.funding?.kind === 'home';
 }
 
+/** The Home funds both its own provider launches and computers made through the Broker. */
+export function isFundedHostedMachine(row: Pick<StoredManagedMachine, 'admittedInput' | 'launch'>): boolean {
+    return readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined || isHomeProvidedMachine(row);
+}
+
 /** Off, as the Home or one of the person's devices last saw it; some providers call it suspended. */
 export function isManagedMachineObservedAsleep(row: Pick<StoredManagedMachine, 'observation'>): boolean {
     const power = (row.observation as { power?: unknown } | null)?.power;

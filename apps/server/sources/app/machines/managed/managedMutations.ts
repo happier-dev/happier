@@ -54,7 +54,7 @@ import {
 import { mayControlManagedMachineInTx } from './managedWakeBinding';
 import { readHostedNativeTarget, settleActiveHostedSandboxLeaseForMachineInTx } from './hostedMachineCleanup';
 import { openMadeComputerCredentialInTx } from './madeComputerCredential';
-import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isHomeProvidedMachine, readStoredOpaquePresetLaunch } from './managedMachineProjection';
+import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isFundedHostedMachine, isHomeProvidedMachine, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -303,7 +303,7 @@ export async function admitManagedControl(params: Readonly<{
                 throw new ManagedMachineError('permission_denied');
             }
         } else if (params.admittedHomeOperator) {
-            if (!isHomeProvidedMachine(row) || request.action !== MANAGED_POWER_SET_ACTION_ID_V1
+            if (!isFundedHostedMachine(row) || request.action !== MANAGED_POWER_SET_ACTION_ID_V1
                 || request.input.when !== 'now' || request.input.intent !== 'stop') throw new ManagedMachineError('permission_denied');
         } else if (request.action === 'machines.managed.delete') {
             if (!params.admittedCreationRecovery) await requireManagedCreationAccessInTx(tx, row, params.actorAccountId);

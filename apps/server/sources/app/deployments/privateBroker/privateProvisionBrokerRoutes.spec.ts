@@ -37,6 +37,7 @@ import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRout
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
 import { auth } from '@/app/auth/auth';
 import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
+import { registerHomeComputeRoutes } from '@/app/sandboxes/registerHomeComputeRoutes';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
@@ -750,6 +751,7 @@ describe('private provision broker arm route', () => {
                         const worker = startWorker();
                         const homeApp = createAuthenticatedTestApp({ authentication: 'real' });
                         registerManagedMachineRoutes(homeApp);
+                        registerHomeComputeRoutes(homeApp);
                         const ownerToken = await auth.createToken(accountId, undefined, {
                             signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
                         });
@@ -778,9 +780,14 @@ describe('private provision broker arm route', () => {
                                 const other = await createRotatedE2eeAccount({ seed: 39 });
                                 expect((await stop(other.accountId)).statusCode).toBe(403);
                                 expect(sandboxState).toBe('running');
-                                const stopped = await stop(accountId);
-                                expect(stopped.statusCode).toBe(200);
-                                expect(stopped.json()).toMatchObject({ machine: { id: machine.id, desired: 'stop', homeStop: true } });
+                                const operatorStop = async (actor: string) => homeApp.inject({ method: 'POST', url: '/v1/home/compute/machines/stop',
+                                    headers: { authorization: `Bearer ${await auth.createToken(actor, undefined, {
+                                        signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                                    })}` }, payload: { managedId: machine.id } });
+                                expect((await operatorStop(other.accountId)).statusCode).toBe(403);
+                                const operator = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+                                const stopped = await operatorStop(operator.id);
+                                expect(stopped.statusCode, stopped.body).toBe(200);
                                 await worker.settled();
                             } finally { await worker.stop(); }
                             expect(errors).toEqual([]);
