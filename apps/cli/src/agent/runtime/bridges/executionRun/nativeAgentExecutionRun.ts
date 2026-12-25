@@ -1,5 +1,6 @@
 import { hasOwn, isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { readExecutionRunOwnTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { AgentExecutionRunEventSchema } from '@happier-dev/protocol/runtime/agentExecutionRunV1';
 import { createNativeAgentTurnInteraction } from '@happier-dev/agents';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -981,6 +982,10 @@ export function buildLaunchEnvironment(
     return { values: env, unset: [...unsetEnvKeys] };
 }
 
+function markBackgroundTask(options: CreateCliExecutionRunBackendParams): Pick<AgentSessionOpenRequest, 'backgroundTask'> {
+    return options.start && readExecutionRunOwnTaskIdV1(options.start) ? { backgroundTask: true } : {};
+}
+
 /**
  * A detached Run translates its own scope once, then both finite and retained
  * native opens consume the same Session configuration projection.
@@ -1184,6 +1189,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         ...(params.options.runnerConnectedAccountPurposes ? { runnerConnectedAccountPurposes: params.options.runnerConnectedAccountPurposes } : {}),
         ...(params.options.runnerConnectedAccountMaterialization ? { runnerConnectedAccountMaterialization: params.options.runnerConnectedAccountMaterialization } : {}),
         stateSharing: resolveNativeAgentSessionStateSharingPolicy(params.lease.agentId),
+        ...markBackgroundTask(params.options),
         ...(launchEnvironment ? { launchEnvironment } : {}),
         ...(params.options.runtimeDescriptorV1
             ? { runtimeDescriptorV1: params.options.runtimeDescriptorV1 }
@@ -2394,6 +2400,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 ...(sessionContext.mcpServersStrictMode !== undefined ? { mcpServersStrictMode: sessionContext.mcpServersStrictMode } : {}),
                 ...(sessionContext.skills ? { skills: sessionContext.skills } : {}),
                 stateSharing: resolveNativeAgentSessionStateSharingPolicy(params.lease.agentId),
+                ...markBackgroundTask(params.options),
                 ...(launchEnvironment ? { launchEnvironment } : {}),
                 ...(params.options.runtimeDescriptorV1
                     ? { runtimeDescriptorV1: params.options.runtimeDescriptorV1 }

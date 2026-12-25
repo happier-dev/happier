@@ -15863,6 +15863,14 @@ single literal with no nested object or unknown-field preservation. Matching
 host and Codex source reload together under the unpublished 0.3 direct cut;
 there is no wire epoch, package version, capability or persisted-format change.
 
+Unreleased 0.3 in-process Session and Run open requests add optional
+`backgroundTask: true`. The Run host sets it for Happier's own bounded text tasks
+(Session title, dictation cleanup, commit message, memory hints, deployment suggestion,
+summary of an older Session), read once by `readExecutionRunOwnTaskIdV1`. The last two are new
+`intentInput.taskId` values: an older daemon refuses them, so update it before the App.
+The mark says that the empty tool list is no limit a person set. Only the Codex adapter reads it; an adapter that ignores it keeps treating the
+list as a limit, so an older Codex plugin refuses these tasks as before.
+
 Unreleased 0.3 in-process `ExecService` adds optional `readEnvironment(keys)`.
 The invocation factory captures the existing Session environment reference;
 the method returns only requested inherited values, independently of the narrow

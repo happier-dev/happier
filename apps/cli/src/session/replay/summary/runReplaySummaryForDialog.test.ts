@@ -31,17 +31,19 @@ describe('Replay summary settings to Run Action', () => {
                 latestToolResult: ' SUMMARY_OK ',
             } }),
         });
-        expect(await runReplaySummaryForDialog({ cwd: '/repo', parentSessionId: 'sess_parent', runner,
+        expect(await runReplaySummaryForDialog({ cwd: '/repo', parentSessionId: 'sess_parent', choice: runner,
             dialog: [{ role: 'User', createdAt: 1, text: 'hello' }, { role: 'Assistant', createdAt: 2, text: 'world' }],
-            deps: { executeStart: (input, context) => executor.execute('execution.run.start', input, context) },
+            deps: { executeStart: (input, context) => executor.execute('execution.run.start', input, context),
+                // The machine's Agent catalog; an explicit choice must not depend on it.
+                readCandidates: async () => ({ candidates: [], unavailableAgents: [] }) },
         })).toBe('SUMMARY_OK');
         expect(requests).toHaveLength(1);
         const request = requests[0]!;
         expect(request.modelSelection).toEqual(runner.modelSelection);
         expect(buildBackendTargetKeyV2(request.backendTarget)).toBe(runner.modelSelection.agentTargetKey);
         expect(request.modelId).toBeUndefined();
-        // The Action permission owner normalizes the predecessor no_tools alias.
-        expect(request).toMatchObject({ intent: 'task', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded' });
+        // The person's own limit reaches the Run as they set it.
+        expect(request).toMatchObject({ intent: 'task', intentInput: { taskId: 'session_replay_summary' }, permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded' });
         expect(request.instructions).toContain('User: hello');
         expect(request.instructions).toContain('Assistant: world');
     });

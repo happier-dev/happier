@@ -78,6 +78,7 @@ export async function runReplaySummaryForDialog(params: Readonly<{
     // Replay summary is a generic bounded task; it does not own a separate
     // execution-run lifecycle or intent vocabulary.
     intent: 'task',
+    intentInput: { taskId: 'session_replay_summary' },
     prompt: buildReplaySummaryPrompt({ parentSessionId: params.parentSessionId, dialog: params.dialog }),
     ...(params.deps?.executeStart ? { executeStart: params.deps.executeStart } : {}),
     ...(params.deps?.readCandidates ? { readCandidates: params.deps.readCandidates } : {}),

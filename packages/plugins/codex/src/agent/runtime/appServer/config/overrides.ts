@@ -66,6 +66,7 @@ function buildCodexUnlistedToolConfigRecord(configuration?: CodexToolRestriction
         'features.code_mode.excluded_tool_namespaces': ['functions'],
         'features.image_generation': false,
         'features.hooks': false,
+        notify: [],
         'features.workspace_dependencies': false,
         approval_policy: policy.approvalPolicy,
         sandbox_mode: policy.sandbox,

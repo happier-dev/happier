@@ -98,6 +98,7 @@ import {
   readCodexAppServerRpcTimeoutMs,
 } from './client/timeout.js';
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
+import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { isFirstPartyHappierMcpBridgeServerName } from '../../mcp/serverKeys.js';
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
@@ -376,6 +377,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
   promptProfile?: AgentSessionOpenRequest['promptProfile'];
   skills?: AgentSessionSkillDelivery;
   toolRestriction?: Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools'>;
+  backgroundTask?: AgentSessionOpenRequest['backgroundTask'];
   codeModePreference?: CodexCodeModePreference;
   resolveCurrentPolicy?: () => CodexAppServerPolicy | null;
   observeGoal?: (payload: Readonly<{ kind: 'present'; goal: Readonly<Record<string, unknown>> }> | Readonly<{ kind: 'absent' }>) => void | Promise<void>;
@@ -2771,7 +2773,7 @@ export function createCodexAppServerRuntime(
         processEnv,
         configOverrides: bindsOverridesPerThread ? [] : processOverrides,
         disableUserMcpServers: !bindsOverridesPerThread,
-        toolRestrictionRequired: params.toolRestriction?.unlistedTools === 'deny',
+        toolRestrictionRequired: mustProveCodexToolRestriction(params.toolRestriction, params.backgroundTask),
         toolRestrictionAllowedMcpServerKeys: [...mcpServerKeys.values()],
       }).then(async (createdClient) => {
         params.host.logger.debug('Codex startup phase', { phase: 'configured_client_ready', elapsedMs: Date.now() - clientStartedAt });
@@ -3140,6 +3142,8 @@ export function createCodexAppServerRuntime(
         cwd: params.directory,
         ...commonFields,
         experimentalRawEvents: true,
+        // A title or commit message is no conversation: keep it out of the person's Codex history.
+        ...(params.backgroundTask ? { ephemeral: true } : {}),
         ...(hostFunctionTools?.length ? { dynamicTools: hostFunctionNamespace ? [{
           type: 'namespace', name: hostFunctionNamespace,
           description: 'Host functions supplied for this conversation.',

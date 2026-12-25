@@ -63,6 +63,7 @@ export type AgentExecutionRunOpenRequest =
     causalPermissionAuthority?: AgentSessionSendRequest['causalPermissionAuthority'];
     /** Same host-resolved policy an Agent session open carries. */
     stateSharing?: AgentSessionOpenRequest['stateSharing'];
+    backgroundTask?: AgentSessionOpenRequest['backgroundTask'];
     /** Exact host-resolved MCP process bindings for this Run open. */
     mcpServers?: AgentSessionOpenRequest['mcpServers'];
     mcpServersStrictMode?: AgentSessionOpenRequest['mcpServersStrictMode'];

@@ -750,6 +750,9 @@ export type AgentSessionOpenRequest =
     /** Conversation carriers omit project instructions and automatic skill catalogs.
      * Advisory prompt delivery only; omission preserves the Agent's coding defaults. */
     promptProfile?: 'conversation';
+    /** Happier's own small text task (a title, a commit message). Its empty tool list asks for
+     * plain text; it is no limit that a person set. Omission keeps the list a limit to enforce. */
+    backgroundTask?: true;
     launchEnvironment?: AgentLaunchEnvironment;
     /** Agent-owned runtime identity, interpreted only by the target Agent. */
     runtimeDescriptorV1?: RuntimeDescriptorV1;

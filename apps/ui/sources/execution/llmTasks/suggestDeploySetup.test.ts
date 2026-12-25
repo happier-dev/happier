@@ -94,7 +94,7 @@ it('uses the first ready online Machine once and checks model output against the
     const start = execute.mock.calls.find(row => row[0] === 'execution.run.start')!;
     // A no-tools task runs in the Machine's home folder, which always exists (F-CWD: `<home>/src` may not).
     expect(start[1]).toMatchObject({ sessionId: null, cwd: '/home/alice', permissionMode: 'no_tools',
-        intentInput: { input: { description: '  Bakery\n', catalog } } });
+        intentInput: { taskId: 'deploy_suggestion', input: { description: '  Bakery\n', catalog } } });
 });
 
 it('observes the same Suggest Run after the initial observation times out', async () => {

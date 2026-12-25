@@ -39,6 +39,7 @@ import { describeOpenedCodexTranscriptSource } from '../../surfaces/sessions/ext
 import { fetchCodexRateLimitResetCredits } from '../../auth/services/quota/rateLimitResetCreditsClient.js';
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
 import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient, resolveCodexHome, type CodexAppServerLaunchPreparation } from './client.js';
+import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
 import { CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY } from '../../cli/supportedRuntime.js';
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
 import {
@@ -1078,7 +1079,7 @@ export async function openCodexNativeAppServerConversation(
       signal: context.signal,
       configOverrides: processOverrides,
       disableUserMcpServers: request.configuration?.unlistedTools === 'deny',
-      toolRestrictionRequired: request.configuration?.unlistedTools === 'deny',
+      toolRestrictionRequired: mustProveCodexToolRestriction(request.configuration, request.backgroundTask),
       toolRestrictionAllowedMcpServerKeys: [...assignInjectedServerKeys(listCodexAppServerMcpServerNames(request.mcpServers ?? {}, request.configuration)).values()],
       // The fork owner already supplies cancellation. Let a slow-but-live Codex initialize instead of
       // converting the generic startup budget into a false native-fork failure.
@@ -1151,6 +1152,7 @@ export async function openCodexNativeAppServerConversation(
     initialNativeSandbox: request.configuration?.nativeSandbox,
     initialPermissionMode: readPermissionMode(request),
     toolRestriction: request.configuration,
+    ...(request.backgroundTask ? { backgroundTask: request.backgroundTask } : {}),
     codeModePreference,
     ...(session?.request.functionTools?.length ? { functionTools: session.request.functionTools } : {}),
     ...(session?.request.promptProfile ? { promptProfile: session.request.promptProfile } : {}),
@@ -1196,7 +1198,7 @@ export async function openCodexNativeAppServerConversation(
           : {}),
       });
     }
-    if (session?.request.kind === 'create') {
+    if (session?.request.kind === 'create' && !request.backgroundTask) {
       // Persist the zero-turn thread for attachment and later inactive controls.
       await runtime.prepareProviderCliAttach();
     }

@@ -642,7 +642,10 @@ file and inherits the shared 1 GiB expanded archive budget. The digest-verified
 Windows x64 `rust-v0.175.0` archive expands to 566,964,961 bytes and its largest
 file is 378,520,880 bytes. Restricted Codex fails closed with
 `codex_tool_restriction_unsupported_runtime` until the App Server can prove the
-session's native tool inventory. Codex 0.175.0's native collaboration switch
+session's native tool inventory. Happier's own small text tasks (titles, dictation cleanup,
+commit messages, memory hints, deployment suggestions, summaries of older Sessions) are no person's
+limit: they run on Codex read-only, without approvals, MCP servers, hooks or a saved Codex
+conversation. Codex 0.175.0's native collaboration switch
 removes its collaboration tools, while the App Server's MCP inventory still
 covers only MCP tools. Shared extraction accounts
 for all members and retains its path, link, count, digest, and decompression

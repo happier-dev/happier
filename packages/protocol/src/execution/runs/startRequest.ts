@@ -31,7 +31,7 @@ import {
   HappierReplayWireMaxSeedCharsSchema,
 } from '../../sessions/replaySeedBudget.js';
 import { LlmTaskRunnerChoiceV1Schema } from '../../llm/tasks/llmTaskRunnerConfigV1.js';
-import { BackgroundExecutionRunTaskIdV1Schema } from '../../llm/tasks/llmTaskRunnerSelection.js';
+import { ExecutionRunOwnTaskIdV1Schema } from '../../llm/tasks/llmTaskRunnerSelection.js';
 import {
   ScmDiffSummaryGenerateInputSchema,
   ScmDiffSummaryGenerateOutputSchema,
@@ -344,7 +344,7 @@ export type ExecutionRunVoiceAgentIntentInputV1 = z.infer<typeof ExecutionRunVoi
 export const EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS = 200_000;
 
 export const ExecutionRunTaskIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
-  taskId: zMini.optional(BackgroundExecutionRunTaskIdV1Schema),
+  taskId: zMini.optional(ExecutionRunOwnTaskIdV1Schema),
   input: zMini.optional(StrictJsonValueSchema),
   resultSchema: zMini.optional(PluginJsonSchemaV2Schema),
 }));
@@ -360,10 +360,12 @@ export const SessionTitleTaskInputV1Schema = lazyZodSchema(() => z.strictObject(
   sessionAgentTargetKey: z.optional(BackendTargetKeyV2InputSchema),
 }));
 
-/** Background task identity, including SCM's existing intent and its Action alias. */
-export function readExecutionRunBackgroundTaskIdV1(value: Readonly<{
+type ExecutionRunTaskSourceV1 = Readonly<{
   intent?: unknown; intentInput?: unknown; runClass?: unknown; ioMode?: unknown;
-}>): 'scm_commit_message' | 'memory_hints' | ExecutionRunTaskIntentInputV1['taskId'] {
+}>;
+
+/** Which of Happier's own small text tasks a Run is, including SCM's existing intent and its Action alias. */
+export function readExecutionRunOwnTaskIdV1(value: ExecutionRunTaskSourceV1): 'scm_commit_message' | 'memory_hints' | ExecutionRunTaskIntentInputV1['taskId'] {
   if ((value.runClass !== undefined && value.runClass !== 'bounded')
     || (value.ioMode !== undefined && value.ioMode !== 'request_response')) return undefined;
   if (value.intent === 'scm_commit_message' || value.intent === 'memory_hints') return value.intent;
@@ -371,7 +373,13 @@ export function readExecutionRunBackgroundTaskIdV1(value: Readonly<{
     || !('taskId' in value.intentInput)) return undefined;
   const taskId = value.intentInput.taskId;
   if (taskId === 'scm_commit_message') return taskId;
-  return BackgroundExecutionRunTaskIdV1Schema.safeParse(taskId).data;
+  return ExecutionRunOwnTaskIdV1Schema.safeParse(taskId).data;
+}
+
+/** The own tasks nobody started. A person asks for the other two, so they stay visible and keep the caller's runner. */
+export function readExecutionRunBackgroundTaskIdV1(value: ExecutionRunTaskSourceV1) {
+  const task = readExecutionRunOwnTaskIdV1(value);
+  return task === 'deploy_suggestion' || task === 'session_replay_summary' ? undefined : task;
 }
 
 export const ExecutionRunAgentIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
