@@ -22,6 +22,12 @@ type MachineServiceEffectOptions = Readonly<{ operation: MachineNativeEffectOper
     /** One Compose member of a project-level watch; the plugin validates it against the watched resource. */
     service?: string }>;
 
+/** Several paths may let go of one observation: it closes once, and a close that failed can be tried again. */
+export function createObservationRelease(close: () => Promise<void> | void): () => Promise<void> {
+    let released: Promise<void> | undefined;
+    return () => released ??= Promise.resolve().then(close).catch(error => { released = undefined; throw error; });
+}
+
 export type MachineManagedServiceHandle = ManagedServiceHandle & Readonly<{
     kind: 'adopted';
     homeServerIdentityId?: string | null;
@@ -122,8 +128,7 @@ export function createMachineManagedServices(input: Readonly<{
     };
     const superviseMachine = async (request: MachineManagedServiceSupervisionInput): Promise<MachineManagedServiceHandle> => {
         let observationTransferred = false;
-        let released: Promise<void> | undefined;
-        const releaseObservation = () => released ??= Promise.resolve().then(request.releaseObservation);
+        const releaseObservation = createObservationRelease(request.releaseObservation);
         try {
             if (input.isRetired() || input.supervisorHost().custodyOwner !== 'daemon'
                 || !request.serverId.trim() || !request.machineId.trim() || !request.isCurrent()) unavailable();

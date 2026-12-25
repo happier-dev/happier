@@ -1,3 +1,4 @@
+import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
 import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
@@ -2010,6 +2011,36 @@ describe('managed-services SVC09 owner', () => {
             await expect(observe('web')).rejects.toMatchObject({ code: 'plugin_managed_service_unavailable' });
             expect(observationReleases).toBe(4);
         } finally { releaseRestart?.(); await pendingRestart?.catch(() => {}); await owner.dispose(); }
+    });
+    it('closes a Project service observation again after its first close failed, and closes it only once when it succeeds', async () => {
+        const { owner } = createLifecycleHarness([], 'daemon');
+        const id = 'a'.repeat(64);
+        const args = ['compose', '--project-name', 'happier-close', '--file', '/release/compose.yaml'];
+        let closes = 0;
+        let current = true;
+        try {
+            const [handle] = await produceEnvironmentProjectServices({ owner, serverId: 'home', specIdentity: 'close', isCurrent: () => current,
+                release: { rootPath: process.cwd(), environmentId: 'production', environmentInstanceId: 'production-target', deploymentId: 'deploy-a',
+                    machineId: 'machine', installationId: 'installation-one', manifestFingerprint: 'exact-commit-a',
+                    assertCurrent: async () => {}, commit: async () => {}, abort: async () => {} },
+                nativeEffects: { keys: [{ kind: 'composeProject', dockerEndpoint: 'engine-close', projectName: 'happier-close' }] },
+                io: { async events() { return { async dispose() {} }; },
+                    async run() { return { exitCode: 0, stdout: JSON.stringify([{ Id: id, State: { Status: 'running', Health: { Status: 'healthy' } },
+                        Config: { Labels: { 'com.docker.compose.project': 'happier-close', 'com.docker.compose.service': 'web' } } }]) }; } },
+                project: { composeArgs: args, services: ['web'], nativeIdsForService: () => [id], nativeFactsForService: () => undefined,
+                    authorizeServiceObserver: () => ({ command: '/docker', args, cwd: '/release', env: {}, async release() {
+                        closes++;
+                        if (closes === 1) throw new Error('Launch lease could not close');
+                    } }) },
+            });
+            expect(owner.listProjectServices()).toEqual([handle]);
+            current = false;
+            await expect(owner.retireProjectServices()).rejects.toThrow();
+            await owner.retireProjectServices();
+            expect(owner.listProjectServices()).toEqual([]);
+            await owner.retireProjectServices();
+            expect(closes).toBe(2);
+        } finally { await owner.dispose(); }
     });
     it('G1 publishes selected materialization facts and refreshes them through the existing binding watch', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-shared-auth-facts-'));

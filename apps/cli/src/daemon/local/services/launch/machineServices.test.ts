@@ -308,6 +308,7 @@ describe('Machine service watch front door', () => {
             if (!revision) throw new Error('Expected the saved watch revision');
             await fixture.registry.projectManagedServices.superviseMachine({ ...target, watch, isCurrent: () => true,
                 async releaseObservation() {
+                    if (releaseAttempted) return;
                     releaseAttempted = true;
                     throw new Error('Native observer connection could not close');
                 }, lifecycle: {
@@ -321,6 +322,9 @@ describe('Machine service watch front door', () => {
             expect(releaseAttempted).toBe(true);
             expect(nativeStops).toBe(0);
             expect(result).toMatchObject({ kind: 'applied' });
+            // A close that failed is tried again; otherwise every later look at this Machine's services would fail with it.
+            await fixture.registry.projectManagedServices.retireMachineServices(target);
+            expect(fixture.registry.projectManagedServices.listMachineServices()).toEqual([]);
         } finally {
             await Promise.allSettled([runtime.dispose()]);
             await fixture.dispose();
@@ -396,11 +400,11 @@ describe('Machine service watch front door', () => {
                 "async function update(key) { const state = await read(); state[key]++; await writeFile(path, JSON.stringify(state)); return state; }",
                 'export function activate(api) {',
                 "api.projectNativeAdapters.register('native', { nativeServiceLifecycle: {",
-                `async discover(machine) { if (machine.serverId !== 'home' || machine.machineId !== 'machine') throw new Error('Wrong native target'); const state = await update('discovers'); if (state.discoveryPauseUrl) await fetch(state.discoveryPauseUrl); return { kind: 'partial', candidates: [{ instance: { adapter: ${JSON.stringify(adapter)}, nativeResourceId: 'user/worker.service' }, name: state.name, observation: { phase: 'running', readiness: 'not_reported', endpoint: null } }], failures: [{ kind: 'unavailable', code: 'second_source_unavailable' }] }; },`,
+                `async discover(machine) { if (machine.serverId !== 'home' || machine.machineId !== 'machine') throw new Error('Wrong native target'); const state = await update('discovers'); if (state.discoveryPauseUrl) await fetch(state.discoveryPauseUrl); return { kind: 'partial', candidates: [{ instance: { adapter: ${JSON.stringify(adapter)}, nativeResourceId: 'user/worker.service' }, name: state.name, observation: { phase: 'running', readiness: 'not_reported', endpoint: state.endpoint ?? null } }], failures: [{ kind: 'unavailable', code: 'second_source_unavailable' }] }; },`,
                 "async inspect() { const state = await update('inspects'); return { phase: state.phase ?? 'running', readiness: 'not_reported', endpoint: state.endpoint ?? null }; },",
                 "async logs(instance, request) { if (request.kind === 'watch') { await update('logWatches'); request.emit({ kind: 'page', page: { sourceRevision: instance.nativeResourceId, text: 'followed native output', nextCursor: null, truncated: false } }); return { async dispose() { const state = await read(); if (state.logDisposalPauseUrl) await fetch(state.logDisposalPauseUrl); await update('logDisposals'); } }; } await update('logs'); return { kind: 'page', page: { sourceRevision: instance.nativeResourceId, text: 'adopted native output', nextCursor: null, truncated: false } }; },",
                 "async accounting(instances) { const state = await update('accountings'); if (state.accountingUncertain) throw Object.assign(new Error('Native accounting cleanup is unconfirmed'), { code: 'plugin_exec_termination_incomplete' }); return { kind: 'sample', samples: instances.map(instance => ({ instance, cpuPercent: null, memoryBytes: 128 })) }; },",
-                "async stop() { const state = await read(); state.controls.push('stop'); const status = state.stopStatus ?? 'stopped'; if (status === 'stopped') state.phase = 'stopped'; await writeFile(path, JSON.stringify(state)); if (state.stopPauseUrl) await fetch(state.stopPauseUrl); return { status }; },",
+                "async stop() { const state = await read(); state.controls.push('stop'); const status = state.stopStatus ?? 'stopped'; if (status === 'stopped') state.phase = 'stopped'; await writeFile(path, JSON.stringify(state)); if (state.stopPauseUrl) await fetch(state.stopPauseUrl); return status === 'unsupported' ? { kind: 'unsupported', code: 'fixture_stop_unsupported' } : { status }; },",
                 '} }); }',
             ].join('\n'));
             await seedCurrentLocalPathPluginFixture({ happyHomeDir, pluginRoot, pluginId, manifestVersion: '1.0.0' });
@@ -775,7 +779,7 @@ describe('Machine service watch front door', () => {
             expect(JSON.parse(await readFile(nativeState, 'utf8')).controls).toEqual([]);
             activeServiceController = serviceController;
             for (const [status, expected] of [
-                ['unsupported', { kind: 'unsupported', reason: 'unsupported' }],
+                ['unsupported', { ok: false, errorCode: 'fixture_stop_unsupported' }],
                 ['accepted', { kind: 'accepted', operation: { operationId: expect.any(String) } }],
                 ['termination_incomplete', { kind: 'outcome_unknown', operation: { operationId: expect.any(String) } }],
             ] as const) {
@@ -1152,8 +1156,9 @@ describe('Machine service watch front door', () => {
             controllerCredentialsCurrent = true;
             const staleLogResult = await staleLogRead;
             expect(staleLogResult).toMatchObject({ ok: false, errorCode: 'service_unavailable' });
+            // The person may still read logs; it is this service's observation that ended.
             expect(await nextResource(followTarget, resourceContext)).toMatchObject({ ok: true, status: 'event',
-                event: { kind: 'error', code: 'expired_resource' } });
+                event: { kind: 'error', code: 'unavailable' } });
             await closeResource(followTarget, resourceContext);
             expect(JSON.parse(await readFile(nativeState, 'utf8'))).toMatchObject({ logWatches: 3, logDisposals: 3 });
             expect(registry.projectManagedServices.listMachineServices()).toEqual([]);
@@ -1171,7 +1176,7 @@ describe('Machine service watch front door', () => {
             } finally { controlHttp.mockRestore(); }
             await reloaded.dispose();
             expect(await nextResource({ ...environmentFollowTarget, waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS }, resourceContext)).toMatchObject({
-                ok: true, status: 'event', event: { kind: 'error', code: 'expired_resource' },
+                ok: true, status: 'event', event: { kind: 'error', code: 'unavailable' },
             });
             expect(environmentLogWatchDisposals).toBe(4);
             expect(environmentStops).toBe(1);

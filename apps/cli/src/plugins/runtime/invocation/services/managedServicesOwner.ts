@@ -127,7 +127,7 @@ import {
     createRunnerManagedProviderBindingLaunchEnvironmentTransformer,
 } from '@/agent/runtime/session/process/runnerManagedProviderBindingMaterialization';
 import { machineServiceNativeIdentityKeyV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
-import { createMachineManagedServices, type MachineManagedServiceHandle, type MachineManagedServiceSupervisionInput,
+import { createMachineManagedServices, createObservationRelease, type MachineManagedServiceHandle, type MachineManagedServiceSupervisionInput,
     type ManagedNativeServiceReference } from './machineManagedServices';
 import { runManagedServiceNativeControl, type ManagedServiceNativeControl } from './managedServiceNativeControl';
 import { resolveSetupScriptServiceEffects, type SetupScriptServiceEffectsInput } from './setupScriptServiceEffects';
@@ -4550,12 +4550,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         recoveredDaemonBoundEnvironment?: true,
     ): Promise<ProjectManagedServiceHandle> {
         let observationTransferred = false;
-        let observationRelease: Promise<void> | undefined;
-        const releaseObservation = (): Promise<void> => {
-            if (request.kind !== 'environment') return Promise.resolve();
-            observationRelease ??= Promise.resolve().then(() => request.releaseObservation());
-            return observationRelease;
-        };
+        const releaseObservation = createObservationRelease(async () => {
+            if (request.kind === 'environment') await request.releaseObservation();
+        });
         const retireAdoptedObservations = async (nativeInstances: readonly ManagedServiceNativeInstanceV1[] | undefined): Promise<void> => {
             if (request.kind !== 'environment' || !nativeInstances?.length) return;
             const transferred = new Set(nativeInstances.map(machineServiceNativeIdentityKeyV1));

@@ -34,6 +34,7 @@ import type { DeploymentServiceExportV1 } from '@happier-dev/protocol/deployment
 import type { Disposable } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceNativeLogReadV1, ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
 import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLogWatchV1 } from '@happier-dev/plugin-sdk/managed-services';
+import { createObservationRelease } from '@/plugins/runtime/invocation/services/machineManagedServices';
 import type { HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import type { MachineNativeEffectKey } from './machineNativeEffectAdmission';
@@ -122,8 +123,7 @@ export async function produceEnvironmentProjectServices(input: Readonly<{
             engineId: nativeProject?.dockerEndpoint,
             environment: { composeService, containerIds: input.project.nativeIdsForService(composeService), facts: input.project.nativeFactsForService(composeService) } });
         const launch = input.project.authorizeServiceObserver();
-        let released: Promise<void> | undefined;
-        const releaseObservation = () => released ??= Promise.resolve().then(() => launch.release());
+        const releaseObservation = createObservationRelease(() => launch.release());
         let transferred = false;
         try {
             native.bindLaunch(launch);
