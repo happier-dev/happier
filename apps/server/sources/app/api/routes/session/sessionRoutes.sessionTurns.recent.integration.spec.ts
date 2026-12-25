@@ -69,4 +69,31 @@ describe('recent committed Session turns (HTTP storage contract)', () => {
             await db.account.deleteMany({ where: { id: { in: [account.id, outsider.id] } } });
         }
     });
+
+    it('tells the owner how each turn of a Session kept outside the Home ended, and nobody else', async () => {
+        const [owner, reader] = await Promise.all([0, 1].map(() => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } })));
+        const session = await db.session.create({ data: { accountId: owner!.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+            currentStorageState: 'machine_only', latestTurnId: 'stopped', latestTurnStatus: 'cancelled' } });
+        try {
+            // Its messages never reach the Home, so its turns name no message number.
+            await db.sessionTurn.create({ data: { sessionId: session.id, turnId: 'stopped', status: 'cancelled',
+                startedAt: 1_000n, updatedAt: 19_000n, terminalAt: 19_000n } });
+            await withAuthenticatedTestApp(app => registerSessionTurnMutationRoute(app), async app => {
+                const read = (userId: string) => app.inject({ method: 'GET', url: `/v1/sessions/${session.id}/turns`, headers: { 'x-test-user-id': userId } });
+                const own = await read(owner!.id);
+                expect(SessionTurnsProjectionV1Schema.parse(own.json())).toMatchObject({ latestTurnId: 'stopped',
+                    turns: [{ turnId: 'stopped', status: 'cancelled', startedAt: 1_000, terminalAt: 19_000 }] });
+                expect((await read(reader!.id)).statusCode).toBe(404);
+                await db.sessionGrant.create({ data: { sessionId: session.id, principalKind: 'account', accountId: reader!.id, createdByAccountId: owner!.id, accessLevel: 'admin' } });
+                expect((await read(reader!.id)).statusCode).toBe(404);
+                // A private copy of an outside conversation still shows no turn it hasn't published.
+                await db.session.update({ where: { id: session.id }, data: { currentStorageState: 'server_partial' } });
+                expect(SessionTurnsProjectionV1Schema.parse((await read(owner!.id)).json()).turns).toEqual([]);
+            });
+        } finally {
+            await db.sessionTurn.deleteMany({ where: { sessionId: session.id } });
+            await db.session.delete({ where: { id: session.id } });
+            await db.account.deleteMany({ where: { id: { in: [owner!.id, reader!.id] } } });
+        }
+    });
 });

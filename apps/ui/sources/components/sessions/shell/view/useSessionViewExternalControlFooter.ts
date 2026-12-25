@@ -192,7 +192,8 @@ export function useSessionViewExternalControlFooter(
           status: externalSessionRuntime.status
             ? {
                 machineOnline: externalSessionRuntime.status.machineOnline,
-                runnerActive: externalSessionRuntime.status.runnerActive,
+                // The computer is asked once, when the page opens. Whether our own Agent runs, the Session itself says, live.
+                runnerActive: takeoverRequired ? externalSessionRuntime.status.runnerActive : session.active === true,
                 activity: externalSessionRuntime.status.activity,
                 canTakeOverDirect:
                   externalSessionRuntime.status.canTakeOverDirect,
@@ -246,6 +247,7 @@ export function useSessionViewExternalControlFooter(
       isHiddenSystemSessionSession,
       requestExternalSessionImport,
       requestExternalSessionTakeoverPreflight,
+      session.active,
       takeoverRequired,
       takeoverWriterSafety,
     ],

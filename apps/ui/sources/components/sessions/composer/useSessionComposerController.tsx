@@ -6360,7 +6360,9 @@ export function useSessionComposerController({
         const composerNotice = resolveSessionComposerNotice({
             blockingQuestionTrayShown: pendingQuestionRequests.length > 0,
             startFailureNoticeShown: startFailureNotice !== null,
-            footerNoticeShown: !footerYieldsToGuardStop && (externalControlFooter !== null || isLocallyAttached),
+            // On a Session of ours the row only offers Import: it says nothing about the work, so the status line still does.
+            footerNoticeShown: !footerYieldsToGuardStop
+                && ((externalControlFooter !== null && externalSessionRuntime.takeoverRequired) || isLocallyAttached),
         });
         const sessionStatusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
             const badges = [...usageLimitRecoveryBadges, ...staleSessionRunnerBadges, ...cliVersionBadges,

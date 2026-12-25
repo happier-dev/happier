@@ -536,9 +536,10 @@ export function isExternalShareableSessionTurnVisible(params: Readonly<{
     row: SessionTurnStoredRow;
     publication: object;
 }>): boolean {
-    if (!isSessionTranscriptShareable(params.publication)) return false;
     const ceiling = resolveSessionTranscriptPublicationCeiling(params.publication);
-    if (ceiling === null) return true;
+    // With its conversation kept outside the Home only its owner is admitted, and no turn has a message number.
+    if (ceiling === null || hasSessionTranscriptPublicationLiveFacts(params.publication)) return true;
+    if (!isSessionTranscriptShareable(params.publication)) return false;
 
     const anchors = parseStoredSessionTurnTranscriptAnchors(params.row.transcriptAnchorsJson);
     if (!anchors || typeof anchors.endSeqInclusive !== "number") return false;

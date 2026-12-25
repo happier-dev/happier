@@ -4972,6 +4972,42 @@ describe('SessionView (direct sessions)', () => {
     });
   });
 
+  it('says that a Direct Session works, offers its Stop, and says Stopped afterwards', async () => {
+    const { directSessionV1: _releasedLink, ...metadata } = storageState.sessions.s1.metadata;
+    // Read once when the page opened, before the Session's own Agent ran.
+    machineDirectSessionStatusGetSpy.mockResolvedValue({ ok: true, machineOnline: true, runnerActive: false,
+      activity: 'idle', canTakeOverDirect: false, canTakeOverPersist: false, canForceStop: false });
+    const now = Date.now();
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      currentStorageState: 'machine_only',
+      active: true, activeAt: now, presence: 'online', thinking: true, thinkingAt: now,
+      latestTurnId: 'turn-1', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+      metadata: {
+        ...metadata,
+        startedBy: 'daemon',
+        externalSessionV1: { v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'vendor-session-1',
+          source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 42 },
+      },
+    };
+
+    const screen = await renderSessionViewAndSettle();
+    const { t } = await import('@/text');
+    expect(findAgentInput(screen).props.showAbortButton).toBe(true);
+    expect(findAgentInput(screen).props.connectionStatus?.text).toBe(t('status.working'));
+    expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl ?? null).toBeNull();
+
+    await act(async () => {
+      storage.getState().applySessions([createSessionFixture({ ...storage.getState().sessions.s1,
+        active: false, presence: now + 1, activeAt: now + 1, thinking: false, thinkingAt: now + 1,
+        latestTurnStatus: 'cancelled', latestTurnStatusObservedAt: now + 1, lifecycleStateReason: 'stopped' })]);
+    });
+    await settleDirectSessionView();
+    expect(findAgentInput(screen).props.showAbortButton).toBe(false);
+    expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl?.materialize).toBeTruthy();
+    expect(findAgentInput(screen).props.connectionStatus?.text).toBe(t('sessionWork.states.stopped'));
+  });
+
   it('does not pass pending user action requests to AgentInput', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
     storage.getState().sessions.s1.agentState = {

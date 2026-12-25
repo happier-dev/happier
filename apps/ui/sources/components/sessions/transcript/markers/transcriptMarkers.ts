@@ -177,6 +177,39 @@ function lastBlockStartingAtOrBefore(blocks: readonly SeqBlock[], seq: number): 
   return found;
 }
 
+/**
+ * A conversation the Home doesn't keep has no row numbers. Its Agent and the host that records the turns run on one
+ * computer, so the last row written during a turn closes it; a turn stopped before a word closes at its own prompt.
+ */
+function lastRowsOfTurnsByTime(
+  items: readonly TranscriptRowShellItem[],
+  turnEnds: readonly TranscriptTurnEndFact[],
+  getMessageById: (messageId: string) => Message | null,
+): readonly { index: number; fact: TranscriptTurnEndFact }[] {
+  const rows: { index: number; at: number; prompt: boolean }[] = [];
+  let groupAt: number | null = null;
+  items.forEach((item, index) => {
+    if (item.kind === 'message') {
+      const message = getMessageById(item.messageId);
+      if (message) rows.push({ index, at: message.createdAt, prompt: message.kind === 'user-text' });
+    } else if (item.kind === 'tool-group-header') {
+      groupAt = item.toolMessageIds.reduce<number | null>((at, id) => getMessageById(id)?.createdAt ?? at, null);
+    } else if (item.kind === 'tool-group-footer' && groupAt !== null) {
+      rows.push({ index, at: groupAt, prompt: false });
+    }
+  });
+  const closed: { index: number; fact: TranscriptTurnEndFact }[] = [];
+  let previousEndedAtMs = 0;
+  for (const fact of [...turnEnds].sort((left, right) => left.endedAtMs - right.endedAtMs)) {
+    const row = rows.findLast(({ at }) => at <= fact.endedAtMs);
+    if (row && (row.at >= fact.endedAtMs - fact.durationMs || (row.prompt && row.at > previousEndedAtMs))) {
+      closed.push({ index: row.index, fact });
+    }
+    previousEndedAtMs = fact.endedAtMs;
+  }
+  return closed;
+}
+
 /** Rows that hold no screen read and never will. A row keeps its identity while its turn is unchanged. */
 const rowsWithoutScreenRead = new WeakSet<TranscriptRowShellItem>();
 
@@ -205,7 +238,7 @@ function holdsScreenRead(item: TranscriptRowShellItem, getMessageById: (messageI
  *   changes card when that card is in the transcript, so the line and the card read as one turn end. A
  *   turn's last row is the last one before the next prompt, the Session's own stop or the next turn's start: its error row and any
  *   tool rows recorded after its end anchor still belong to it. The end anchor must be represented
- *   by a row, a group member, or loaded coverage for an absorbed row.
+ *   by a row, a group member, or loaded coverage for an absorbed row. Rows without a number are matched by time.
  * - A turn whose host died says so after its last row, in place of the duration line. Its end was never recorded,
  *   so in a page of older history it waits until the row after the turn is loaded too.
  * - "Screen changed" where the agent's reads of one person's screen name another screen than the read before:
@@ -301,7 +334,8 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
       openGroup = null;
     }
   }
-  if (blocks.length === 0 && creationRow === null) return items;
+  const closedByTime = blocks.length === 0 && turnEnds.length > 0 ? lastRowsOfTurnsByTime(items, turnEnds, getMessageById) : [];
+  if (blocks.length === 0 && creationRow === null && closedByTime.length === 0) return items;
 
   const before = new Map<number, TranscriptRowShellItem[]>();
   const after = new Map<number, TranscriptRowShellItem[]>();
@@ -317,7 +351,13 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
     if (firstUnread > 0) place(before, blocks[firstUnread]!.first, markerItem('transcript-marker:new', { type: 'new' }));
   }
 
-  for (const fact of turnEnds) {
+  for (const { index, fact } of closedByTime) {
+    if (!fact.cutOff && fact.durationMs < SHORTEST_SHOWN_TURN_MS) continue;
+    place(after, index, markerItem(`transcript-marker:turn-end:${fact.turnId}`, fact.cutOff
+      ? { type: 'turn-cut-off', issue: fact.cutOff }
+      : { type: 'turn-end', outcome: fact.outcome, durationMs: fact.durationMs, joinsChanges: false }));
+  }
+  for (const fact of closedByTime.length > 0 ? EMPTY_TURN_ENDS : turnEnds) {
     const until = fact.nextTurnStartSeq ?? Number.POSITIVE_INFINITY;
     if (fact.cutOff && fact.endSeq !== null) {
       let last = lastBlockStartingAtOrBefore(blocks, fact.endSeq);

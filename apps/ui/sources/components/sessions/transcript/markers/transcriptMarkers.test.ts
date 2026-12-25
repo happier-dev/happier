@@ -465,6 +465,28 @@ describe('transcript markers', () => {
     }))).toEqual(['m1', 'm2', 'transcript-marker:turn-end:turn-1']);
   });
 
+  it('ends each turn by its time in a conversation the Home does not keep, whose rows have no number', () => {
+    const outside = (message: Message, createdAt: number): Message => ({ ...message, seq: undefined, createdAt });
+    const turnEnds = projectTranscriptTurnEnds([
+      { turnId: 'finished', status: 'completed', startedAt: 10_000, updatedAt: 20_000, terminalAt: 20_000 },
+      { turnId: 'stopped', status: 'cancelled', startedAt: 30_000, updatedAt: 48_000, terminalAt: 48_000 },
+      { turnId: 'stopped-before-a-word', status: 'cancelled', startedAt: 60_000, updatedAt: 64_000, terminalAt: 64_000 },
+      { turnId: 'answer-not-read-yet', status: 'completed', startedAt: 70_000, updatedAt: 75_000, terminalAt: 75_000 },
+    ]);
+    const place = (messages: Message[]) => {
+      const { rows, getMessageById } = rowsFor(messages);
+      return shape(insertTranscriptMarkers({ items: rows, sessionId: 's1', getMessageById, viewerScope: null, newDividerAfterSeq: null, turnEnds }));
+    };
+    const stopped = [outside(user(3), 29_900), outside(tool(4, 'Bash'), 31_000), outside(tool(5, 'Read'), 32_000)];
+    expect(place([outside(user(1), 9_900), outside(agent(2), 11_000), ...stopped, outside(user(6), 59_900)])).toEqual([
+      'm1', 'm2', 'transcript-marker:turn-end:finished',
+      'm3', 'tool-group-header', 'tool-group-footer', 'transcript-marker:turn-end:stopped',
+      'm6', 'transcript-marker:turn-end:stopped-before-a-word',
+    ]);
+    // Older turns wait until their own rows are read.
+    expect(place(stopped)).toEqual(['m3', 'tool-group-header', 'tool-group-footer', 'transcript-marker:turn-end:stopped']);
+  });
+
   it('closes after the whole collapsed tool group when a member represents the closing anchor', () => {
     const turnEnds = projectTranscriptTurnEnds([
       { turnId: 'turn-1', status: 'completed', startedAt: 0, updatedAt: 4_000, terminalAt: 4_000,
