@@ -630,10 +630,10 @@ describe('executeBoundedBackendRun', () => {
     });
 
     expect(prompts).toHaveLength(2);
-    expect(prompts[1]).toContain('return ONLY valid JSON');
+    expect(prompts[1]).toContain('Return ONLY valid JSON');
     expect(prompts[1]).toContain(JSON.stringify(buildNativeReviewOutputSchema(undefined)));
     expect(prompts[1]).not.toContain('Do not run any tools.');
-    expect(prompts[1]).toContain('If you have not yet inspected the workspace or gathered enough evidence');
+    expect(prompts[1]).toContain('because evidence is missing');
     expect(finishRun).toHaveBeenCalledWith(
       runId,
       expect.objectContaining({ status: 'succeeded' }),

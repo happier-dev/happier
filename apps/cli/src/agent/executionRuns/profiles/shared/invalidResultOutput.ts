@@ -25,6 +25,24 @@ export function describeUnreadableAnswer(intent: 'delegate' | 'plan' | 'review',
   return rawText.trim() ? `Invalid ${intent} output (expected strict JSON).` : 'The Agent ended its turn without an answer.';
 }
 
+/**
+ * Asks once more for a structured answer. An Agent can end its turn in the middle of the work, for example at a refused
+ * tool, so it may finish first: wrapping half a sentence as the result would report work that wasn't done.
+ */
+export function buildMissingResultPrompt(guidance: string, rawText: string): string {
+  return [
+    'Your previous response did not include the required final JSON object.',
+    'If you finished the task, put your complete answer into the required JSON now.',
+    'If you had not finished, for example because evidence is missing or a tool was refused, finish it first with the tools you may use.',
+    'Return ONLY valid JSON (parsable by JSON.parse).',
+    'Do not wrap it in markdown code fences. Do not include any extra text before or after the JSON.',
+    guidance,
+    '',
+    'Content to convert:',
+    rawText,
+  ].join('\n');
+}
+
 export function invalidProfileResultOutput(lead: string, decoded: ResultDecodeFailure): ExecutionRunProfileBoundedCompleteResult {
   const { message, ...error } = describeInvalidProfileResult(decoded, lead);
   return {

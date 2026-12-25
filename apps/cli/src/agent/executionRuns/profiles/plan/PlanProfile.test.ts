@@ -191,9 +191,10 @@ describe('PlanProfile', () => {
       },
     });
 
-    expect(prompt).toContain('Do not run any tools. Return ONLY valid JSON');
-    expect(prompt).toContain('"sections": [{ "title": "Steps", "items": ["Step 1"] }]');
-    expect(prompt).toContain('"recommendedBackendId": "backend-id"');
+    expect(prompt).toContain('finish it first with the tools you may use');
+    expect(prompt).not.toContain('Do not run any tools');
+    expect(prompt).toContain('Return ONLY valid JSON');
+    expect(prompt).toContain('"sections": [{ "title": "string"');
     expect(prompt).not.toContain('"recommendedBackendId": "claude"');
     expect(prompt).toContain('not json');
 

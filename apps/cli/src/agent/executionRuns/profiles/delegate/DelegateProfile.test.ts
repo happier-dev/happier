@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { DelegateDeliverableV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
+
 import { DelegateProfile } from './DelegateProfile';
 
 describe('DelegateProfile', () => {
@@ -348,10 +350,23 @@ describe('DelegateProfile', () => {
       },
     });
 
-    expect(prompt).toContain('Do not run any tools. Return ONLY valid JSON');
-    expect(prompt).toContain('"deliverables": [{ "id": "d1", "title": "Deliverable", "details": "Optional details" }]');
+    // An Agent whose turn ended at a refused tool goes on with its task instead of wrapping half a sentence.
+    expect(prompt).toContain('finish it first with the tools you may use');
+    expect(prompt).not.toContain('Do not run any tools');
+    expect(prompt).toContain('Return ONLY valid JSON');
+    expect(prompt).toContain('"deliverables": [{ "id": "string"');
     expect(prompt).toContain('not json');
 
     expect(DelegateProfile.computeSidechainStreamText?.({ fullText: 'Delegate prose\n{"summary":"Ok","deliverables":[]}' })).toBe('Delegate prose');
+  });
+
+  it('tells the Agent that only its JSON result is passed on, and how long one text may be', () => {
+    const prompt = DelegateProfile.buildFollowUpPrompt?.('Write the handbook.') ?? '';
+    const deliverable = (length: number) => ({ id: 'd1', title: 'Handbook', details: 'x'.repeat(length) });
+
+    expect(prompt).toContain('Only this JSON object reaches whoever asked');
+    const limit = Number(/at most ([\d,]+) characters/.exec(prompt)?.[1]?.replace(',', ''));
+    expect(DelegateDeliverableV1Schema.safeParse(deliverable(limit)).success).toBe(true);
+    expect(DelegateDeliverableV1Schema.safeParse(deliverable(limit + 1)).success).toBe(false);
   });
 });

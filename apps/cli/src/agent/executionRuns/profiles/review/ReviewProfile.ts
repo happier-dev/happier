@@ -12,6 +12,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 import { buildReviewGuidanceBlock, buildStandardReviewPrompt } from '../../../reviews/prompt/buildStandardReviewPrompt';
 import { normalizeStrictJsonReviewOutput } from '../../../reviews/normalize/normalizeStrictJsonReviewOutput';
+import { buildMissingResultPrompt } from '../shared/invalidResultOutput';
 import { createStructuredSidechainTextProjection, stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
 import { resolveReviewScmScope } from '../../../reviews/scope/resolve';
 import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
@@ -176,16 +177,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
   onTerminal: (params) => requestsWalkthrough(params.start.intentInput) ? ScmDiffSummaryProfile.onTerminal!(params) : null,
   createSidechainStreamText: () => createStructuredSidechainTextProjection(REVIEW_OUTPUT_KEYS),
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText, REVIEW_OUTPUT_KEYS),
-  buildInvalidOutputRepairPrompt: ({ rawText }) => [
-    'Your previous response did not include the required final JSON object.',
-    'If you have already completed the review, convert your conclusions into the required JSON now.',
-    'If you have not yet inspected the workspace or gathered enough evidence, continue the review first using the available read-only tools, then return ONLY valid JSON (parsable by JSON.parse).',
-    'Do not wrap it in markdown code fences. Do not include any extra text before or after the JSON.',
-    buildReviewGuidanceBlock(),
-    '',
-    'Content to convert:',
-    rawText,
-  ].filter((line) => line.length > 0).join('\n'),
+  buildInvalidOutputRepairPrompt: ({ rawText }) => buildMissingResultPrompt(buildReviewGuidanceBlock(), rawText),
   listAvailableActionIds: ({ structuredMeta, start }) => {
     const findings = readRetainedReviewFindings({ ...start, structuredMeta: structuredMeta ?? undefined });
     if (!findings) return [];

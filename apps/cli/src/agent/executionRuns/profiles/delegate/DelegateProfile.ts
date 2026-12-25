@@ -13,7 +13,7 @@ import type {
   ExecutionRunStructuredOutputRecovery,
 } from '../ExecutionRunIntentProfile';
 import { redactTranscriptSecrets, redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
-import { describeUnreadableAnswer } from '../shared/invalidResultOutput';
+import { buildMissingResultPrompt, describeUnreadableAnswer } from '../shared/invalidResultOutput';
 import { parseTrailingJsonObject } from '../shared/parseTrailingJsonObject';
 import { deriveLooseDelegateDeliverables } from '../shared/deriveLooseDelegateDeliverables';
 import { stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
@@ -33,6 +33,7 @@ function buildDelegateGuidanceBlock(): string {
     'Output requirements (MANDATORY):',
     '- End your response with a single JSON object (no markdown fences).',
     '- The JSON must be the last thing in the output.',
+    '- Only this JSON object reaches whoever asked, so put your complete answer in it. Longer text goes in `details`, at most 20,000 characters each.',
     '',
     'JSON schema (required keys):',
     '{',
@@ -212,19 +213,7 @@ export const DelegateProfile: ExecutionRunIntentProfile = {
   buildPrompt: (params) => buildDelegatePrompt(params.instructions),
   buildFollowUpPrompt: buildDelegatePrompt,
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText),
-  buildInvalidOutputRepairPrompt: ({ rawText }) => [
-    'Your previous response did not include the required final JSON object.',
-    'Do not run any tools. Return ONLY valid JSON (parsable by JSON.parse).',
-    'Do not wrap it in markdown code fences. Do not include any extra text before or after the JSON.',
-    'Return a single JSON object with this shape:',
-    '{',
-    '  "summary": "Ok",',
-    '  "deliverables": [{ "id": "d1", "title": "Deliverable", "details": "Optional details" }]',
-    '}',
-    '',
-    'Content to convert:',
-    rawText,
-  ].join('\n'),
+  buildInvalidOutputRepairPrompt: ({ rawText }) => buildMissingResultPrompt(buildDelegateGuidanceBlock(), rawText),
   onBoundedComplete: ({ start, rawText, finishedAtMs, structuredOutputRecovery }) =>
     normalizeDelegateBoundedCompletion({
       runId: start.runId,

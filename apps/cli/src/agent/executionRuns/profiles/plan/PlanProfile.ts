@@ -10,7 +10,7 @@ import type {
   ExecutionRunStructuredOutputRecovery,
 } from '../ExecutionRunIntentProfile';
 import { redactTranscriptSecrets, redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
-import { describeUnreadableAnswer } from '../shared/invalidResultOutput';
+import { buildMissingResultPrompt, describeUnreadableAnswer } from '../shared/invalidResultOutput';
 import { parseTrailingJsonObject } from '../shared/parseTrailingJsonObject';
 import { deriveLoosePlanSections } from '../shared/deriveLoosePlanSections';
 import { stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
@@ -187,22 +187,7 @@ export const PlanProfile: ExecutionRunIntentProfile = {
   buildPrompt: (params) => buildPlanPrompt(params.instructions),
   buildFollowUpPrompt: buildPlanPrompt,
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText),
-  buildInvalidOutputRepairPrompt: ({ rawText }) => [
-    'Your previous response did not include the required final JSON object.',
-    'Do not run any tools. Return ONLY valid JSON (parsable by JSON.parse).',
-    'Do not wrap it in markdown code fences. Do not include any extra text before or after the JSON.',
-    'Return a single JSON object with this shape:',
-    '{',
-    '  "summary": "Ok",',
-    '  "sections": [{ "title": "Steps", "items": ["Step 1"] }],',
-    '  "risks": [],',
-    '  "milestones": [],',
-    '  "recommendedBackendId": "backend-id"',
-    '}',
-    '',
-    'Content to convert:',
-    rawText,
-  ].join('\n'),
+  buildInvalidOutputRepairPrompt: ({ rawText }) => buildMissingResultPrompt(buildPlanGuidanceBlock(), rawText),
   onBoundedComplete: ({ start, rawText, finishedAtMs, structuredOutputRecovery }) =>
     normalizePlanBoundedCompletion({
       runId: start.runId,

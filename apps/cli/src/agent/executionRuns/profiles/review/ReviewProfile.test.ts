@@ -770,7 +770,7 @@ describe('ReviewProfile', () => {
     });
 
     expect(prompt).toContain('Your previous response did not include the required final JSON object.');
-    expect(prompt).toContain('continue the review first using the available read-only tools');
+    expect(prompt).toContain('finish it first with the tools you may use');
     expect(prompt).toContain('not json');
 
     expect(
