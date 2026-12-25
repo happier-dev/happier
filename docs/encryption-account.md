@@ -2422,8 +2422,9 @@ open a Project for the person yet. The person who owns that Machine can see what
 was sent. The person's earlier consent to a repository's setup steps comes with
 the rows as a digest of the reviewed steps (`trustedSetup`). The Machine works
 out the digest of its own copy and runs the steps only when both are the same,
-for that Project only. Otherwise it asks, and shows the steps. It never uses its
-owner's consent. A consent the person gives there is saved by their own App.
+for that Project only. Otherwise it asks, and shows the steps, unless the person's
+own Action choices, which their App sent there, say not to ask. It never uses its
+owner's consent or choices. A consent the person gives there is saved by their own App.
 A Session's start brings the consent too. A Session that runs there without the
 person's sign-in can't ask: on a Restricted Machine, or when it was started with
 an API key. It leaves out tools and setup steps that the person hasn't agreed to

@@ -35,6 +35,8 @@ import { performance } from 'node:perf_hooks';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 
 describe('current Project setup effect and preparation admission', () => {
     function requesterIdentity(actorAccountId = 'approving-user') {
@@ -983,6 +985,42 @@ describe('current Project setup effect and preparation admission', () => {
         const plan = await reviewed(unattended);
         trustTransport(plan.reviewedEffectDigest);
         expect(await prepareProjectSetup(unattended)).toMatchObject({ kind: 'prepared', consent: 'trusted' });
+    });
+
+    it("follows an encrypted guest's own answer about setup steps on another person's computer", async () => {
+        const { input } = await fixture({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
+        const guest = (accountId: string) => {
+            const facts = { accountId, serverId: 'home', accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true };
+            const rows = { workspaceRefs: [input.workspace] };
+            const authorization = { ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-root', binding: { accountId,
+                authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home-identity', machineId: 'machine-a', custodianAccountId: 'owner',
+                installationId: 'installation', actionId: 'projects.prepare', requestId: 'guest-setup', requestEnvelopeDigest: 'a'.repeat(43),
+                target: { kind: 'machine', machineId: 'machine-a' }, accountEncryptionMode: 'e2ee' } }),
+                requesterAccountProjection: { ...facts, projectRequestRows: { sent: rows, current: rows.workspaceRefs }, readArtifact: async () => null,
+                    projectAccountRowCipher: { open: () => { throw new Error('closed on this computer'); } } },
+                requesterHttpProjection: { ...facts, serverIdentityId: 'home-identity', serverHttpBaseUrl: 'https://requester.example',
+                    createRequestHeaders: async () => ({}) } } satisfies ExternalActionExecutionAuthorizationV1;
+            // The settings beside the call are the computer owner's, who isn't asked about anything.
+            return { ...input, requester: { authorization, effectActionId: 'projects.prepare' as const, serverHttpBaseUrl: 'https://requester.example' },
+                approvalContext: { surface: 'agent' as const, actionsSettings: normalizeActionsSettingsV1({
+                    v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.prepare': ['agent'] } }) } };
+        };
+        const choose = (accountId: string, settingsVersion: number, settings: unknown) => rememberRequesterActionChoices(accountId, {
+            settingsVersion, settings: normalizeActionsSettingsV1(settings) });
+        const asks = { kind: 'pendingApproval', code: 'project_setup_consent_required' };
+
+        // Nothing of theirs is known here yet, or they kept the usual question.
+        expect(await prepareProjectSetup(guest('guest-setup-choices'))).toMatchObject(asks);
+        choose('guest-setup-choices', 1, { v: 1, actions: {} });
+        expect(await prepareProjectSetup(guest('guest-setup-choices'))).toMatchObject(asks);
+
+        choose('guest-setup-choices', 2, { v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.prepare': ['agent'] } });
+        expect(await prepareProjectSetup(guest('guest-setup-choices'))).toMatchObject({ kind: 'prepared', consent: 'thisTime' });
+        expect(await prepareProjectSetup({ ...guest('guest-setup-choices'), requireRememberedConsent: true })).toMatchObject(asks);
+        expect(await prepareProjectSetup(guest('another-guest-setup-choices'))).toMatchObject(asks);
+
+        choose('guest-setup-choices', 3, { v: 1, actions: { 'projects.prepare': { approvalRequiredSurfaces: ['agent'] } } });
+        expect(await prepareProjectSetup(guest('guest-setup-choices'))).toMatchObject(asks);
     });
 
     it('binds an explicit cleanup skip to the current reviewed teardown effect before honoring it', async () => {

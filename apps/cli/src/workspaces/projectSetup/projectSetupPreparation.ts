@@ -39,6 +39,7 @@ import { createProjectSetupTrustClient, type ProjectCheckoutTeardownConsent } fr
 import { createProjectSetupSuccessStore, type ProjectSetupSuccessBasis } from './projectSetupSuccess';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { performance } from 'node:perf_hooks';
@@ -594,8 +595,13 @@ async function readReviewedProjectSetupReadiness(input: ProjectSetupPreparationI
     }
 }
 
-/** Shared requester-bound settings input for Project setup and service-effect review. */
-export function readProjectActionApprovalSettings(input: Pick<ProjectSetupPreparationInput, 'approvalContext' | 'requester' | 'requesterContentCredentials' | 'secretEnvironment'>): ActionsSettingsV1 {
+/** The person's own Action settings for Project setup. Null: this computer can't open them, and their App sent no choices yet. */
+export function readProjectActionApprovalSettings(input: Pick<ProjectSetupPreparationInput, 'approvalContext' | 'requester' | 'requesterContentCredentials' | 'secretEnvironment'>): ActionsSettingsV1 | null {
+    const root = input.requester.authorization;
+    if (root?.requesterAccountProjection?.projectRequestRows) {
+        const choices = readRequesterActionChoices(root.binding.accountId);
+        return choices ? normalizeActionsSettingsV1(choices.settings) : null;
+    }
     const admitted = input.approvalContext?.actionsSettings;
     if (admitted) return admitted;
     const requester = readRequesterAccountActionContext(input.requester.authorization);
@@ -683,10 +689,8 @@ export async function admitReviewedProjectSetup(input: ProjectSetupPreparationIn
             // Script held while a separately reviewed This time setup completed.
             consent = 'completed';
         } else {
-            // A computer that can't read the person's settings counts only the yes their own device sent.
-            const rememberedOnly = input.requester.authorization?.requesterAccountProjection?.projectRequestRows
-                || input.requireRememberedConsent;
-            if (!rememberedOnly && !isApprovalRequiredByActionsSettings('projects.prepare', readProjectActionApprovalSettings(input), input.approvalContext)) {
+            const settings = input.requireRememberedConsent ? null : readProjectActionApprovalSettings(input);
+            if (settings && !isApprovalRequiredByActionsSettings('projects.prepare', settings, input.approvalContext)) {
                 // The person's policy permits this invocation; it does not write a
                 // Project trust grant or turn an agent into an approving user.
                 consent = 'thisTime';
