@@ -1344,7 +1344,10 @@ describe('runHostSessionRuntime', () => {
       initialProviderSessionId: 'resumed-native-session', initialModelId: 'claude-haiku-4-5', initialEffort: 'low',
       publishTranscriptMessages: true,
     }), { kind: 'resume', providerSessionId: 'resumed-native-session', sessionId: harness.session.sessionId, cwd: '/tmp/workspace' }, context);
-    const runtime = createNativeAgentSessionOperations(native, harness.session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+    // The host opens the Agent in the Session's permission and tells its operations so.
+    const openedIn = { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: 'default' as const, updatedAtMs: 0 }, options: {} };
+    const runtime = createNativeAgentSessionOperations(native, harness.session.sessionId, undefined, undefined, undefined, openedIn, undefined, {
       context, cwd: '/tmp/workspace', connectedAccounts: [], capabilities: { open: ['resume'], delivery: ['newTurn'], cancel: true },
       cancellation: { declared: true }, configuration: { declared: false }, compaction: { capability: null },
     }, publications);

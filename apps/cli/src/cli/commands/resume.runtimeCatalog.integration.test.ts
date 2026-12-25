@@ -1021,7 +1021,7 @@ describe('happier resume', () => {
     }
   });
 
-  it('fails direct terminal resume typed instead of using the raw qualified-group mutation without the daemon switch owner', async () => {
+  it('leaves the choice in an account pool to the daemon and says why it was refused', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-resume-group-owner-home-'));
     const directory = await mkdtemp(join(tmpdir(), 'happier-resume-group-owner-dir-'));
     const previousHome = process.env.HAPPIER_HOME_DIR;
@@ -1165,35 +1165,13 @@ describe('happier resume', () => {
         daemonControlClientModule,
         'admitDaemonForegroundAgentRuntime',
       ).mockResolvedValue({
-        ok: true,
-        capability: {
-          attemptId: 'attempt-resume-group-owner',
-          admissionFilePath: '/private/foreground-admission.json',
-          bootstrapFilePath: '/private/foreground-bootstrap.json',
-          authorityFilePath: '/private/foreground-authority.json',
-          descriptor: {
-            v: 1,
-            pluginId: 'happier.agent.codex',
-            pluginVersion: '1.0.0',
-            agentId: 'codex',
-            backendId: 'codex',
-            occurrenceId: 'occurrence:happier.agent.codex:1',
-            sourceCustody: {
-              kind: 'managed',
-              immutableGenerationId: 'generation-1',
-              installSource: 'localPath',
-            },
-          },
+        ok: false,
+        error: {
+          kind: 'launch_error',
+          code: 'connected_service_auth_group_authority_resolution_unavailable',
+          message: 'The account pool codex-main cannot be used right now.',
         },
-        launchPolicy: {
-          reservedEnvironmentVariableNames: [],
-          profileSecretRequirementNamesMissingBinding: [],
-        },
-      } as never);
-      const foregroundReleaseSpy = vi.spyOn(
-        daemonControlClientModule,
-        'releaseDaemonForegroundAgentRuntime',
-      ).mockResolvedValue(undefined);
+      });
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       restoreSpies.push(
         () => readCredentialsSpy.mockRestore(),
@@ -1201,7 +1179,6 @@ describe('happier resume', () => {
         () => bootstrapSpy.mockRestore(),
         () => ensureDaemonSpy.mockRestore(),
         () => foregroundAdmissionSpy.mockRestore(),
-        () => foregroundReleaseSpy.mockRestore(),
         () => errorSpy.mockRestore(),
       );
 
@@ -1213,10 +1190,12 @@ describe('happier resume', () => {
       })).rejects.toThrow('process.exit(1)');
 
       expect(foregroundAdmissionSpy).toHaveBeenCalledTimes(1);
-      expect(foregroundReleaseSpy).toHaveBeenCalledTimes(1);
+      expect(foregroundAdmissionSpy.mock.calls[0]![0]).toMatchObject({ connectedServices: { bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': { selection: 'group', groupId: 'codex-main' },
+      } } });
       expect(rawGroupMutationRequests).toBe(0);
       const output = errorSpy.mock.calls.flat().join('\n');
-      expect(output).toContain('Connected service auth group switch coordinator unavailable (openai-codex/codex-main)');
+      expect(output).toContain('The account pool codex-main cannot be used right now.');
       expect(output).not.toContain('The Agent runtime cannot use this Provider binding.');
       expect(output).not.toContain('provider_agent_runtime_unsupported');
       expect(exitSpy).toHaveBeenCalledWith(1);
