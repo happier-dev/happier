@@ -239,6 +239,8 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                 : null;
         return other?.workspaceRef && tryBuildWorkspaceCacheKey(other.workspaceRef) === targetKey;
     }) ?? null : null;
+    // While this form's own link is being made, and once it is, the link found here is that one.
+    const alreadyLinked = phase === 'idle' && !replacement ? existing : null;
 
     // A Git link needs a checkout already in the folder to "use"; an empty or missing folder can only be
     // prepared, so that is the effective choice while the folder is such (the person's own choice returns
@@ -481,13 +483,13 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
         <ModalCardFooterActions cancel={{ onPress: props.onClose, ...(phase === 'linked' ? { title: t('common.done') } : {}) }}>
             <RoundButton
                 testID="workspace-sync-add-machine-submit"
-                title={replacement ? t('workspaceSync.replace.action') : existing ? t('workspaceSync.diagnostics.title') : pendingApprovalId ? t('sessionHandoff.targetApproval.title') : t('settings.addMachine')}
+                title={replacement ? t('workspaceSync.replace.action') : alreadyLinked ? t('workspaceSync.diagnostics.title') : pendingApprovalId ? t('sessionHandoff.targetApproval.title') : t('settings.addMachine')}
                 onPress={() => void submit()}
                 disabled={Boolean(blockedReason) || busy || phase === 'linked' || inspectRequired}
                 accessibilityHint={blockedReason ?? undefined}
             />
         </ModalCardFooterActions>
-    ), [blockedReason, busy, existing, inspectRequired, pendingApprovalId, phase, props.onClose, submit]);
+    ), [alreadyLinked, blockedReason, busy, inspectRequired, pendingApprovalId, phase, props.onClose, submit]);
     const chrome = React.useMemo(() => ({
         kind: 'card',
         title: t(replacement ? 'workspaceSync.replace.title' : 'settings.addMachine'),
@@ -572,7 +574,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                     testIdPrefix="workspace-sync-add-machine"
                 />
             </ExpandableItem>
-            {existing && !replacement ? <Item title={t('settingsSession.handoff.workspaceMode.relationshipSelected')} mode="info" /> : null}
+            {alreadyLinked ? <Item title={t('settingsSession.handoff.workspaceMode.relationshipSelected')} mode="info" /> : null}
             {statusLine ? (
                 <SurfaceStateCard
                     testID="workspace-sync-add-machine-status"

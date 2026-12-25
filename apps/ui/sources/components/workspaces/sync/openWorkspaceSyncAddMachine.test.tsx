@@ -757,8 +757,20 @@ describe('Project Add machine modal', () => {
     it('keeps an acknowledged committed result visible when the modal is dismissed', async () => {
         confirmModal.mockResolvedValueOnce(true);
         const modal = await startAddMachineLink();
+        // The new link's own rows arrive while the form waits: it is this link, not one that was already there.
+        const base = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        await act(async () => { applyProjectAccountRowsFixture(storage, {
+            workspaceRefs: [{ ...source(), createdAtMs: 1 },
+                { id: 'target-ref', serverId: workspace.serverId, machineId: 'machine-b', rootPath: '/target', createdAtMs: 1 }],
+            relationships: [{ v: 1, relationshipId: 'created-relationship', controllerMachineId: 'machine-a',
+                alphaWorkspaceRefId: source().id, betaWorkspaceRefId: 'target-ref', mode: 'keep_synced',
+                contentPolicy: { ...base, policyDigest: computeWorkspaceSyncPolicyDigest(base) }, enabled: true, createdAtMs: 1, updatedAtMs: 1 }],
+        }); });
+        expect(modal.screen.getTextContent()).not.toContain('settingsSession.handoff.workspaceMode.relationshipSelected');
         await act(async () => { pendingCreate.resolve(committedLink()); });
         await vi.waitFor(() => expect(modal.screen.getTextContent()).toContain('workspaceSync.state.watching'));
+        expect(modal.screen.getTextContent()).not.toContain('settingsSession.handoff.workspaceMode.relationshipSelected');
+        expect(modal.submit().props).toMatchObject({ title: 'settings.addMachine', disabled: true });
         expect(statusLine(modal.screen)?.props).toMatchObject({ kind: 'success', accessibilitySemantics: 'status' });
         expect(modal.config.onDismissRequest('shared')).toBe(true);
         expect(modal.onClose).not.toHaveBeenCalled();
