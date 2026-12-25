@@ -9,6 +9,7 @@ import { setup } from './test-setup'
  */
 export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[]>> = {
   'src/cli/commands/plugins.runtimeCatalog.integration.test.ts': ['@happier-dev/plugin-sdk', '@happier-dev/triage-protocol', '@happier-dev/triage-sources'],
+  'src/daemon/agentRuntime/runnerManagedProviderPublicHandoff.composed.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/mcp/startHappyServer.agentComposition.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/bundleDaemonRuntime.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/sourceModule.integration.test.ts': ['@happier-dev/plugin-sdk'],

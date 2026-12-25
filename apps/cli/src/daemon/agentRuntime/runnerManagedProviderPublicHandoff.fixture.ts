@@ -26,6 +26,8 @@ export const PUBLIC_HANDOFF_AGENT_ID = 'public-handoff-agent';
 export const PUBLIC_HANDOFF_PROVIDER_ID = 'gateway';
 export const PUBLIC_HANDOFF_AGENT_SYSTEM_TOOL_ID =
     'public-handoff-agent-cli';
+export const PUBLIC_HANDOFF_AGENT_EXECUTABLE_NAME = process.platform === 'win32'
+    ? 'public-handoff-agent-cli.cmd' : 'public-handoff-agent-cli';
 export const PUBLIC_HANDOFF_AGENT_PROVIDER_ENV_KEY =
     'PUBLIC_PROVIDER_TOKEN';
 export const PUBLIC_HANDOFF_PROVIDER_BEARER_ENV_KEY =
@@ -149,7 +151,7 @@ export async function writePublicHandoffAgentPluginFixture(input: Readonly<{
         '  },',
         '  systemTools: {',
         `    ${JSON.stringify(PUBLIC_HANDOFF_AGENT_SYSTEM_TOOL_ID)}: { title: 'Public handoff Agent CLI',`,
-        `      executableNames: [${JSON.stringify(process.platform === 'win32' ? 'node.exe' : 'node')}] },`,
+        `      executableNames: [${JSON.stringify(PUBLIC_HANDOFF_AGENT_EXECUTABLE_NAME)}] },`,
         '  },',
         '});',
         'export const manifest = plugin.manifest;',

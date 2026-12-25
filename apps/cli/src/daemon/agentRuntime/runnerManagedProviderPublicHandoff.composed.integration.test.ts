@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import {
     chmod,
@@ -10,12 +11,12 @@ import {
     writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
-import { applyModelIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type {
     AgentRuntime,
     AgentSessionOpenRequest,
@@ -34,11 +35,16 @@ import {
     buildBackendTargetKeyV2,
     DEFAULT_PROVIDER_SETTINGS_V1,
     ProviderConnectionIdSchema,
+    splitProviderSettingsV1,
     ProviderSettingsV1Schema,
     type ProviderModelDescriptorV1,
 } from '@happier-dev/protocol';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
+import { CANONICAL_DAEMON_STATE_BASENAME } from '@/daemon/ownership/daemonOwnershipPaths';
+import { ApiClient } from '@/api/api';
+import { ApiMachineClient } from '@/api/apiMachine';
 import {
     createNativeAgentRuntimeSessionPlanFixture as createNativeAgentRuntimeSessionPlan,
 } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
@@ -60,13 +66,20 @@ import {
     AGENT_RUNTIME_DAEMON_SERVICES_PATH,
     AgentRuntimeDaemonServiceRequestV1Schema,
 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { AgentRuntimeRunnerBootstrapV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import {
     createAgentRuntimeDaemonServiceAuthorityPath,
 } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import {
     refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority,
 } from '@/daemon/agentRuntime/refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority';
+import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { startDaemonControlServer } from '@/daemon/controlServer';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { writePrivateBearerFile } from '@/daemon/privateBearerFile';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createInstalledProjectFiniteRuntime } from '@/daemon/startup/createInstalledProjectFiniteRuntime';
 import {
     startDaemonSessionControlRuntime,
 } from '@/daemon/startup/startDaemonSessionControlRuntime';
@@ -104,13 +117,25 @@ import {
     createRuntimeProviderSpawnAuthorizationAttempt,
 } from '@/providers/spawn/authorize';
 import {
+    commitActiveProviderConnectionsCatalog,
+    getActiveAccountSettingsSnapshotLifetimeToken,
     resetActiveAccountSettingsSnapshotForTests,
     setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {
+    createAccountEncryptionCurrentnessFixture,
     createMutableApiSessionClientFixture,
+    createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
+import { createPlainPublishedMachineFixture } from '@/testkit/apiMachineTransport';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { writeManagedJavaScriptRuntimeFixture } from '@/testkit/process/managedJavaScriptRuntimeFixture';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
+import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import type { Metadata } from '@/api/types';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import {
@@ -120,6 +145,9 @@ import {
     commitPackedPublicHandoffFixture,
     createPublicHandoffArchiveChangeService,
     packPublicHandoffFixture,
+    PUBLIC_HANDOFF_AGENT_EXECUTABLE_NAME,
+    PUBLIC_HANDOFF_AGENT_SYSTEM_TOOL_ID,
+    type PackedPublicHandoffFixture,
     writePublicHandoffAgentPluginFixture as writeExternalPublicHandoffAgentPluginFixture,
     writePublicHandoffProviderPluginFixture as writeExternalPublicHandoffProviderPluginFixture,
 } from './runnerManagedProviderPublicHandoff.fixture';
@@ -133,13 +161,19 @@ const FIXTURE_AGENT_ROUTING_ID =
 const FIXTURE_PROVIDER_ID = 'gateway';
 const FIXTURE_PROVIDER_CONTRIBUTION_KEY =
     `${FIXTURE_PROVIDER_PLUGIN_ID}/${FIXTURE_PROVIDER_ID}`;
-const FIXTURE_AGENT_SYSTEM_TOOL_ID = 'public-handoff-agent-cli';
 const FIXTURE_AGENT_PROVIDER_ENV_KEY = 'PUBLIC_PROVIDER_TOKEN';
 const FIXTURE_PROVIDER_BEARER_ENV_KEY =
     'PUBLIC_PROVIDER_DOWNSTREAM_BEARER';
 const FIXTURE_PROVIDER_SERVICE_ID = 'public-provider-managed';
 const FIXTURE_PROVIDER_BINARY_NAME = 'happier-public-provider-fixture';
 const FIXTURE_PROVIDER_ENDPOINT_ID = 'responses';
+
+const ACCOUNT_ID = 'account-public-p-composed';
+const SERVER_ID = 'server-public-p-composed';
+const HOME_ID = 'srv_public_p_composed';
+const SERVER_URL = 'https://account.example.test';
+const ACCOUNT_TOKEN = `e30.${Buffer.from(JSON.stringify({ sub: ACCOUNT_ID, session: 'terminal', tokenEpoch: 1,
+    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
 
 const testState = vi.hoisted(() => ({
     happyHomeDir: '/tmp/happier-public-p-composed-unconfigured',
@@ -148,64 +182,76 @@ const testState = vi.hoisted(() => ({
         number,
         Parameters<typeof startDaemonControlServer>[0]
     >(),
-    nextControlPort: 43_219,
     startDaemonControlServer: vi.fn(async (
         input: Parameters<typeof startDaemonControlServer>[0],
     ) => {
-        const port = testState.nextControlPort;
-        testState.nextControlPort += 1;
+        // Runner clients own their HTTP dispatcher, so the daemon needs a real address.
+        const { createServer } = await import('node:http');
+        const server = createServer(async (incoming, outgoing) => {
+            const chunks: Buffer[] = [];
+            for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+            const cancellation = new AbortController();
+            outgoing.once('close', () => { if (!outgoing.writableEnded) cancellation.abort(); });
+            const response = await globalThis.fetch(`http://${incoming.headers.host}${incoming.url}`, {
+                method: incoming.method, body: Buffer.concat(chunks).toString('utf8'), signal: cancellation.signal,
+                headers: { 'x-happier-daemon-token': String(incoming.headers['x-happier-daemon-token'] ?? '') },
+            });
+            outgoing.writeHead(response.status, { 'content-type': 'application/json' }).end(await response.text());
+        });
+        await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected the daemon control address');
+        const { port } = address;
         testState.controlInputs.set(port, input);
         return {
             port,
             stop: vi.fn(async () => {
                 testState.controlInputs.delete(port);
+                server.closeAllConnections();
+                await new Promise(resolve => { server.close(resolve); });
             }),
         };
     }),
     callSessionRpc: vi.fn(),
     readSessionMetadata: (() => null) as () => Readonly<Record<string, unknown>> | null,
-    fetchAccountEncryptionCurrentness: vi.fn(async () => ({
-        mode: 'plain' as const,
-        version: 1,
-        signingKeyFingerprint: null,
-        contentKeyFingerprint: null,
-        updatedAt: 1,
-    })),
     readProcessIdentityByPid: vi.fn(),
     acquireRuntimeLease: vi.fn(),
+    openPluginReloadController: () => {},
     hostProcessIds: new WeakMap<object, number | null>(),
     spawnSupervisedPluginProcess: vi.fn(),
     resolveFirstPartyVersionInstallPath: vi.fn(() =>
         testState.packagedRuntimeRoot
     ),
-    resolveCliRuntimeAssetPath: vi.fn((...segments: string[]) =>
-        segments.join('/') === 'scripts/process_tree.cjs'
-            ? fileURLToPath(new URL('../../../scripts/process_tree.cjs', import.meta.url))
-        : segments[0] === 'tools'
-            ? join(testState.packagedRuntimeRoot, ...segments)
-            : join(testState.happyHomeDir, 'runtime-assets', ...segments)
-    ),
+    // The fixture brings its own tools; everything else lies beside this CLI.
+    resolveCliRuntimeAssetPath: vi.fn((...segments: string[]) => join(segments[0] === 'tools'
+        ? testState.packagedRuntimeRoot : fileURLToPath(new URL('../../../', import.meta.url)), ...segments)),
 }));
 
-vi.mock('@/configuration', () => ({
-    configuration: {
-        get happyHomeDir() {
-            return testState.happyHomeDir;
-        },
-        get activeServerDir() {
-            return join(testState.happyHomeDir, 'servers', 'default');
-        },
-        get daemonStateFile() {
-            return join(testState.happyHomeDir, 'servers', 'default', 'daemon.state.json');
-        },
-        daemonSpawnExistingSessionWaitForExitMs: 0,
-        daemonSpawnExistingSessionWaitForExitPollIntervalMs: 5,
-        daemonStopSessionWaitForExitMs: 0,
-        daemonStopSessionWaitForExitPollIntervalMs: 5,
-        apiServerUrl: 'http://127.0.0.1:41001',
-        currentCliVersion: '0.2.0',
-    },
-}));
+// The fixture's own folders and waits over the real configuration.
+vi.mock('@/configuration', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/configuration')>();
+    const activeServerDir = () => join(resolveCliHomeStoragePaths(testState.happyHomeDir).serversDir, SERVER_ID);
+    const readFixtureValue: Readonly<Record<string, () => unknown>> = {
+        happyHomeDir: () => testState.happyHomeDir,
+        serversDir: () => resolveCliHomeStoragePaths(testState.happyHomeDir).serversDir,
+        activeServerDir,
+        daemonStateFile: () => join(activeServerDir(), CANONICAL_DAEMON_STATE_BASENAME),
+        installationIdentityFile: () => join(testState.happyHomeDir, 'installation-identity.json'),
+        logsDir: () => resolveCliHomeStoragePaths(testState.happyHomeDir).logsDir,
+        settingsFile: () => resolveCliHomeStoragePaths(testState.happyHomeDir).settingsFile,
+        daemonSpawnExistingSessionWaitForExitMs: () => 0,
+        daemonSpawnExistingSessionWaitForExitPollIntervalMs: () => 5,
+        daemonStopSessionWaitForExitMs: () => 0,
+        daemonStopSessionWaitForExitPollIntervalMs: () => 5,
+        apiServerUrl: () => SERVER_URL,
+        activeServerId: () => SERVER_ID,
+        organizationPolicy: () => ({ status: 'absent' }),
+    };
+    return { ...actual, configuration: new Proxy(actual.configuration, {
+        get: (target, key, receiver) => typeof key === 'string' && Object.hasOwn(readFixtureValue, key)
+            ? readFixtureValue[key]!() : Reflect.get(target, key, receiver),
+    }) };
+});
 
 vi.mock('@/daemon/controlServer', () => ({
     startDaemonControlServer: testState.startDaemonControlServer,
@@ -220,25 +266,16 @@ vi.mock('@/session/transport/rpc/sessionRpc', () => ({
     callSessionRpc: testState.callSessionRpc,
 }));
 
-vi.mock(
-    '@/api/client/connectedServiceCredentialApi',
-    async (importOriginal) => ({
-        ...await importOriginal<
-            typeof import('@/api/client/connectedServiceCredentialApi')
-        >(),
-        fetchAccountEncryptionCurrentness:
-            testState.fetchAccountEncryptionCurrentness,
-    }),
-);
-
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => {
     const actual = await importOriginal<
         typeof import('@/session/transport/http/sessionsHttp')
     >();
     return {
         ...actual,
-        fetchSessionById: vi.fn(async ({ sessionId }: { sessionId: string }) => ({
+        fetchSessionById: vi.fn(async ({ sessionId }: { sessionId: string }) => createSessionRecordFixture({
             id: sessionId,
+            ownerAccountId: ACCOUNT_ID,
+            share: null,
             encryptionMode: 'plain',
             metadata: JSON.stringify(testState.readSessionMetadata()),
         })),
@@ -251,7 +288,23 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => {
     };
 });
 
-vi.mock('@/plugins/runtime/reload/runtimeLease', () => ({
+// Each case shuts its controller down, and a controller never opens again.
+vi.mock('@/plugins/runtime/reload/singleton', async () => {
+    const { createPluginReloadController } = await import('@/plugins/runtime/reload/controller');
+    const open = () => createPluginReloadController({
+        invalidateCaches: async () => {
+            const { invalidateDaemonContributionRegistryProjectionCache } =
+                await import('@/rpc/handlers/daemonContributionRegistryProjection');
+            invalidateDaemonContributionRegistryProjectionCache();
+        },
+    });
+    let current = open();
+    testState.openPluginReloadController = () => { current = open(); };
+    return { get pluginReloadController() { return current; } };
+});
+
+vi.mock('@/plugins/runtime/reload/runtimeLease', async importOriginal => ({
+    ...await importOriginal<typeof import('@/plugins/runtime/reload/runtimeLease')>(),
     acquireAuthoritativePluginRuntimeRegistryLease:
         testState.acquireRuntimeLease,
 }));
@@ -277,7 +330,14 @@ vi.mock(
     },
 );
 
-vi.mock('@/plugins/runtime/exec/processSupervisor', () => ({
+// The test supervises fixture children in memory, without a host user service manager.
+vi.mock('@/daemon/platform/linux/linuxProcessLaunchScope', async importOriginal => ({
+    ...await importOriginal<typeof import('@/daemon/platform/linux/linuxProcessLaunchScope')>(),
+    prepareCgroupProcessLaunchScope: async () => null,
+}));
+
+vi.mock('@/plugins/runtime/exec/processSupervisor', async importOriginal => ({
+    ...await importOriginal<typeof import('@/plugins/runtime/exec/processSupervisor')>(),
     associateSupervisedPluginProcessHandleForHost: (
         handle: object,
         child: Readonly<{ pid?: number }>,
@@ -292,7 +352,9 @@ vi.mock('@/ui/logger', () => ({
     logger: {
         debug: vi.fn(),
         info: vi.fn(),
+        infoFile: vi.fn(),
         warn: vi.fn(),
+        warnLocalFile: vi.fn(),
     },
 }));
 
@@ -360,30 +422,38 @@ function createSessionHostServiceOwners(): NativeAgentSessionHostServiceOwners {
     });
 }
 
-function createPendingProcess(
+function createFixtureProcess(
     onDispose: () => void,
+    exitOnSpawn?: number,
 ): ReturnType<typeof spawnSupervisedPluginProcess> {
     const stdout = new PassThrough();
     const stderr = new PassThrough();
+    const child = Object.assign(new EventEmitter(), { pid: process.pid, stdout, stderr, stdin: new PassThrough() });
     let resolveWait!: (result: PluginProcessResult) => void;
     const wait = new Promise<PluginProcessResult>((resolve) => {
         resolveWait = resolve;
     });
-    let disposed = false;
-    const dispose = vi.fn(async () => {
-        if (disposed) return;
-        disposed = true;
-        onDispose();
+    let ended = false;
+    const finish = (exitCode: number, requestedBy: PluginProcessResult['termination']['requestedBy']) => {
+        if (ended) return;
+        ended = true;
+        child.emit('exit', exitCode, null);
         resolveWait(Object.freeze({
             termination: Object.freeze({
-                observed: Object.freeze({ kind: 'exit' as const, exitCode: 0 }),
-                requestedBy: Object.freeze({ kind: 'dispose' as const, reason: 'caller' as const }),
+                observed: Object.freeze({ kind: 'exit' as const, exitCode }),
+                requestedBy,
             }),
             stdout: new Uint8Array(),
             stderr: new Uint8Array(),
             stdoutTruncated: false,
             stderrTruncated: false,
         }));
+    };
+    if (exitOnSpawn !== undefined) queueMicrotask(() => finish(exitOnSpawn, { kind: 'none' }));
+    const dispose = vi.fn(async () => {
+        if (ended) return;
+        onDispose();
+        finish(0, { kind: 'dispose', reason: 'caller' });
     });
     const handle = Object.freeze({
         write: vi.fn(async () => undefined),
@@ -395,12 +465,7 @@ function createPendingProcess(
     }) satisfies PluginProcessHandle;
     testState.hostProcessIds.set(handle, process.pid);
     return Object.freeze({
-        child: {
-            pid: process.pid,
-            stdout,
-            stderr,
-            stdin: new PassThrough(),
-        } as never,
+        child: child as never,
         handle,
         readBufferedStderr: () => new Uint8Array(),
         requestTermination: async () => await dispose(),
@@ -421,9 +486,52 @@ function expectDesiredCurrentProviderRuntimeResolutionCount(
 }
 
 describe('representative public Provider-to-SVC09 handoff', () => {
-    const cleanups: Array<() => void | Promise<void>> = [];
+    const cleanups: Array<{ name: string; dispose: () => void | Promise<void> }> = [];
+    let archivesDir: string | undefined;
+    let agentGPacked: PackedPublicHandoffFixture;
+    let providerPPacked: PackedPublicHandoffFixture;
+    let agentHPacked: PackedPublicHandoffFixture;
+    let providerQPacked: PackedPublicHandoffFixture;
     let composedPhase = 'not started';
     let composedStartedAt = 0;
+
+    beforeAll(async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-public-handoff-archives-'));
+        archivesDir = directory;
+        vi.stubEnv('HAPPIER_HOME_DIR', directory);
+        vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', await writeManagedJavaScriptRuntimeFixture(directory));
+        const pack = async <Generation extends string>(fixture: Readonly<{
+            name: string;
+            pluginId: string;
+            version: string;
+            generation: Generation;
+            write(input: { pluginRoot: string; version: string; generation: Generation }): Promise<void>;
+        }>) => {
+            const pluginRoot = join(directory, fixture.name);
+            await fixture.write({ pluginRoot, version: fixture.version, generation: fixture.generation });
+            return await packPublicHandoffFixture({
+                archivePath: join(directory, `${fixture.name}.tgz`),
+                pluginId: fixture.pluginId,
+                pluginRoot,
+            });
+        };
+        try {
+            // Both handoffs admit the same immutable bytes into independent stores.
+            // Prepare the archives before either handoff starts.
+            const agent = { pluginId: FIXTURE_AGENT_PLUGIN_ID, write: writeExternalPublicHandoffAgentPluginFixture };
+            const provider = { pluginId: FIXTURE_PROVIDER_PLUGIN_ID, write: writeExternalPublicHandoffProviderPluginFixture };
+            agentGPacked = await pack({ ...agent, name: 'agent-g', version: '1.0.0', generation: 'G' });
+            providerPPacked = await pack({ ...provider, name: 'provider-p', version: '1.0.0', generation: 'P' });
+            agentHPacked = await pack({ ...agent, name: 'agent-h', version: '2.0.0', generation: 'H' });
+            providerQPacked = await pack({ ...provider, name: 'provider-q', version: '2.0.0', generation: 'Q' });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    }, 1_200_000);
+
+    afterAll(async () => {
+        if (archivesDir) await rm(archivesDir, { recursive: true, force: true });
+    });
 
     afterEach(async () => {
         if (composedPhase !== 'complete') {
@@ -432,26 +540,27 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             );
         }
         while (cleanups.length > 0) {
-            await cleanups.pop()?.();
+            const cleanup = cleanups.pop()!;
+            await cleanup.dispose();
         }
         resetActiveAccountSettingsSnapshotForTests();
         testState.controlInputs.clear();
-        testState.nextControlPort = 43_219;
         testState.startDaemonControlServer.mockClear();
         testState.callSessionRpc.mockReset();
         testState.readSessionMetadata = () => null;
-        testState.fetchAccountEncryptionCurrentness.mockReset();
         testState.readProcessIdentityByPid.mockReset();
         testState.acquireRuntimeLease.mockReset();
         testState.spawnSupervisedPluginProcess.mockReset();
         testState.resolveFirstPartyVersionInstallPath.mockClear();
         testState.resolveCliRuntimeAssetPath.mockClear();
+        vi.unstubAllEnvs();
         vi.restoreAllMocks();
         composedPhase = 'not started';
         composedStartedAt = 0;
     });
 
     it.each([false, true])('keeps direct-retained G/P authority through native replacement or daemon rotation (replace native: %s)', async (replaceNativeRuntime) => {
+        testState.openPluginReloadController();
         composedStartedAt = Date.now();
         composedPhase = 'P/G fixture package and generation admission';
         const happyHomeDir = await mkdtemp(
@@ -460,19 +569,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         const packagedRuntimeRoot = await mkdtemp(
             join(tmpdir(), 'happier-public-p-runtime-'),
         );
-        const agentPluginRoot = await mkdtemp(
-            join(tmpdir(), 'happier-public-p-agent-plugin-'),
-        );
-        const providerPluginRoot = await mkdtemp(
-            join(tmpdir(), 'happier-public-p-provider-plugin-'),
-        );
-        const agentHPluginRoot = await mkdtemp(
-            join(tmpdir(), 'happier-public-h-agent-plugin-'),
-        );
-        const providerQPluginRoot = await mkdtemp(
-            join(tmpdir(), 'happier-public-q-provider-plugin-'),
-        );
-        cleanups.push(async () => {
+        cleanups.push({ name: 'fixture directories', dispose: async () => {
             const options = {
                 recursive: true,
                 force: true,
@@ -481,21 +578,15 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             } as const;
             await rm(happyHomeDir, options);
             await rm(packagedRuntimeRoot, options);
-            await rm(agentPluginRoot, options);
-            await rm(providerPluginRoot, options);
-            await rm(agentHPluginRoot, options);
-            await rm(providerQPluginRoot, options);
-        });
+        } });
+        const machineClients: ApiMachineClient[] = [];
+        cleanups.push({ name: 'Machine clients', dispose: async () => {
+            for (const machine of machineClients.reverse()) await machine.shutdown();
+        } });
         testState.happyHomeDir = happyHomeDir;
         testState.packagedRuntimeRoot = packagedRuntimeRoot;
-        testState.fetchAccountEncryptionCurrentness.mockResolvedValue({
-            mode: 'plain',
-            version: 1,
-            signingKeyFingerprint: null,
-            contentKeyFingerprint: null,
-            updatedAt: 1,
-        });
-
+        vi.stubEnv('HAPPIER_HOME_DIR', happyHomeDir);
+        vi.stubEnv('HAPPIER_JS_RUNTIME_PATH', await writeManagedJavaScriptRuntimeFixture(happyHomeDir));
         const packagedBinary = join(
             packagedRuntimeRoot,
             'tools',
@@ -530,18 +621,13 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         const isFixtureProviderChild = (entry: Readonly<{ command: string }>) =>
             basename(entry.command) === basename(canonicalCliPackagedBinary);
 
-        const previousPath = process.env.PATH;
-        process.env.PATH = [
-            dirname(process.execPath),
-            previousPath,
-        ].filter(Boolean).join(process.platform === 'win32' ? ';' : ':');
-        cleanups.push(() => {
-            if (previousPath === undefined) {
-                delete process.env.PATH;
-            } else {
-                process.env.PATH = previousPath;
-            }
+        const agentExecutable = await writeExecutableShim({
+            dir: join(happyHomeDir, 'bin'),
+            fileName: PUBLIC_HANDOFF_AGENT_EXECUTABLE_NAME,
+            contents: process.platform === 'win32' ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n',
         });
+        vi.stubEnv('PATH', [dirname(agentExecutable), process.env.PATH].filter(Boolean).join(delimiter));
+        const isFixtureAgentChild = (entry: Readonly<{ command: string }>) => entry.command === agentExecutable;
 
         const fixtureChangeService =
             createPublicHandoffArchiveChangeService(
@@ -551,33 +637,9 @@ describe('representative public Provider-to-SVC09 handoff', () => {
                     reloadController: pluginReloadController,
                 }),
             );
-        cleanups.push(async () => {
+        cleanups.push({ name: 'plugin reload controller', dispose: async () => {
             await pluginReloadController.shutdown({ timeoutMs: 5_000 });
-        });
-        composedPhase = 'P/G author fixture creation';
-        await writeExternalPublicHandoffAgentPluginFixture({
-            pluginRoot: agentPluginRoot,
-            version: '1.0.0',
-            generation: 'G',
-        });
-        await writeExternalPublicHandoffProviderPluginFixture({
-            pluginRoot: providerPluginRoot,
-            version: '1.0.0',
-            generation: 'P',
-        });
-        composedPhase = 'P/G parallel archive pack';
-        const [agentGPacked, providerPPacked] = await Promise.all([
-            packPublicHandoffFixture({
-                archivePath: join(happyHomeDir, 'agent-g.tgz'),
-                pluginId: FIXTURE_AGENT_PLUGIN_ID,
-                pluginRoot: agentPluginRoot,
-            }),
-            packPublicHandoffFixture({
-                archivePath: join(happyHomeDir, 'provider-p.tgz'),
-                pluginId: FIXTURE_PROVIDER_PLUGIN_ID,
-                pluginRoot: providerPluginRoot,
-            }),
-        ]);
+        } });
         composedPhase = 'P/G Agent archive admission';
         await commitPackedPublicHandoffFixture({
             changeService: fixtureChangeService,
@@ -680,11 +742,11 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         const initialRegistryLease =
             await pluginReloadController.acquireRuntimeRegistry();
         let initialRegistryLeaseReleased = false;
-        cleanups.push(async () => {
+        cleanups.push({ name: 'initial registry lease', dispose: async () => {
             if (initialRegistryLeaseReleased) return;
             initialRegistryLeaseReleased = true;
             await initialRegistryLease.release();
-        });
+        } });
         const registry = initialRegistryLease.registry;
         if (!registry.agentRuntimesByAgentId.has(FIXTURE_AGENT_ROUTING_ID)) {
             throw new Error(
@@ -770,6 +832,67 @@ describe('representative public Provider-to-SVC09 handoff', () => {
 
         const sessionId = 'session-public-p-composed';
         const machineId = 'machine-public-p-composed';
+        await seedTestServerProfile({ id: SERVER_ID, homeId: HOME_ID, serverUrl: SERVER_URL });
+        await writeStoredCredentialsForServerId(SERVER_ID, { token: ACCOUNT_TOKEN, encryption: null });
+        const credentials = await readStoredCredentialsForServerId(SERVER_ID);
+        if (!credentials) throw new Error('Expected the installed Account sign-in');
+        const installation = await readOrCreateInstallationIdentity();
+        const publishedMachine = createPlainPublishedMachineFixture({
+            id: machineId,
+            installationId: installation.installationId,
+            access: {
+                custodian: { accountId: ACCOUNT_ID, displayName: 'Fixture Account' },
+                role: 'manage',
+                resourceMode: 'plain',
+                accessState: 'ready',
+            },
+        });
+        const resolveMachineOrigin = async () => ({ machineId, serverIdentityId: HOME_ID });
+        // The Agent opens on the Account's installed Machine, without an associated Project.
+        const api = await ApiClient.create(credentials);
+        const createProjectFiniteRuntime = createInstalledProjectFiniteRuntime({
+            api,
+            credentials,
+            externalActionAccountId: ACCOUNT_ID,
+            finiteServerId: SERVER_ID,
+            finiteServerHttpBaseUrl: SERVER_URL,
+            registeredMachineId: machineId,
+            admission: createProjectWorkerAdmission({
+                machineId,
+                admissionDrain: createDaemonAdmissionDrain(),
+                readPolicy: async () => ({
+                    status: 'ready',
+                    policy: { accepting: true, runAtMost: 1 },
+                    source: 'default',
+                    metadataVersion: 1,
+                }),
+            }),
+            nativeIo: createProjectNativeIo(),
+            successHomeDir: join(happyHomeDir, 'project-setup'),
+            isCurrent: async () => true,
+            prepareBetween: async () => { throw new Error('Unexpected Project worker routing'); },
+            resolveCurrentMachineExecutionOriginContext: resolveMachineOrigin,
+        });
+        const createMachineClient = () => {
+            const machine = new ApiMachineClient(credentials.token, {
+                id: machineId,
+                encryptionMode: 'plain',
+                metadata: null,
+                metadataVersion: 1,
+                daemonState: null,
+                daemonStateVersion: 0,
+            }, undefined, {
+                installedCredentials: credentials,
+                createProjectFiniteRuntime,
+                resolveCurrentServerIdentityId: () => HOME_ID,
+            });
+            machine.setRPCHandlers({
+                spawnSession: async () => { throw new Error('Unexpected Machine RPC spawn'); },
+                stopSession: async () => true,
+                requestShutdown() {},
+            });
+            return machine;
+        };
         const connectionId = ProviderConnectionIdSchema.parse(
             'pc_public_handoff_gateway',
         );
@@ -839,14 +962,18 @@ describe('representative public Provider-to-SVC09 handoff', () => {
                 'Expected the external fixture Provider adapter',
             );
         }
-        const accountSettings = accountSettingsParse({ providerSettingsV1: providerSettings });
+        const accountSettings = accountSettingsParse({});
+        // Connections and the computers they may be used on are kept as their own records.
+        const providerConnections = (settings: typeof providerSettings, revision: number) => ({
+            status: 'ready' as const, revision, catalog: splitProviderSettingsV1(settings).catalog });
         setActiveAccountSettingsSnapshot({
             source: 'network',
             settings: accountSettings,
+            providerConnectionsCatalog: providerConnections(providerSettings, 1),
             settingsVersion: 1,
             loadedAtMs: 1,
             settingsSecretsReadKeys: [],
-            scopeKey: 'account-public-p-composed',
+            scopeKey: resolveAccountSettingsScopeKeyForToken(ACCOUNT_TOKEN),
         });
 
         const selection = Object.freeze({
@@ -865,10 +992,11 @@ describe('representative public Provider-to-SVC09 handoff', () => {
                 getAccountSettingsSnapshot: () => ({
                     source: 'network',
                     settings: accountSettings,
+                    providerConnectionsCatalog: providerConnections(providerSettings, 1),
                     settingsVersion: 1,
                     loadedAtMs: 1,
                     settingsSecretsReadKeys: [],
-                    scopeKey: 'account-public-p-composed',
+                    scopeKey: resolveAccountSettingsScopeKeyForToken(ACCOUNT_TOKEN),
                 }),
                 materializationBaseDir: join(
                     happyHomeDir,
@@ -887,7 +1015,12 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         initialAuthorization.attempt.cleanupOnFailure();
 
         const retainedVersionId = 'public-p-composed';
-        const runnerProcessStartTimeMs = 1_717_171_717_000;
+        const { readProcessIdentityByPid } =
+            await vi.importActual<typeof import('@/daemon/processIdentity')>('@/daemon/processIdentity');
+        const runnerProcessStartTimeMs = (await readProcessIdentityByPid(process.pid))?.processStartTimeMs;
+        if (runnerProcessStartTimeMs === undefined) {
+            throw new Error('Expected the live fixture Runner process identity');
+        }
         const runnerProcessCommand = [
             process.execPath,
             `/opt/happier/versions/${retainedVersionId}/package-dist/index.mjs`,
@@ -945,29 +1078,24 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             processCommandHash: runner.processCommandHash,
         });
         const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
-        const daemonRuntimes: Array<
-            Awaited<ReturnType<typeof startDaemonSessionControlRuntime>>
-        > = [];
+        type DaemonRuntime = Awaited<ReturnType<typeof startDaemonSessionControlRuntime>>;
+        const daemonRuntimes: DaemonRuntime[] = [];
         const stoppedDaemonRuntimes = new Set<
             Awaited<ReturnType<typeof startDaemonSessionControlRuntime>>
         >();
         const startDaemonAuthorityHost = async () => {
+            const machine = createMachineClient();
+            machineClients.push(machine);
             const runtime = await startDaemonSessionControlRuntime({
                 machineId,
-                serverId: 'server-public-p-composed',
-                serverBaseUrl: 'https://account.example.test',
-                credentials: {
-                    token: 'token-public-p-composed',
-                    encryption: {
-                        type: 'legacy',
-                        secret: new Uint8Array(32).fill(1),
-                    },
-                },
+                serverId: SERVER_ID,
+                serverBaseUrl: SERVER_URL,
+                credentials,
                 daemonSessionMutationCustody: {
                     stageTranscriptMessage: async () => { throw new Error('Unexpected recording attachment in this fixture'); },
                     stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
                 },
-                api: {} as never,
+                api,
                 connectedServicesMaterializationBaseDir: join(
                     happyHomeDir,
                     'connected-services',
@@ -978,7 +1106,8 @@ describe('representative public Provider-to-SVC09 handoff', () => {
                 spawnAwaiterByKey: new Map(),
                 spawnResultResolverByKey: new Map(),
                 spawnWebhookTimeoutByKey: new Map(),
-                getApiMachineForSessions: () => null,
+                getApiMachineForSessions: () => machine,
+                resolveCurrentMachineExecutionOriginContext: resolveMachineOrigin,
                 spawnResourceCleanupByKey: new Map(),
                 sessionAttachCleanupByKey: new Map(),
                 connectedServicesRestartRequestedSessions: new Set(),
@@ -999,11 +1128,11 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             stoppedDaemonRuntimes.add(runtime);
             await runtime.stopControlServer();
         };
-        cleanups.push(async () => {
+        cleanups.push({ name: 'daemon control listeners', dispose: async () => {
             for (const runtime of [...daemonRuntimes].reverse()) {
                 await stopDaemonRuntime(runtime);
             }
-        });
+        } });
 
         composedPhase = 'A authority setup';
         const daemonRuntimeA = await startDaemonAuthorityHost();
@@ -1127,6 +1256,28 @@ describe('representative public Provider-to-SVC09 handoff', () => {
                 custodyRequest,
             );
         });
+
+        // The Home answers for the Account; every other request to it is a mistake.
+        const accountModeRead = vi.fn();
+        const answerHome = (method: string, url: unknown, body?: unknown) => {
+            const { pathname } = new URL(String(url));
+            if (method === 'get' && pathname === `/v1/machines/${machineId}`) {
+                return { status: 200, data: { machine: publishedMachine } };
+            }
+            if (method === 'get' && pathname === '/v1/account/encryption/currentness') {
+                accountModeRead();
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+            }
+            const empty = method === 'get' ? emptyAccountSettingsHistoryCaptureResponse(pathname) : undefined;
+            if (empty) return empty;
+            if (method === 'post' && pathname.startsWith('/v1/account/project-rows/')) {
+                return projectAccountRowsReadHttpResponse([], pathname, body);
+            }
+            throw new Error(`Unexpected Home request: ${method} ${pathname}`);
+        };
+        vi.spyOn(axios, 'get').mockImplementation(async url => answerHome('get', url));
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => answerHome('post', url, body));
+        vi.spyOn(axios, 'request').mockImplementation(async config => answerHome(String(config.method).toLowerCase(), config.url, config.data));
 
         const daemonRequests: Array<
             ReturnType<typeof AgentRuntimeDaemonServiceRequestV1Schema.parse>
@@ -1315,9 +1466,9 @@ describe('representative public Provider-to-SVC09 handoff', () => {
                 headers: { 'content-type': 'application/json' },
             });
         }));
-        cleanups.push(() => {
+        cleanups.push({ name: 'fetch fixture', dispose: () => {
             vi.stubGlobal('fetch', originalFetch);
-        });
+        } });
 
         const spawned: Array<Readonly<{
             command: string;
@@ -1328,13 +1479,17 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             command: string;
             env?: Readonly<Record<string, string>>;
         }) => {
+            if (!isFixtureAgentChild(input) && !isFixtureProviderChild(input)) {
+                // Machine infrastructure probes finish with unavailable tools on the fixture host.
+                return createFixtureProcess(() => {}, 1);
+            }
             const disposed = vi.fn();
             spawned.push(Object.freeze({
                 command: input.command,
                 env: Object.freeze({ ...(input.env ?? {}) }),
                 disposed,
             }));
-            return createPendingProcess(disposed);
+            return createFixtureProcess(disposed);
         });
 
         const initialSource = await createRunnerAgentSessionRuntimeSource({
@@ -1359,7 +1514,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         });
         if (replaceNativeRuntime) {
             const bootstrapFilePath = join(happyHomeDir, 'runtime-bootstrap.json');
-            await writeFile(bootstrapFilePath, JSON.stringify({
+            const bootstrapDocument = AgentRuntimeRunnerBootstrapV1Schema.parse({
                 v: 1,
                 descriptor: {
                     v: 1,
@@ -1375,7 +1530,8 @@ describe('representative public Provider-to-SVC09 handoff', () => {
                         definition: source.agentContribution.richDefinition?.definition,
                     },
                 },
-            }));
+            });
+            await writePrivateBearerFile({ path: bootstrapFilePath, contents: JSON.stringify(bootstrapDocument) });
             await source.retire?.();
             const bootstrap = await createRunnerAgentSessionRuntimeBootstrap({
                 happyHomeDir, publicReleaseRing: 'stable', authorityFilePath, bootstrapFilePath,
@@ -1392,7 +1548,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         }
         expect(testState.readProcessIdentityByPid)
             .toHaveBeenCalledWith(process.pid);
-        cleanups.push(async () => await source.retire?.());
+        cleanups.push({ name: 'Runner runtime source', dispose: async () => await source.retire?.() });
 
         const observedOpenRequest: {
             current: AgentSessionOpenRequest | null;
@@ -1425,7 +1581,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
                                 await context.services.exec.spawn({
                                     executable: {
                                         kind: 'systemTool',
-                                        id: FIXTURE_AGENT_SYSTEM_TOOL_ID,
+                                        id: PUBLIC_HANDOFF_AGENT_SYSTEM_TOOL_ID,
                                     },
                                     env: {
                                         ...(request.launchEnvironment
@@ -1497,13 +1653,8 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             managedServicesCustodyPort:
                 managedServicesCustodyPort,
             sessionInput: buildPluginSessionBindingInput({
-                credentials: {
-                    token: 'token-public-p-composed',
-                    encryption: {
-                        type: 'legacy',
-                        secret: new Uint8Array(32).fill(1),
-                    },
-                },
+                credentials,
+                startedBy: 'daemon',
                 directory: happyHomeDir,
                 backendTarget: {
                     kind: 'backend',
@@ -1547,9 +1698,9 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             getPermissionMode: () => 'default',
             memoryRecallGuidanceEnabled: false,
         } as never);
-        cleanups.push(async () => {
+        cleanups.push({ name: 'native Session', dispose: async () => {
             await composed.operations.resetOrDisposeRuntime();
-        });
+        } });
         expect(updateMetadataAsCurrentPublisher).not.toHaveBeenCalled();
         expect((composed as Readonly<{
             admittedProviderBindingHandoff?: Readonly<{
@@ -1561,20 +1712,18 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         if (replaceNativeRuntime) {
             const firstRequest = observedOpenRequest.current;
             const oldLifetime = composed.operations.getRuntimeLifetimeSignal?.();
-            const nextModelId = 'gpt-public-p-replacement';
-            session.updateMetadata(current => applyModelIntentSessionMetadata(current ?? initialSessionMetadata, {
-                v: 1, updatedAt: 3, selection: { ...selection, modelId: nextModelId },
-            }));
+            // Recovery reopens the admitted route. A new pick is applied by the model transition on Send.
             await composed.operations.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
             expect(oldLifetime?.aborted).toBe(true);
             expect(source.identity.isCurrent()).toBe(true);
             expect(observedOpenRequest.current).not.toBe(firstRequest);
             expect(observedOpenRequest.current).toMatchObject({
-                configuration: { model: { value: nextModelId } },
-                providerBinding: { model: { id: nextModelId } },
+                configuration: { model: { value: selection.modelId } },
+                providerBinding: { model: { id: selection.modelId } },
             });
             expect(daemonRequests.filter(request => request.operation.kind
                 === 'plugin_services.managed_provider.materialize_agent_binding_v1')).toHaveLength(2);
+            composedPhase = 'complete';
             return;
         }
 
@@ -1602,8 +1751,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         expect(placeholder).not.toBe(rawBearer);
         expect(JSON.stringify(daemonRequests)).not.toContain(rawBearer!);
         expect(JSON.stringify(custodyRequests)).not.toContain(rawBearer!);
-        expect(testState.fetchAccountEncryptionCurrentness)
-            .toHaveBeenCalled();
+        expect(accountModeRead).toHaveBeenCalled();
         expect(JSON.stringify(testState.callSessionRpc.mock.calls))
             .not.toContain(rawBearer!);
         expect(JSON.stringify(tracked)).not.toContain(rawBearer!);
@@ -1781,29 +1929,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         initialRegistryLeaseReleased = true;
         await initialRegistryLease.release();
 
-        composedPhase = 'G/H and P/Q replacement package and admission';
-        await writeExternalPublicHandoffAgentPluginFixture({
-            pluginRoot: agentHPluginRoot,
-            version: '2.0.0',
-            generation: 'H',
-        });
-        await writeExternalPublicHandoffProviderPluginFixture({
-            pluginRoot: providerQPluginRoot,
-            version: '2.0.0',
-            generation: 'Q',
-        });
-        const [agentHPacked, providerQPacked] = await Promise.all([
-            packPublicHandoffFixture({
-                archivePath: join(happyHomeDir, 'agent-h.tgz'),
-                pluginId: FIXTURE_AGENT_PLUGIN_ID,
-                pluginRoot: agentHPluginRoot,
-            }),
-            packPublicHandoffFixture({
-                archivePath: join(happyHomeDir, 'provider-q.tgz'),
-                pluginId: FIXTURE_PROVIDER_PLUGIN_ID,
-                pluginRoot: providerQPluginRoot,
-            }),
-        ]);
+        composedPhase = 'G/H and P/Q replacement admission';
         await commitPackedPublicHandoffFixture({
             changeService: fixtureChangeService,
             packed: agentHPacked,
@@ -1921,16 +2047,14 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             }),
         ]));
 
-        const agentChild = spawned.find((entry) =>
-            entry.command === process.execPath,
-        );
+        const agentChild = spawned.find(isFixtureAgentChild);
         expect(agentChild?.env[FIXTURE_AGENT_PROVIDER_ENV_KEY])
             .toBe(rawBearer);
         expect(agentChild?.env[FIXTURE_AGENT_PROVIDER_ENV_KEY])
             .not.toBe(placeholder);
         expect(spawned.filter(isFixtureProviderChild))
             .toHaveLength(1);
-        expect(spawned.filter((entry) => entry.command === process.execPath))
+        expect(spawned.filter(isFixtureAgentChild))
             .toHaveLength(1);
         expect(spawned.flatMap((entry) =>
             Object.entries(entry.env)
@@ -1942,7 +2066,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
                 key: FIXTURE_PROVIDER_BEARER_ENV_KEY,
             },
             {
-                command: process.execPath,
+                command: agentExecutable,
                 key: FIXTURE_AGENT_PROVIDER_ENV_KEY,
             },
         ]);
@@ -2134,108 +2258,57 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         await stopDaemonRuntime(daemonRuntimeA);
         expect(providerChild?.disposed).not.toHaveBeenCalled();
 
-        composedPhase = 'B provider-policy fence';
-        const revokedProviderSettings = ProviderSettingsV1Schema.parse({
+        composedPhase = 'B admitted invocation after grant withdrawal';
+        const scopeKey = resolveAccountSettingsScopeKeyForToken(ACCOUNT_TOKEN);
+        const publishProviderConnections = (settings: typeof providerSettings, revision: number) => {
+            expect(commitActiveProviderConnectionsCatalog({
+                scopeKey,
+                lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+                catalog: providerConnections(settings, revision),
+            })).toBe(true);
+        };
+        publishProviderConnections(ProviderSettingsV1Schema.parse({
             ...providerSettings,
             machineGrants: [],
-        });
-        setActiveAccountSettingsSnapshot({
-            source: 'network',
-            settings: accountSettingsParse({
-                providerSettingsV1: revokedProviderSettings,
-            }),
-            settingsVersion: 2,
-            loadedAtMs: 2,
-            settingsSecretsReadKeys: [],
-            scopeKey: 'account-public-p-composed',
-        });
+        }), 2);
         await expect(
-            invocationServices.storage.daemonSession.get(
-                'stable-g-service-after-provider-policy-change',
-            ),
+            invocationServices.storage.daemonSession.get('admitted-services-after-grant-withdrawal'),
         ).resolves.toBeNull();
-        const dispatchExactRetainedPublicPStart = async (
-            daemonServices: NonNullable<
-                Parameters<typeof startDaemonControlServer>[0][
-                    'agentRuntimeDaemonServices'
-                ]
-            >,
+
+        const preparedInB = daemonRequests.findLast((request) =>
+            request.operation.kind === 'plugin_services.prepare_v1'
+        );
+        if (!preparedInB) throw new Error('Expected the retained invocation preparation in daemon B');
+
+        const dispatchRetainedRequest = async (
+            request: typeof providerStartRequest | typeof preparedInB,
             authority: typeof authorityA,
             requestId: string,
-        ) => {
-            const invocationContext = tracked.runnerAgentInvocationContext;
-            if (!invocationContext) {
-                throw new Error(
-                    'Expected retained runner invocation context',
-                );
-            }
-            return await daemonServices.dispatch(
-                AgentRuntimeDaemonServiceRequestV1Schema.parse({
-                    ...providerStartRequest,
-                    operation: {
-                        ...providerStartRequest.operation,
-                        requestId,
-                    },
-                }),
+        ): Promise<unknown> => {
+            const response = await fetch(
+                `http://127.0.0.1:${authority.document.httpPort}${AGENT_RUNTIME_DAEMON_SERVICES_PATH}`,
                 {
-                    sessionId,
-                    runner: authority.document.runner,
-                    retainedAgent: authority.document.retainedAgent,
-                    invocationContext,
-                    trackedSession: tracked,
-                    // The retained provider-policy probe does not dispatch an Action.
-                    isCurrent: async () => true,
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        'x-happier-daemon-token': authority.document.capability,
+                    },
+                    body: JSON.stringify({
+                        ...request,
+                        context: { sessionId, token: authority.document.capability },
+                        operation: { ...request.operation, requestId },
+                    }),
                 },
             );
+            return await response.json();
         };
-        await expect(dispatchExactRetainedPublicPStart(
-            daemonServicesB,
+        await expect(dispatchRetainedRequest(
+            providerStartRequest,
             authorityB,
-            'live-provider-policy-fence-probe',
-        )).resolves.toMatchObject({
-            ok: false,
-            error: {
-                code:
-                    'plugin_services_managed_provider_authority_unavailable',
-            },
-        });
-        expect(spawned.filter(isFixtureProviderChild))
-            .toHaveLength(2);
-        expect(custodyRequests.filter((request) =>
-            request.kind === 'supervise'
-        )).toHaveLength(1);
-        expectDesiredCurrentProviderRuntimeResolutionCount(0);
-        await vi.waitFor(() => {
-            expect(providerChild?.disposed).toHaveBeenCalledOnce();
-        });
-        expect(custodyRequests.filter((request) =>
-            request.kind === 'fenceRetainedProviderPolicy'
-        )).toHaveLength(1);
-        await expect(
-            managedServicesCustodyPort.dispatch({
-                v: 1,
-                kind: 'readAdoptedPublicOutcome',
-                claim: commitAdoptionRequest.claim,
-            }),
-        ).resolves.toMatchObject({
-            kind: 'adoptedPublicOutcome',
-            outcome: null,
-        });
-        const markerAfterPolicyFence = (await listSessionMarkers()).find(
-            (marker) => marker.pid === runner.pid,
-        );
-        expect(markerAfterPolicyFence
-            ?.runnerManagedDependencyRetentionV1
-            ?.adoptedManagedProviderAuthority)
-            .toBeUndefined();
-        setActiveAccountSettingsSnapshot({
-            source: 'network',
-            settings: accountSettings,
-            settingsVersion: 3,
-            loadedAtMs: 3,
-            settingsSecretsReadKeys: [],
-            scopeKey: 'account-public-p-composed',
-        });
+            'admitted-provider-after-grant-withdrawal',
+        )).resolves.toMatchObject({ ok: true });
+        expect(providerChild?.disposed).not.toHaveBeenCalled();
+
         composedPhase = 'C authority rotation continuity';
         const daemonRuntimeC = await startDaemonAuthorityHost();
         const controlInputC = testState.controlInputs.get(
@@ -2283,23 +2356,23 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             },
         );
         expect(staleAuthorityBResponse.status).toBe(403);
-        await expect(
-            invocationServices.storage.daemonSession.get(
-                'policy-recovered-retained-p-rebind',
-            ),
-        ).resolves.toBeNull();
-        await expect(dispatchExactRetainedPublicPStart(
-            daemonServicesC,
+        composedPhase = 'C fresh admission after grant withdrawal';
+        await expect(dispatchRetainedRequest(
+            preparedInB,
             authorityC,
-            'policy-recovered-public-p-currentness-probe',
+            'fresh-admission-after-grant-withdrawal',
         )).resolves.toMatchObject({
             ok: false,
-            error: {
-                code:
-                    'plugin_services_managed_provider_authority_unavailable',
-            },
+            error: { code: 'plugin_services_managed_provider_authority_unavailable' },
         });
-        expect(providerChild?.disposed).toHaveBeenCalledOnce();
+        expect(providerChild?.disposed).not.toHaveBeenCalled();
+        publishProviderConnections(providerSettings, 3);
+        await expect(dispatchRetainedRequest(
+            preparedInB,
+            authorityC,
+            'fresh-admission-after-grant-restoration',
+        )).resolves.toMatchObject({ ok: true });
+        expect(providerChild?.disposed).not.toHaveBeenCalled();
         expect(custodyRequests.filter((request) =>
             request.kind === 'supervise'
         )).toHaveLength(1);
@@ -2379,8 +2452,8 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             .toEqual(authorityC.document.retainedAgent.sourceCustody);
         expect(tracked.agentRuntimeDaemonServiceCapabilityHash)
             .toBe(authorityC.capabilityDigest);
-        await expect(dispatchExactRetainedPublicPStart(
-            daemonServicesC,
+        await expect(dispatchRetainedRequest(
+            providerStartRequest,
             authorityC,
             'post-hard-revoke-resurrection-probe',
         )).resolves.toMatchObject({
@@ -2392,7 +2465,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         });
         expect(spawned.filter(isFixtureProviderChild))
             .toHaveLength(2);
-        expect(spawned.filter((entry) => entry.command === process.execPath))
+        expect(spawned.filter(isFixtureAgentChild))
             .toHaveLength(1);
         expect(custodyRequests.filter((request) =>
             request.kind === 'supervise'
@@ -2421,7 +2494,5 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         expect(runtimeSend).toHaveBeenCalledTimes(2);
         expect(callSessionRpc).toHaveBeenCalled();
         composedPhase = 'complete';
-        // Four real archive builds and immutable admissions exceeded 60 seconds
-        // (73.5s observed); keep a bounded allowance for CI variance.
     }, 180_000);
 });
