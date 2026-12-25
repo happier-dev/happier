@@ -45,6 +45,12 @@ const runBoundaries = new Map<string, Awaited<ReturnType<typeof createExternalAc
 const viewport = vi.hoisted(() => ({ width: 1280 }));
 const yamlWebView = vi.hoisted(() => ({ draft: '', messages: [] as Array<{ type: string; payload?: { reveal?: { line: number }; line?: number; requestId?: string } }> }));
 const appliedHome = vi.hoisted(() => ({ serverId: 'server-a', serverUrl: 'https://server-a.example', generation: 0 }));
+const savedWorkflowFile = vi.hoisted(() => vi.fn(async () => {}));
+// Writing the person's file is the platform boundary.
+vi.mock('@/sync/domains/workflows/workflowDocumentFile', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/workflows/workflowDocumentFile')>(),
+    saveWorkflowDocument: savedWorkflowFile,
+}));
 const routeBoundary = vi.hoisted(() => ({ pathname: '/workflows/new', params: {} as Record<string, string>, platform: 'ios', credentials: null as { token: string } | null }));
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -2532,15 +2538,18 @@ describe('editor workflow composer', () => {
             if (!exportDocument) throw new Error('Expected the workflow JSON export');
             const waitForExportOutcome = async () => {
                 await act(async () => exportDocument());
-                await waitForHomeGovernance(() => expect(confirm.mock.calls.length + alert.mock.calls.length).toBe(1));
+                await waitForHomeGovernance(() => expect(savedWorkflowFile.mock.calls.length + alert.mock.calls.length).toBe(1));
             };
+            savedWorkflowFile.mockClear();
             await waitForExportOutcome();
-            expect(confirm).toHaveBeenCalledTimes(1);
-            confirm.mockClear();
+            // Export is the choice; a Workflow without entered environment values asks nothing more.
+            expect(savedWorkflowFile).toHaveBeenCalledTimes(1);
+            expect(confirm).not.toHaveBeenCalled();
+            savedWorkflowFile.mockClear();
 
             await act(async () => home.setActionPolicy(appliedHome.serverId, 'workflow.definition.export', 'ui', 'off'));
             await waitForExportOutcome();
-            expect(confirm).not.toHaveBeenCalled();
+            expect(savedWorkflowFile).not.toHaveBeenCalled();
             expect(alert).toHaveBeenCalledTimes(1);
         } finally {
             await screen.unmount();
