@@ -18,7 +18,6 @@ import { migratePetCompanionPositionFromSettings } from '../pets/companionPositi
 import { migrateSessionMruFromSettings } from '../session/navigation/recentSessions';
 import { migrateComposerBannerUiStateFromSettings } from './composerBannerUiState';
 import { migrateShellColumnUiStateFromSettings } from './shellColumnUiState';
-import { migratePrimaryModifierConfirmationBypassFromSettings, retainedPrimaryModifierConfirmationBypassKey } from './primaryModifierConfirmationBypassUiState';
 import { migrateMachineStorageViewFromSettings, retainedMachineStorageViewKey } from '../machines/storage/machineStorageViewState';
 import { retainLegacyMachineAdministrationTargetPreferences } from './machineAdministrationUiState';
 
@@ -135,8 +134,7 @@ function migrateDeviceUiStateFromSettings(input: unknown): unknown {
     for (const migrate of [migrateMainAppTabFromSettings, migrateSessionMobileSurfacesFromSettings, migrateDisclosureUiStateFromSettings,
         migrateProgressHealthUiState, migrateSessionMruFromSettings, migrateComposerBannerUiStateFromSettings,
         migratePetCompanionPositionFromSettings, migratePaneGeometryFromSettings, migrateShellColumnUiStateFromSettings,
-        migrateNewSessionProjectAgentMemoryFromSettings, migrateMachineStorageViewFromSettings,
-        migratePrimaryModifierConfirmationBypassFromSettings]) {
+        migrateNewSessionProjectAgentMemoryFromSettings, migrateMachineStorageViewFromSettings]) {
         try { storedValue = migrate(storedValue); }
         catch {
             // Independent device domains must still import when one retained
@@ -249,7 +247,7 @@ function persistLocalSettings(settings: LocalSettings, storedValue: unknown, pre
         'sessionLastMobileSurfaceBySessionId', 'collapsedGroupKeysV1', 'brandHeroSeenAt', 'hasCompletedAuthOnce',
         'acknowledgedCliVersions', 'petsDismissedCompanionTrayItemKeys', 'petsCompanionPosition', 'sidebarCollapsed',
         retainedNewSessionProjectAgentMemoryKey, retainedMachineStorageViewKey,
-        retainedPrimaryModifierConfirmationBypassKey, ...retainedPaneGeometryKeys]) {
+        ...retainedPaneGeometryKeys]) {
         if (storedValue && typeof storedValue === 'object' && Object.hasOwn(storedValue, legacyKey)) {
             retained = { ...(retained as LocalSettings), [legacyKey]: Reflect.get(storedValue, legacyKey) };
         }

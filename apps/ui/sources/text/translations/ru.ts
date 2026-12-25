@@ -3854,11 +3854,6 @@ export const ru: TranslationStructure = {
     actions: "Действия",
     moreActions: "Другие действия",
     moreActionsHint: "Открывает меню с другими действиями",
-    primaryModifierBypassWarning: {
-      title: 'Предупреждение',
-      body: ({ modifier }: { modifier: string }) => `Удерживайте ${modifier} при нажатии, чтобы пропустить подтверждение. На этом устройстве достаточно принять это предупреждение один раз.`,
-      acknowledge: 'Понятно',
-    },
     moreActionsFor: ({ title }: { title: string }) => `Другие действия для ${title}`,
     destructiveActionHint: "Это действие необратимо и не может быть отменено.",
     cancel: "Отмена",

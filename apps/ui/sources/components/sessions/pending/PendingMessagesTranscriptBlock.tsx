@@ -28,7 +28,6 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { resendNewSessionFirstTurn } from './resendNewSessionFirstTurn';
 import { Modal } from '@/modal';
 import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
-import { confirmPrimaryModifierConfirmationBypass } from '@/components/ui/interaction/primaryModifierConfirmationBypass';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Text } from '@/components/ui/text/Text';
@@ -466,9 +465,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     }, [accountActorViewerScope, pendingRecoveryExecutor, props.sessionId]);
 
     const handleRemove = React.useCallback(async (message: Pick<PendingMessage, 'id' | 'localId' | 'recipient'>, primaryModifier = false) => {
+        // Holding Ctrl or Cmd is the answer.
         const confirmed = primaryModifier
-            ? await confirmPrimaryModifierConfirmationBypass()
-            : await Modal.confirm(t('session.pendingMessages.removeConfirm.title'),
+            || await Modal.confirm(t('session.pendingMessages.removeConfirm.title'),
                 t('session.pendingMessages.removeConfirm.body'), { confirmText: t('common.remove'), destructive: true });
         if (!confirmed) return;
         try {

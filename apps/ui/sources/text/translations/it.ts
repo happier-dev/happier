@@ -3830,11 +3830,6 @@ export const it: TranslationStructure = {
     actions: "Azioni",
     moreActions: "Altre azioni",
     moreActionsHint: "Apre un menu con altre azioni",
-    primaryModifierBypassWarning: {
-      title: 'Avviso',
-      body: ({ modifier }: { modifier: string }) => `Tieni premuto ${modifier} mentre fai clic per saltare la conferma. Devi accettare questo avviso una sola volta su questo dispositivo.`,
-      acknowledge: 'Ho capito',
-    },
     moreActionsFor: ({ title }: { title: string }) => `Altre azioni per ${title}`,
     destructiveActionHint: "Questa azione è distruttiva e non può essere annullata.",
     cancel: "Annulla",

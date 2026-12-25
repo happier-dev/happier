@@ -3842,11 +3842,6 @@ export const fr: TranslationStructure = {
     actions: "Actions",
     moreActions: "Plus d’actions",
     moreActionsHint: "Ouvre un menu avec plus d’actions",
-    primaryModifierBypassWarning: {
-      title: 'Avertissement',
-      body: ({ modifier }: { modifier: string }) => `Maintenez ${modifier} enfoncée en cliquant pour passer la confirmation. Validez cet avertissement une seule fois sur cet appareil.`,
-      acknowledge: 'Compris',
-    },
     moreActionsFor: ({ title }: { title: string }) => `Plus d’actions pour ${title}`,
     destructiveActionHint: "Cette action est destructive et irréversible.",
     cancel: "Annuler",

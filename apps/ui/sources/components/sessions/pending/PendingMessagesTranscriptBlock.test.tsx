@@ -683,44 +683,21 @@ describe('PendingMessagesTranscriptBlock', () => {
         await expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
     });
 
-    it('warns once before a modified Remove without writing Settings', async () => {
-        const device = getPersistenceStorage();
-        const previousSettings = device.getString(LOCAL_SETTINGS_STORAGE_KEY);
-        onTestFinished(async () => {
-            await clearPersistenceStorage();
-            if (previousSettings !== undefined) device.set(LOCAL_SETTINGS_STORAGE_KEY, previousSettings);
-        });
-        device.set(LOCAL_SETTINGS_STORAGE_KEY, JSON.stringify({
-            ...JSON.parse(previousSettings ?? '{}'), primaryModifierConfirmationBypassAcknowledged: false,
-        }));
+    it('removes at once when Ctrl or Cmd is held, without explaining the shortcut first', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        modalConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        modalConfirm.mockResolvedValue(false);
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
             pendingMessages: [queuedMessage('p1', 1), queuedMessage('p2', 2)],
             discardedMessages: [],
         }));
-        const press = async (id: string, detail: number) => {
-            await act(async () => {
-                invokeTestInstanceHandler(screen.findByTestId(id), 'onPress', {
-                    nativeEvent: { ctrlKey: true, metaKey: true, detail, pointerType: 'mouse' },
-                });
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('pendingMessages.remove:p1'), 'onPress', {
+                nativeEvent: { ctrlKey: true, metaKey: true, detail: 1, pointerType: 'mouse' },
             });
-        };
-
-        await press('pendingMessages.remove:p1', 1);
-        expect(modalConfirm).toHaveBeenLastCalledWith(expect.any(String),
-            expect.any(String), expect.objectContaining({ cancelText: t('common.cancel') }));
-        expect(pendingWrites).toEqual([]);
-        const writes = vi.spyOn(device, 'set');
-        try {
-            await press('pendingMessages.remove:p1', 1);
-            await expectPendingMutation('withdraw', 'p1');
-            expect.soft(writes.mock.calls.filter(([key]) => key === LOCAL_SETTINGS_STORAGE_KEY)).toHaveLength(0);
-        } finally {
-            writes.mockRestore();
-        }
-        expect(modalConfirm).toHaveBeenCalledTimes(2);
+        });
+        await expectPendingMutation('withdraw', 'p1');
+        expect(modalConfirm).not.toHaveBeenCalled();
     });
 
     it('sends at once, without a turn warning, when the running session has no turn to stop', async () => {

@@ -3813,11 +3813,6 @@ export const zhHans: TranslationStructure = {
     actions: "操作",
     moreActions: "更多操作",
     moreActionsHint: "打开包含更多操作的菜单",
-    primaryModifierBypassWarning: {
-      title: '警告',
-      body: ({ modifier }: { modifier: string }) => `按住 ${modifier} 点击可跳过确认。此设备只需确认此提示一次。`,
-      acknowledge: '知道了',
-    },
     moreActionsFor: ({ title }: { title: string }) => `${title} 的更多操作`,
     destructiveActionHint: "此操作具有破坏性且无法撤销。",
     cancel: "取消",

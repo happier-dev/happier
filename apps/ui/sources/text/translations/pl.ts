@@ -3851,11 +3851,6 @@ export const pl: TranslationStructure = {
     actions: "Akcje",
     moreActions: "Więcej działań",
     moreActionsHint: "Otwiera menu z dodatkowymi działaniami",
-    primaryModifierBypassWarning: {
-      title: 'Ostrzeżenie',
-      body: ({ modifier }: { modifier: string }) => `Przytrzymaj ${modifier} podczas klikania, aby pominąć potwierdzenie. Na tym urządzeniu wystarczy zaakceptować to ostrzeżenie raz.`,
-      acknowledge: 'Rozumiem',
-    },
     moreActionsFor: ({ title }: { title: string }) => `Więcej działań dla ${title}`,
     destructiveActionHint: "To działanie jest destrukcyjne i nie można go cofnąć.",
     cancel: "Anuluj",

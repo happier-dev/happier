@@ -12,21 +12,14 @@ afterEach(() => { vi.restoreAllMocks(); clearPersistenceStorage(); });
 
 
 describe('retained workspace settings migration', () => {
-    it('moves an existing modifier bypass acknowledgment to the device without republishing it as a preference', () => {
+    it('drops the retired modifier explanation without touching the other settings', () => {
         const device = getPersistenceStorage();
-        const destination = 'ui-state:primary-modifier-confirmation-bypass-v1:acknowledged';
         device.set('local-settings', JSON.stringify({
             themePreference: 'dark', primaryModifierConfirmationBypassAcknowledged: true,
         }));
 
         expect(loadLocalSettings().themePreference).toBe('dark');
-        expect(device.getString(destination)).toBe('true');
-        expect(JSON.parse(device.getString('local-settings')!)).toEqual({ themePreference: 'dark' });
         expect(loadLocalSettings()).not.toHaveProperty('primaryModifierConfirmationBypassAcknowledged');
-
-        const writes = vi.spyOn(device, 'set');
-        loadLocalSettings();
-        expect(writes).not.toHaveBeenCalled();
     });
 
     it('imports qualified Whole Disk choices and preserves newer choices on this device', () => {
