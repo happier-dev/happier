@@ -13,6 +13,7 @@ import { useSessionViewShellSession } from '@/components/sessions/shell/sessionV
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { storage } from '@/sync/domains/state/storage';
+import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
@@ -147,6 +148,11 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         : workspace && workspaceMachineKnown ? { machineId: workspace.machineId, basePath: workspace.cwd } : null,
         [sessionId, sessionMachineTarget, workspace?.machineId, workspace?.cwd, workspaceMachineKnown]);
     const machineId = machineTarget?.machineId ?? null;
+    /** Somebody else's Full computer gets this person's own Agent with the start, which still decides for itself. */
+    const bringsOwnAgents = storage(state => {
+        const machine = machineId ? resolveMachineForActiveServerFromState(state, machineId, { serverId }) : null;
+        return machine?.isShared === true && machine.accessClass === 'full';
+    });
     const { resumeCapabilityOptions } = useResumeCapabilityOptions({ agentId: defaultBackend?.defaultAgentId ?? null,
         machineId, serverId, accountScope: accountBinding?.scope ?? null, settings, enabled: session?.active === false });
     const sessionReachability = useSessionMachineReachability(sessionId ?? '', serverId);
@@ -204,7 +210,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) });
     }, [admitExactTarget, executor.execute, machineId, prepareStartInput, sessionId, workspace?.machineId]);
     return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
-        backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, admitExactTarget, prepareStartInput, startAction,
+        backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, bringsOwnAgents, admitExactTarget, prepareStartInput, startAction,
         executeAction: executor.execute,
         isStartCurrent: executor.isCurrent, cancelStart: executor.cancel };
 }

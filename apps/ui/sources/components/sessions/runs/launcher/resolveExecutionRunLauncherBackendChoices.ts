@@ -129,6 +129,8 @@ type ResolveBackendChoicesParams = Readonly<{
     mergedProviderProjectionById?: Readonly<Record<string, MergedProviderProjectionEntry>> | null;
     /** The Machine's own Agent inventory, once it has answered. */
     machineAgents?: readonly MachineAgent[] | null;
+    /** The person's own custom Agents come along with a start on this computer, which never lists them. */
+    bringsOwnAgents?: boolean;
     /** Nobody has read this sleeping computer yet, and the start wakes it. */
     startsUnreadMachine?: boolean;
     /** Agents the person switched off. */
@@ -150,7 +152,7 @@ function applyMachineFacts(
         return {
             ...choice,
             disabled: unread ? params.startsUnreadMachine !== true : choice.disabled,
-            ...(setup ? { setup } : {}),
+            ...(setup ? { setup } : choice.disabled && !unread ? { unavailableReason: t('machineAgents.cantRunOnThisMachine') } : {}),
         };
     });
 }
@@ -238,7 +240,7 @@ function resolveCatalogBackendChoices(params: ResolveBackendChoicesParams): read
         const backendId = entry.backendId;
         const catalogAgentId = entry.catalogAgentId;
         const isAvailable = entry.kind === 'configuredBackend'
-            ? availableBackendIds.has(entry.backendTargetKey)
+            ? params.bringsOwnAgents === true || availableBackendIds.has(entry.backendTargetKey)
                 || availableBackendIds.has(backendId)
                 || (catalogAgentId ? availableBackendIds.has(catalogAgentId) : false)
                 || hasLegacyCompatExecutionRunAvailabilityCarrier(availableBackendIds, backendId)

@@ -56,6 +56,8 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     mergedProviderProjectionById?: Readonly<Record<string, MergedProviderProjectionEntry>> | null;
     /** The Machine's own Agent inventory, once it has answered. */
     machineAgents?: readonly MachineAgent[] | null;
+    /** The person's own custom Agents come along with a start on this computer. */
+    bringsOwnAgents?: boolean;
     /** Nobody has read this sleeping computer yet, and the start wakes it. */
     startsUnreadMachine?: boolean;
     /** Agents the person switched off. */
@@ -82,6 +84,7 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         mergedBackendProjectionById: params.mergedBackendProjectionById ?? null,
         mergedProviderProjectionById: params.mergedProviderProjectionById ?? null,
         machineAgents: params.machineAgents ?? null,
+        bringsOwnAgents: params.bringsOwnAgents,
         startsUnreadMachine: params.startsUnreadMachine,
         backendEnabledByTargetKey: params.backendEnabledByTargetKey,
     }), [
@@ -91,6 +94,7 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         params.reviewEngines,
         params.intent,
         params.machineAgents,
+        params.bringsOwnAgents,
         params.mergedBackendProjectionById,
         params.mergedProviderProjectionById,
         params.startsUnreadMachine,
