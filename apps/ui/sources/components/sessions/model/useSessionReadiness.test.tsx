@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
-import { act, createDeferred, createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -301,6 +301,12 @@ it('demands the exact Session only while open and keeps an offline Bot visible w
         status: 'unavailable', cause: 'machine', machine: { status: 'offline', machineId: 'sleeping' } }));
     expect(hook.getCurrent().repair).toBeNull();
     expect(network.requests).toEqual([]);
+    // The Session it read can start one more check; let that finish before counting.
+    await vi.waitFor(async () => {
+        const before = network.httpRequests.length;
+        await flushHookEffects({ cycles: 5, turns: 5 });
+        expect([hook.getCurrent().loading, network.httpRequests.length]).toEqual([false, before]);
+    });
     const requested = network.httpRequests.length;
     const openedRenders = renders;
     await act(async () => { storage.setState({ socketStatus: 'connecting' }); });
