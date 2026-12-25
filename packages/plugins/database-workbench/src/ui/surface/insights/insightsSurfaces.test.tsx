@@ -444,6 +444,7 @@ describe('Database Insights surfaces', () => {
             expect(view).toEqual({ kind: 'groups', offset: 2 });
             return { ok: true, source, items: [], groups: [group(older)] };
           }
+          if (JSON.stringify(view) === JSON.stringify({ kind: 'executions', shape: older.shape })) return { ok: true, source, items: [older] };
           expect(view).toEqual({ kind: 'executions', shape: LINES });
           if (input.page?.before) {
             expect(input.page.before).toEqual(cursor);
@@ -701,6 +702,28 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${pushed.shape}, `))).toBe(true);
       expect(await page.queryByRole('button', { name: 'Try again' })).toBeTruthy();
+
+      // A statement opened from an older page stays open when new traffic starts the list again at its newest page.
+      resourceUnavailable = false;
+      groups = [group(pushed), linesGroup];
+      await page.press(await page.getByRole('button', { name: 'Try again' }));
+      await settle();
+      await page.press(await page.getByRole('button', { name: 'Show more' }));
+      await settle();
+      const olderRow = (await page.getAllByRole('button')).find(row => row.name?.startsWith(`${older.shape}, `));
+      if (!olderRow) throw new Error('Expected the statement on the older page');
+      await page.press(olderRow);
+      await settle();
+      expect(document.querySelector('[data-testid="database.insights.header"]')).toBeFalsy();
+      groups = [{ ...group(pushed), calls: 2 }, linesGroup];
+      await act(async () => page.invalidateResource(reference, content().digest));
+      await settle();
+      expect(document.querySelector('[data-testid="database.insights.header"]'), 'the opened statement stays').toBeFalsy();
+      // Clearing the capture takes it away with everything else.
+      groups = [];
+      await act(async () => page.invalidateResource(reference, content().digest));
+      await settle();
+      expect(await page.queryByText('No queries in this window')).toBeTruthy();
     } finally {
       renderQueryList.mockRestore();
       renderQueries.mockRestore();

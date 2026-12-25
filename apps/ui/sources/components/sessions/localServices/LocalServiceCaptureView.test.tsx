@@ -594,6 +594,26 @@ describe('LocalServiceCaptureView', () => {
     }
   });
 
+  it('reaches requests older than the last hour while capture is off', async () => {
+    const now = Date.now();
+    const { invoke } = machine((call) => {
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: false };
+      const since = (call.input as { since?: number }).since ?? 0;
+      const at = now - 5 * 60 * 60 * 1000;
+      return { ok: true, source, items: at < since ? [] : [{ id: 't1', worktree: 'checkout-main', kind: 'span', source: 'otlp', at,
+        traceId: 'trace-t1', spanId: 't1', durationMs: 40, serviceName: 'web', endpointMethod: 'GET', endpointRoute: '/invoices/:id', httpStatusCode: 200 }] };
+    });
+    const screen = await renderScreen(view(invoke, 'traces'));
+    try {
+      await settle();
+      expect(screen.findByTestId('capture-off')).not.toBeNull();
+      await screen.pressByTestIdAsync('capture-window:day');
+      await settle();
+      expect(screen.findByTestId('capture-off')).toBeNull();
+      expect(screen.findByTestId('telemetry.capture.trace.t1')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('keeps restart guidance after turning capture on without a selected Dev server', async () => {
     let enabled = false;
     const { invoke, calls } = machine(call => {

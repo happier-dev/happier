@@ -186,7 +186,7 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
 }>) {
   const { locale } = useSurfaceContext();
   const t = usePluginTranslation();
-  const [openKey, setOpenKey] = React.useState<string | null>(null);
+  const [opened, setOpened] = React.useState<QueryGroup | null>(null);
   const [history, setHistory] = React.useState<Readonly<{
     offset: number;
     anchor: QueryPage;
@@ -224,7 +224,7 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
   const { state, retry } = useCaptureRead(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input);
   const page = held && state.kind === 'ready' ? state.value : null;
   const newest = baseline?.groups ?? emptyGroups;
-  const groups = React.useMemo(() => {
+  const loaded = React.useMemo(() => {
     if (!held) return newest;
     // An arrival may land between a snapshot and its finite continuation. Keep the first occurrence of each shape.
     const accumulated = new Map(newest.map(group => [groupKey(group), group]));
@@ -234,10 +234,14 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
     }
     return [...accumulated.values()];
   }, [held, newest, page]);
+  const selectedKey = opened && loaded.length > 0 ? groupKey(opened) : null;
+  if (opened && selectedKey === null) setOpened(null);
+  // An arrival starts the list again at its newest page. The statement the person has open stays in it.
+  const groups = React.useMemo(() => opened && loaded.length > 0 && !loaded.some(group => groupKey(group) === groupKey(opened))
+    ? [...loaded, opened] : loaded, [loaded, opened]);
   const groupsByKey = React.useMemo(() => new Map(groups.map(group => [groupKey(group), group])), [groups]);
-  const selectedKey = openKey !== null && groupsByKey.has(openKey) ? openKey : null;
-  if (openKey !== selectedKey) setOpenKey(selectedKey);
-  const model = useHappierCollection({ items: groups, keyOf: groupKey, openKey: selectedKey, onOpenChange: setOpenKey });
+  const open = React.useCallback((key: string | null) => setOpened(key === null ? null : groupsByKey.get(key) ?? null), [groupsByKey]);
+  const model = useHappierCollection({ items: groups, keyOf: groupKey, openKey: selectedKey, onOpenChange: open });
   const label = t('plugins.database.capture.queries', 'Queries');
   const anatomy = React.useMemo<CollectionAnatomy<QueryGroup>>(() => {
     const title = (group: QueryGroup) => group.shape === null

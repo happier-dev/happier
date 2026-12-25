@@ -310,9 +310,10 @@ export function LocalServiceCaptureView(
         : null;
   // The time window and "…" stand over the rows, in one place on every tab. They are there while a list is (or is about
   // to be) shown, and give way while one request's detail is the page on a phone: a window does not apply to a single
-  // request (lab dbCapture-tracep), nor to a capture that did not answer.
+  // request (lab dbCapture-tracep), nor to a capture that did not answer. With capture off and nothing in this window
+  // it stays: a longer window can still hold requests.
   const [detailIsPage, setDetailIsPage] = React.useState(false);
-  const windowShown = enabled !== null && bodyKind !== 'unavailable' && bodyKind !== 'off' && bodyKind !== 'fault'
+  const windowShown = enabled !== null && bodyKind !== 'unavailable' && bodyKind !== 'fault'
     && !((view === 'traces' || endpoint) && detailIsPage) && openedLogTrace === null;
   const windowBar = (
     <View style={styles.bar}>
@@ -348,8 +349,10 @@ export function LocalServiceCaptureView(
           }}
         />
         {/* Retry lives on the gaps line while it shows; the menu keeps the rare moves. */}
-        <TelemetryMenu onRestart={enabled && selected && !restartRequired && !listenersLost ? () => { void restart(); } : null}
-          restarting={restarting} onTurnOff={enabled ? turnOff : null} onClear={clear} testID={`${testID}-menu`} />
+        {bodyKind === 'off' ? null : (
+          <TelemetryMenu onRestart={enabled && selected && !restartRequired && !listenersLost ? () => { void restart(); } : null}
+            restarting={restarting} onTurnOff={enabled ? turnOff : null} onClear={clear} testID={`${testID}-menu`} />
+        )}
       </View>
     </View>
   );
