@@ -48,6 +48,16 @@ export function InlineTextField(props: Readonly<{
     // A canonical writer may trim values; keep spaces and IME text while the person is typing.
     const [focused, setFocused] = React.useState(false);
     const [editingValue, setEditingValue] = React.useState(editor.value);
+    // A change that doesn't answer typing was made elsewhere (another device, Undo). Show it, so the next key
+    // doesn't write the old text over it.
+    const typedRef = React.useRef(false);
+    React.useLayoutEffect(() => {
+        if (!typedRef.current) {
+            valueAtFocusRef.current = editor.value;
+            setEditingValue(editor.value);
+        }
+        typedRef.current = false;
+    }, [editor.value]);
     const singleLine = props.multiline !== true;
     const [contentHeight, setContentHeight] = React.useState<number | null>(null);
     const measuredWidthRef = React.useRef<number | null>(null);
@@ -115,6 +125,7 @@ export function InlineTextField(props: Readonly<{
             onSubmitEditing={singleLine ? () => latestRef.current.onCommit?.() : undefined}
             onKeyPress={handleKeyPress as never}
             onFocus={() => {
+                typedRef.current = false;
                 valueAtFocusRef.current = latestRef.current.value;
                 setEditingValue(latestRef.current.value);
                 setFocused(true);
@@ -123,6 +134,7 @@ export function InlineTextField(props: Readonly<{
             onBlur={() => { setFocused(false); latestRef.current.onCommit?.(); }}
             onChangeText={(next) => {
                 const value = singleLine ? next.replace(/[\r\n]+/g, ' ') : next;
+                typedRef.current = true;
                 setEditingValue(value);
                 latestRef.current.onChangeText(value);
             }}

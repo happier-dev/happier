@@ -32,6 +32,27 @@ describe('InlineTextField web geometry', () => {
         } finally { warnings.mockRestore(); }
     });
 
+    it('shows a value that changed elsewhere while it has focus, and types on from there', async () => {
+        const written: string[] = [];
+        let changeElsewhere!: (next: string) => void;
+        function Title() {
+            const [value, setValue] = React.useState('Weekly note');
+            changeElsewhere = setValue;
+            return <InlineTextField editor={{ value, placeholder: 'Name', accessibilityLabel: 'Name',
+                onChangeText: next => { written.push(next); setValue(next); }, testID: 'title' }} style={{}} />;
+        }
+        const screen = await renderScreen(<Title />);
+        const field = () => screen.findHostByTestId('title')!;
+        await act(async () => field().props.onFocus());
+        await act(async () => field().props.onChangeText('Weekly note A'));
+        await act(async () => changeElsewhere('Monthly note'));
+        expect(field().props.value).toBe('Monthly note');
+        // Escape goes back to that value, not to the one it replaced.
+        await act(async () => field().props.onChangeText('Monthly note B'));
+        await act(async () => field().props.onKeyPress({ nativeEvent: { key: 'Escape' } }));
+        expect(written.at(-1)).toBe('Monthly note');
+    });
+
     it('uses the initial content-size event without forcing another textarea layout', async () => {
         let measurements = 0;
         const input = { style: { height: '64px' }, get scrollHeight() { measurements += 1; return 64; } };
