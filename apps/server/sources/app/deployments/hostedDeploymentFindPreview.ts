@@ -172,14 +172,12 @@ export async function readHostedNativePreviewsForRepository(input: Readonly<{
 
         const prepared: HostedNativePreviewCandidate[] = [];
         const immediate: DeploymentNativePreviewLinkResultV1[] = [];
-        type OpenedLinkContent = NonNullable<Extract<(typeof openedLinks)[number], { ok: true }>['content']>;
         const eligible: Array<{
             env: (typeof standardEnvs)[number];
             targetKey: NonNullable<ReturnType<typeof readPlatformDeploymentTargetKey>>;
             admission: ReturnType<typeof projectDeploymentSourceAdmission>;
             link: NonNullable<(typeof standardEnvs)[number]['runtimeTargetLink']>;
-            content: OpenedLinkContent;
-            principal: HostedApiFindPreviewInput['credentialPrincipal'];
+            provider: Pick<HostedApiFindPreviewInput, 'credentialPrincipal' | 'providerIdentity' | 'providerEnvironment' | 'repositoryAccess' | 'preparedNative'>;
             hostedCredential: Readonly<{ resourceId: string; resourceRevision: number }>;
         }> = [];
         for (const [index, { env, targetKey, admission }] of capableEnvs.entries()) {
@@ -193,17 +191,16 @@ export async function readHostedNativePreviewsForRepository(input: Readonly<{
                 immediate.push({ environmentId: env.id, targetLinkId: link.id, result: { v: 1, kind: 'needs_git_access' } });
                 continue;
             }
-            const principal = content.credentialPrincipal;
-            if (principal.kind !== 'account' || principal.target.kind !== 'hosted'
-                || principal.accountId !== input.requesterAccountId) continue;
+            const { credentialPrincipal: principal, providerIdentity, providerEnvironment, repositoryAccess, preparedNative } = content;
+            if (principal?.kind !== 'account' || principal.target.kind !== 'hosted'
+                || principal.accountId !== input.requesterAccountId || !providerIdentity || !providerEnvironment) continue;
 
             eligible.push({
                 env,
                 targetKey,
                 admission,
                 link,
-                content,
-                principal,
+                provider: { credentialPrincipal: principal, providerIdentity, providerEnvironment, repositoryAccess, preparedNative },
                 hostedCredential: principal.target.hostedCredential,
             });
         }
@@ -224,7 +221,7 @@ export async function readHostedNativePreviewsForRepository(input: Readonly<{
             // Within one transaction, an immutable (ownerAccountId, resourceId, resourceRevision)
             // revision opens to the same admitted secret; read once per distinct key sequentially.
             const openedSecretsByKey = new Map<string, Awaited<ReturnType<typeof readHostedWorkerSavedSecretInTx>>>();
-            for (const [index, { env, targetKey, link, content, principal }] of eligible.entries()) {
+            for (const [index, { env, targetKey, link, provider }] of eligible.entries()) {
                 const admitted = admissions[index];
                 if (!admitted?.ok || admitted.owner.kind !== 'account') continue;
                 const secretKey = JSON.stringify([
@@ -250,11 +247,7 @@ export async function readHostedNativePreviewsForRepository(input: Readonly<{
                         expectedRevision: env.revision,
                         targetLinkId: link.id,
                         expectedTargetLinkRevision: link.revision,
-                        credentialPrincipal: principal,
-                        providerIdentity: content.providerIdentity,
-                        providerEnvironment: content.providerEnvironment,
-                        ...(content.repositoryAccess ? { repositoryAccess: content.repositoryAccess } : {}),
-                        ...(content.preparedNative ? { preparedNative: content.preparedNative } : {}),
+                        ...provider,
                         repository: selectedRepository,
                         ...(input.findPreview.pullRequestNumber === undefined ? {} : { pullRequestNumber: input.findPreview.pullRequestNumber }),
                         ...(input.findPreview.headBranch === undefined ? {} : { headBranch: input.findPreview.headBranch }),

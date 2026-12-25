@@ -44,7 +44,7 @@ export async function prepareSessionHandoffFiniteCarrier(input: Readonly<{
         },
     });
     if (!response?.ok) {
-        return response?.errorCode === 'RPC_FORBIDDEN' ? { kind: 'refused' as const } : unavailable;
+        return response && 'errorCode' in response && response.errorCode === 'RPC_FORBIDDEN' ? { kind: 'refused' as const } : unavailable;
     }
     if (response.result && typeof response.result === 'object'
         && 'errorCode' in response.result && response.result.errorCode === 'handoff_export_forbidden') {

@@ -140,7 +140,7 @@ export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
     preloadedEnvironment?: Readonly<{ id: string; deletedAt: Date | null; projectSourceId: string;
         contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number;
         controllerMachineId?: string | null }>,
-): Promise<Readonly<{ artifactContents: readonly DeploymentContentReference[]; managedControllerMachineId?: string;
+): Promise<Readonly<{ artifactContents: readonly DeploymentContentReference[]; managedControllerMachineId?: string; receiptTargetLinkId?: string;
     environment: Readonly<{ id: string; deletedAt: Date | null; projectSourceId: string; contentArtifactId: string }> }> | null> {
     const select = { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } as const;
     const environmentSelect = { ...select, id: true, deletedAt: true, projectSourceId: true } as const;

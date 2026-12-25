@@ -7931,12 +7931,7 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     targetReceiver?: Readonly<{ routing: WorkspaceSyncTargetRoutingV1; machineId?: string }>,
     sourceExecution?: WorkspaceSyncSourceExecutionV1,
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
-): Promise<Readonly<{ verified: VerifiedExternalActionExecutionRequest;
-    writer: Extract<Awaited<ReturnType<typeof resolveMachineAdmission>>, { kind: 'admitted' }>;
-    target: Extract<Awaited<ReturnType<typeof resolveMachineAdmission>>, { kind: 'admitted' }>;
-    physicalTarget: NonNullable<Awaited<ReturnType<typeof readMachineDevcontainerWorkspaceSyncEndpointInTx>>>;
-    targetRoute?: NonNullable<Awaited<ReturnType<typeof readMachineDevcontainerWorkspaceSyncRouteInTx>>>;
-    receivingMachineAdmission?: SocketRpcMachineAdmissionContextV1 }> | null> {
+): Promise<WorkspaceSyncHandoffWriterTargetAdmission | null> {
     const signedHandoffRelease = isSignedWorkspaceSyncHandoffReleaseV1(routing, authorization);
     if (routing.target.phase === 'release' && (!signedHandoffRelease
         || targetReceiver || sourceExecution

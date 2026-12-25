@@ -128,7 +128,7 @@ const verifiedCloud = {
     seo_crawl: {
         input: seoCrawlInput,
         metric: 'growth_crawl_pages',
-        async execute(job: z.infer<typeof seoCrawlInput>, signal: AbortSignal, onPage: (total: number) => void | Promise<void>) {
+        async execute(job: z.infer<typeof seoCrawlInput>, signal: AbortSignal, onPage: (total: number) => void | Promise<void>): Promise<Awaited<ReturnType<typeof import('@happier-dev/plugins-seo/hosted').crawlSite>>> {
             const { crawlSite } = await import('@happier-dev/plugins-seo/hosted');
             return crawlSite({ ...job, signal, onPage });
         },
