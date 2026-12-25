@@ -827,18 +827,46 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
     };
 }
 
+/** Git lets one folder hold a branch: is this one held by the project folder itself, or by a folder Happier may not use? */
+async function isBranchHeldByUnusableFolder(input: Readonly<{
+    repoRoot: string;
+    branchName: string;
+    assertFilesystemPathAuthorized?: (targetPath: string) => void;
+}>): Promise<boolean> {
+    const { existingPath } = await inspectGitWorktreeBranchRegistration({
+        repoRoot: input.repoRoot,
+        targetPath: buildWorktreeTargetPath(input.repoRoot, input.branchName),
+        branchName: input.branchName,
+    });
+    if (!existingPath) return false;
+    try {
+        input.assertFilesystemPathAuthorized?.(existingPath);
+    } catch {
+        return true;
+    }
+    const identity = await inspectGitCheckoutIdentity({ cwd: existingPath });
+    return !identity || !isGitLinkedWorktreeIdentity(identity);
+}
+
 /**
  * The single Git owner for a provider-authorized pull-request source tip.
  *
  * It never switches the selected root. A matching source branch is materialized
  * into a linked worktree, and an existing worktree is either shown to be at the
  * observed source head, moved only through the safe recovery-ref path, or left
- * untouched with an explicit stale result.
+ * untouched with an explicit stale result. A source branch that the person has
+ * checked out where the review cannot work gets a review branch beside it, which
+ * tracks the same remote branch.
  */
 export async function prepareGitReviewWorkspace(
     input: GitPreparedReviewWorkspaceInput,
 ): Promise<GitPreparedReviewWorkspaceResult> {
-    const branchName = resolveWorktreeBranchName(input.sourceTip.branch);
+    const sourceBranch = resolveWorktreeBranchName(input.sourceTip.branch);
+    const branchName = await isBranchHeldByUnusableFolder({
+        repoRoot: input.repoRoot,
+        branchName: sourceBranch,
+        assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
+    }) ? resolveWorktreeBranchName(`review/${sourceBranch}`) : sourceBranch;
     const observedHeadSha = input.sourceTip.sourceHeadSha.toLowerCase();
 
     // Review preparation fetches and creates the branch before materialization.
@@ -866,8 +894,8 @@ export async function prepareGitReviewWorkspace(
             signal: input.signal,
         });
         // A pinned review branch (`review/…`) has no counterpart on the remote.
-        if (input.sourceTip.fetchRef === `refs/heads/${branchName}`) {
-            await trackFetchedRemoteBranch({ cwd: input.repoRoot, remoteName, branch: branchName, commitSha: observedHeadSha });
+        if (input.sourceTip.fetchRef === `refs/heads/${sourceBranch}`) {
+            await trackFetchedRemoteBranch({ cwd: input.repoRoot, remoteName, branch: sourceBranch, localBranch: branchName, commitSha: observedHeadSha });
         }
     }
 

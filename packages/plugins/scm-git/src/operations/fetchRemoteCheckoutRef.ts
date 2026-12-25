@@ -82,9 +82,11 @@ export async function trackFetchedRemoteBranch(input: Readonly<{
     cwd: string;
     remoteName: string;
     branch: string;
+    /** The local branch, when it is not called what the remote's is. */
+    localBranch?: string;
     commitSha: string;
 }>): Promise<void> {
     const git = (args: string[]) => runScmCommand({ bin: 'git', cwd: input.cwd, args, timeoutMs: 10_000, env: buildScmNonInteractiveEnv() });
     const recorded = await git(['update-ref', `refs/remotes/${input.remoteName}/${input.branch}`, input.commitSha]);
-    if (recorded.success) await git(['branch', `--set-upstream-to=${input.remoteName}/${input.branch}`, '--', input.branch]);
+    if (recorded.success) await git(['branch', `--set-upstream-to=${input.remoteName}/${input.branch}`, '--', input.localBranch ?? input.branch]);
 }

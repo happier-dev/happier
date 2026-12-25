@@ -434,6 +434,65 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
         }
     });
 
+    // A person usually has their own pull request's branch checked out: in the project folder itself, or in a
+    // folder Happier may not use. Git lets one folder hold a branch, so the review gets a branch of its own.
+    it.each(['the project folder', 'a folder outside the project'])('reviews a branch that is checked out in %s and leaves that folder alone', async (holder) => {
+        const root = await makeTempDir('git-review-workspace-held-');
+        const remote = join(root, 'remote.git');
+        const repoRoot = join(root, 'source');
+        const outside = join(root, 'elsewhere');
+        const sourceUrl = 'https://forge.example/contributor/repository.git';
+        try {
+            await mkdir(repoRoot);
+            await runGit(root, ['init', '--bare', remote]);
+            await runGit(repoRoot, ['init', '-b', 'main']);
+            await configureGitRepo(repoRoot);
+            await writeTrackedFile(repoRoot, 'README.md', 'main\n');
+            await runGit(repoRoot, ['commit', '-m', 'initial']);
+            await runGit(repoRoot, ['switch', '-c', 'feature/auth']);
+            await writeTrackedFile(repoRoot, 'feature.txt', 'feature\n');
+            await runGit(repoRoot, ['commit', '-m', 'feature']);
+            await runGit(repoRoot, ['config', `url.${pathToFileURL(remote).href}.insteadOf`, sourceUrl]);
+            await runGit(repoRoot, ['remote', 'add', 'origin', sourceUrl]);
+            await runGit(repoRoot, ['push', 'origin', 'feature/auth']);
+            const held = holder === 'the project folder' ? repoRoot : outside;
+            if (held === outside) {
+                await runGit(repoRoot, ['switch', 'main']);
+                await runGit(repoRoot, ['worktree', 'add', outside, 'feature/auth']);
+            }
+            await writeFile(join(held, 'feature.txt'), 'my own unfinished work\n');
+            const prepare = async () => runWithRealGitScmRuntime(async () => prepareGitReviewWorkspace({
+                repoRoot,
+                sourceTip: {
+                    repository: { kind: 'github', deployment: 'https://forge.example', repository: 'contributor/repository' },
+                    cloneUrl: sourceUrl,
+                    branch: 'feature/auth',
+                    sourceHeadSha: await runGit(remote, ['rev-parse', 'feature/auth']),
+                    fetchRef: 'refs/heads/feature/auth',
+                },
+                assertFilesystemPathAuthorized: (path) => {
+                    if (path.startsWith(outside)) throw new Error('Path is outside the allowed folders');
+                },
+            }));
+
+            const first = await prepare();
+            expect(first).toMatchObject({ branchName: 'review/feature/auth', created: true, currentness: { kind: 'currentAtObservedHead' } });
+            expect(first.targetPath).not.toBe(held);
+            await expect(runGit(first.targetPath, ['rev-parse', '--abbrev-ref', '@{upstream}'])).resolves.toBe('origin/feature/auth');
+
+            // A commit made in the review folder and pushed reaches the pull request's own branch; the next round reuses the folder.
+            await writeTrackedFile(first.targetPath, 'fix.txt', 'fixed\n');
+            await runGit(first.targetPath, ['commit', '-m', 'fix']);
+            await expect(runGit(first.targetPath, ['push'])).rejects.toThrow();
+            await runGit(first.targetPath, ['push', 'origin', 'HEAD:feature/auth']);
+            await expect(runGit(remote, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).resolves.toBe('feature/auth');
+            await expect(prepare()).resolves.toMatchObject({ targetPath: first.targetPath, created: false, currentness: { kind: 'currentAtObservedHead' } });
+
+            await expect(readFile(join(held, 'feature.txt'), 'utf8')).resolves.toBe('my own unfinished work\n');
+            await expect(runGit(held, ['branch', '--show-current'])).resolves.toBe('feature/auth');
+        } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
     it('fetches the provider-authorized source tip into a linked worktree without switching the selected root', async () => {
         const remoteRoot = await makeTempDir('git-review-workspace-remote-');
         const authorRoot = await makeTempDir('git-review-workspace-author-');
