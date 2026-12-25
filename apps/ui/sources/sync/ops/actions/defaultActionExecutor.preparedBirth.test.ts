@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionCreationKeyV1Schema, SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { openSessionRequesterBootstrapRpcRequestV1, readProvenSessionRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openManagedControllerActionCodecV1, openSessionRequesterBootstrapRpcRequestV1, readProvenSessionRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -27,6 +27,15 @@ import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1,
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { buildCommittedLaunchMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { createSessionCreateOrLoad } from '@/sync/domains/session/hostedSystemSession';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
@@ -37,6 +46,7 @@ import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/proto
 import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64, decodeBase64 } from '@/encryption/base64';
 
@@ -508,14 +518,89 @@ it.each([
 it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireApproval: true },
     { mode: 'e2ee', requireApproval: true }] as const)('instantiates released content and private instance through browser birth before Pending activation ($mode/approval=$requireApproval)', args => runTemplateCopy(args));
 
-it.each([{ refusedBy: 'own Restricted computer', errorCode: 'target_unavailable' }, { refusedBy: 'shared Restricted computer', errorCode: 'access_denied' }] as const)(
-    'saves nothing for a template Bot when the $refusedBy does not take its start',
-    refusal => runTemplateCopy({ mode: 'plain', requireApproval: false, refusal }));
+it('saves nothing for a template Bot when the computer has no installation key to start it with',
+    () => runTemplateCopy({ mode: 'plain', requireApproval: false, refused: true }));
 
-async function runTemplateCopy({ mode, requireApproval, refusal }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
-    refusal?: Readonly<{ refusedBy: 'own Restricted computer' | 'shared Restricted computer'; errorCode: string }> }>) {
+it.each(['recipient', 'somebody-else'] as const)(
+    'starts a template Bot the ordinary way on a computer that gets no sign-in ($0), then adds its automations switched off',
+    scopedCustodian => runTemplateCopy({ mode: 'plain', requireApproval: true, scopedCustodian }));
+
+it('greets with the Session\'s own key where an encrypted Account gives the computer no sign-in, and passes a refused start on', async () => {
+    const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
+        serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: 'e2ee' });
+    const stored = await TokenStorage.getCredentialsForServerUrl('https://browser-birth.test', { serverId });
+    if (!stored) throw new Error('Missing credentials');
+    const credentials = { token: stored.token, secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url') };
+    await homes.switchAccount(serverId, 'recipient', credentials);
+    homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async raw => ({ body: await createMachineReadBatchResponseFixture(raw, id => ({
+        ...createPlainMachineRowFixture({ id, accountId: 'somebody-else' }), metadata: null, accessClass: 'full',
+        installationPublicKey: encodeBase64(birthInstallation.publicKey, 'base64'),
+        access: { role: 'use', resourceMode: 'e2ee', accessState: 'ready', sessionStart: 'scoped',
+            custodian: { accountId: 'somebody-else', displayName: 'Test Account' } },
+    })).json() }) });
+    const boundary = createSessionMetadataHttpBoundary(() => ({}));
+    const readBatch = createSessionReadBatchFetchBoundary(async (url, init) => boundary.handle(url, init));
+    homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: async (_raw, http) => {
+        const response = await readBatch(http.url, http.init);
+        if (!response) throw new Error('Missing Session');
+        return { status: response.status, body: await response.json() };
+    } });
+    homes.answer(serverId, 'GET /v2/sessions/browser-bot', { select: async (_raw, http) => {
+        const response = boundary.handle(http.url, http.init);
+        if (!response) throw new Error('Missing Session');
+        return { status: response.status, body: await response.json() };
+    } });
+    const encryption = await createEncryptionFromAuthCredentials(credentials);
+    const events: string[] = [];
+    let sealedKey: string | null = null;
+    homes.answer(serverId, '/v2/sessions/browser-bot/pending/template-onboarding', { select: async raw => {
+        events.push('onboarding');
+        const { request } = SessionPendingTemplateOnboardingRequestV1Schema.parse(raw);
+        expect(request).not.toHaveProperty('requesterBootstrap');
+        expect(request.requestEqualityEvidenceV1).toMatchObject({ kind: 'e2eeTag' });
+        if (request.content.t !== 'encrypted' || !sealedKey) throw new Error('Expected a sealed greeting');
+        const codec = await encryption.openEncryption(await encryption.decryptEncryptionKey(sealedKey, { dataKeyPurpose: 'session' }));
+        const [record] = await codec.decrypt([decodeBase64(request.content.c, 'base64')]);
+        expect(record).toMatchObject({ meta: { happierProvenanceV1: { producer: 'hostOnboarding' } } });
+        return { body: { v: 1, result: { status: 'accepted', localId: request.localId } } };
+    } });
+    const creationKey = SessionCreationKeyV1Schema.parse('browser-bot-copy');
+    const input = SessionSpawnNewInputV2Schema.parse({ creationKey,
+        executionTarget: { serverId, machineId: 'asleep-machine' }, directory: { kind: 'managed' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+        const { createUiPreparedSessionBirthV1 } = await import('./preparedSessionBirth');
+        const birth = (start: () => Promise<unknown>) => createUiPreparedSessionBirthV1(account, {
+            ...input, creationKey, admittedInput: input, actionCaller: { kind: 'host' },
+            sessionCreationTag: SessionCreationTagV1Schema.parse(`create:v1:${'a'.repeat(43)}`),
+        }, { beforeLaunch: async () => { events.push('content'); }, hostOnboarding: { templateName: 'Helper', templateVersion: '1.0.0' } },
+        { start, workflowAction: async () => { throw new Error('This template brings no automation'); } });
+        const refusal = { ok: false, errorCode: 'machine_access_denied', error: 'machine_access_denied' };
+        expect(await birth(async () => refusal)).toBe(refusal);
+        expect(events).toEqual([]);
+        // The computer creates the Session with the key this start gave it.
+        const started = await birth(async () => {
+            events.push('birth');
+            const { session } = await createSessionCreateOrLoad({ credentials, accountMode: 'e2ee', encryption,
+                accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials), tag: 'born-there',
+                metadata: { machineId: 'asleep-machine', path: '/home/bot' }, randomBytes: tweetnacl.randomBytes, recipientHomeId: 'srv_birth',
+                request: async (_path, init) => boundary.createSessionFromPost('browser-bot', init), assertCurrent: () => {} });
+            sealedKey = session.dataEncryptionKey ?? null;
+            return { type: 'success', sessionId: 'browser-bot', executionTarget: input.executionTarget,
+                organizationPlacement: { folderId: null, tagIds: [] }, disposition: 'created', initialInput: { status: 'notRequested' } };
+        });
+        expect(started, JSON.stringify(started)).toMatchObject({ type: 'success', sessionId: 'browser-bot', initialInput: { status: 'accepted' } });
+        expect(events).toEqual(['birth', 'content', 'onboarding']);
+    } finally { account.dispose(); }
+});
+
+async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
+    refused?: true; /** Whose computer runs this start without the person's sign-in. */ scopedCustodian?: 'recipient' | 'somebody-else' }>) {
     const serverId = await homes.addHome({ name: 'Template Home', serverUrl: 'https://browser-template.test',
-        serverIdentityId: 'srv_template_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode, botsEnabled: true });
+        serverIdentityId: 'srv_template_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode, botsEnabled: true,
+        ...(scopedCustodian ? { hostedEscrowEnabled: false } : {}) });
     const storedCredentials = await TokenStorage.getCredentialsForServerUrl('https://browser-template.test', { serverId });
     if (!storedCredentials) throw new Error('Missing credentials');
     const credentials = mode === 'e2ee' ? { token: storedCredentials.token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') } : storedCredentials;
@@ -547,6 +632,7 @@ async function runTemplateCopy({ mode, requireApproval, refusal }: Readonly<{ mo
                     remote: { url: { baseUrl: { kind: 'literal', value: 'https://example.com/mcp' }, query: [] },
                         headers: { 'X-Docs-Topic': { kind: 'input', key: 'topic' } } },
                     inputs: [{ key: 'topic', label: 'Topic', purpose: 'Select documentation', secret: false, required: true }] } }] },
+            ...(scopedCustodian ? { pausedWorkflows: [{ kind: 'memoryUpkeep' as const, key: 'upkeep' }] } : {}),
             firstTask: 'Review my change' } } } satisfies BotTemplateArtifactV1;
     const seed = await captureLazyActionAccountContext(serverId);
     if (!seed) throw new Error('Missing Home');
@@ -555,12 +641,12 @@ async function runTemplateCopy({ mode, requireApproval, refusal }: Readonly<{ mo
     seed.dispose();
     const events: string[] = [];
     const installationKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const scopedAccess = scopedCustodian ? { role: scopedCustodian === 'recipient' ? 'manage' : 'use', resourceMode: 'plain', accessState: 'ready',
+        sessionStart: 'scoped', custodian: { accountId: scopedCustodian, displayName: 'Test Account' } } as const : undefined;
     homes.answer(serverId, '/v1/machines/offline-template-machine', { body: { machine: {
         ...createPlainMachineRowFixture({ id: 'offline-template-machine', accountId: 'recipient' }),
-        accessClass: refusal ? 'restricted' : 'full',
-        ...(refusal ? { access: { role: 'manage', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped',
-            custodian: { accountId: refusal.refusedBy === 'own Restricted computer' ? 'recipient' : 'somebody-else', displayName: 'Test Account' } } } : {}),
-        installationId: 'asleep-installation', installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64'),
+        accessClass: scopedAccess ? 'restricted' : 'full', ...(scopedAccess ? { access: scopedAccess } : {}),
+        installationId: 'asleep-installation', installationPublicKey: refused ? null : encodeBase64(installationKeys.publicKey, 'base64'),
         ...(mode === 'e2ee' ? confirmedBirthInstallation('offline-template-machine', new Uint8Array(32).fill(7), 'srv_template_birth', 'asleep-installation') : {}),
     } } });
     const expectBearer = (init: RequestInit | undefined) => {
@@ -656,12 +742,83 @@ async function runTemplateCopy({ mode, requireApproval, refusal }: Readonly<{ mo
         events.push('onboarding');
         const request = SessionPendingTemplateOnboardingRequestV1Schema.parse(raw);
         expect(Object.keys(request)).toEqual(['request']);
+        if (scopedCustodian) expect(request.request).not.toHaveProperty('requesterBootstrap');
         return { body: { v: 1, result: { status: 'accepted', localId: request.request.localId } } };
     } });
+    const automations = createWorkflowAutomationHttpBoundary();
+    const startRequests: unknown[] = [];
+    const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(24));
+    if (scopedAccess) {
+        for (const path of ['/v3/automations', '/v3/automations/query']) homes.answer(serverId, `POST ${path}`, { select: async (_raw, http) => {
+            const response = await automations.handle(new URL(http.url), http.init);
+            if (!response) throw new Error('Missing Automation boundary');
+            if (path === '/v3/automations') events.push('automation');
+            return { status: response.status, body: await response.json() };
+        } });
+        homes.answer(serverId, `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, { body: { status: 'absent' } });
+        homes.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        homes.answer(serverId, 'GET /v1/machines/offline-template-machine/access', { body: {
+            machineId: 'offline-template-machine', custodian: scopedAccess.custodian, canManage: false, grants: [], ownDirectGrant: false,
+            access: { ...scopedAccess, effectiveAccessClass: 'restricted' }, ownAccessSources: [],
+        } });
+        // The person was told before what the owner of this computer can see.
+        homes.answer(serverId, 'POST /v1/kv/bulk', { select: raw => ({ body: { values: (raw as { keys: string[] }).keys
+            .filter(key => key === requesterMachineNoticeKey('offline-template-machine'))
+            .map(key => ({ key, value: Buffer.from(JSON.stringify({ t: 'plain', v: true })).toString('base64'), version: 1 })) } }) });
+        for (const actionId of ['session.spawn_new', 'action.operations.get'] as const) homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: raw => {
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'scoped-start', binding: {
+                accountId: 'recipient', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_template_birth',
+                machineId: 'offline-template-machine', installationId: 'asleep-installation', custodianAccountId: scopedAccess.custodian.accountId,
+                accountEncryptionMode: 'plain', actionId, requestId: mint.envelope.requestId,
+                ...(scopedCustodian === 'recipient' ? { restrictedTarget: true as const } : {}),
+                ...(actionId === 'action.operations.get' ? { requesterOperationRead: true as const } : {}),
+                target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
+            }, ...(actionId === 'session.spawn_new' ? { sessionSpawnInstallation: { installationId: 'asleep-installation', accessClass: 'restricted',
+                installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64url'),
+                installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') } }
+                : { requesterOperationReadInstallationPublicKey: encodeBase64(installationKeys.publicKey, 'base64url') }) }) };
+        } });
+        homes.answer(serverId, 'POST /v1/sessions/browser-template-bot/machine-secret-grants', { body: { ok: true, grants: [] } });
+        // The computer commits the Session itself and answers with it, as for every start the person makes there.
+        homes.answer(serverId, '/v1/actions/session.spawn_new', { select: async raw => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+            if (envelope.v !== 1) throw new Error('Expected a start without encryption');
+            startRequests.push(raw);
+            events.push('birth');
+            const input = SessionSpawnNewMachineActionInputV2Schema.parse(envelope.input);
+            const bornMetadata = buildCommittedLaunchMetadata({ options: { machineId: 'offline-template-machine', identity: input.identity,
+                memoryEnabled: input.memoryEnabled, promptStack: input.promptStack, capabilitySelection: input.capabilitySelection, initialTitle: input.title,
+                agentTarget: input.agentTarget },
+                directory: '/home/bot', accountSettings: {}, materializationIdentity: { v: 1, id: 'born-there', createdAtMs: 1 } });
+            await createSessionCreateOrLoad({ credentials, accountMode: 'plain', encryption: null, accountOwnerContent: { mode: 'plain' },
+                tag: 'born-there', metadata: { ...bornMetadata, profileId: input.profileId }, randomBytes: tweetnacl.randomBytes, recipientHomeId: 'srv_template_birth',
+                request: async (_path, init) => boundary.createSessionFromPost('browser-template-bot', init!), assertCurrent: () => {} });
+            const started = { type: 'success', sessionId: 'browser-template-bot', executionTarget: input.executionTarget,
+                organizationPlacement: { sectionId: null, tagIds: [] }, disposition: startRequests.length > 1 ? 'rejoined' : 'created', initialInput: { status: 'notRequested' } };
+            // One computer answers when the Session runs; the other names the committed Session first and says later that it runs.
+            const operation = { operationId: 'start-operation', serverId: 'srv_template_birth', machineId: 'offline-template-machine' };
+            homes.answer(serverId, '/v1/actions/action.operations.get', { select: read => {
+                events.push('running');
+                const { envelope: request, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(read);
+                const material = openManagedControllerActionCodecV1({ authorization, machineId: operation.machineId, installationId: 'asleep-installation',
+                    serverIdentityId: operation.serverId, installationPrivateKey: installationKeys.secretKey });
+                if (request.v !== 2 || !material) throw new Error('Expected a read sealed to this computer');
+                return { body: prepareExternalActionResponseV2({ binding: { actionId: 'action.operations.get', target: request.target,
+                    accountId: 'recipient', requestId: request.requestId, serverIdentityId: operation.serverId, authentication: { kind: 'account', tokenEpoch: 0 } },
+                request, material, randomBytes: tweetnacl.randomBytes, executedMachineId: operation.machineId,
+                execution: { ok: true, result: { kind: 'found', operation: {
+                    version: 1, operationId: operation.operationId, actionId: 'session.spawn_new', scope: { accountId: 'recipient', machineId: operation.machineId },
+                    title: 'Start a Session', cancellation: 'unsupported', state: 'succeeded', revision: 2, createdAt: 1, startedAt: 1, settledAt: 2, result: started } } } }).response };
+            } });
+            return { body: { v: 1, actionId: 'session.spawn_new', requestId: envelope.requestId, execution: { ok: true, result: scopedCustodian !== 'recipient' ? started
+                : { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: started.sessionId, operation } } } };
+        } });
+    }
     let confirmations = 0;
     const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async review => {
         expect(requireApproval).toBe(true);
-        expect(events).toEqual([]);
+        if (!confirmations) expect(events).toEqual([]);
         expect(review).toMatchObject({ actionId: 'template.instantiate', input: {
             source: { kind: 'artifact', serverId, artifactId: sourceId },
             expectedVersion: '1.0.0', expectedRevision: source.revision,
@@ -669,7 +826,7 @@ async function runTemplateCopy({ mode, requireApproval, refusal }: Readonly<{ mo
         confirmations++;
         return true;
     } });
-    const result = await executor.execute('template.instantiate', {
+    const copy = () => executor.execute('template.instantiate', {
         source: { kind: 'artifact', serverId, artifactId: sourceId }, expectedVersion: '1.0.0', expectedRevision: source.revision,
         setup: { software: [], accounts: [], mcpServers: [{ key: 'docs', selection: { action: 'bind',
             inputs: { topic: { t: 'literal', v: 'guide' } } } }] },
@@ -677,9 +834,10 @@ async function runTemplateCopy({ mode, requireApproval, refusal }: Readonly<{ mo
             directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, memoryEnabled: false,
             ...(mode === 'e2ee' ? { initialAccess: { grants: [{ subject: { kind: 'team', teamId: 'team' }, accessLevel: 'view', canApprovePermissions: false }] } } : {}) },
     }, { surface: 'ui', authority: 'present_user', serverId });
+    const result = await copy();
     expect(confirmations).toBe(requireApproval ? 1 : 0);
-    if (refusal) {
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: refusal.errorCode });
+    if (refused) {
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
         expect(events).toEqual([]);
         expect(presetRows.size).toBe(0);
         const roles = await executor.execute('roles.list', {}, { surface: 'ui', authority: 'present_user', serverId });
@@ -718,6 +876,21 @@ async function runTemplateCopy({ mode, requireApproval, refusal }: Readonly<{ mo
     expect(owner.work?.templateInstance).toMatchObject({ skillIds: { guide: selections.skills.forceIncludeSkillIds[0] },
         mcpServerIds: { docs: server.id } });
     expect(events[0]).toBe('birth');
+    if (scopedCustodian) {
+        // Its own steps come after the ordinary start, which knows nothing of the template.
+        expect(JSON.stringify(startRequests)).not.toMatch(/template\.instantiate|initialTriggers/);
+        expect(startRequests).toHaveLength(1);
+        expect(events).toEqual(['birth', ...(scopedCustodian === 'recipient' ? ['machine-binding', 'running'] : []), 'content', 'content', 'automation', 'onboarding']);
+        expect(automations.creates).toHaveLength(1);
+        expect(automations.creates[0]).toMatchObject({ scopeSessionId: 'browser-template-bot', triggers: [{ trigger: { kind: 'schedule', enabled: false } }] });
+        // The same copy once more finds the same Session and its automation, and saves nothing again.
+        const again = await copy();
+        expect(again, JSON.stringify(again)).toMatchObject({ ok: true, result: { type: 'success', disposition: 'rejoined', sessionId: 'browser-template-bot' } });
+        expect(startRequests).toHaveLength(2);
+        expect(automations.creates).toHaveLength(1);
+        expect(presetRows.size).toBe(1);
+        return;
+    }
     expect(events).toContain('machine-binding');
     expect(events.indexOf('machine-binding')).toBeLessThan(events.indexOf('onboarding'));
     expect(events.at(-1)).toBe('onboarding');

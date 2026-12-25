@@ -1312,7 +1312,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const readPlacementMachines = useNewSessionPlacementMachines({
         serverId: targetServerId,
         activeServerId: activeServerSource.activeServerId,
-        acceptsMachine: embeddedHost?.acceptsMachine,
     });
     const initialImplicitProfileId = React.useMemo(() => {
         const tempProfileId = typeof hydratedTempAuthoringDraft?.profileId === 'string'
@@ -1457,7 +1456,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             : null,
         routeSelectionOrigin: routeSelectionOrigin?.success ? routeSelectionOrigin.data : undefined,
         machines: readPlacementMachines,
-        acceptsMachine: embeddedHost?.acceptsMachine,
         recentMachinePaths: targetRecentMachinePaths,
         sessions: targetSessions,
         machineIdParam: effectiveMachineIdParam,
@@ -3936,7 +3934,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             targetServerId,
             recentMachinePaths: targetRecentMachinePaths,
             favoriteMachineIds: favoriteMachines,
-            acceptsMachine: embeddedHost?.acceptsMachine,
         },
         selectedMachine,
         selectedMachineId,

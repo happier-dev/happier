@@ -1311,7 +1311,6 @@ const botTemplateRecipientTranslations = {
       ...Shared_botTemplateRecipientTranslations.copy(['创建我的副本', '创建Bot', '模板来源', '已接受版本 {version}', '关注模板更新', '独立副本', '记忆规则', '技能', '需求', '必需', '可选', '输入', '可执行', '二进制 · Base64', '下载', "模板已更改。创建副本前请查看当前版本。", "选择副本的运行位置。创建后，Bot将按照模板指令启动。"], 'zh-Hans'),
       conversations: "外部对话",
       connectAfterCreation: "创建机器人后再关联对话。",
-      noComputerForCopy: "这些机器都无法运行用模板创建的机器人。请使用你自己的、具有完全访问权限的机器。",
       suggestedAutomations: "推荐的自动化",
       automationStartsOff: "归你所有后，在“信息 › 自动化”中开启。",
       updateSetupSuggestions: "更新模板引用。已关联的对话和自动化设置保持原样。",

@@ -287,13 +287,30 @@ export async function executeSessionSpawnNewAction(
         if (observation?.onAccepted && readCommittedSessionSpawnNewActionResult(qualified)) await announceAccepted();
         return qualified;
     }
-    // A pending receipt names the existing creation owner. Join it through the
-    // same admitted Action transport (including embed credentials), never spawn
-    // again or depend on a best-effort socket notification to finish the caller.
-    const address = spawn.operation;
+    const settled = await joinPendingSessionSpawn({ spawn, operation: spawn.operation, executionTarget: input.executionTarget, execute, context, presentedSessionId });
+    if (observation?.onAccepted && spawn.outcome !== 'accepted' && readCommittedSessionSpawnNewActionResult(settled)) await announceAccepted();
+    return settled;
+}
+
+/**
+ * A pending receipt names the existing creation owner. Join it through the
+ * same admitted Action transport (including embed credentials), never spawn
+ * again or depend on a best-effort socket notification to finish the caller.
+ */
+export async function joinPendingSessionSpawn({ spawn, operation: address, executionTarget, execute, context, presentedSessionId }: Readonly<{
+    spawn: Extract<SessionSpawnNewResultV1, { type: 'pending' }>;
+    operation: NonNullable<Extract<SessionSpawnNewResultV1, { type: 'pending' }>['operation']>;
+    executionTarget: SessionSpawnNewInputV2['executionTarget'];
+    execute: (actionId: 'action.operations.get', input: unknown, context: UiActionExecutorContext) => Promise<ActionExecuteResult>;
+    context: UiActionExecutorContext;
+    presentedSessionId?: string;
+}>): Promise<SessionSpawnNewActionResult> {
+    const unavailable: SessionSpawnNewActionResult = { ok: false,
+        errorCode: 'action_operation_result_unavailable', error: 'action_operation_result_unavailable' };
+    if (address.machineId !== executionTarget.machineId) return unavailable;
     // The daemon may name its Home with a stack-local identifier. As with push
     // and manual operation reads, the requester owns routing and store scope.
-    const serverId = input.executionTarget.serverId;
+    const { serverId } = executionTarget;
     context.signal?.throwIfAborted();
     const observed = await execute('action.operations.get', { ...address, serverId, waitForTerminal: true }, context);
     // A read that breaks off is no answer about a start the Machine already received: keep its receipt.
@@ -305,22 +322,21 @@ export async function executeSessionSpawnNewAction(
     if (!observed.ok) return observed;
     requireActionSuccess(observed);
     const parsed = ActionOperationGetV1ResponseSchema.safeParse(observed.result);
-    if (!parsed.success || parsed.data.kind !== 'found') return unavailable();
+    if (!parsed.success || parsed.data.kind !== 'found') return unavailable;
     const operation = parsed.data.operation;
     if (operation.operationId !== address.operationId || operation.actionId !== 'session.spawn_new'
         || operation.scope.machineId !== address.machineId
         || context.expectedAccountId && operation.scope.accountId !== context.expectedAccountId
-        || !['succeeded', 'failed', 'cancelled'].includes(operation.state)) return unavailable();
-    const settled = projectManualSessionSpawnOperationResult(operation, input.executionTarget);
+        || !['succeeded', 'failed', 'cancelled'].includes(operation.state)) return unavailable;
+    const settled = projectManualSessionSpawnOperationResult(operation, executionTarget);
     const committed = readCommittedSessionSpawnNewActionResult(settled);
-    if (presentedSessionId && committed && committed.sessionId !== presentedSessionId) return unavailable();
+    if (presentedSessionId && committed && committed.sessionId !== presentedSessionId) return unavailable;
     if (operation.state === 'succeeded' && !settled.ok) return settled;
     // Requester reads and pushes advance the same revision-checked store. A
     // missed notification must not leave every other consumer on `running`.
     const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
     actionOperationStore.mergeSnapshots({ serverId, snapshots: [operation] });
     context.signal?.throwIfAborted();
-    if (observation?.onAccepted && spawn.outcome !== 'accepted' && readCommittedSessionSpawnNewActionResult(settled)) await announceAccepted();
     return settled;
 }
 

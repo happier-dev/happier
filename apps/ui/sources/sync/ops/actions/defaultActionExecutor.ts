@@ -133,6 +133,7 @@ import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/execu
 import { observeSentApprovalDecision } from './observeSentApprovalDecision';
 import { buildActionExecuteResultFromRecordedApprovalExecution, completeActionResult, createActionExecutor, prepareVoiceNamedModelSpawn, readConfirmedRequesterDisclosureV1, readHostReviewedParentV1, readRestrictedSpawnBeforeActionSelectionV1, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
 import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { withoutHostReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/sessionGoalExecutionCapabilities';
 import { readCrewRunRowSelectorV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -466,7 +467,7 @@ import { createApprovalArtifactAccess } from './approvalReading';
 import { importBrowserProfileLoginsInContext } from './browserProfileLoginsImport';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { projectSessionCreationTargetPreparationFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
-import { createUiSessionSpawnNewDirectoryApprovalPreflight, dispatchSessionSpawnNewWithManagerPreparation } from './sessionSpawnNewAction';
+import { createUiSessionSpawnNewDirectoryApprovalPreflight, dispatchSessionSpawnNewWithManagerPreparation, joinPendingSessionSpawn } from './sessionSpawnNewAction';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
   authorizeMemorySessionRange,
@@ -4547,12 +4548,28 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!admittedInput) return { type: 'error' as const, code: 'invalid_input' as const, retryable: false as const };
       if (continuation) {
         if (!accountContext) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
-        const result = await createUiPreparedSessionBirthV1(accountContext, args, continuation).catch((error: unknown) => {
+        // The person asked for this start themselves: the computer gets it as any other of theirs, without the template around it.
+        const ordinaryContext = withoutHostReviewedParentV1(context ?? {});
+        const result = await createUiPreparedSessionBirthV1(accountContext, args, continuation, {
+          start: async input => {
+            const spawn = await forwardSessionSpawnNew(projectSessionSpawnNewActionInputV2({ ...input, creationKey }), ordinaryContext);
+            // The computer answers as soon as the Session exists; the template goes on once it runs.
+            if (!('type' in spawn) || spawn.type !== 'pending' || !spawn.operation) return spawn;
+            const settled = await joinPendingSessionSpawn({ spawn, operation: spawn.operation, executionTarget: input.executionTarget,
+              execute: executor.execute, context: { ...ordinaryContext, actionRequestId: undefined } });
+            return settled.ok ? settled.result : settled;
+          },
+          workflowAction: async request => {
+            const workflowAction = readWorkflowAction();
+            if (!workflowAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+            return workflowAction({ ...request, context: ordinaryContext, ...(args.signal ? { signal: args.signal } : {}) });
+          },
+        }).catch((error: unknown) => {
           if (!(error instanceof HappyError) || error.code !== SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) throw error;
           return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true, effectAttempted: false,
             failureCause: projectActionFailureCauseV1(error, 'session.create', { allowUnknownErrorCode: true }) };
         });
-        if (result.type === 'error') await refreshMachineAgentsAfterLaunchRefusal({
+        if ('type' in result && result.type === 'error') await refreshMachineAgentsAfterLaunchRefusal({
           accountLifetime: accountContext.accountLifetime, machineId: admittedInput.executionTarget.machineId,
           target: admittedInput.agentTarget, failureCode: 'launchError' in result ? result.launchError?.code ?? result.code : result.code,
           signal: args.signal,

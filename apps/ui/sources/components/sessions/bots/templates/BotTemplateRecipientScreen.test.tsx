@@ -119,14 +119,14 @@ describe('recipient template page', () => {
         await screen.unmount();
     });
 
-    it.each([{ left: ['own-box'] }, { left: [] }])('leaves out computers that do not take a template start (left: $left)', async ({ left }) => {
+    it('offers a computer that gets no sign-in for a template Bot like every other one', async () => {
         const named = (id: string, sessionStart?: 'scoped') => createMachineFixture({ id, activeAt: Date.now(),
             metadata: { ...createMachineFixture({ id }).metadata!, displayName: id },
             ...(sessionStart ? { access: { custodian: { accountId: 'artifact-account', displayName: 'Test Account' }, role: 'manage' as const,
                 resourceMode: 'plain' as const, accessState: 'ready' as const, sessionStart } } : {}) });
-        const machines = [named('locked-box', 'scoped'), ...left.map(id => named(id))];
+        const machines = [named('locked-box', 'scoped'), named('own-box')];
         const rows = machines.map(machine => createPlainMachineRowFixture({ id: machine.id, accountId: 'artifact-account', machine }));
-        home = await createPlainArtifactHomeFixture(`https://template-computers-${left.length}.test`, { currentAccount: true,
+        home = await createPlainArtifactHomeFixture('https://template-computers.test', { currentAccount: true,
             handleRequest: async (path, init) => {
                 if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
                 if (path === '/v1/kv/bulk') return Response.json({ values: [] });
@@ -156,17 +156,13 @@ describe('recipient template page', () => {
         await vi.waitFor(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
         await screen.pressByTestIdAsync('bot-template-make-own');
         await vi.waitFor(() => expect(screen.findByTestId('bot-template-create-reason')).not.toBeNull());
-        const reason = 'botTemplateRecipient.noComputerForCopy';
-        if (left.length) expect(screen.getTextContent()).not.toContain(reason);
-        else expect.soft(screen.getTextContent()).toContain(reason);
-        expect.soft(screen.getTextContent()).not.toContain('locked-box');
         // The picker this page hands to its machine chip.
         const popover: NonNullable<React.ComponentProps<typeof AgentInput>['machinePopover']> = screen.findByType<typeof AgentInput>(AgentInput).props.machinePopover!;
         const picker = await renderScreen(<InjectedAuthProvider credentials={credentials}>
             {popover.renderContent({ maxHeight: 600, requestClose: () => {} })}</InjectedAuthProvider>);
         await vi.waitFor(() => {
             const { groups } = picker.findByType<typeof NewSessionMachineSelectionContent>(NewSessionMachineSelectionContent).props;
-            expect(groups?.flatMap(group => group.machines.map(machine => machine.id))).toEqual(left);
+            expect(groups?.flatMap(group => group.machines.map(machine => machine.id)).sort()).toEqual(['locked-box', 'own-box']);
         });
         await picker.unmount();
         await screen.unmount();

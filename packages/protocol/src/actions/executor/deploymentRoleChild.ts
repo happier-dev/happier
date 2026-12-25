@@ -164,6 +164,13 @@ export function readHostReviewedParentV1(context: ActionExecutorContext | undefi
     ? proof.operation.parent : context?.hostReviewedChild?.parent ?? null;
 }
 
+/** The same caller's own Action, without the reviewed parent it was prepared in or the consent given to that parent. */
+export function withoutHostReviewedParentV1(context: ActionExecutorContext): ActionExecutorContext {
+  const { [deploymentRoleChild]: _proof, hostReviewedChild: _child, presentUserConfirmation: _confirmation,
+    presentUserApproval: _approval, ...own }: ChildContext = context;
+  return own;
+}
+
 /** Root purpose survives nesting; it does not admit the pending leaf operand. */
 export function readHostAdmittedReviewedRootV1(context: ActionExecutorContext | undefined): HostReviewedParentV1 | null {
   const current = (context as ChildContext | undefined)?.[deploymentRoleChild];

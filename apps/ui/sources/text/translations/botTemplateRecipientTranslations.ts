@@ -14,7 +14,6 @@ export function copy(words: readonly string[], language: SupportedLanguage) {
         releaseChanged: words[15]!, copyIntro: words[16]!,
         conversations: 'External conversations',
         connectAfterCreation: 'Link a conversation after creating the Bot.',
-        noComputerForCopy: 'None of these computers can run a Bot made from a template. Use a computer of your own with Full access.',
         suggestedAutomations: 'Suggested automations',
         automationStartsOff: 'Turn it on in Info › Automations once it’s yours.',
         automationNeedsSource: ({ source }: { source: string }) => `Optional · Needs a linked ${source}`,

@@ -199,8 +199,6 @@ export function useNewSessionMachinePathState(params: Readonly<{
     executionTargetRequestKey?: string | null;
     routeSelectionOrigin?: MachinePoolSelectionOriginV1;
     machines: ReadonlyArray<Machine> | (() => ReadonlyArray<Machine>);
-    /** The host's narrowing, already applied to `machines`; the live selected row follows it too. */
-    acceptsMachine?: (machine: Machine) => boolean;
     recentMachinePaths: unknown;
     sessions?: RecentPathSessionsInput;
     machineIdParam: unknown;
@@ -436,8 +434,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
     const scopedSelectedMachineId = selectedTargetInCurrentHome ? selectedMachineId : null;
     const selectedMachineSnapshot = useServerScopedLaunchMachine(params.serverId, liveInventory ? scopedSelectedMachineId ?? '' : '');
     const selectedMachine = !selectedTargetInCurrentHome ? null : liveInventory
-        ? selectedMachineSnapshot && isMachineVisibleForSelection(selectedMachineSnapshot)
-            && (params.acceptsMachine?.(selectedMachineSnapshot) ?? true) ? selectedMachineSnapshot : null
+        ? selectedMachineSnapshot && isMachineVisibleForSelection(selectedMachineSnapshot) ? selectedMachineSnapshot : null
         : readMachines().find(machine => machine.id === selectedMachineId) ?? null;
     const isolationPolicy = readMachineAgentIsolationPolicyV1(selectedMachine?.metadata);
     const destination = resolveMachineDestinationPurposeEligibility('session', undefined, selectedMachine ?? undefined, scope);
