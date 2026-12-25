@@ -404,21 +404,32 @@ describe('Provider Account source visibility Action', () => {
             await expect(enable()).resolves.toMatchObject({ ok: true, result: { status: 'success', action: 'setEnabled' } });
             await expect(describe()).resolves.toMatchObject({ ok: true, result: { connections: [{ grants: { enabledMachineIds: [machine.id] } }] } });
             // The same switch asked for in this person's terminal: approving it here runs it as their own.
-            enabled = false;
-            const ask = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
-                createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId, summary: 'Turn Provider on or off',
-                actionArgs: { ...target, action: 'setEnabled', scope: 'machine', enabled: true },
-                approval: { flow: 'deferred', result: 'required' },
-                executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId, serverIdentityId,
-                    accountId, machineId: machine.id, target: { kind: 'machine', machineId: machine.id }, actionId, requestId: 'terminal-request' } });
-            const stored = await account.home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
-                id: 'terminal-ask', header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(ask)),
-                body: encodePlainArtifactStoredContent({ body: JSON.stringify(ask) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            }) });
-            expect(stored?.ok).toBe(true);
-            await expect(decideApprovalAsInbox(serverId, 'terminal-ask', 'approve')).resolves.toMatchObject({ ok: true });
-            expect(enabled).toBe(true);
-            expect(JSON.parse(account.home.artifacts(serverId).readPlainBody('terminal-ask') ?? 'null')).toMatchObject({ status: 'executed' });
+            // So does the request which their terminal had signed for that computer, and which that computer then asked about.
+            const actionArgs = { ...target, action: 'setEnabled', scope: 'machine', enabled: true } as const;
+            const machineTarget = { kind: 'machine', machineId: machine.id } as const;
+            const signed = { authority: 'account_automation', externalActionExecutionAuthorization: { v: 1, token: 'terminal-root', binding: {
+                accountId, authentication: { kind: 'terminal', tokenEpoch: 0 }, serverIdentityId, machineId: machine.id,
+                installationId: 'foreign-installation', custodianAccountId: 'worker-custodian', accountEncryptionMode: 'plain', actionId,
+                requestId: 'terminal-request', target: machineTarget, requestEnvelopeDigest: 'a'.repeat(43) } },
+                externalActionInputSignature: signExternalActionApprovalInputV1({ authorizationToken: 'terminal-root', actionId,
+                    input: actionArgs, target: machineTarget, privateKey: installation.secretKey }) } as const;
+            for (const [askId, origin] of [['terminal-ask', {}], ['signed-terminal-ask', signed]] as const) {
+                enabled = false;
+                const ask = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                    createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId, summary: 'Turn Provider on or off',
+                    actionArgs,
+                    approval: { flow: 'deferred', result: 'required' },
+                    executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId, serverIdentityId,
+                        accountId, machineId: machine.id, target: machineTarget, actionId, requestId: 'terminal-request', ...origin } });
+                const stored = await account.home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+                    id: askId, header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(ask)),
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify(ask) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                }) });
+                expect(stored?.ok).toBe(true);
+                await expect(decideApprovalAsInbox(serverId, askId, 'approve'), askId).resolves.toMatchObject({ ok: true });
+                expect(enabled).toBe(true);
+                expect(JSON.parse(account.home.artifacts(serverId).readPlainBody(askId) ?? 'null')).toMatchObject({ status: 'executed' });
+            }
         } else if (actionId === 'providers.binding.status') {
             const client = await import('@/providers/actions/client');
             const selection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {

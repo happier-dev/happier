@@ -40,6 +40,14 @@ describe('resolveApprovalExecutor', () => {
       machineId: 'friend', target: { kind: 'machine', machineId: 'friend' } } as const;
     const terminal = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: origin });
     expect(resolveApprovalExecutor(terminal)).toEqual({ kind: 'app', placement: 'machine' });
+    // The same when that computer received the signed request and asked; one the person owns runs it itself.
+    const signedFor = (custodianAccountId: string) => ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...origin, authority: 'account_automation',
+      externalActionInputSignature: 'a'.repeat(86), externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
+        accountId: 'account', authentication: { kind: 'terminal', tokenEpoch: 1 }, serverIdentityId: 'home', machineId: 'friend',
+        custodianAccountId, installationId: 'installation', actionId, requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
+        target: origin.target } } } });
+    expect(resolveApprovalExecutor(signedFor('friend-account'))).toEqual({ kind: 'app', placement: 'machine' });
+    expect(resolveApprovalExecutor(signedFor('account'))).toMatchObject({ kind: 'daemon', machineId: 'friend' });
     // A Session and an API token keep the Machine that admitted them.
     expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...origin,
       caller: { kind: 'session', sessionId: 'requester', starterDepth: 0, turnDepth: 0 } } }))).toMatchObject({ kind: 'daemon', machineId: 'friend' });

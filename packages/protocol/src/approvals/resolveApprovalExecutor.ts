@@ -130,8 +130,11 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   }
   // A Provider Action runs with the requester's own connection, which another person's Machine doesn't hold.
   // The deciding app sends it along and keeps the returned grant, as for the person's own switch.
+  // That holds too when their terminal had already signed it for that Machine, which then asked.
+  const signedProviderRequest = origin.externalActionExecutionAuthorization?.binding;
   if (requesterProviderConnectionReaderV1(actionId)?.(input.data) !== undefined && origin.caller.kind === 'host'
-    && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId
+    && (!signedProviderRequest || signedProviderRequest.accountId !== signedProviderRequest.custodianAccountId)
+    && !origin.principalId && !origin.credentialId
     && (origin.surface === 'cli' || origin.surface === 'mcp' || origin.surface === 'ui')) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }
