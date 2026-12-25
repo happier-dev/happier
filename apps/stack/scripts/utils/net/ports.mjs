@@ -424,12 +424,12 @@ export async function observeTcpPortAvailability(
     return { status: 'inconclusive', reason: 'interface-inventory-unavailable' };
   }
 
-  const failures = [];
+  let failure = null;
   for (const bindHost of bindHosts) {
     if (remainingMs() <= 0) {
       return {
         status: 'inconclusive',
-        reason: failures[0]?.reason ?? 'port-availability-deadline-exceeded',
+        reason: failure?.reason ?? 'port-availability-deadline-exceeded',
       };
     }
     // eslint-disable-next-line no-await-in-loop
@@ -443,26 +443,13 @@ export async function observeTcpPortAvailability(
       return { status: 'occupied', reason: binding.reason ?? 'address-in-use' };
     }
     if (binding?.status !== 'free') {
-      const explicitOrWildcard = bindHost === host || bindHost === '0.0.0.0' || bindHost === '::';
-      const mayHaveDisappeared = !explicitOrWildcard && (binding?.code === 'EADDRNOTAVAIL'
-        || (binding?.code === 'EINVAL' && bindHost?.includes('%')));
-      failures.push({ host: bindHost, reason: binding?.reason ?? 'port-bind-error', mayHaveDisappeared });
+      // Nobody listens on an address that cannot be bound: a container's, just coming up or gone since the inventory.
+      const unbindable = binding?.code === 'EADDRNOTAVAIL' || (binding?.code === 'EINVAL' && bindHost?.includes('%'));
+      if (unbindable && ![host, '0.0.0.0', '::'].includes(bindHost)) continue;
+      failure ??= { reason: binding?.reason ?? 'port-bind-error', ...(binding?.code ? { code: binding.code } : {}), host: bindHost };
     }
   }
-
-  let currentHosts = null;
-  if (failures.some(failure => failure.mayHaveDisappeared)) {
-    // A container's address or IPv6 scope can vanish after the inventory.
-    // Keep required bind failures and require a complete refresh to discard a stale address.
-    try {
-      currentHosts = listLocalInterfaceBindHosts(host, networkInterfacesImpl, platform);
-    } catch {
-      // The original failure is still the evidence when the inventory cannot be refreshed.
-    }
-  }
-  const unresolved = failures.find(failure => !failure.mayHaveDisappeared || !currentHosts
-    || currentHosts.includes(failure.host));
-  return unresolved ? { status: 'inconclusive', reason: unresolved.reason } : { status: 'free' };
+  return failure ? { status: 'inconclusive', ...failure } : { status: 'free' };
 }
 
 export async function waitForTcpPortFree(

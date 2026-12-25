@@ -33,7 +33,7 @@ export function readSourceReloadRefusal(error, env = process.env) {
   if (error.code === 'ESERVERTOPOLOGYINCONCLUSIVE') {
     const failure = error.serverTopologyFailure ?? error.cause;
     if (Number.isInteger(failure?.port) && failure.port > 0 && failure.port <= 65535
-      && ['runtime-proxy-ownership', 'server-listener-ownership'].includes(failure.probe)) {
+      && ['port-binding', 'runtime-proxy-ownership', 'server-listener-ownership'].includes(failure.probe)) {
       const code = Number.isInteger(failure.code) ? failure.code : publicIdentifier(failure.code, env);
       const reason = publicIdentifier(failure.reason, env);
       refusal.serverTopologyFailure = { port: failure.port, probe: failure.probe,

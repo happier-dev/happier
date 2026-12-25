@@ -61,7 +61,8 @@ export async function observeDevServerStartupTopology({
     timeoutMs: DEFAULT_STARTUP_PORT_OBSERVATION_TIMEOUT_MS,
   });
   if (availability?.status === 'free') return Object.freeze({ topology: 'absent', proxyOwned: false, listenerPid: null, availability });
-  if (availability?.status !== 'occupied') return Object.freeze({ topology: 'inconclusive', reason: availability?.reason ?? 'port-availability-unobserved', proxyOwned: false, listenerPid: null, availability });
+  if (availability?.status !== 'occupied') return Object.freeze({ topology: 'inconclusive', reason: availability?.reason ?? 'port-availability-unobserved',
+    ...(availability?.code ? { failure: { port: serverPort, probe: 'port-binding', code: availability.code, reason: availability.host } } : {}), proxyOwned: false, listenerPid: null, availability });
   if (!stackMode) {
     if (serverHealthObservation?.ok === true) {
       return Object.freeze({ topology: 'healthy-unowned', proxyOwned: false, listenerPid: null, availability });

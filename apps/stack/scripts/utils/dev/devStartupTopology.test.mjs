@@ -254,6 +254,16 @@ test('an inconclusive startup topology names the observation that was inconclusi
   const portProbe = await observeDevServerStartupTopology({ serverRequested: true, stackMode: true, serverPort: 45678 }, {
     observeTcpPortAvailabilityImpl: async () => ({ status: 'inconclusive', reason: 'port-availability-deadline-exceeded' }),
   });
+  const bindProbe = await observeDevServerStartupTopology({ serverRequested: true, stackMode: true, serverPort: 45678 }, {
+    observeTcpPortAvailabilityImpl: async () => ({ status: 'inconclusive', reason: 'port-bind-error', code: 'EACCES', host: 'fe80::2%veth' }),
+  });
+  assert.throws(() => decideDevStartupTopology({ serverRequested: true, serverTopology: bindProbe.topology,
+    serverTopologyReason: bindProbe.reason, serverTopologyFailure: bindProbe.failure }), error => {
+    assert.match(error.message, /port-bind-error.*45678.*EACCES.*fe80::2%veth/);
+    const transported = parseSourceReloadRefusalLine(sourceReloadRefusalPrefix + JSON.stringify(readSourceReloadRefusal(error)));
+    assert.deepEqual(transported.serverTopologyFailure, { port: 45678, probe: 'port-binding', code: 'EACCES', reason: 'fe80::2%veth' });
+    return true;
+  });
   const ownershipProbe = await observeDevServerStartupTopology({ serverRequested: true, stackMode: true, serverPort: 45678 }, {
     observeTcpPortAvailabilityImpl: async () => ({ status: 'occupied' }),
     observeRuntimePortOwnedByStackDevProxyImpl: async () => { throw Object.assign(new Error('fixture permission failure'), { code: 'EACCES' }); },

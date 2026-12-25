@@ -434,27 +434,26 @@ test('typed availability treats partial interface inventory as inconclusive with
   assert.equal(probes, 0);
 });
 
-test('typed availability reconciles vanished interface binds without clearing retained failures', async () => {
-  const loopback = [{ address: '127.0.0.1', family: 'IPv4' }];
-  const bridge = [{ address: '192.0.2.15', family: 'IPv4' }];
-  const veth = [{ address: 'fe80::2', family: 'IPv6', scopeid: 42 }];
-  const initial = { lo: loopback, bridge, veth };
-  const withoutTransientInterfaces = { lo: loopback };
-  const observe = (current, failWildcard = false) => {
-    let inventoryReads = 0;
-    return observeTcpPortAvailability(43100, {
-      platform: 'linux',
-      networkInterfacesImpl: () => completeNetworkInterfaceInventory(inventoryReads++ === 0 ? initial : current),
-      probeTcpPortBindingImpl: async (_port, { host }) => {
-        if (host === '192.0.2.15') throw Object.assign(new Error('address disappeared'), { code: 'EADDRNOTAVAIL' });
-        if (host === 'fe80::2%veth') throw Object.assign(new Error('scope disappeared'), { code: 'EINVAL' });
-        if (host === '::' && failWildcard) throw Object.assign(new Error('wildcard bind denied'), { code: 'EACCES' });
-        return { status: 'free' };
-      },
-    });
-  };
+test('typed availability passes over addresses nobody can bind and names a failure that stays', async () => {
+  // An address that is just coming up is listed, but refuses like one that went away.
+  const interfaces = completeNetworkInterfaceInventory({
+    lo: [{ address: '127.0.0.1', family: 'IPv4' }],
+    bridge: [{ address: '192.0.2.15', family: 'IPv4' }],
+    veth: [{ address: 'fe80::2', family: 'IPv6', scopeid: 42 }],
+  });
+  const observe = (refusals = {}) => observeTcpPortAvailability(43100, {
+    platform: 'linux',
+    networkInterfacesImpl: () => interfaces,
+    probeTcpPortBindingImpl: async (_port, { host }) => {
+      const code = { '192.0.2.15': 'EADDRNOTAVAIL', 'fe80::2%veth': 'EINVAL', ...refusals }[host];
+      if (code) throw Object.assign(new Error('refused'), { code });
+      return { status: 'free' };
+    },
+  });
 
-  assert.deepEqual(await observe(withoutTransientInterfaces), { status: 'free' });
-  assert.deepEqual(await observe({ lo: loopback, bridge }), { status: 'inconclusive', reason: 'port-bind-error' });
-  assert.deepEqual(await observe(withoutTransientInterfaces, true), { status: 'inconclusive', reason: 'port-bind-error' });
+  assert.deepEqual(await observe(), { status: 'free' });
+  for (const [host, code] of [['::', 'EADDRNOTAVAIL'], ['127.0.0.1', 'EADDRNOTAVAIL'], ['192.0.2.15', 'EACCES']]) {
+    assert.deepEqual(await observe({ [host]: code }), { status: 'inconclusive', reason: 'port-bind-error', code, host });
+  }
+  assert.equal((await observe({ '::': 'EADDRINUSE' })).status, 'occupied');
 });
