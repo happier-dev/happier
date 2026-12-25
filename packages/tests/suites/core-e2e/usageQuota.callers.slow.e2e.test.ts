@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
-import type { ActionExecuteResult } from '@happier-dev/protocol';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, type ActionExecuteResult } from '@happier-dev/protocol';
+import { AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 
+import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { connect } from '../../../sdk/src/index.public';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { connectStdioMcp, parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
+import { fetchJson } from '../../src/testkit/http';
 import { connectClaudeQuotaAccounts, QUOTA_METER_ID, startClaudeQuotaVendor } from '../../src/testkit/liveQa/usageLiveQuotaVendor.mjs';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -18,7 +24,7 @@ function resultOf(action: string, result: ActionExecuteResult) {
   return result.result;
 }
 
-it('reads the same observed limit, history, pace and targets in a Workflow and external MCP', async () => {
+it('reads the same observed limit, history, pace and targets in a Workflow, external MCP and the SDK', async () => {
   const testDir = run.testDir('quota');
   const features = {
     HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
@@ -105,5 +111,25 @@ it('reads the same observed limit, history, pace and targets in a Workflow and e
         expect(parse(resultOf('external MCP quota read', parseMcpActionExecuteResult(read)))).toEqual(expected);
       } finally { await client.close(); }
     } finally { await launch.cleanup?.(); }
+
+    const ownerId = readAccountIdFromToken(account.auth.token);
+    if (!ownerId) throw new Error('Expected the test Account ID');
+    const tokenId = randomUUID();
+    const label = await prepareCliPrivateLabel({
+      endpoint: home.origin, token: account.auth.token, accountId: ownerId, accountMode: 'plain', homeId: fixture.serverId,
+      recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+      binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Quota callers',
+    });
+    const issued = await fetchJson<unknown>(new URL(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, home).href, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${account.auth.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tokenId, label }),
+    });
+    expect(issued.status).toBe(200);
+    const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(issued.data);
+    const sdk = connect({ endpoint: home.origin, token });
+    try {
+      expect(parse(await sdk.actions.connectedServices.quota.get(input, { target }))).toEqual(expected);
+    } finally { await sdk.close(); }
   });
 });
