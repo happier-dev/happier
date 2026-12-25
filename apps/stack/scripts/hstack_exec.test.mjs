@@ -116,6 +116,34 @@ test('a run that waited for its turn ends with everything it started when its ca
   await gone(marker);
 });
 
+test('a run leaves no temporary folder when its whole process group is killed, at its end or on the way', { skip }, async t => {
+  const { base, repo, env, launcher: path } = checkout(t);
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
+  execFileSync('git', ['config', 'happier.directTestFreeMemory', '0'], { cwd: repo });
+  const own = join(base, 'tmp');
+  mkdirSync(own);
+  const start = (...options) => spawn(path, options, { cwd: repo, env: { ...env, TMPDIR: own }, stdio: ['ignore', 'pipe', 'inherit'], detached: true });
+  const killGroup = child => { try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { assert.equal(error.code, 'ESRCH'); } };
+  const removed = async folder => { for (let i = 0; i < 100 && existsSync(folder); i++) await sleep(100); return !existsSync(folder); };
+  // An agent's shell kills what is left of the group as soon as the command has ended.
+  for (const [when, last] of [['exit', ''], ['stdout', '; sleep 300']]) {
+    const child = start('--local', '--', 'sh', '-c', `echo "$TMPDIR"; touch "$TMPDIR/left"${last}`, '--test');
+    const ended = once(child, 'exit');
+    const [folder] = await once(child.stdout, 'data');
+    if (when === 'exit') await ended;
+    killGroup(child);
+    assert.match(String(folder), /hs\./);
+    assert.equal(await removed(String(folder).trim()), true, when);
+  }
+  writeFileSync(join(base, 'bin/ssh'), '#!/bin/sh\nexec sleep 300\n');
+  const sending = start('--target=w', '--', 'true');
+  while (!readdirSync(own).length) await sleep(50, null, { signal: t.signal });
+  const [folder] = readdirSync(own);
+  await sleep(500);
+  killGroup(sending);
+  assert.equal(await removed(join(own, folder)), true, 'sending');
+});
+
 test('a run ends the programs left in its folders, also those in a scope of their own, and no others', { skip }, async t => {
   const { run, base, repo } = checkout(t);
   const leave = (name, folder, ignore = '') => `(mkdir -p "${folder}" && cd "${folder}" && $own sh -c '${ignore} echo $$ >${base}/${name}; exec sleep 300' &) >/dev/null 2>&1 </dev/null; while [ ! -s ${base}/${name} ]; do sleep 0.1; done; `;

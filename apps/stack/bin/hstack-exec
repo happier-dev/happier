@@ -159,10 +159,26 @@ end_programs() { # folder
   done
 }
 
+# Runs a command as soon as this shell has ended, however it ended, or closes file 9: a watcher reads a pipe that
+# only this shell holds open. The watcher has a process group of its own, because an agent's shell kills the group
+# of a command that has ended.
+after_me() { # command...
+  # A pipe with a name, because bash 3.2 hands its own end of `>(...)` on to the command.
+  local pipe=/tmp/hs-pipe-$$-$RANDOM
+  mkfifo "$pipe" || return 1
+  set -m
+  (trap '' HUP INT TERM; exec >/dev/null 2>&1; cd /; cat; "$@") <"$pipe" &
+  set +m
+  exec 9>"$pipe"; rm "$pipe"
+}
+
+# Stops everything a run started, also what works in one of its folders, and removes these folders.
+end_run() { # stop-command folders
+  eval "$1"
+  printf '%s\n' "$2" | while IFS= read -r folder; do [ -z "$folder" ] || { end_programs "$folder"; discard "$folder"; }; done
+}
+
 # Starts a command in a scope with a memory limit, so that a test dies when memory ends and not an agent.
-# A watcher reads a pipe that only this shell holds open. When the shell ends, however it ends, the watcher
-# stops everything the command started, also what works in one of the given folders, removes these folders and
-# with them frees the locks it inherited.
 run_scoped() { # memory-limit folders(newline separated) command...
   limit=$1 folders=$2; shift 2
   unit=hstack-run-$$-$(date +%s)
@@ -183,11 +199,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
     set -- perl -e 'setpgrp; open F, ">", shift; print F $$; close F; exec @ARGV or exit 127' "/tmp/$unit" "$@"
     stop="kill -KILL -- -\$(cat /tmp/$unit); rm -f /tmp/$unit"
   fi
-  # A pipe with a name, because bash 3.2 hands its own end of `>(...)` on to the command.
-  mkfifo "/tmp/$unit.pipe" || return 1
-  (trap '' HUP INT TERM; exec >/dev/null 2>&1; cd /; cat; eval "$stop"
-    printf '%s\n' "$folders" | while IFS= read -r folder; do [ -z "$folder" ] || { end_programs "$folder"; discard "$folder"; }; done) <"/tmp/$unit.pipe" &
-  exec 9>"/tmp/$unit.pipe"; rm "/tmp/$unit.pipe"
+  after_me end_run "$stop" "$folders" || return 1
   "$@" <&0 9>&- & child=$!
   wait "$child" 2>/dev/null; status=$?
   [ "$status" != 137 ] || say 'the run was killed; what it printed is not a result'
@@ -522,7 +534,7 @@ run_there() {
   [ -n "$config" ] || config=$(git -C "$root" config --path happier.workerConfig) || { say 'no workers: git config happier.workerConfig FILE'; exit 1; }
   folder=$(pwd -P); case "$folder" in "$root") folder=. ;; "$root"/*) folder=${folder#"$root"/} ;; *) folder=. ;; esac
   own=$(mktemp -d "${TMPDIR:-/tmp}/hs-send.XXXXXX") || exit 1
-  trap 'rm -rf "$own"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM HUP
+  after_me rm -rf "$own" || exit 1
   # A commit with patches: an index of its own names the files; the checkout is not touched.
   if [ -n "$base" ]; then
     export GIT_INDEX_FILE="$own/git-index"
@@ -551,7 +563,7 @@ run_there() {
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs link_modules lock free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory gives_way lacks probe_worker list_files list_mirror names run_scoped build_native serve)
+  functions=$(declare -f say discard end_programs after_me end_run link_modules lock free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory gives_way lacks probe_worker list_files list_mirror names run_scoped build_native serve)
   while :; do
     # name, ssh host, ssh config, places for large and for small runs, PATH, and whether it takes part in the automatic choice. Read again at each
     # try: a worker may be taken off the list while a run waits.
@@ -564,11 +576,12 @@ run_there() {
     name=$target
     rm -f "$own"/probe.* "$own"/answer.*
     if [ -z "$name" ]; then
+      asked=
       while IFS=$'\t' read -r one host ssh_config places small path auto; do
         [ "$auto" = true ] || continue
-        ask_worker &
+        ask_worker & asked="$asked $!"
       done <"$own/workers"
-      wait
+      wait $asked
       # A free place is for one launcher: the one that takes the answer away. Who comes too late asks again.
       free=$(cd "$own" && grep -Ex '[0-9]+' probe.* /dev/null | sort -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
       while IFS= read -r one; do
