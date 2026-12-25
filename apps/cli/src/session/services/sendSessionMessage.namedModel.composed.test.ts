@@ -1,0 +1,108 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { readSessionModelSelectionV2FromMetadata, resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { sendSessionMessage } from './sendSessionMessage';
+
+const { fetchSessionById, patchSessionMetadataEnvelopeTuple, fetchAccountEncryptionCurrentness, post } = vi.hoisted(() => ({
+  fetchSessionById: vi.fn(), patchSessionMetadataEnvelopeTuple: vi.fn(), fetchAccountEncryptionCurrentness: vi.fn(), post: vi.fn(),
+}));
+// The Home's HTTP answers and the launch of a process are the boundaries; saving, reading and resuming stay real.
+vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
+  fetchSessionById, fetchSessionByIdCompat: fetchSessionById, patchSessionMetadataEnvelopeTuple,
+}));
+vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(), fetchAccountEncryptionCurrentness,
+}));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, post } };
+});
+
+const sessionId = 'cmwdryqwk00inmcwxg5822z0k';
+const agentTargetKey = 'agent:happier.agent.claude/claude' as const;
+const native = (modelId: string) => ({ agentTargetKey, providerConnectionId: null, modelId });
+const own = (modelId: string) => ({ agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('pc_own'), modelId });
+const team = (modelId: string) => ({ source: 'team_resource' as const, resourceId: 'shared', teamId: 'team-1',
+  expectedResourceRevision: 0, deliveryMode: 'brokered' as const, agentTargetKey, modelId });
+
+let raw: Record<string, unknown>;
+let binding: { resourceId: string | null } | undefined;
+
+const readSaved = (): SessionModelRef | null => {
+  const owner = (raw.ownerMetadata as { v: Parameters<typeof projectSessionOwnerCompatibilityViewV1>[0]['ownerMetadata'] }).v;
+  const metadata = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: owner });
+  return readSessionModelSelectionV2FromMetadata(metadata)?.ref
+    ?? resolveModelSelectionIntentFromSessionMetadata(metadata, agentTargetKey)?.selection ?? null;
+};
+
+const stopOn = (ref: SessionModelRef) => {
+  const converted = createSessionOwnerMetadataV1({ metadata: { flavor: 'claude', machineId: 'machine-1', path: '/repo', claudeSessionId: 'native-1',
+    runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+    ...('source' in ref ? { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref } }
+      : { modelSelectionIntentV1: { v: 1, updatedAt: 10, selection: ref } }) } });
+  if (!converted.ok) throw new Error('Invalid owner fixture');
+  raw = { id: sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: false, activeAt: 1, archivedAt: null, share: null, dataEncryptionKey: null,
+    metadataLayoutVersion: 1, encryptionMode: 'plain', metadata: JSON.stringify({ v: 1 }), metadataVersion: 1,
+    ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(converted.ownerMetadata), ownerMetadataVersion: 1,
+    agentState: null, agentStateVersion: 0 };
+};
+
+beforeEach(() => {
+  binding = undefined;
+  fetchSessionById.mockImplementation(async () => raw);
+  fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+  patchSessionMetadataEnvelopeTuple.mockImplementation(async ({ patch }) => {
+    const version = Number(raw.metadataVersion) + 1;
+    raw = { ...raw, ownerMetadata: patch.ownerMetadata, metadataVersion: version, ownerMetadataVersion: version };
+    if (patch.teamCredentialBindings) binding = patch.teamCredentialBindings[0];
+    return { success: true, sharedMetadata: { version }, ownerMetadata: { version }, agentState: { version: 0 } };
+  });
+  post.mockImplementation(async (url: string) => {
+    if (url.endsWith('/pending')) return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
+    if (url.endsWith('/delivery/block') || url.endsWith('/discard')) return { status: 200, data: { ok: true } };
+    throw new Error(`Unexpected HTTP request: ${url}`);
+  });
+});
+
+const send = async (ref: SessionModelRef, spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>) => await sendSessionMessage({
+  credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId, message: 'continue', localId: 'named-model',
+  wait: false, timeoutMs: 1000, modelSelectionInput: ref, spawnSession });
+
+it.each([
+  ["an own provider, saved on the Agent's own sign-in", native('signed-out'), own('works'), undefined],
+  ["an own provider, saved on a Team's account", team('withdrawn'), own('works'), null],
+  ["a Team's account, saved on the Agent's own sign-in", native('signed-out'), team('works'), 'shared'],
+] as const)('starts a stopped Session on %s, not on the saved model first', async (_name, saved, named, resourceId) => {
+  stopOn(saved);
+  const starts: unknown[] = [];
+  const result = await send(named, async options => {
+    starts.push(options.modelSelection?.ref);
+    // The saved model can no longer start.
+    return JSON.stringify(options.modelSelection?.ref) === JSON.stringify(saved)
+      ? { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'agent_signed_out' }
+      : { type: 'success', sessionId };
+  });
+  expect(result).toMatchObject({ ok: true });
+  expect(starts).toEqual([named]);
+  expect(readSaved()).toEqual(named);
+  expect(binding?.resourceId).toBe(resourceId);
+});
+
+it('leaves the saved model alone when the start on the named one is refused', async () => {
+  stopOn(team('works'));
+  binding = { resourceId: 'shared' };
+  const starts: unknown[] = [];
+  expect(await send(own('broken'), async options => {
+    starts.push(options.modelSelection?.ref);
+    return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'refused' };
+  })).toMatchObject({ ok: false });
+  expect(starts).toEqual([own('broken')]);
+  expect(readSaved()).toEqual(team('works'));
+  expect(binding?.resourceId).toBe('shared');
+});

@@ -2007,6 +2007,17 @@ export async function sendSessionMessage(
     && params.resumeInactiveSession !== false
     && !heldExplicitSend
     && (receiverDelivery === undefined || receiverDelivery.disposition === 'wake');
+  // Without the owner's keys the model stays with the message, and the started Session switches to it.
+  const namedModel = messageStartsInactiveSession && hasExplicitModelSelection && modelResolution.selection
+    && sessionRole === 'owner' && ownerCredentials && decryptedMetadata
+    ? await (await import('./saveNamedModelForStart')).saveNamedModelForStart({
+        target: { token: params.credentials.token, credentials: ownerCredentials, sessionId, rawSession: sessionTarget.rawSession,
+          ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
+          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+          ...(params.signal ? { currentness: { signal: params.signal } } : {}) },
+        metadata: decryptedMetadata, named: modelResolution.selection.ref,
+      }) : null;
+  const startMetadata = namedModel?.metadata ?? decryptedMetadata;
   // Home owns activation for shared Account Pending input: a guest's message only asks it for the start.
   const shouldResumeInactiveSession = !usesSharedAccountPending && messageStartsInactiveSession;
   const authoredRequestedAction = resolveSessionUserMessageRequestedAction({
@@ -2084,7 +2095,7 @@ export async function sendSessionMessage(
         target: wakeTarget,
         localId,
         sessionKey: sessionTarget.ctx?.encryptionKey ?? null,
-        launch: projectSessionWakeLaunchFromMetadata(decryptedMetadata),
+        launch: projectSessionWakeLaunchFromMetadata(startMetadata ?? decryptedMetadata),
       }), resolveAccountProofKeys(params.provenSenderCredentials ?? params.credentials))
     : sealedGitIdentityV1 ? { ...record, meta: { ...record.meta, sealedGitIdentityV1 } } : record;
   // An answer carries another Session's text, so a stopped receiver is checked before anything is sealed to its key.
@@ -2487,9 +2498,10 @@ export async function sendSessionMessage(
         crossesStopHold,
         ...(params.unattendedStart ? { unattendedStart: { accountEncryptionMode: sessionTarget.accountEncryptionCurrentness?.mode ?? 'e2ee' } } : {}),
         ...(params.wait === true ? { waitForReady: true } : {}),
-        ...(params.incomingResumeOptions ? { incomingOptions: params.incomingResumeOptions } : {}),
-        metadata: decryptedMetadata && typeof decryptedMetadata === 'object' && !Array.isArray(decryptedMetadata)
-          ? decryptedMetadata as Record<string, unknown>
+        ...(params.incomingResumeOptions || namedModel ? { incomingOptions: { ...params.incomingResumeOptions,
+          ...(namedModel ? { modelSelection: namedModel.selection } : {}) } } : {}),
+        metadata: startMetadata && typeof startMetadata === 'object' && !Array.isArray(startMetadata)
+          ? startMetadata as Record<string, unknown>
           : {},
         timeoutMs: params.timeoutMs,
         ...(params.signal ? { signal: params.signal } : {}),
@@ -2521,6 +2533,7 @@ export async function sendSessionMessage(
       const earlierRunnerUnresolved = resumeResult.runtimeFailureReason === 'runner_presence_unproven'
         || resumeResult.runtimeFailureReason === 'rpc_failed' || resumeResult.runtimeFailureReason === 'rpc_method_unavailable';
       const refusedResume = !informationDelivery && spawnRefused && !earlierRunnerUnresolved;
+      if ((spawnRefused || authorityRefused) && !earlierRunnerUnresolved) await namedModel?.undo();
       const machineOffline = !crossesStopHold && !params.signal?.aborted && resumeResult.effectAttempted !== true
         && MachineAvailabilityDiagnosticV1Schema.safeParse(resumeResult.details).data?.reason === 'machine_offline';
       if (refusedResume || authorityRefused || machineOffline) {
