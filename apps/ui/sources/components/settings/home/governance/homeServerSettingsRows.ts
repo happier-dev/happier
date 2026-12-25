@@ -5,7 +5,7 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
 import { homeFeatureTitle } from './homeFeatureLabels';
 import { HOME_REACH_PAGE_SETTING_KEYS } from './homeReachSettings';
-import { homeServerSettingRateLimitRoute, homeServerSettingTitle } from './homeServerSettingLabels';
+import { homeServerSettingRateLimitRoute, homeServerSettingTitle, homeServerSettingTitleKey } from './homeServerSettingLabels';
 
 /**
  * What the Server settings page shows (plan §3.10, §3.14 r3), from the one `home.settings.get`
@@ -156,10 +156,10 @@ export function selectHomeServerSettings(settings: HomeSettingsProjectionV1): Ho
     });
 }
 
-/** A setting's name wherever it lives: a feature switch by its feature, anything else by its key. */
+/** A setting's name wherever it lives: its own label, else the feature it switches, else its key. */
 export function homeSettingTitle(entry: HomeSettingEntryV1): string {
     const featureId = entry.declaration?.featureId;
-    return featureId ? homeFeatureTitle(featureId as FeatureId) : homeServerSettingTitle(entry.key);
+    return featureId && homeServerSettingTitleKey(entry.key) === null ? homeFeatureTitle(featureId as FeatureId) : homeServerSettingTitle(entry.key);
 }
 
 export type HomeServerSettingsFilter = Readonly<{ query: string; changedOnly: boolean }>;

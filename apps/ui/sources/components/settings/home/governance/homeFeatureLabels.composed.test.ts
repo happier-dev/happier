@@ -13,6 +13,8 @@ import {
     homeFeatureTitleKey,
 } from './homeFeatureLabels';
 import { HOME_COMMON_FEATURE_IDS } from './homeFeatureRows';
+import { homeSettingTitle, isHomeServerSettingsEntry } from './homeServerSettingsRows';
+import { homeSettingEntryFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { homeFeatureTranslations } from '@/text/translations/homeFeatureTranslations';
 
 /**
@@ -34,6 +36,21 @@ describe('home feature labels', () => {
             (id) => homeFeatureTitleKey(id) === null || homeFeatureDescriptionKey(id) === null,
         );
         expect(missing).toEqual([]);
+    });
+
+    it('gives every feature key on Home settings a name of its own', () => {
+        const keysByTitle = new Map<string, string[]>();
+        for (const declared of FEATURE_SERVER_CONFIG) {
+            const entry = homeSettingEntryFixture(declared.key, {
+                editable: declared.editable === 'internal' ? 'bootstrap' : declared.editable,
+                declaration: { type: declared.type, section: declared.section, family: declared.family, group: declared.group, featureId: declared.featureId },
+            });
+            if (!isHomeServerSettingsEntry(entry)) continue;
+            const title = homeSettingTitle(entry);
+            keysByTitle.set(title, [...(keysByTitle.get(title) ?? []), declared.key]);
+        }
+        expect(keysByTitle.size).toBeGreaterThan(0);
+        expect([...keysByTitle.values()].filter((keys) => keys.length > 1)).toEqual([]);
     });
 
     it('labels every Advanced family that holds more than one feature', () => {
