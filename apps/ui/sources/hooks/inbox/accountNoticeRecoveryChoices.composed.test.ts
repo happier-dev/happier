@@ -126,9 +126,13 @@ describe('notice recovery choices through the existing Account Action ingress', 
             } });
             expect(model.readRecoveryChoices({ artifact: wrongTarget, header: entry.header })).toEqual([]);
             expect(home.request.mock.calls).toHaveLength(readsBeforeDisplay);
-            home.replaceSettings(settingsParse({ ...home.persistedSettings, actionsSettingsV1:
-                normalizeActionsSettingsV1({ v: 1, actions: { 'deployments.rollback': { enabled: false } } }) }));
-            expect(await model.runRecoveryChoice(entry, 0)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+            // A turned-off dismissal is refused here; the computer that runs a rollback decides that one itself.
+            const enabledSettings = home.persistedSettings;
+            home.replaceSettings(settingsParse({ ...enabledSettings, actionsSettingsV1:
+                normalizeActionsSettingsV1({ v: 1, actions: { 'inbox.notice.dismiss': { enabled: false } } }) }));
+            expect(await model.runRecoveryChoice(entry, 2)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+            expect((await readEntry()).header.status).toBe('open');
+            home.replaceSettings(settingsParse({ ...enabledSettings }));
             await owner.updateArtifact(artifactId, { ...entry.artifact.header, title: 'New failure evidence' }, entry.artifact.body as string, entry.artifact);
             expect(await model.runRecoveryChoice(entry, 2)).toMatchObject({ ok: false, errorCode: 'usage_notice_changed' });
             const updated = await readEntry();

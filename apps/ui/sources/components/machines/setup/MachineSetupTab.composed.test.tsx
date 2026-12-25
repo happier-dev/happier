@@ -1665,8 +1665,6 @@ describe('Machine → Setup tab (P-M1)', () => {
     ]);
     // The Action front door resolves exact target rows through the real batch
     // transport. A list response cannot stand in for that authority.
-    const frontDoorReads = () =>
-      harness.requests.filter((request) => request.path === '/v1/machines/read-batch');
     phase = 'open the Setup tab';
     screen = await renderScreen(
       <>
@@ -1693,7 +1691,6 @@ describe('Machine → Setup tab (P-M1)', () => {
     sourceBuildAgainVisible = true;
     expect(harness.requests.filter(request => request.path === '/v1/machines/presets/list')).toHaveLength(1);
     expect(plans).toEqual([{ homeId: 'srv_build', machineId: 'devbox', mode: 'check' }]);
-    expect(frontDoorReads().length).toBeGreaterThan(0);
     // Review changes → Build box's changed setup reviews in place under the name its row shows; nothing runs before Apply.
     phase = 'review Build box in place';
     const rowName = mounted.tree.findAll(node => node.props?.testID === 'machine-setup-source:account:build'

@@ -8,9 +8,11 @@ import { createBrowserWorkspaceOpeningFixture } from '@/dev/testkit/fixtures/bro
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/browser';
 import type { BrowserDaemonViewV1 } from '@happier-dev/protocol/browser/control/v1';
 import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
@@ -89,17 +91,32 @@ it.each([
 ] as const)('rendered chat click: $preference, $url, $platform', async ({ preference, url, platform, inApp }) => {
     const sessionId = 'chat-session';
     const accountId = 'chat-link-account';
+    const serverIdentityId = 'srv_chat_link';
     const openedUrls: string[] = [];
     daemon.views = [];
     const account = await createSecretSettingsTestHarness({ accountId,
-        features: createRootLayoutFeaturesResponse({ features: { browser: {
+        token: createAccountTokenForTests(accountId, { currentAccount: true }), serverIdentityId,
+        // A Machine Action names the Home it is addressed to.
+        features: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } }, features: { browser: {
             enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
         } } }),
         handleRequest: async (path, init) => {
             const machine = createPlainMachineReadHttpResponseFixture(path, init, accountId);
             if (machine) return machine;
+            if (path === '/v1/actions/browser.view.open/execution-authorization') {
+                const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(mint.envelope);
+                return Response.json({ v: 1, token: 'chat-link-admission', binding: {
+                    serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 0 }, actionId: 'browser.view.open',
+                    requestId: envelope.requestId, target: envelope.target, machineId: mint.machineId,
+                    installationId: 'test-installation', custodianAccountId: accountId, accountEncryptionMode: 'plain',
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                } });
+            }
             if (path !== '/v1/actions/browser.view.open') return null;
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+            const body: unknown = JSON.parse(String(init?.body));
+            const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(authorized.success ? authorized.data.envelope : body);
             const command = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.open'].parse(envelope.input);
             if (command.target.kind !== 'externalUrl') throw new Error('Expected external URL');
             openedUrls.push(command.target.url);
