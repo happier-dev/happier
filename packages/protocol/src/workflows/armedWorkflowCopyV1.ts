@@ -1,3 +1,5 @@
+import { ActionIdSchema, WORKFLOW_STEP_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
+import { ActionsSettingsV1Schema, selectActionsSettingsV1, type ActionsSettingsV1 } from '../actions/actionSettings.js';
 import type { AutomationArmingGrantV1 } from '../automations/automationApiV3.js';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -5,6 +7,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowDefinitionMetadataV1Schema, WorkflowDefinitionSavedByV1Schema } from './workflowDefinitionV1.js';
 import { parseWorkflowDefinitionRefV1, WorkflowDefinitionRefV1StringSchema } from './workflowDefinitionRefV1.js';
+import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
 import { WorkflowArtifactRevisionV1Schema } from './workflowIdsV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { isWorkflowVersionOfOwnerV1 } from './workflowVersionOwnerV1.js';
@@ -58,6 +61,8 @@ export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject(
   accounts: z.optional(z.array(z.strictObject({
     account: asProtocolZod(QualifiedConnectedAccountRefSchema), credentialRevision: z.nullable(z.string()),
   }))),
+  /** The person's Off and Ask choices for what this Workflow does. A device of theirs renews the start when they chose differently since. */
+  actionChoices: z.optional(ActionsSettingsV1Schema),
 }));
 export type ArmedWorkflowVersionsV1 = z.infer<typeof ArmedWorkflowVersionsV1Schema>;
 
@@ -67,6 +72,24 @@ export function readArmedWorkflowHolderV1(grant: AutomationArmingGrantV1): Armed
   const delegate = grant.armingDelegation?.delegate;
   return delegate?.kind === 'teamController'
     ? { kind: 'computer', accountId: delegate.accountId, machineId: delegate.machineId, installationId: delegate.installationId } : undefined;
+}
+
+type WorkflowSteps = Iterable<Parameters<typeof collectWorkflowLeavesV1>[0]>;
+
+/** Every built-in Action these definitions have as an Action step. */
+export function listWorkflowActionIdsV1(definitions: WorkflowSteps): ActionId[] {
+  return [...new Set([...definitions].flatMap(definition => collectWorkflowLeavesV1(definition))
+    .flatMap(leaf => leaf.kind === 'action' ? ActionIdSchema.safeParse(leaf.actionId).data ?? [] : []))].sort();
+}
+
+/**
+ * The person's Off and Ask choices for everything these definitions do, also what their Agent and Code steps work through. Only
+ * for telling whether a saved start is older: the start itself holds every choice.
+ */
+export function selectWorkflowActionChoicesV1(settings: ActionsSettingsV1, definitions: WorkflowSteps): ActionsSettingsV1 {
+  const steps = [...definitions];
+  return selectActionsSettingsV1(settings, [...listWorkflowActionIdsV1(steps), ...steps.flatMap(definition => collectWorkflowLeavesV1(definition))
+    .flatMap(({ kind }) => kind === 'step' || kind === 'code' ? WORKFLOW_STEP_ACTION_IDS_V1[kind] : [])]);
 }
 
 /** Nobody pressed Save, so only versions the owner or their own Agent saved go along, and never an older one than the start holds. */

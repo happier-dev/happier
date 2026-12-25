@@ -330,6 +330,17 @@ export function normalizeActionsSettingsV1(value: unknown, previous?: ActionsSet
   return previous ? reconcileActionsSettingsV1References(previous, next) : next;
 }
 
+/** A person's Off and Ask choices for these Actions only, to compare with. As a policy it would let an Action left out count as never changed. */
+export function selectActionsSettingsV1(settings: ActionsSettingsV1, actionIds: readonly ActionId[]): ActionsSettingsV1 {
+  const named = new Set<string>(actionIds);
+  const pick = <T>(rows: Record<string, T>) => Object.fromEntries(Object.entries(rows).filter(([id]) => named.has(id)));
+  const waived = pick(settings.approvalWaivedSurfaces ?? {});
+  const scoped = (settings.scopedApprovalPreferences ?? []).filter(({ actionId }) => named.has(actionId));
+  return { v: 1, ...(settings.defaultsMigration ? { defaultsMigration: settings.defaultsMigration } : {}), actions: pick(settings.actions),
+    ...(Object.keys(waived).length > 0 ? { approvalWaivedSurfaces: waived } : {}),
+    ...(scoped.length > 0 ? { scopedApprovalPreferences: scoped } : {}) };
+}
+
 /** Reuse unchanged admitted policy and scoped rows without repeating ingress validation. */
 export function reconcileActionsSettingsV1References(previous: ActionsSettingsV1, next: ActionsSettingsV1): ActionsSettingsV1 {
   if (previous === next) return previous;

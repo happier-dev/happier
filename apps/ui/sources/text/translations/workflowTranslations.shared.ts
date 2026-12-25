@@ -1301,7 +1301,6 @@ export const en = {
         definitionExceedsAuthority: 'An agent can’t save or start a workflow that may do more than the agent itself. Save or start it yourself, or give the agent a wider permission mode.',
         sourceUnavailable: 'This workflow is unavailable, so its triggers cannot run.',
         placementCannotReadPrivateSessionPreset: 'Choose a Machine that can open the private Session preset used in this Workflow.',
-        placementCannotRunStep: "This Workflow has a step that runs an Action or another Workflow. A Machine that starts without your Account's keys can't do that yet. Choose another Machine.",
         placementCannotOpenSetupSecrets: "This preset's setup uses saved secrets. A Machine that starts without your Account's keys can't open them. Remove them from the setup, or choose another Machine.",
         placementCannotInstallSetupApps: "This preset's setup installs an app. A Machine that starts without your Account's keys can't do that yet. Remove the app from the setup, or choose another Machine.",
         machineSetupFailed: "Machine setup failed. Check the setup steps, then try again.",

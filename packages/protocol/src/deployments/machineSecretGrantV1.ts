@@ -257,6 +257,8 @@ const restrictedDelegationFields = () => ({
     presetId: id,
     capability: z.literal('restrictedEnrollmentAndFirstRun'),
     sealedContentDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
+    /** One value for each Action the start holds, made by `commitArmedActionsV1`. Absent when it holds none. */
+    actionCommitments: z.optional(z.array(z.string().check(z.regex(/^[a-f0-9]{64}$/)))),
     delegate: z.discriminatedUnion('kind', [
         homeArmingDelegate(),
         z.strictObject({ ...teamControllerSelectorFields(), mlDsa65Pk: restrictedDelegatePublicKey }),

@@ -3165,7 +3165,7 @@ describe('UI Workflow Action front door', () => {
             const kept = await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
                 holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a', installationId: 'test-installation' } });
             expect(kept).toMatchObject({ definition: { inlineDefinition: { blocks: definition.blocks.map(({ id }) => ({ id })) }, workspace: { directory: '/repo' } } });
-            expect(Object.keys(kept!.launchFacts).sort()).toEqual(['allowLists', 'policy', 'workDepthLimit']);
+            expect(Object.keys(kept!.launchFacts).sort()).toEqual(['actionChoices', 'allowLists', 'policy', 'workDepthLimit']);
         } finally { h.account.dispose(); }
     });
 
@@ -3277,6 +3277,43 @@ describe('UI Workflow Action front door', () => {
                 expect(machineRpc).toHaveBeenCalledTimes(delivered + 1);
             }
         } finally { stop(); h.account.dispose(); }
+    });
+
+    it('saves a schedule again once the person changed which of its Actions run or ask', async () => {
+        const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
+        const { observeAccountsKeptElsewhere } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
+        const { settings, settingsScope } = storage.getState();
+        const { scope } = h.account.accountLifetime;
+        machineRpc.mockResolvedValue({ ok: true });
+        let version = 1;
+        const choose = (actions: Record<string, unknown>) => storage.getState().applySettingsForScope(scope,
+            settingsParse({ actionsSettingsV1: { v: 1, actions } }), version++);
+        const list = 'projects.sources.list';
+        let stop = () => {};
+        try {
+            await storage.getState().activateSettingsScope(scope);
+            choose({});
+            const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition: { ...definition, blocks: [
+                { kind: 'action', id: 'list', actionId: list, input: { serverId: { kind: 'literal', value: 'home' } } }] } },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            const kept = async () => {
+                const opened = openSessionRequesterBootstrapRpcRequestV1({ request: machineRpc.mock.calls.at(-1)![0].payload, machineId: 'machine-a',
+                    installationId: 'test-installation', installationPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey });
+                if (!opened || !('armedWorkflow' in opened) || !opened.armedWorkflow || !triggerId) throw new Error('Expected the kept Workflow');
+                return (await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
+                    holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a',
+                        installationId: 'test-installation' } }))?.launchFacts.actionChoices?.actions;
+            };
+            expect((await kept())?.[list]?.enabled).not.toBe(false);
+            storage.getState().activateProfileScope(scope);
+            storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: accountId, connectedAccountsV4: [] });
+            stop = observeAccountsKeptElsewhere(h.account.accountLifetime);
+            // The start holds every choice: an Agent in the Workflow can use an Action that no step names.
+            choose({ [list]: { enabled: false }, 'projects.sources.read': { enabled: false } });
+            await vi.waitFor(async () => expect(await kept()).toMatchObject({ [list]: { enabled: false }, 'projects.sources.read': { enabled: false } }));
+        } finally { stop(); storage.setState({ settings, settingsScope }); h.account.dispose(); }
     });
 
     it.each(['plain'] as const)('privately retains and retires a %s shared Machine schedule without relaying Account authoring', async (mode) => {

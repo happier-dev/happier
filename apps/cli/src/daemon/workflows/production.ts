@@ -3654,6 +3654,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               serverId: params.execution.serverId, machineId: params.machineId, workDepth: accepted.workDepth,
               directory: accepted.workspaceTarget.project.directory, machineAdmissionTransport: params.execution.machineAdmissionTransport,
               sessionStartup, runStartupScope }, input, context) : null)
+          // Only an Action step is signed. What an Agent or Code step asks for on its way needs the ordinary answer.
+          ?? (context && materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === actionId)
+            ? await (await import('./heldWorkflowAction')).prepareEnrolledRunAction({
+            credentials: params.execution.credentials, runId: claim.runId, serverId: params.execution.serverId,
+            serverIdentityId: params.execution.serverIdentityId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), machineId: params.machineId,
+            isAcceptedStep: (creationKey, stepActionId) => isAcceptedWorkflowStep({ runId: claim.runId, creationKey, actionId: stepActionId,
+              materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow }),
+            prepare: signed => params.execution.action!.executor.prepare(actionId, input, signed, options) }, actionId, input, context) : null)
           ?? await params.execution.action!.executor.prepare(actionId, input, context, options) } } : {}),
       buildContext: async (execution: Parameters<WorkflowActionExecutor['buildContext']>[0]) =>
         await params.execution.action!.buildContext({ ...execution, ...(automationId === undefined ? {} : { automationId }) }) };

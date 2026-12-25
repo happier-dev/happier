@@ -175,7 +175,7 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   /** Set on a computer that can't open this Account's rules: those its sealed start brought along. */
   carriedActionTriggers?: readonly OpenedActionTriggerV1[];
-}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type RequesterScopeTrigger = Readonly<{
   id: string;
@@ -1139,7 +1139,7 @@ if (trigger.kind === 'sessionLifecycle') {
       const ref = content.workflowTarget?.workflowDefinitionId ?? kept.workflowDefinitionId;
       const read = inlineDefinition ? { target: { kind: 'inline' as const, definition: inlineDefinition }, source: { definition: inlineDefinition } }
         : ref ? { target: { kind: 'workflow' as const, ref }, source: await resolveWorkflow(ref) } : unavailable('source_unavailable');
-      const { workflowCopy, versions } = await readTriggerWorkflowCopy({ ...read, resolveWorkflow });
+      const { workflowCopy, versions } = await readTriggerWorkflowCopy({ ...read, resolveWorkflow, readActionsSettings: params.readActionsSettings });
       // That computer starts it without the Account's keys, so its start would refuse the same step every time.
       const refusal = readWorkflowSessionContentPlacementRefusalV1(
         [read.source.definition, ...Object.values(workflowCopy.children).map(child => child.definition)], 'restricted');
@@ -1437,6 +1437,7 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.preparePrivateGscSchedule ? { preparePrivateGscSchedule: params.preparePrivateGscSchedule } : {}),
     ...(params.withdrawPrivateProvisionArm ? { withdrawPrivateProvisionArm: params.withdrawPrivateProvisionArm } : {}),
     ...(params.automaticRenewal ? { automaticRenewal: params.automaticRenewal } : {}),
+    ...(params.readActionsSettings ? { readActionsSettings: params.readActionsSettings } : {}),
     ...(params.withdrawPrivateGscSchedule ? { withdrawPrivateGscSchedule: params.withdrawPrivateGscSchedule } : {}),
     ...(params.withdrawPrivateGscAccess ? { withdrawPrivateGscAccess: params.withdrawPrivateGscAccess } : {}),
     ...(params.nativeAccount ? { nativeAccount: params.nativeAccount } : {}),

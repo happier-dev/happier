@@ -21,7 +21,7 @@ import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/prot
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionInputCancelExactTurnResultV1Schema } from '@happier-dev/protocol/sessions/control/exactTurnCancellationV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -373,6 +373,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       const fallbackActionSettingsProvider = savedSecretOperationContext
         ? null
         : createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(params.credentials.token) });
+      // This computer can't open the person's Settings, so what they chose for these Actions came with their saved start.
+      const armedActionChoices = params.credentials.heldWorkflowRun?.birth.launchFacts.actionChoices;
       const actionExecutor = createCliActionExecutorFromCredentials({
         credentials: params.credentials,
         serverId,
@@ -387,6 +389,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             return snapshot;
           }, savedSecretOperationContext),
         } : {}),
+        ...(armedActionChoices ? { actionsSettingsProvider: { getActionsSettings: () => armedActionChoices } } : {}),
         ...(requesterWorkAttributionV1 ? { workflowRequesterCustody: createWorkflowRequesterCustody({
           credentials: params.credentials, attribution: requesterWorkAttributionV1,
           happyHomeDir: configuration.happyHomeDir, serverHttpBaseUrl: readBaseUrl(),
@@ -447,6 +450,10 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       const resolveRestrictedMaterializer = createRestrictedWorkflowMaterializationHostV1({
         credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(), serverId, serverIdentityId: input.serverIdentityId,
         machineTransport: input.machineActionDirectTargetTransport,
+        readHostActionContract: async actionId => {
+          const builtin = ActionIdSchema.safeParse(actionId);
+          return builtin.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(builtin.data))) : null;
+        },
       });
       const resolveMaterializationHost: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveMaterializationHost']> = async (claim) => {
         const target = { machineId: input.machineId, directory: claim.directory, signal: claim.signal };

@@ -311,8 +311,8 @@ describe('scoped workflow claim admission', () => {
 
   it.each([
     { mode: 'controller', step: 'wait' }, { mode: 'hosted', step: 'wait' },
-    { mode: 'hosted', step: 'readsSession' }, { mode: 'hosted', step: 'action' }, { mode: 'hosted', step: 'workflow' },
-    { mode: 'hosted', step: 'savedWorkflow' }, { mode: 'hosted', step: 'savedElsewhere' }, { mode: 'hosted', step: 'workflowWithAction' },
+    { mode: 'hosted', step: 'readsSession' }, { mode: 'hosted', step: 'privatePreset' }, { mode: 'hosted', step: 'workflow' },
+    { mode: 'hosted', step: 'savedWorkflow' }, { mode: 'hosted', step: 'savedElsewhere' }, { mode: 'hosted', step: 'workflowWithPrivatePreset' },
     { mode: 'controller', step: 'otherBranch' },
   ] as const)('admits only content-free Restricted routing with its scoped key ($mode, $step)', async ({ mode, step }) => {
     const refused = { wait: undefined, workflow: undefined, savedWorkflow: undefined,
@@ -320,24 +320,25 @@ describe('scoped workflow claim admission', () => {
       // A push to a branch this trigger doesn't watch isn't a failure.
       otherBranch: { state: 'skipped' as const, reason: 'filtered' },
       readsSession: { reason: 'placement_requires_session_machine', blockId: 'read-session' },
-      action: { reason: 'placement_cannot_run_step', blockId: 'list-projects' },
-      workflowWithAction: { reason: 'placement_cannot_run_step', blockId: 'list-projects' } }[step];
+      privatePreset: { reason: 'placement_cannot_read_private_session_preset', blockId: 'own-preset' },
+      workflowWithPrivatePreset: { reason: 'placement_cannot_read_private_session_preset', blockId: 'own-preset' } }[step];
     const wait = [{ kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } }];
-    const action = [{ kind: 'action', id: 'list-projects', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }];
+    const privatePreset = [{ kind: 'step', id: 'own-preset', document: { text: 'Review', references: [], attachments: [] }, input: [],
+      result: { kind: 'text' }, execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } }];
     const savedRef = '11111111-1111-4111-8111-111111111111';
     const child = [{ kind: 'workflow', id: 'child', workflowRef: savedRef, input: {} }];
     const savedWorkflow = step === 'savedWorkflow' || step === 'savedElsewhere';
     // What the person's device put into the sealed start. This computer has no other way to read a saved Workflow.
     const savedVersion = { definition: { version: 1, inputs: savedWorkflow ? [{ name: 'sourceSessionId', valueType: 'string', required: true }] : [],
-      defaults: {}, blocks: step === 'workflowWithAction' ? action : wait }, revision: { headerVersion: 3, bodyVersion: 2 },
+      defaults: {}, blocks: step === 'workflowWithPrivatePreset' ? privatePreset : wait }, revision: { headerVersion: 3, bodyVersion: 2 },
     savedBy: { kind: 'person' as const, accountId } };
     const workflowCopy = step === 'savedWorkflow' ? { target: { ref: savedRef, metadata: { title: 'Nightly check' }, ...savedVersion }, children: {} }
-      : step === 'workflow' || step === 'workflowWithAction' ? { children: { [savedRef]: savedVersion } } : undefined;
+      : step === 'workflow' || step === 'workflowWithPrivatePreset' ? { children: { [savedRef]: savedVersion } } : undefined;
     const blocks = {
       wait,
       readsSession: [{ kind: 'action', id: 'read-session', actionId: 'session.status.get',
         input: { sessionId: { kind: 'origin_session_id' }, live: { kind: 'literal', value: true } } }],
-      action, workflow: child, workflowWithAction: child, savedWorkflow: [], savedElsewhere: [], otherBranch: wait,
+      privatePreset, workflow: child, workflowWithPrivatePreset: child, savedWorkflow: [], savedElsewhere: [], otherBranch: wait,
     }[step];
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
     const runDataKey = new Uint8Array(32).fill(5);

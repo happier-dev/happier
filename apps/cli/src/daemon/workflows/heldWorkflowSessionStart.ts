@@ -39,8 +39,8 @@ import type { WorkflowSessionStartup } from './sessionStepExecutor';
 
 type StepAdmission = NonNullable<Parameters<WorkflowSessionStartup>[0]['actionAdmission']>;
 
-/** The Home signs a cold computer's step start only for the installation that holds the Run's lease. */
-function signAsThisComputer(token: string) {
+/** The Home signs a cold computer's step only for the installation that holds the Run's lease. */
+export function signAsThisComputer(token: string) {
   return async (path: string, body: unknown): Promise<Readonly<Record<string, string>> | null> => {
     const proof = await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body });
     return proof ? { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',

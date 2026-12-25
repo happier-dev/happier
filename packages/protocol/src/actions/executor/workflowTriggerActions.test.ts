@@ -535,8 +535,6 @@ it.each([
   ['rearm', 'a private Session Preset', 'placement_cannot_read_private_session_preset', { kind: 'step',
     document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' },
     execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } }],
-  ['create', 'an Action', 'placement_cannot_run_step', { kind: 'action', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }],
-  ['rearm', 'an Action', 'placement_cannot_run_step', { kind: 'action', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }],
 ] as const)('refuses to %s a Restricted Automation with a step that needs %s', async (operation, _needs, code, step) => {
   const f = fixture();
   const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({
@@ -1104,9 +1102,10 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
   // A step that computer refuses for this person is named at the save, not at every due start.
   const written = f.rows.size;
   const cannotRun = await host.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: definition.defaults, blocks: [
-    { kind: 'action', id: 'list', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } }] }) }, project, trigger }, caller)
+    { kind: 'step', id: 'list', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+    execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } }] }) }, project, trigger }, caller)
     .catch(error => normalizeWorkflowActionThrownError(error, undefined, true, 'workflow.trigger.add'));
-  expect(cannotRun).toMatchObject({ ok: false, errorCode: 'placement_cannot_run_step', details: { blockId: 'list' } });
+  expect(cannotRun).toMatchObject({ ok: false, errorCode: 'placement_cannot_read_private_session_preset', details: { blockId: 'list' } });
   expect(f.rows.size).toBe(written);
 
   // A schedule of the person's own Session names that Session, so their device can say which key it has.

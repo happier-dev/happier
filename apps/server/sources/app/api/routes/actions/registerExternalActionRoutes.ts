@@ -1,5 +1,7 @@
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectMachineInstallationRecipient, readStoredEnrolledInstallationBinding } from "@/app/machines/installationProof";
+import { isArmedActionV1 } from '@happier-dev/protocol/automations/armedActionCommitmentV1';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readAdmittedManagedCreationChildInTx, type ManagedCreationChildAdmission, type ManagedCreationEnrollmentPolicy } from '@/app/auth/externalActionManagedAdmission';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -1244,7 +1246,7 @@ export function registerExternalActionRoutes(
                     installationId: true,
                     installationPublicKey: true,
                     accessClass: true,
-                    ...(isScopedStartAction || admission.requesterStart?.placement === 'full'
+                    ...(isScopedStartAction || enrolledWorkflowRunStep || admission.requesterStart?.placement === 'full'
                         ? { installationXWingPublicKey: true as const, installationBinding: true as const } : {}),
                 },
                 });
@@ -1265,6 +1267,18 @@ export function registerExternalActionRoutes(
                     return sendExternalActionHttpError(reply, refusal.errorCode, body.data.envelope.requestId,
                         undefined, undefined, undefined, undefined, refusal.failureCause);
                 }
+                if (enrolledWorkflowRunStep && actionId.data !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
+                    // The person's own device signed what their start holds. The computer's request adds nothing to it.
+                    const { installationBinding } = readStoredEnrolledInstallationBinding(machine?.installationBinding);
+                    const armedActionKey = body.data.armedActionKey === undefined ? null
+                        : decodeCanonicalBase64UrlFixedLength(body.data.armedActionKey, 32);
+                    if (!armedActionKey || !installationBinding || !('delegation' in installationBinding)
+                        || !isArmedActionV1(installationBinding.delegation, actionId.data, armedActionKey)) {
+                        return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId,
+                            undefined, undefined, undefined, undefined, { phase: 'execution_authorization', errorClass: 'Error',
+                                httpStatus: null, errorCode: 'automation_rearm_required' });
+                    }
+                }
                 const scopedPersonStart = requesterStart?.kind === 'session' && requesterStart.signIn === 'account'
                     && !admission.sessionPresetAcquisition;
                 const fullRequesterStart = admission.requesterStart?.placement === 'full';
@@ -1273,7 +1287,8 @@ export function registerExternalActionRoutes(
                 // Home decided a person's own start placement once at admission; other starts keep the custody class.
                 const restrictedReviewStartCodec = actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
                     && requesterMode?.mode === 'e2ee' && principal.accountId !== admission.custodianAccountId;
-                const scopedStartCodec = restrictedReviewStartCodec || enrolledWorkflowRunStep !== undefined || isScopedStartAction && requesterMode?.mode === 'e2ee'
+                const enrolledStepSession = enrolledWorkflowRunStep !== undefined && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1;
+                const scopedStartCodec = restrictedReviewStartCodec || enrolledStepSession || isScopedStartAction && requesterMode?.mode === 'e2ee'
                     && withoutAccountKey
                     && (scopedPersonStart ? admission.requesterStart?.placement === 'scoped'
                         : readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true);
@@ -1365,8 +1380,8 @@ export function registerExternalActionRoutes(
                         ...(body.data.restrictedSpawnBeforeActionSelection === undefined ? {}
                             : { restrictedSpawnBeforeActionSelection: body.data.restrictedSpawnBeforeActionSelection }),
                         ...(movesSession ? { movesSession } : {}),
-                        ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                     } : {}),
+                    ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                     ...(restrictedReviewStartCodec ? { restrictedReviewStartCodec: true as const } : {}),
                     ...(usageCollectorParent ? { usageCollectorParent: {
                         requestId: usageCollectorParent.requestId, requestEnvelopeDigest: usageCollectorParent.requestEnvelopeDigest,

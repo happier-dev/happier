@@ -17,7 +17,7 @@ import * as armMaterial from './automationArmedWorkflowMaterialV1.js';
 import {
   openTeamControllerArmedWorkflowGrantV1,
   prepareAutomationArmingGrantV1,
-  projectWorkflowMaterializationLaunchFacts,
+  projectArmedWorkflowLaunchFactsV1,
   readArmedWorkflowRunMaterialV1,
   serializeArmedWorkflowRunMaterialV1,
 } from './automationArmedWorkflowMaterialV1.js';
@@ -98,7 +98,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       bindingFingerprint: recipient.bindingFingerprint };
     const material = {
       v: 1 as const, scope, definition: recipe.workflow.v,
-      launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+      launchFacts: projectArmedWorkflowLaunchFactsV1(AccountSettingsSchema.parse({})),
       runKeyCensus: { ownerAccountId: scope.accountId,
         ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'account-content-root' },
         ownerWriteRecipient },

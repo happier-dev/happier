@@ -10,6 +10,7 @@ import { registerExternalActionRoutes } from '../../../../server/sources/app/api
 import { registerSessionCreateOrLoadRoute } from '../../../../server/sources/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { registerSessionListingRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionListingRoutes';
 import { registerPluginAvailabilityRoutes } from '../../../../server/sources/app/plugins/availability/routes';
+import { projectSourceRoutes } from '../../../../server/sources/app/api/routes/projects/projectSourceRoutes';
 import { homeGovernanceRoutes } from '../../../../server/sources/app/api/routes/home/homeGovernanceRoutes';
 import { registerSessionMessageRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
 import { registerSessionSecretGrantRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionSecretGrantRoutes';
@@ -84,29 +85,30 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { verifyMachineInstallationBindingForRegistration } from '../../../../server/sources/app/machines/installationProof';
 import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { randomBytes } from 'node:crypto';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveArmedActionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationBindingV2Schema, signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import * as armMaterial from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import {
   openTeamControllerArmedWorkflowGrantV1,
   prepareAutomationArmingGrantV1,
-  projectWorkflowMaterializationLaunchFacts,
+  projectArmedWorkflowLaunchFactsV1,
   readArmedWorkflowRunMaterialV1,
   serializeArmedWorkflowRunMaterialV1,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -141,6 +143,8 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
+import { logger as homeLogger } from '../../../../server/sources/utils/logging/log';
+import { logger } from '@/ui/logger';
 import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -160,6 +164,12 @@ const definition = {
     },
   },
   blocks: [{
+    // Something the computer asks the Home for as the person, before the first Wait.
+    kind: 'action' as const,
+    id: 'sources',
+    actionId: 'projects.sources.list',
+    input: { serverId: { kind: 'literal' as const, value: `srv_${'a'.repeat(32)}` } },
+  }, {
     kind: 'wait' as const,
     id: 'approval',
     execution: {},
@@ -236,7 +246,7 @@ describe('own-controller cold Restricted enrollment', () => {
       bindingFingerprint: recipient.bindingFingerprint };
     const material = {
       v: 1 as const, scope, definition: recipe.workflow.v,
-      launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+      launchFacts: projectArmedWorkflowLaunchFactsV1(AccountSettingsSchema.parse({})),
       runKeyCensus: { ownerAccountId: scope.accountId,
         ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
           computeContentPublicKeyFingerprint(locator.publicKey)) },
@@ -488,6 +498,7 @@ describe('own-controller cold Restricted enrollment', () => {
     registerSessionSecretGrantRoutes(app);
     registerSessionTurnMutationRoute(app);
     sessionPendingRoutes(app);
+    projectSourceRoutes(app);
     await app.ready();
     onTestFinished(() => app.close());
     const post = async (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/v1/machines',
@@ -556,13 +567,25 @@ describe('own-controller cold Restricted enrollment', () => {
     let homeAnswer: ((operation: string, answer: Record<string, unknown>) => Record<string, unknown>) | undefined;
     let operations: string[] = [];
     let stepRequest: Record<string, unknown> = {};
+    let actionRequest: Record<string, unknown> = {};
+    const shownActionKeys = new Set<string>();
+    // Everything the Home writes to its log, at every level.
+    homeLogger.level = 'trace';
+    const homeLogStream: { write(line: string): unknown } = Reflect.get(homeLogger,
+      Object.getOwnPropertySymbols(homeLogger).find(({ description }) => description === 'pino.stream')!);
+    const homeLog = vi.spyOn(homeLogStream, 'write');
+    onTestFinished(() => homeLog.mockRestore());
     let sentAccounts: Parameters<typeof app.inject>[0] | undefined;
     axios.defaults.adapter = async config => {
       const sent: unknown = config.data === undefined ? {} : JSON.parse(String(config.data));
       const operation = sent && typeof sent === 'object' && 'operation' in sent ? String(sent.operation)
         : String(config.url).split('/').at(-1)!;
       operations.push(operation);
-      if (operation === 'execution-authorization') stepRequest = { ...sent as object };
+      if (operation === 'execution-authorization') {
+        stepRequest = { ...sent as object };
+        if (String(config.url).includes('projects.sources.list')) actionRequest = stepRequest;
+        if (typeof stepRequest.armedActionKey === 'string') shownActionKeys.add(stepRequest.armedActionKey);
+      }
       if (operation === stopBefore) unsent = { ...sent as object };
       if (operation === stopBefore) throw new Error(`daemon stopped before ${operation}`);
       const { pathname, search } = new URL(rawAxios.getUri(config));
@@ -785,8 +808,12 @@ describe('own-controller cold Restricted enrollment', () => {
     await db.automationRun.update({ where: { id: placement.runId }, data: { state: taken.state, errorCode: null, finishedAt: null,
       workflowCustodyState: taken.workflowCustodyState, claimedByMachineId: taken.claimedByMachineId, leaseExpiresAt: taken.leaseExpiresAt } });
     await db.automation.update({ where: { id: scope.automationId }, data: { enabled: true } });
-    expect(await runHere()).toMatchObject({ state: 'waiting_for_review' });
+    operations.length = 0;
+    const firstResult = await runHere();
+    expect(firstResult, JSON.stringify({ firstResult, operations })).toMatchObject({ state: 'waiting_for_review' });
     expect(await readRunRow()).toMatchObject({ state: 'waiting_for_review', workflowCustodyState: 'pending' });
+    // The Home signed the Action for this step of this Run, and the computer did it as the person.
+    expect(operations.filter(operation => operation === 'execution-authorization')).toHaveLength(1);
 
     // The person answers the Wait from their own device.
     const personStorage = createWorkflowRunStorageClient({ token: await auth.createToken(account.id, undefined,
@@ -1010,6 +1037,46 @@ describe('own-controller cold Restricted enrollment', () => {
     expect(await readRunRow()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
     await nothingLeftToRun(sleepingSession.id);
     expect(await runHere()).toBeNull();
+    // What the person chose for the Action holds here: Off and Ask run nothing, and neither does a start that says nothing about it.
+    type Choices = RestrictedWorkflowFirstStart['launchFacts']['actionChoices'];
+    const choose = (choice: Record<string, unknown>): Choices => ({ ...deviceMaterial.launchFacts.actionChoices!, actions: { 'projects.sources.list': choice } });
+    // The Home refuses a start with another start's key.
+    const otherSeed = encodeBase64(new Uint8Array(32).fill(78));
+    for (const [said, actionChoices, reason, seed] of [
+      ['Off', choose({ enabled: false }), 'action_disabled', {}],
+      ['Ask', choose({ approvalRequiredSurfaces: ['cli', 'agent'] }), 'approvals_not_supported', {}],
+      ['nothing', undefined, 'automation_rearm_required', {}],
+      ['another key', deviceMaterial.launchFacts.actionChoices, 'automation_rearm_required', { actionKeySeed: otherSeed }],
+    ] as const) {
+      await startOver();
+      const ended = await runInstalledRestrictedWorkflowFirstStart({ ...firstStart, coordinate: async (claim, start) =>
+        await coordinateHere(claim, { ...start, launchFacts: { ...start.launchFacts, actionChoices, ...seed } }) });
+      expect(ended, `${said}: ${JSON.stringify(ended)}`).toMatchObject({ state: expect.stringMatching(/^(failed|interrupted)$/), reason });
+    }
+    // A Code step needs nothing signed. The person's choice for commands holds for it, also beside an Action step.
+    const [listSources] = definition.blocks;
+    const script = { kind: 'code' as const, id: 'script', code: 'return { done: true };', input: [] };
+    const commandsAllowed = { approvalWaivedSurfaces: { 'machines.command.run': ['cli', 'agent'] } };
+    for (const [said, blocks, chosen, ended] of [
+      ['only Code', [script], commandsAllowed, { state: 'succeeded' }],
+      ['Code beside an Action', [listSources, script], commandsAllowed, { state: 'succeeded' }],
+      // An Action that only the code names, not the Workflow, stays off too.
+      ['Code that uses an Action switched off', [{ ...script, code: `return await happier.projects.sources.list({ serverId: '${configuration.activeServerId}' });` }],
+        { ...commandsAllowed, actions: { 'projects.sources.list': { enabled: false } } }, { reason: 'action_disabled' }],
+      ['commands Off', [listSources, script], { actions: { 'machines.command.run': { enabled: false } } }, { reason: 'action_disabled' }],
+    ] as const) {
+      await startOver();
+      const saved = { ...recipe.workflow.v, inlineDefinition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks }) };
+      const result = await runInstalledRestrictedWorkflowFirstStart({ ...firstStart, coordinate: async (claim, start) => {
+        const { actionKeySeed } = start.launchFacts;
+        const changed = { definition: saved, launchFacts: {
+          ...projectArmedWorkflowLaunchFactsV1(AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, ...chosen } })),
+          ...(blocks.some(({ kind }) => kind === 'action') && actionKeySeed ? { actionKeySeed } : {}) } };
+        return await coordinateHere({ ...claim, ...(claim.restrictedFirstStart ? { restrictedFirstStart: { ...claim.restrictedFirstStart, ...changed } } : {}) },
+          { ...start, ...changed });
+      } });
+      expect(result, `${said}: ${JSON.stringify(result)}`).toMatchObject(ended);
+    }
     // The checks below start from the untouched Run again.
     await startOver();
 
@@ -1137,12 +1204,38 @@ describe('own-controller cold Restricted enrollment', () => {
       return (await app.inject({ method: 'POST', url: path, payload, headers: { authorization: `Bearer ${guestToken}`,
         [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: (await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body: payload }))! } })).statusCode;
     };
+    // Another Action needs its own key from the person's saved start. No key, another Action's or an older start's gets nothing.
+    const askAction = async (change: Record<string, unknown> = {}, actionId = 'projects.sources.list') => {
+      const started = stepRequest;
+      stepRequest = actionRequest;
+      try { return await askHome(change, actionId); } finally { stepRequest = started; }
+    };
+    const keyFrom = (seed: Uint8Array, actionId: string) => encodeBase64(deriveArmedActionKeyV1(seed, actionId), 'base64url');
+    const seedHere = decodeBase64(heldStart.launchFacts.actionKeySeed!);
+    expect(actionRequest.armedActionKey).toBe(keyFrom(seedHere, 'projects.sources.list'));
+    expect(JSON.stringify(actionRequest)).not.toContain(heldStart.launchFacts.actionKeySeed);
+    expect(await askAction()).toBe(200);
+    expect(await askAction({ armedActionKey: undefined })).toBe(409);
+    expect(await askAction({ armedActionKey: keyFrom(new Uint8Array(32).fill(77), 'projects.sources.list') })).toBe(409);
+    // Not in the saved Workflow: neither the key of the Action that is, nor one made for this one, opens it.
+    for (const armedActionKey of [actionRequest.armedActionKey, keyFrom(seedHere, 'projects.sources.read')]) {
+      expect(await askAction({ armedActionKey }, 'projects.sources.read')).toBe(409);
+    }
+    // A trigger saved before this existed asks to be saved again.
+    const storedMachine = await db.machine.findUniqueOrThrow({ where: { id: placement.machineId }, select: { installationBinding: true } });
+    const savedBinding = MachineInstallationBindingV2Schema.parse(storedMachine.installationBinding);
+    const { actionCommitments, ...olderDelegation } = savedBinding.delegation;
+    expect(actionCommitments).toHaveLength(1);
+    await db.machine.update({ where: { id: placement.machineId }, data: { installationBinding: { ...savedBinding, delegation: olderDelegation } } });
+    expect(await askAction()).toBe(409);
+    await db.machine.update({ where: { id: placement.machineId }, data: { installationBinding: savedBinding } });
+    expect(await askAction()).toBe(200);
     expect(await askHome()).toBe(200);
     expect(await askHome({ enrolledWorkflowRunStep: undefined })).toBe(403);
     expect(await askHome({ enrolledWorkflowRunStep: { runId: 'another-run', creationKey: stepKey } })).toBe(403);
     expect(await askHome({ enrolledWorkflowRunStep: { runId: placement.runId, creationKey: 'another-step' } })).toBe(400);
     expect(await askHome({ machineId: installation.machineId })).toBe(403);
-    for (const actionId of ['review.start', 'workflow.run.start']) expect(await askHome({}, actionId)).toBe(403);
+    for (const actionId of ['review.start', 'workflow.run.start']) expect(await askHome({}, actionId)).toBe(409);
     // Its own sign-in alone reads and writes no Session, and this start's signature opens only the Session it made.
     const otherSession = await db.session.create({ data: { id: 'another-session', tag: 'another-session', accountId: account.id, metadata: '' } });
     const authority = readRestrictedSessionHttpAuthority((await prepareStep()).authorization, guestToken);
@@ -1183,10 +1276,24 @@ describe('own-controller cold Restricted enrollment', () => {
     await db.automationRun.update({ where: { id: placement.runId }, data: { leaseExpiresAt: new Date(0) } });
     await expect(readRun()).rejects.toMatchObject(refused);
     expect(await askHome()).toBe(403);
+    expect(await askAction()).toBe(403);
     await readsRefused();
-    await db.automationRun.update({ where: { id: placement.runId }, data: { leaseExpiresAt: new Date(Date.now() + 60_000), state: 'succeeded' } });
+    // The person stopped it.
+    await db.automationRun.update({ where: { id: placement.runId }, data: { leaseExpiresAt: new Date(Date.now() + 60_000), state: 'cancelled' } });
+    expect(await askAction()).toBe(403);
+    await db.automationRun.update({ where: { id: placement.runId }, data: { state: 'succeeded' } });
     await expect(readRun()).rejects.toMatchObject(refused);
     expect(await askHome()).toBe(403);
     await readsRefused();
+    // The keys that this computer showed, the accepted one and the refused one, are in no log and in nothing either side keeps.
+    expect([...shownActionKeys].sort()).toEqual([seedHere, decodeBase64(otherSeed)].map(seed => keyFrom(seed, 'projects.sources.list')).sort());
+    const kept = [harness.baseDir, configuration.happyHomeDir].map(folder => readdirSync(folder, { recursive: true, withFileTypes: true })
+      .filter(entry => entry.isFile()).map(entry => readFileSync(join(entry.parentPath, entry.name), 'latin1')).join('\n'));
+    const logged = homeLog.mock.calls.map(([line]) => String(line)).join('');
+    for (const place of [...kept, readFileSync(logger.logFilePath, 'latin1')]) expect(place.includes(placement.runId)).toBe(true);
+    expect(logged).toContain('"level"');
+    for (const place of [...kept, readFileSync(logger.logFilePath, 'latin1'), logged]) {
+      for (const key of [...shownActionKeys, heldStart.launchFacts.actionKeySeed!, otherSeed]) expect(place.includes(key)).toBe(false);
+    }
   }, 240_000);
 });

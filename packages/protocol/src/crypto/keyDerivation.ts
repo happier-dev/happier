@@ -123,6 +123,12 @@ export function deriveWorkflowStepSessionSeedV1(runDataKey: Uint8Array, creation
   return hkdf(sha256, runDataKey, undefined, encodeUtf8(`happier:workflow-step-session:v1\0${purpose}\0${creationKey}`), length);
 }
 
+/** Shows that a saved start holds this one Action. It says nothing about the start's other Actions. */
+export function deriveArmedActionKeyV1(armKeySeed: Uint8Array, actionId: string): Uint8Array {
+  requireKeyBytes(armKeySeed);
+  return hkdf(sha256, armKeySeed, undefined, encodeUtf8(`happier:armed-action-key:v1\0${actionId}`), 32);
+}
+
 /** Seals the owner facts of a parent's child Session until the owner's own device rewrites them with its own key. */
 export function deriveChildSessionOwnerFactsRootV1(parentDataKey: Uint8Array, sessionId: string): Uint8Array {
   requireKeyBytes(parentDataKey);

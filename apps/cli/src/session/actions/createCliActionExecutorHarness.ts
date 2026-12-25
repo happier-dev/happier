@@ -142,7 +142,9 @@ export function createCliActionExecutorHarness(
   // While this computer doesn't know an encrypted person's choices, stand-ins switch off what an Agent does by itself.
   // Their sealed decision already admitted a Workflow step's own Agent, so its start and its later messages use the
   // defaults. Choices their App has sent apply here as on their own computer.
-  const readHostActionsSettings = (ctx: ActionExecutorContext) => ctx.admittedWorkflowStepStart
+  // A saved start holds what they chose for that start, so it goes before both.
+  const armedActionChoices = params.credentials?.heldWorkflowRun?.birth.launchFacts.actionChoices;
+  const readHostActionsSettings = (ctx: ActionExecutorContext) => armedActionChoices ? armedActionChoices : ctx.admittedWorkflowStepStart
     && params.savedSecretOperationContext?.settingsWithheld && !readRequesterActionChoices(readAccountIdFromToken(params.token) ?? '')
     ? normalizeActionsSettingsV1(undefined)
     : params.actionsSettingsProvider?.getActionsSettings()

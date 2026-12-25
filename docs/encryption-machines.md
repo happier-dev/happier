@@ -1557,6 +1557,26 @@ answer, and taking a waiting task back. Before the first step the installation
 reads plugin availability and `session_defaults`. Other operations receive
 `present_user_required`.
 
+Another built-in Action of the Workflow is signed the same way, one step at a time, for
+exactly its Run, step record and input. The sealed start holds a random value that every
+save makes new. The signed arming delegation holds one hash per Action of the Workflow
+(`armedActionCommitmentV1.ts`), so Home sees how many Actions there are and not which. For a
+step the installation shows the key derived for that Action (`deriveArmedActionKeyV1`), and
+Home signs only when a hash matches. Without a match, or in a trigger saved before this
+existed, the step ends with `automation_rearm_required`. The sealed start also holds all of
+the person's Off and Ask choices, because an Agent or code in the Workflow can use any
+Action, and one without a choice would count as never changed. Off refuses the step, and
+Ask refuses it too, because nobody can answer there yet. The person's own controller puts
+the current choices into each start. For a start Home holds, a device renews the trigger
+when a choice for something the Workflow itself does changes (`selectWorkflowActionChoicesV1`:
+its Actions, and what its Agent and Code steps work through). A change made while no App is
+open applies after an App lists the trigger again. A changed choice for any other Action
+reaches such a start only when the trigger is saved again. A trigger that can't be renewed
+by itself says that it has to be saved again (`armedWorkflowOutdated`). An Action that has to open
+encrypted Account content fails there, since the computer has no Account key. Limit: Home learns an Action when its step
+runs, and which step of the Workflow asks, and with what input, is the installation's word. It
+can't get an Action signed that the saved Workflow doesn't have.
+
 A stopped Run's waiting tasks are removed by Home. When Home took back the task of
 every step that was still open, nothing can run any more, so it also settles the
 Run's custody. The Run can then be deleted while the computer stays off.

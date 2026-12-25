@@ -109,11 +109,13 @@ export function createRestrictedWorkflowMaterializationHostV1(input: Readonly<{
   serverId: string;
   serverIdentityId?: string;
   machineTransport: import('./cliActionDeps/types').MachineActionDirectTargetTransport;
+  readHostActionContract?: WorkflowMaterializationHostDeps['readHostActionContract'];
 }>) {
   const { machineTransport } = input;
   return createLocalFactsMaterializationHost({ credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl,
     serverId: input.serverId, serverIdentityId: input.serverIdentityId,
     readWorkflowDefinition: async () => null,
+    ...(input.readHostActionContract ? { readHostActionContract: input.readHostActionContract } : {}),
     callMachineAction: callThisMachine(machineTransport) });
 }
 

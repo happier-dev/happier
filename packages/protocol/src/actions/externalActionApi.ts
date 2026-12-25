@@ -2007,7 +2007,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.movesSession && (!value.restrictedSessionSpawnCodec || value.movesSession.fromMachineId === value.machineId)) {
     context.addIssue({ code: 'custom', path: ['movesSession'], message: 'Only a sealed foreign Session start moves a Session' });
   }
-  if (value.enrolledWorkflowRunStep && (!value.restrictedSessionSpawnCodec || !value.restrictedTarget
+  // A Session is started sealed; every other Action of the Run is a plain request of this computer to itself.
+  if (value.enrolledWorkflowRunStep && ((value.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) !== (value.restrictedSessionSpawnCodec === true)
+    || !value.restrictedTarget || value.accountEncryptionMode !== 'e2ee' || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+    || value.sessionActionOrigin || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation || value.handoffAdmission
     || value.accountId !== value.custodianAccountId || value.enrolledWorkflowRunStep.creationKey !== value.requestId)) {
     context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step binds its own sealed start on the same Account\'s Restricted Machine' });
   }
@@ -2672,6 +2675,7 @@ export function bindExternalActionExecutionAuthorizationHttpPathV1(actionId: str
 export function bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId: string): string {
   return `${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}/verify`;
 }
+const ArmedActionKeyV1Schema = z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u));
 type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   v: z.ZodMiniLiteral<1>;
   machineId: typeof ExternalActionTargetIdV1Schema;
@@ -2680,6 +2684,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
   movesSessionId: z.ZodMiniOptional<typeof ExternalActionTargetIdV1Schema>;
   enrolledWorkflowRunStep: z.ZodMiniOptional<typeof EnrolledWorkflowRunStepV1Schema>;
+  armedActionKey: z.ZodMiniOptional<typeof ArmedActionKeyV1Schema>;
   startsWithoutSignIn: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   deploymentReview: z.ZodMiniOptional<typeof DeploymentReviewReentryV1Schema>;
   nativeCredentialSpawnChild: z.ZodMiniOptional<typeof ExternalActionNativeCredentialSpawnChildV1Schema>;
@@ -2714,6 +2719,8 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
   /** The person's own Session this encrypted start moves to that Machine. */
   movesSessionId: z.optional(ExternalActionTargetIdV1Schema),
   enrolledWorkflowRunStep: z.optional(EnrolledWorkflowRunStepV1Schema),
+  /** Shows that the person's saved start holds this Action. It is checked and forgotten: no log and no stored record gets it. */
+  armedActionKey: z.optional(ArmedActionKeyV1Schema),
   /** The person didn't press Start: their Agent, a connected assistant or a program did. Their sign-in stays here. */
   startsWithoutSignIn: z.optional(z.literal(true)),
   deploymentReview: z.optional(DeploymentReviewReentryV1Schema),
@@ -2743,10 +2750,13 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
     context.addIssue({ code: 'custom', path: ['executionAuthorization'], message: 'An admitted relay cannot author fresh origin or continuation claims' });
   }
   if (value.enrolledWorkflowRunStep && (value.enrolledWorkflowRunStep.creationKey !== value.envelope.requestId
-    || value.restrictedSpawnBeforeActionSelection === undefined || value.executionAuthorization || value.sessionActionOrigin
+    || value.executionAuthorization || value.sessionActionOrigin
     || value.workflowActionOrigin || value.managedContinuation || value.handoffContinuation || value.handoffPreflight
     || value.nativeCredentialSpawnChild || value.deploymentReview)) {
-    context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step starts one fresh sealed Session' });
+    context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step is one fresh request' });
+  }
+  if (value.armedActionKey !== undefined && !value.enrolledWorkflowRunStep) {
+    context.addIssue({ code: 'custom', path: ['armedActionKey'], message: 'Only a Run step shows an Action key' });
   }
   if (value.nativeCredentialSpawnChild && (value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin
     || value.installationProof || value.managedContinuation || value.handoffContinuation || value.handoffPreflight)) {

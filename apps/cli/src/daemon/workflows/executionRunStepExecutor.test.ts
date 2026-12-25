@@ -8,7 +8,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { describe, expect, it, vi } from 'vitest';
-import { ActionsSettingsV1Schema, AutomationRunCauseSchema, buildBackendTargetKeyV2, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, AutomationRunCauseSchema, buildBackendTargetKeyV2, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
@@ -26,7 +26,7 @@ import {
   type WorkflowStepExecutionSelection,
   type WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows';
-import type { StoredCredentials } from '@/persistence';
+import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, type WorkflowActionExecutor, type WorkflowStepExecutor } from './coordinator';
@@ -1342,19 +1342,31 @@ describe('workflow detached Execution Run step executor', () => {
     const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'withheld-step-person' })).toString('base64url')}.signature`, encryption: null };
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.invalid',
       snapshot: createWithheldRequesterAccountSettings(credentials, 1), settingsWithheld: true, isCurrent: async () => true });
-    const { executor: actionExecutor } = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId: 'cli',
+    const createExecutor = (held: StoredCredentials) => createCliActionExecutorHarness({ token: credentials.token, credentials: held, sessionId: 'cli',
       runtimeActionMachineId: 'machine-1', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', savedSecretOperationContext: operation,
       actionsSettingsProvider: createSnapshotActionSettingsProvider(() => operation.readSnapshot()!, operation) }, {
       executionRunStart,
       executionRunGet: async () => completedRun('run-withheld', localInputId, 'done'),
       executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
       resolveAgentStartContext: async () => null,
-    });
-    const step = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, buildActionContext: () => buildActionContext(),
-      workDepth: 2, resolveRoleInstructions: () => 'Read the notes.', resolveSharedRunConversation: async () => null,
-      resolveProducerConversation: async () => null });
+    }).executor;
+    const createStep = (actionExecutor: ReturnType<typeof createExecutor>) => createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor,
+      buildActionContext: () => buildActionContext(), workDepth: 2, resolveRoleInstructions: () => 'Read the notes.',
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const actionExecutor = createExecutor(credentials);
+    const step = createStep(actionExecutor);
     const result = await step(baseParams());
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed' });
+
+    // A saved start holds their choices itself.
+    const saved = bindHeldWorkflowRun({ ...credentials }, { runId: 'workflow-1', birth: { runDataKey: '', dataEncryptionKey: '',
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
+        actionChoices: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'execution.run.start': { enabled: false }, 'action.spec.search': { enabled: false } } }) } } });
+    expect(await createStep(createExecutor(saved))(baseParams())).toMatchObject({ kind: 'failed', code: 'action_disabled' });
+    // Its Agent gets the same answer for an Action that no step names. Unknown choices leave this one on.
+    for (const [held, outcome] of [[saved, { ok: false, errorCode: 'action_disabled' }], [credentials, { ok: true }]] as const) {
+      expect(await createExecutor(held).execute('action.spec.search', { query: 'title' }, { surface: 'agent', authority: 'account_automation' })).toMatchObject(outcome);
+    }
 
     expect(await actionExecutor.execute('execution.run.start', { sessionId: null, intent: 'agent', instructions: 'More work.', cwd: '/repo',
       backendTarget: { kind: 'agent', identity: { pluginId: 'acme.step', localId: 'agent' } }, permissionMode: 'default',

@@ -22,6 +22,12 @@ function readOwnAccounts(scope: ServerAccountScope) {
     return profile.id === scope.accountId && areServerAccountScopesEqual(profileScope, scope) ? profile.connectedAccountsV4 : null;
 }
 
+/** This person's Off and Ask choices as their Home last named them; `null` until it has. */
+function readOwnActionChoices(scope: ServerAccountScope) {
+    const { settings, settingsScope } = getStorage().getState();
+    return areServerAccountScopesEqual(settingsScope, scope) ? settings.actionsSettingsV1 : null;
+}
+
 /** Saves a trigger as it is, so its sealed start holds what this device opens now. Nobody is asked and nobody gets more. */
 async function renewTrigger(set: WorkflowTriggerSetV1, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
     await updateWorkflowTrigger({ automationId: set.automationId, expectedRevision: set.revision,
@@ -52,26 +58,37 @@ const readAccountVersions = (accounts: NonNullable<ReturnType<typeof readOwnAcco
     JSON.stringify(accounts.map(({ ref, credentialRevision }) => [ref.service.pluginId, ref.service.localId, ref.accountId, credentialRevision]));
 
 /**
- * A trigger on another person's computer runs with the AI accounts it was saved with. When one gets a new token, is
- * disconnected or signed in to again, on any device, the triggers that hold it are saved again as they are.
+ * A sealed start runs with what it was saved with. When an AI account that another person's computer keeps gets a new
+ * token, is disconnected or signed in to again, or the person changes which Actions run or ask, on any device, the
+ * triggers that hold something older are saved again as they are.
  */
 export function observeAccountsKeptElsewhere({ scope, isCurrent }: ServerAccountScopeLifetime): () => void {
     let seen: ReturnType<typeof readOwnAccounts> = null;
     let versions = '';
+    let choices: ReturnType<typeof readOwnActionChoices> = null;
     let running = false;
     let stopped = false;
-    const check = () => {
+    const changedAccounts = () => {
         const accounts = readOwnAccounts(scope);
-        if (stopped || running || !accounts || accounts === seen
-            || !Object.values(getStorage().getState().machines).some(machine => (machine.access?.custodian.accountId ?? scope.accountId) !== scope.accountId)) return;
+        if (!accounts || accounts === seen
+            || !Object.values(getStorage().getState().machines).some(machine => (machine.access?.custodian.accountId ?? scope.accountId) !== scope.accountId)) return false;
         seen = accounts;
         const now = readAccountVersions(accounts);
-        if (now === versions) return;
+        if (now === versions) return false;
         versions = now;
+        return true;
+    };
+    const check = () => {
+        if (stopped || running) return;
+        const chosen = readOwnActionChoices(scope);
+        const chose = chosen !== null && choices !== null && chosen !== choices;
+        choices = chosen ?? choices;
+        if (!changedAccounts() && !chose) return;
         running = true;
         void renewTriggersAfterWorkflowSave(scope).catch(() => undefined).finally(() => { running = false; if (isCurrent()) check(); });
     };
-    const unsubscribe = getStorage().subscribe(check, { profileScope: true, profile: ['connectedAccountsV4'], machines: true });
+    const unsubscribe = getStorage().subscribe(check, { profileScope: true, profile: ['connectedAccountsV4'], machines: true,
+        settingsScope: true, settings: ['actionsSettingsV1'] });
     check();
     return () => { stopped = true; unsubscribe(); };
 }

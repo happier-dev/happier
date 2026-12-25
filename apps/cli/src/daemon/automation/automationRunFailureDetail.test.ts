@@ -225,7 +225,6 @@ describe('Automation Run failure detail sealing', () => {
   });
 
   it.each([
-    ['guest', { reason: 'placement_cannot_run_step', blockId: 'answer' }, true],
     ['guest', { reason: 'placement_requires_session_machine', blockId: 'answer' }, true],
     ['guest', { reason: 'placement_cannot_read_private_session_preset', blockId: 'answer' }, true],
     ['guest', { reason: 'invalid_input' }, true],
@@ -239,7 +238,7 @@ describe('Automation Run failure detail sealing', () => {
     ['guest', { reason: 'target_unavailable' }, true],
     ['guest', { reason: 'target_unavailable', targetUnavailableReason: 'session_unavailable' }, true],
     // Their own key comes back to this computer, so the Run stays to be claimed again.
-    ["computer's own person", { reason: 'placement_cannot_run_step', blockId: 'answer' }, false],
+    ["computer's own person", { reason: 'placement_requires_session_machine', blockId: 'answer' }, false],
   ] as const)('without the Account key, ends a refused start of the %s with its reason (%o)', async (who, refusal, ends) => {
     const witness = { mode: 'e2ee' as const, version: 41, contentKeyFingerprint: 'content-key-41' };
     const failRun = vi.fn(async (_failure: Parameters<Parameters<typeof executeClaimedRun>[0]['claimClient']['failRun']>[0]) => {});

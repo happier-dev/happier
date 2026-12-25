@@ -161,7 +161,6 @@ const WORKFLOW_PROBLEM_SHAPES = {
     storage_unavailable: { titleKey: 'workflows.readState.storageTitle', repair: 'retry', accessibilitySemantics: 'alert' },
     placement_requires_session_machine: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_read_private_session_preset: { repair: 'none', accessibilitySemantics: 'alert' },
-    placement_cannot_run_step: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_open_setup_secrets: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_install_setup_apps: { repair: 'none', accessibilitySemantics: 'alert' },
     source_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },

@@ -1,5 +1,5 @@
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import { sealRestrictedWorkflowRunDeliveryV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { sealRestrictedWorkflowRunDeliveryV1, type RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readDueStartSignIns } from '@/daemon/connectedServices/sessionGrants/lendConnectedAccounts';
 import { useTeamArmedWorkflowFirstStart } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { randomBytes } from 'node:crypto';
@@ -69,6 +69,15 @@ export async function signManagedEnrollmentInstallation(input: Readonly<{
       installationXWingPublicKey: Buffer.from(installation.installationXWingPk, 'base64url') } }) };
 }
 
+/** What the person chose for their Actions since they saved it holds for the start that is due now. */
+async function readDueLaunchFacts(credentials: StoredCredentials,
+  start: Pick<RestrictedWorkflowFirstStart, 'launchFacts'>): Promise<RestrictedWorkflowFirstStart['launchFacts']> {
+  if (!start.launchFacts.actionChoices) return start.launchFacts;
+  const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+  const { settings } = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', publication: 'invocation' });
+  return { ...start.launchFacts, actionChoices: settings.actionsSettingsV1 };
+}
+
 /** Open the admitted arm on its paired controller; delegate only this first Run. */
 export async function sealManagedEnrollmentRestrictedGrant(input: Readonly<{
   grant: AccountArmedWorkflowGrantV1;
@@ -101,8 +110,9 @@ export async function sealManagedEnrollmentRestrictedGrant(input: Readonly<{
       const signer = { delegation, delegateSigningSeed, randomBytes, scope };
       const installationBinding = await signMachineInstallationBindingV2(signer);
       if (!installationBinding) throw new ManagedMachineControllerError('automation_rearm_required');
-      const signIns = await readDueStartSignIns({ ...input.lender, accountMode: 'e2ee' }, start);
-      const restrictedRunGrant = await sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: { ...start, ...(signIns ? { signIns } : {}) } });
+      const [signIns, launchFacts] = await Promise.all([
+        readDueStartSignIns({ ...input.lender, accountMode: 'e2ee' }, start), readDueLaunchFacts(input.lender.credentials, start)]);
+      const restrictedRunGrant = await sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: { ...start, launchFacts, ...(signIns ? { signIns } : {}) } });
       if (!restrictedRunGrant) throw new ManagedMachineControllerError('automation_rearm_required');
       return { installationBinding, restrictedRunGrant };
     },

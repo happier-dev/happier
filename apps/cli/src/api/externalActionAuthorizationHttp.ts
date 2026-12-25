@@ -41,6 +41,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
   nativeCredentialSpawnChild?: ExternalActionExecutionAuthorizationRequestV1['nativeCredentialSpawnChild'];
   restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
   enrolledWorkflowRunStep?: ExternalActionExecutionAuthorizationRequestV1['enrolledWorkflowRunStep'];
+  armedActionKey?: ExternalActionExecutionAuthorizationRequestV1['armedActionKey'];
   startsWithoutSignIn?: true;
   signal?: AbortSignal;
 }> & (
@@ -60,6 +61,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
         ...(input.restrictedSpawnBeforeActionSelection !== undefined
           ? { restrictedSpawnBeforeActionSelection: input.restrictedSpawnBeforeActionSelection } : {}),
         ...(input.enrolledWorkflowRunStep ? { enrolledWorkflowRunStep: input.enrolledWorkflowRunStep } : {}),
+        ...(input.armedActionKey ? { armedActionKey: input.armedActionKey } : {}),
         ...(input.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
         ...(input.installationProof ? { installationProof: input.installationProof } : {}) };
     const headers = input.signRequest ? await input.signRequest(path, body)

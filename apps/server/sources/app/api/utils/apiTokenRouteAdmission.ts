@@ -109,6 +109,11 @@ export async function admitRestrictedMachineActionRoute(
     request: AuthenticatedRouteRequest,
     sessionRoute: RestrictedMachineSessionRoute | undefined,
 ): Promise<true | false | RestrictedMachineSessionAdmission> {
+    // Another Action of the enrolled Run, which the Home signed for this step. It works like any Action, while this computer runs the Run.
+    if (action.binding.enrolledWorkflowRunStep && action.binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
+        return action.boundMachineSigned === true && await isWorkflowRunHeldByMachine({ accountId: action.binding.accountId,
+            runId: action.binding.enrolledWorkflowRunStep.runId, machineId: action.binding.machineId });
+    }
     if (!installation && action.restrictedMachineSpawn !== true) return true;
     if (action.restrictedMachineSpawn !== true || action.boundMachineSigned !== true) return false;
     const binding = action.binding;
@@ -468,11 +473,11 @@ export type RestrictedMachineRunAdmission = Readonly<{
     hostedClaim?: HostedRestrictedWorkflowClaimTarget;
 }>;
 
-/** A cold computer asks the Home to sign one step Session of the Run it was enrolled for. It starts no other Action. */
-function isEnrolledRunStepStart(request: AuthenticatedRouteRequest): boolean {
-    return request.routeOptions?.url === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1
-        && readRecord(request.params)?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-        && readRecord(request.body)?.enrolledWorkflowRunStep !== undefined;
+/** The Action a cold computer asks the Home to sign for one step of the Run it was enrolled for. The route checks that the person's start holds it. */
+function readEnrolledRunStepActionId(request: AuthenticatedRouteRequest): string | undefined {
+    const actionId = readRecord(request.params)?.actionId;
+    return request.routeOptions?.url === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 && typeof actionId === "string"
+        && readRecord(request.body)?.enrolledWorkflowRunStep !== undefined ? actionId : undefined;
 }
 
 const ACCOUNT_PLUGIN_LIST_HTTP_PATH = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.intents.list"];
@@ -486,7 +491,7 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
     if (request.method !== "POST") return undefined;
     if (request.routeOptions?.url === AUTOMATION_WORKER_CLAIM_HTTP_PATH) return "claim";
     if (request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE || request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE) return "started";
-    if (isEnrolledRunStepStart(request)) return "started";
+    if (readEnrolledRunStepActionId(request) !== undefined) return "started";
     if (isNamedPluginRead(request)) return "named-plugins";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
     const operation = readRecord(request.body)?.operation;
@@ -529,7 +534,8 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
         if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1
             : body.terminalState === undefined && WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success)
             || body.errorDetailEnvelope !== null || body.producedSessionId != null)) return undefined;
-        const stepStart = isEnrolledRunStepStart(request);
+        const stepActionId = readEnrolledRunStepActionId(request);
+        const stepStart = stepActionId !== undefined;
         // Before `initialize` has begun the Run with its sealed start, this computer only renews its lease, reads or refuses.
         const beforeBegin = heartbeat || refusal || body.operation === "get" || body.operation === "run-key.census";
         if ((heartbeat || refusal ? readRecord(request.params)?.runId : stepStart ? readRecord(body.enrolledWorkflowRunStep)?.runId : body.runId) !== runId
@@ -539,7 +545,7 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
             accountId: request.userId, request, machineId: scope.machineId,
             path: heartbeat ? `/v3/automations/runs/${encodeURIComponent(runId)}/heartbeat`
                 : refusal ? `/v3/automations/runs/${encodeURIComponent(runId)}/fail`
-                : stepStart ? bindExternalActionExecutionAuthorizationHttpPathV1(SESSION_SPAWN_NEW_ACTION_ID_V1) : WORKFLOW_RUN_STORAGE_HTTP_PATH });
+                : stepStart ? bindExternalActionExecutionAuthorizationHttpPathV1(stepActionId) : WORKFLOW_RUN_STORAGE_HTTP_PATH });
         return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
     }
     const hostedClaim = route === "claim" && body.restrictedRunGrant === undefined ? {

@@ -134,20 +134,24 @@ it('admits content-free attention routing but refuses a Session content read wit
 
 it('names the step a Restricted start cannot run, also inside the Workflow another one runs', async () => {
   const action = { kind: 'action', id: 'open-pr', actionId: 'projects.sources.list', input: { serverId: { kind: 'literal', value: 'home' } } };
+  const preset = { kind: 'step', id: 'own-preset', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+    execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } };
   const child = { kind: 'workflow', id: 'child', workflowRef: '11111111-1111-4111-8111-111111111111', input: {} };
-  let childBlocks: readonly unknown[] = [definition.blocks[0], action];
+  let childBlocks: readonly unknown[] = [definition.blocks[0], preset];
   const readWorkflowDefinition = async () => ({ definition: { ...definition, blocks: childBlocks } });
   const start = (blocks: readonly unknown[]) => ({ definition: { ...definition, blocks }, sessionContentPlacement: 'restricted' as const,
-    effects: { resolveTargetAvailability: available, readWorkflowDefinition } });
+    effects: { resolveTargetAvailability: available, readWorkflowDefinition, readActionContract: async (id: string) =>
+      freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
   for (const [blocks, blockId] of [
-    [[definition.blocks[0], action], 'open-pr'],
-    [[{ kind: 'loop', id: 'twice', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [action] }], 'open-pr'],
-    [[child], 'open-pr'],
+    [[definition.blocks[0], preset], 'own-preset'],
+    [[{ kind: 'loop', id: 'twice', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [preset] }], 'own-preset'],
+    [[child], 'own-preset'],
   ] as const) {
-    expect(await materialize(start(blocks))).toEqual({ ok: false, error: { code: 'placement_cannot_run_step', blockId } });
+    expect(await materialize(start(blocks))).toEqual({ ok: false, error: { code: 'placement_cannot_read_private_session_preset', blockId } });
   }
-  childBlocks = [definition.blocks[0]];
-  await expect(materialize(start([definition.blocks[0]]))).resolves.toMatchObject({ ok: true });
+  // An Action runs there as well, also in the Workflow another one runs.
+  childBlocks = [definition.blocks[0], action];
+  await expect(materialize(start([definition.blocks[0], action]))).resolves.toMatchObject({ ok: true });
   await expect(materialize(start([child]))).resolves.toMatchObject({ ok: true });
 });
 

@@ -133,7 +133,6 @@ describe('workflowProblemPresentation', () => {
         ['artifact_encryption_material_unavailable', 'workflows.problem.encryptedContentUnavailable'],
         ['encryption_material_unavailable', 'workflows.problem.encryptedContentUnavailable'],
         // A computer without the Account key reports only the code of a refused start.
-        ['placement_cannot_run_step', 'workflows.problem.placementCannotRunStep'],
         ['placement_requires_session_machine', 'workflows.problem.placementRequiresSessionMachine'],
         ['placement_cannot_read_private_session_preset', 'workflows.problem.placementCannotReadPrivateSessionPreset'],
     ])('shows %s on a failed Run before its invocation details arrive', (errorCode, message) => {

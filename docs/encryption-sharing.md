@@ -1289,7 +1289,8 @@ account; the schedule stays on.
 
 The trigger's encrypted content records what was sent: the versions of the Workflows,
 which version of which account, and the Machine, installation and public key it was
-sealed to. When a Workflow or an account changed, or an account was disconnected, the
+sealed to, and the person's Off and Ask choices for what the Workflow does. When a Workflow, an account
+or one of these choices changed, or an account was disconnected, the
 person's App saves the trigger again as it is (`observeAccountsKeptElsewhere`). Their own
 computer does the same after it replaced an account's token, and once when it starts
 (`renewKeptWorkflowAccounts`). It needs their saved sign-in with the Account key, so a

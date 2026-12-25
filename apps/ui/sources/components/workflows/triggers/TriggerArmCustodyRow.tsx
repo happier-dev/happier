@@ -143,7 +143,6 @@ type TriggerStartDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults'>;
 const STEP_REFUSAL_KEYS = {
   placement_requires_session_machine: 'workflows.problem.placementRequiresSessionMachine',
   placement_cannot_read_private_session_preset: 'workflows.problem.placementCannotReadPrivateSessionPreset',
-  placement_cannot_run_step: 'workflows.problem.placementCannotRunStep',
 } as const satisfies Record<NonNullable<ReturnType<typeof readWorkflowSessionContentPlacementRefusalV1>>['code'], TranslationKeyNoParams>;
 const SETUP_REFUSAL_KEYS = {
   placement_cannot_open_setup_secrets: 'workflows.problem.placementCannotOpenSetupSecrets',

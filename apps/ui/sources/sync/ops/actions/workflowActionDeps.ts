@@ -625,6 +625,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         },
         withdrawPrivateProvisionArm: (arm, signal) => withdrawProvisionArm(account, arm, signal),
         ...(renewsTrigger ? { automaticRenewal: { accountId: account.accountId } } : {}),
+        readActionsSettings: async () => (await account.readSettings()).actionsSettingsV1,
         listContributedActionDefinitions: async (selection, caller, placement) => {
             const machineId = placement?.machineId
                 ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined);

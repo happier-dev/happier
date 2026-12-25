@@ -570,6 +570,8 @@ function buildWorkflowStartupHarness(params: Readonly<{
   const scopedSecretOperationContext = params.useScopedAccountSettings
     ? createForwardedSavedSecretOperationContext(() => invocationStorage.getStore()?.savedSecretOperationContext)
     : undefined;
+  // Switched off for a saved start applies to that start, on every computer that runs it.
+  const armedActionChoices = params.credentials.heldWorkflowRun?.birth.launchFacts.actionChoices;
   const { executor } = deps.createHarness({
     credentials: params.credentials,
     token: params.credentials.token,
@@ -590,7 +592,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
       externalActionMachineInstallationId: params.host.sessionCreationInstallation.installationId,
       externalActionMachineRequestPrivateKey: params.host.sessionCreationInstallation.privateKey,
     } : {}),
-    actionsSettingsProvider: scopedSecretOperationContext
+    actionsSettingsProvider: armedActionChoices ? { getActionsSettings: () => armedActionChoices } : scopedSecretOperationContext
       ? deps.createSnapshotActionSettingsProvider(() => {
           const snapshot = scopedSecretOperationContext.readSnapshot();
           if (!snapshot) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });

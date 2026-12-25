@@ -43,6 +43,12 @@ type CliTriggerRequesterCustodyOptions = Readonly<{
   readRunKeyCensus?: (signal?: AbortSignal) => Promise<unknown>;
 }>;
 
+/** This Account's settings as the Home has them now, for one save. */
+async function readAccountSettings(credentials: StoredCredentials, signal?: AbortSignal) {
+  const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+  return await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', publication: 'invocation', ...(signal ? { signal } : {}) });
+}
+
 function createCliTriggerRequesterCustody(params: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl?: string; options: CliTriggerRequesterCustodyOptions;
 }>): NonNullable<Parameters<typeof createAccountWorkflowTriggerActions>[0]['workflowRequesterCustody']> {
@@ -96,8 +102,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
           readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, start => readKeptWorkflowSignIns({
             credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start)),
           options.readRunKeyCensus?.(signal),
-          import('@/settings/accountSettings/bootstrapAccountSettingsContext').then(({ bootstrapAccountSettingsContext }) =>
-            bootstrapAccountSettingsContext({ credentials, mode: 'blocking', publication: 'invocation', signal })),
+          readAccountSettings(credentials, signal),
         ]);
         const readSessionKey = async (sessionId: string): Promise<Uint8Array> => {
           const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
@@ -226,6 +231,7 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
     ...(params.listContributedActionDefinitions ? { listContributedActionDefinitions: params.listContributedActionDefinitions } : {}),
     ...(workflowRequesterCustody ? { workflowRequesterCustody } : {}),
     ...(params.automaticRenewal ? { automaticRenewal: params.automaticRenewal } : {}),
+    readActionsSettings: () => onServer(async () => (await readAccountSettings(params.credentials)).settings.actionsSettingsV1),
     automations: {
       list: (input) => onServer(() => listAutomationDefinitions({ token, ...input })),
       listDetails: (input) => onServer(() => listAutomationDefinitionDetails({ token, ...input, hostedWorkflowSite: true })),

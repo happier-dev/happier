@@ -199,7 +199,8 @@ export async function signScopedAutomationArmingDelegation(
 
     const parsed = RestrictedArmingDelegationScopeV1Schema.safeParse(requested);
     if (!parsed.success) return null;
-    const { delegate, sealedContentDigest, ...scope } = parsed.data;
+    // This device just made the last two from the same start.
+    const { delegate, sealedContentDigest, actionCommitments: _actionCommitments, ...scope } = parsed.data;
     const exactScope = { v: 1, ...expected.scope, resources: expected.resources,
         capability: 'restrictedEnrollmentAndFirstRun' };
     if (scope.homeId !== homeId || scope.accountId !== accountId

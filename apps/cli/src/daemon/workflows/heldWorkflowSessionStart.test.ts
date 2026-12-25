@@ -63,6 +63,8 @@ import { readKeptScopedSession, removeSessionMarker, writeSessionMarker } from '
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { projectArmedWorkflowLaunchFactsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { createProductionDaemonWorkflowRuntime } from './daemonRuntime';
@@ -416,6 +418,19 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const refused = await runActionSteps(f, [{ id: 'open', actionId: 'session.spawn_new', input: createSessionInput() }]);
       expect(refused.run, JSON.stringify(refused)).toMatchObject({ reason: 'action_disabled' });
       expect(f.births).toHaveLength(0);
+    });
+  });
+
+  it('starts no Agent step of a saved start that holds Create Session as switched off', async () => {
+    await withGuestRun('guest', async f => {
+      sentChoices('allowed');
+      const saved = (actions: Record<string, unknown>) => bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth,
+        launchFacts: projectArmedWorkflowLaunchFactsV1(accountSettingsParse({ actionsSettingsV1: { v: 1, actions } })) } });
+      const off = saved({ 'session.spawn_new': { enabled: false } });
+      await expect(f.prepare(off).then(started => runStartup(f, started, off))).rejects.toMatchObject({ code: 'action_disabled' });
+      expect(f.births).toHaveLength(0);
+      const allowed = saved({});
+      await expect(f.prepare(allowed).then(started => runStartup(f, started, allowed))).resolves.toBeDefined();
     });
   });
 

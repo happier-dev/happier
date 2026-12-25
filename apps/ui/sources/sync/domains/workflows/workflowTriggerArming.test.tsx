@@ -401,25 +401,29 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         const open = async (steps: Section['definition'], enabled: boolean, change = vi.fn(), whereTarget: Section['whereTarget'] = project) => ({ change,
             screen: await renderScreen(<WorkflowTriggerSection testIDPrefix="editor" set={null} draft={draft(enabled)} status="ready"
                 onChangeDraft={change} onRetry={vi.fn()} whereTarget={whereTarget} whereSummary={null} inputs={[]} definition={steps} />) });
+        const privatePreset = definition([{ kind: 'step', id: 'list', name: 'List my projects', document: { text: 'Review', references: [], attachments: [] },
+            input: [], result: { kind: 'text' }, execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } }]);
         const action = definition([{ kind: 'action', id: 'list', name: 'List my projects', actionId: 'projects.sources.list',
             input: { serverId: { kind: 'literal', value: 'home' } } }]);
-        const reason = t('workflows.problem.placementCannotRunStep');
+        const reason = t('workflows.problem.placementCannotReadPrivateSessionPreset');
         const toggle = 'editor-trigger:new:daily-toggle';
         try {
-            const off = await open(action, false);
+            const off = await open(privatePreset, false);
             await vi.waitFor(() => expect(off.screen.getTextContent()).toContain(reason));
             expect(off.screen.getTextContent()).toContain(t('workflows.triggers.custody.stepCannotRun', { step: 'List my projects' }));
             expect(off.screen.findByTestId(toggle)?.props.disabled).toBe(true);
             // One that is on stays possible to turn off.
-            const on = await open(action, true);
+            const on = await open(privatePreset, true);
             await vi.waitFor(() => expect(on.screen.getTextContent()).toContain(reason));
             await act(async () => { on.screen.findByTestId(toggle)!.props.onValueChange(false); });
             expect(on.change).toHaveBeenCalledWith(expect.objectContaining({ adds: [expect.objectContaining({ trigger: expect.objectContaining({ enabled: false }) })] }));
             // Another computer, or steps that can run there, turn on as before.
-            const elsewhere = await open(action, false, vi.fn(), { machineId: 'm1', directory: '/repo' });
+            const elsewhere = await open(privatePreset, false, vi.fn(), { machineId: 'm1', directory: '/repo' });
             const agentStep = await open(createWorkflowDefinitionFixture(), false);
             await vi.waitFor(() => expect(agentStep.screen.getTextContent()).toContain(t('workflows.triggers.custody.offStateDescription')));
-            for (const { screen } of [elsewhere, agentStep]) {
+            const actionStep = await open(action, false);
+            await vi.waitFor(() => expect(actionStep.screen.getTextContent()).toContain(t('workflows.triggers.custody.offStateDescription')));
+            for (const { screen } of [elsewhere, agentStep, actionStep]) {
                 expect(screen.getTextContent()).not.toContain(reason);
                 expect(screen.findByTestId(toggle)?.props.disabled).toBe(false);
             }
@@ -830,8 +834,9 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(home.writes.map(write => write.method)).toEqual(['POST']);
             expect(readHostedArm(home.writes[0]!.input).grant).toMatchObject({ homeId, templateVersion: 1 });
             // UI preset selection and the trigger Action each have their own admission.
-            // Within the trigger Action, feature resolution, consent and arm material share one baseline.
-            expect(harness.requestsFor(accountSettingsPath).slice(before)).toHaveLength(3);
+            // Within the trigger Action, feature resolution, consent and arm material share one baseline. The saved
+            // Trigger names the person's Action choices from a read of its own.
+            expect(harness.requestsFor(accountSettingsPath).slice(before)).toHaveLength(4);
             // The arm reuses the preset the save read; the saved Trigger names its owner from a read of its own.
             expect(harness.requestsFor(presetPath).slice(presetReadsBefore)).toHaveLength(2);
         } finally {

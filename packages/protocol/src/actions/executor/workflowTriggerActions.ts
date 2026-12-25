@@ -99,13 +99,14 @@ import type { WorkflowApprovedOperationV1 } from '../../actions/approvedOperatio
 import { readWorkflowOnceScheduleConsent } from './deploymentRoleChild.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionGoalRolePolicyDecisionV1Schema, type SessionExecutionRunRolePolicyRequestV1, type SessionGoalGetRequestV1, type SessionGoalRolePolicyDecisionV1 } from '../../sessions/work/state/sessionWorkStateRpc.js';
+import type { ActionsSettingsV1 } from '../actionSettings.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { projectWorkflowActorConsentWorkspace, readWorkflowTriggerActionConsent, readWorkflowTriggerActorConsentSteps, readWorkflowTriggerRoleRefusal,
   type WorkflowActorConsentPlacement } from './workflowTriggerConsent.js';
 import { readActionAutomationExecutionMachineV1 } from './actionSettlement.js';
 import type { WorkflowApprovedOperationNativeAccountV1 } from './workflowRunActions.js';
 import type { WorkflowDefinitionMetadataV1, WorkflowDefinitionSavedByV1 } from '../../workflows/workflowDefinitionV1.js';
-import { listArmedSavedWorkflowsV1, readArmedWorkflowHolderV1, type ArmedWorkflowCopyV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
+import { listArmedSavedWorkflowsV1, readArmedWorkflowHolderV1, selectWorkflowActionChoicesV1, type ArmedWorkflowCopyV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { readDeploymentBackupOccurrenceV1 } from '../../workflows/builtins/backupExamples.js';
@@ -226,6 +227,8 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   withdrawPrivateProvisionArm?: (arm: NonNullable<WorkflowTriggerContextV1['privateProvisionArm']>, signal?: AbortSignal) => Promise<void>;
   /** This Account's device renews a sealed start by itself: who holds it stays the same, and a save that can't finish changes nothing. */
   automaticRenewal?: Readonly<{ accountId: string }>;
+  /** This Account's current Off and Ask choices. Read only for a sealed start whose Workflow runs a built-in Action. */
+  readActionsSettings?: () => Promise<ActionsSettingsV1>;
   sealContext: (input: Readonly<{ automationId: string; templateVersion: number; context: WorkflowTriggerContextV1;
     caller?: Caller; deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
   }>) => Promise<AutomationStoredWorkflowDefinitionRecipeV2>;
@@ -425,8 +428,8 @@ function refuse(code: string, details?: unknown): never {
 type TriggerWorkflowSource = Awaited<ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>;
 
 /** A computer that opens no Library runs the Workflow, and those inside it, exactly as this save read them. */
-export async function readTriggerWorkflowCopy({ target, source, resolveWorkflow }: Readonly<{ target: TriggerTargetV1;
-  source: TriggerWorkflowSource; resolveWorkflow: WorkflowTriggerActionsDependencies['resolveWorkflow'] }>) {
+export async function readTriggerWorkflowCopy({ target, source, resolveWorkflow, readActionsSettings }: Readonly<{ target: TriggerTargetV1;
+  source: TriggerWorkflowSource }> & Pick<WorkflowTriggerActionsDependencies, 'resolveWorkflow' | 'readActionsSettings'>) {
   const { definition, metadata, revision, savedBy, version } = source;
   const read = await readArmedWorkflowCopyV1({ definition,
     ...(target.kind === 'workflow' ? { target: { ref: target.ref,
@@ -434,7 +437,9 @@ export async function readTriggerWorkflowCopy({ target, source, resolveWorkflow 
       ...(revision ? { revision, savedBy: savedBy ?? null } : {}), ...(version === undefined ? {} : { version }) } } : {}),
     readChild: ref => resolveWorkflow(formatWorkflowDefinitionRefV1(ref)) });
   if (!read.ok) refuse(read.error.code, read.error);
-  const versions: ArmedWorkflowVersionsV1 = { bodyVersions: Object.fromEntries(listArmedSavedWorkflowsV1(read.copy)
+  const actionChoices = readActionsSettings
+    ? selectWorkflowActionChoicesV1(await readActionsSettings(), [definition, ...Object.values(read.copy.children).map(child => child.definition)]) : undefined;
+  const versions: ArmedWorkflowVersionsV1 = { ...(actionChoices ? { actionChoices } : {}), bodyVersions: Object.fromEntries(listArmedSavedWorkflowsV1(read.copy)
     .map(({ ref, bodyVersion }) => [ref, bodyVersion])) };
   return { workflowCopy: read.copy, versions };
 }
@@ -1110,7 +1115,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const schedule = AutomationScheduleTriggerInputSchema.safeParse(reviewed?.trigger);
       if (armingIssuer && (!reviewed || !schedule.success)) refuse('automation_rearm_required');
       if (!workflow) refuse('automation_rearm_required');
-      const { workflowCopy, versions } = await readTriggerWorkflowCopy(workflow);
+      const { workflowCopy, versions } = await readTriggerWorkflowCopy({ ...workflow, readActionsSettings: deps.readActionsSettings });
       context.armedWorkflow = versions;
       if (armingIssuer) withdrawalSigningSeed = randomBytes(32);
       request = { ...scope, context, presetTarget: { homeId, presetId }, workflowCopy,
@@ -1464,7 +1469,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const holder = armed?.holder;
       const kept = row.arming || holder?.kind === 'computer'
         && row.assignments.some(({ enabled, machineId }) => enabled && machineId === holder.machineId);
-      const newer = kept && armed && [...prepared.bodyVersions ?? []].some(([ref, version]) => version > (armed.bodyVersions[ref] ?? -1));
+      const choices = kept && armed?.actionChoices && prepared.definition ? await deps.readActionsSettings?.().catch(() => undefined) : undefined;
+      const newer = kept && armed && ([...prepared.bodyVersions ?? []].some(([ref, version]) => version > (armed.bodyVersions[ref] ?? -1))
+        || armed.actionChoices && prepared.definition && choices && !sameStrictJsonValue(armed.actionChoices,
+          selectWorkflowActionChoicesV1(choices, [prepared.definition, ...prepared.children?.values() ?? []])));
       return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields, context, ...turnOffPending,
         ...(newer ? { armedWorkflowOutdated: true as const } : {}),
         ...(targetProject ? { project: targetProject } : {}),

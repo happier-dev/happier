@@ -94,7 +94,8 @@ describe('trigger Runs on a Machine Pool', () => {
                 body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: HOME_ID, accountId: 'account-a' }) } } } : {}) });
         const credentials = await TokenStorage.getCredentialsForServerUrl(getServerProfileById(serverId)!.serverUrl, { serverId });
         const custody: { current: ReturnType<typeof useTriggerPresetCustody> } = { current: null };
-        const definition = { defaults: {}, blocks: [{ kind: 'action' as const, id: 'list', actionId: 'projects.sources.list', input: {} }] };
+        const definition = { defaults: {}, blocks: [{ kind: 'step' as const, id: 'list', document: { text: 'Review', references: [], attachments: [] },
+            input: [], result: { kind: 'text' as const }, execution: { executionTarget: { kind: 'session' as const }, profileId: 'private-session-preset' } }] };
         function Probe() {
             custody.current = useTriggerPresetCustody({ target: { machineId: 'studio', directory: '/repo' }, definition });
             return null;
@@ -103,7 +104,7 @@ describe('trigger Runs on a Machine Pool', () => {
         const { getCachedAccountEncryptionMode } = await import('@/sync/api/account/apiAccountEncryptionMode');
         await vi.waitFor(() => expect(getCachedAccountEncryptionMode(credentials!)).toBe(mode));
         if (mode === 'e2ee') await vi.waitFor(() => expect(custody.current).toMatchObject({ cannotStart: true,
-            description: expect.stringContaining(t('workflows.problem.placementCannotRunStep')) }));
+            description: expect.stringContaining(t('workflows.problem.placementCannotReadPrivateSessionPreset')) }));
         else expect(custody.current).toBeNull();
         await screen.unmount();
     });

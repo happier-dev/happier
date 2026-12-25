@@ -470,7 +470,7 @@ describe('CLI workflow trigger Account codec', () => {
     expect(JSON.stringify(kept)).not.toContain('only-the-person-renews');
     const { sets: [saved] } = await actions.list({ scope: 'account_inline' });
     expect(saved?.context?.armedWorkflow?.accounts).toEqual([{ account: claude, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' }]);
-    expect(Object.keys(kept!.launchFacts).sort()).toEqual(['allowLists', 'policy', 'workDepthLimit']);
+    expect(Object.keys(kept!.launchFacts).sort()).toEqual(['actionChoices', 'allowLists', 'policy', 'workDepthLimit']);
 
     // The person is away, and the schedule is due: the computer has their sign-in and this Workflow, and nothing else of the Account.
     const files = (await readdir(happyHomeDir, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());

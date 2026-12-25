@@ -1167,7 +1167,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   'invalid_input', 'currentness_conflict', 'workflow_http_error',
   'workflow_conversation_unavailable', 'workflow_wait_self_dependency',
   'content_unavailable', 'legacy_conversion_unsupported', 'placement_requires_session_machine',
-  'placement_cannot_read_private_session_preset', 'placement_cannot_run_step',
+  'placement_cannot_read_private_session_preset',
 ] as const;
 export const WorkflowOperationErrorCodeV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_OPERATION_ERROR_CODES_V1));
 export type WorkflowOperationErrorCodeV1 = z.infer<typeof WorkflowOperationErrorCodeV1Schema>;
@@ -1220,8 +1220,6 @@ const workflowProblemCopy = {
     text: 'This event has no recorded pull request head commit. Trigger the workflow again from a pull request lifecycle event.' },
   placementCannotReadPrivateSessionPreset: { key: 'workflows.problem.placementCannotReadPrivateSessionPreset',
     text: 'Choose a Machine that can open the private Session preset used in this Workflow.' },
-  placementCannotRunStep: { key: 'workflows.problem.placementCannotRunStep',
-    text: "This Workflow has a step that runs an Action or another Workflow. A Machine that starts without your Account's keys can't do that yet. Choose another Machine." },
   placementCannotOpenSetupSecrets: { key: 'workflows.problem.placementCannotOpenSetupSecrets',
     text: "This preset's setup uses saved secrets. A Machine that starts without your Account's keys can't open them. Remove them from the setup, or choose another Machine." },
   placementCannotInstallSetupApps: { key: 'workflows.problem.placementCannotInstallSetupApps',
@@ -1310,7 +1308,6 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   source_unavailable: workflowProblemCopy.sourceUnavailable,
   placement_requires_session_machine: workflowProblemCopy.placementRequiresSessionMachine,
   placement_cannot_read_private_session_preset: workflowProblemCopy.placementCannotReadPrivateSessionPreset,
-  placement_cannot_run_step: workflowProblemCopy.placementCannotRunStep,
   placement_cannot_open_setup_secrets: workflowProblemCopy.placementCannotOpenSetupSecrets,
   placement_cannot_install_setup_apps: workflowProblemCopy.placementCannotInstallSetupApps,
   legacy_conversion_unsupported: workflowProblemCopy.changeUnavailable,
@@ -1376,11 +1373,8 @@ const WorkflowContentNeedsSessionMachineV1Schema = lazyZodSchema(() => z.strictO
 const WorkflowPrivatePresetUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('placement_cannot_read_private_session_preset'), blockId: WorkflowBlockIdSchema,
 }));
-const WorkflowStepCannotRunV1Schema = lazyZodSchema(() => z.strictObject({
-  code: z.literal('placement_cannot_run_step'), blockId: WorkflowBlockIdSchema,
-}));
 export type WorkflowSessionContentPlacementRefusalV1 = z.infer<typeof WorkflowContentNeedsSessionMachineV1Schema>
-  | z.infer<typeof WorkflowPrivatePresetUnavailableV1Schema> | z.infer<typeof WorkflowStepCannotRunV1Schema>;
+  | z.infer<typeof WorkflowPrivatePresetUnavailableV1Schema>;
 
 /** Closed semantic failure returned by the Workflow Action family dependency. */
 export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
@@ -1443,10 +1437,6 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   z.extend(envelope, {
     errorCode: WorkflowPrivatePresetUnavailableV1Schema.shape.code,
     details: z.optional(WorkflowPrivatePresetUnavailableV1Schema),
-  }),
-  z.extend(envelope, {
-    errorCode: WorkflowStepCannotRunV1Schema.shape.code,
-    details: z.optional(WorkflowStepCannotRunV1Schema),
   }),
   z.extend(envelope, {
     errorCode: z.literal('invalid_input'),
