@@ -78,3 +78,23 @@ it('a menu opened from the keyboard draws the focused row ring inside the row, w
         container.remove();
     }
 });
+
+it('a select tells a screen reader its label and the value it holds', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const items = [{ id: 'full', title: 'Full' }, { id: 'restricted', title: 'Restricted' }];
+    const select = (selectedId: string) => <DropdownMenu open={false} onOpenChange={() => {}} selectedId={selectedId} items={items}
+        onSelect={() => {}} itemTrigger={{ title: 'Account access', subtitle: 'What the computer gets', showSelectedSubtitle: false,
+            itemProps: { testID: 'access' } }} />;
+    try {
+        const name = () => document.querySelector('[data-testid="access"]')?.getAttribute('aria-label');
+        await act(async () => root.render(select('full')));
+        expect(name()).toBe('Account access. What the computer gets. Full');
+        await act(async () => root.render(select('restricted')));
+        expect(name()).toBe('Account access. What the computer gets. Restricted');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

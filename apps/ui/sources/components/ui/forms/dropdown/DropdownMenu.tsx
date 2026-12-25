@@ -16,6 +16,7 @@ import { SelectableMenuResults, type SelectableMenuResultsHandle } from '@/compo
 import type { MenuItemSource, SelectableMenuItemSource, SelectableMenuCategoryDecorations, SelectableMenuItem, SelectableMenuSegments, SelectableMenuSwatch } from '@/components/ui/forms/dropdown/selectableMenuTypes';
 import { useSelectableMenu, CREATE_ITEM_ID } from '@/components/ui/forms/dropdown/useSelectableMenu';
 import { openedFromKeyboard } from '@/components/ui/forms/dropdown/dropdownKeyboardOpen';
+import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { useListPresentation } from '@/components/ui/lists/listPresentation';
 import { useResolvedItemDensity } from '@/components/ui/lists/useResolvedItemDensity';
@@ -638,6 +639,8 @@ function DropdownMenuLevel({ levelLayout, focusOpeningChoice, ...props }: Dropdo
                     onPress={toggle}
                     showChevron={false}
                     selected={false}
+                    // The value sits in the accessory, so the row's own name has to say it.
+                    accessibilityLabel={buildActionRowAccessibilityLabel([cfg.title, subtitle, detail])}
                     {...(cfg.itemProps ?? {})}
                     {...(itemTriggerTestId !== undefined ? { testID: itemTriggerTestId } : {})}
                     accessibilityExpanded={props.open}
