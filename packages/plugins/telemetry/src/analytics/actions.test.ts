@@ -29,6 +29,9 @@ it('serves web vitals and referral channels through the authorized analytics Act
         expect(await host.invokeAction('events/web-vitals', { ...input, bucketMs: 100 }, requester)).toEqual({
             rows: [{ at: 100, metric: 'INP', path: '/', deploymentId: 'blue', p75: 100, samples: 1 }], hasMore: false,
         });
+        expect(await host.invokeAction('events/web-vitals', { ...input, bucketMs: 100, path: '/other-page' }, requester)).toEqual({
+            rows: [], hasMore: false,
+        });
         expect(await host.invokeAction('events/referral-channels', input, requester)).toEqual({
             rows: [{ channel: 'ai_referrals', entries: 1 }],
         });

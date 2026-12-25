@@ -60,7 +60,7 @@ const maximumAttributionPosts = (goalEvents: readonly string[]) => Math.floor(
 );
 const webVitalsInput = {
     ...address, ...time, bucketMs: positive, metric: z.optional(webVitalMetric),
-    limit: z.optional(page.limit), offset: page.offset,
+    limit: z.optional(page.limit), offset: page.offset, path: z.optional(boundedPath),
 };
 const referralAttribution = z.strictObject({
     postKeys: z.optional(z.array(boundedText(128)).check(z.minLength(1))),
@@ -200,7 +200,7 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         metric: projectZodProtocolSchema(webVitalMetric),
         maximumPageSize,
         input: projectZodProtocolSchema(z.strictObject(webVitalsInput)),
-        hostedInput: projectZodProtocolSchema(z.strictObject({ ...webVitalsInput, path: z.optional(boundedPath) }).check(range())),
+        hostedInput: projectZodProtocolSchema(z.strictObject(webVitalsInput).check(range())),
         result: projectZodProtocolSchema(z.strictObject({
             rows: z.array(z.strictObject({
                 at: integer, metric: webVitalMetric, path: z.nullable(z.string()), deploymentId: z.nullable(z.string()),

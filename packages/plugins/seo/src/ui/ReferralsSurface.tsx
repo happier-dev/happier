@@ -1,10 +1,10 @@
 /**
  * Referrals as mounted: Google clicks from the site's Search Console report, Bing clicks from `seo/search/report`
- * when a Bing property is set, and AI and Social referrals from Hosted Analytics when the
+ * when a Bing property is set, and AI and Social referrals from product analytics when the
  * site names a deployment environment. Each number keeps its source; a source that cannot answer says why.
  */
 import * as React from 'react';
-import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView } from '../seoActionIds.js';
@@ -80,20 +80,11 @@ export function SeoSiteReferrals(
   const [channelRead] = useSeoRead(
     environmentId
       ? async (signal) => {
-          const { result } = await host.executeAction(
-            'deployments.environments.analytics.query',
-            {
-              operation: 'referralChannels',
-              input: {
-                serverId: site.serverId,
-                environmentId,
-                since,
-                until,
-                attribution: { goalEvents: goalEvent ? [goalEvent] : [] },
-              },
-            },
-            { signal },
-          );
+          const address = { serverId: site.serverId, environmentId };
+          const read = deploymentProductAnalyticsReader(host, address, signal);
+          const result = await read({ operation: 'referralChannels', input: {
+            ...address, since, until, attribution: { goalEvents: goalEvent ? [goalEvent] : [] },
+          } });
           const { rows, attribution } = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.parse(result);
           const ai = rows.find(row => row.channel === 'ai_referrals')?.entries ?? 0;
           const social = rows.find(row => row.channel === 'social_referrals')?.entries ?? 0;

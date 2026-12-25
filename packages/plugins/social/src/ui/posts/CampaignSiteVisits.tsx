@@ -24,9 +24,11 @@ export function CampaignSiteVisits(props: Readonly<{
     return new Map(items.map(item => [item.scheduledPostId, item.siteVisits]));
   }, [postIds]);
   const [visits, reload] = useSocialRead(props.host, postIds ? read : null);
-  const measured = useMemo(() => visits?.status !== 'fulfilled' ? campaign : { ...campaign,
+  const measured = useMemo(() => !visits ? campaign : { ...campaign,
     published: campaign.published.map(post => ({ ...post,
-      site: socialSiteFromVisits(visits.value.get(post.recordId), post.site, Date.now()) })) }, [campaign, visits]);
+      site: visits.status === 'fulfilled'
+        ? socialSiteFromVisits(visits.value.get(post.recordId), post.site, Date.now())
+        : post.publicToken ? { status: 'notMeasured' as const, reason: 'unavailable' as const } : post.site })) }, [campaign, visits]);
   return (
     <>
       {visits?.status === 'rejected' ? (

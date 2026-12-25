@@ -408,7 +408,8 @@ describe('site visits a post brought', () => {
   it('reads a measured count from published-metrics and keeps not measured otherwise, never 0', () => {
     const fallback = { status: 'notMeasured', reason: 'noAttribution' } as const;
     expect(socialSiteFromVisits({ status: 'available', count: 42 }, fallback, NOW)).toEqual({ status: 'measured', siteClicks: 42, asOf: NOW });
-    expect(socialSiteFromVisits({ status: 'unavailable', code: 'plugin_action_unavailable' }, fallback, NOW)).toBe(fallback);
+    expect(socialSiteFromVisits({ status: 'unavailable', code: 'plugin_action_unavailable' }, fallback, NOW))
+      .toEqual({ status: 'notMeasured', reason: 'unavailable' });
     expect(socialSiteFromVisits(undefined, fallback, NOW)).toBe(fallback);
   });
 

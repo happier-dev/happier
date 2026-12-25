@@ -121,12 +121,13 @@ function CampaignDetail(
     (post) =>
       post.site.status === 'measured' || post.site.reason === 'noAttribution',
   );
+  const unavailable = campaign.published.some((post) => post.site.status === 'notMeasured' && post.site.reason === 'unavailable');
   const siteDetail = props.reading
     ? undefined
     : site.measured === 0
       ? goalRequired
         ? t('plugins.social.metric.site.chooseGoal', 'Choose a goal')
-        : anyAnalytics
+        : unavailable ? undefined : anyAnalytics
           ? t('plugins.social.metric.site.none', 'No tagged visits yet')
           : t('plugins.social.metric.site.missing', 'Analytics not connected')
       : site.measured < campaign.published.length

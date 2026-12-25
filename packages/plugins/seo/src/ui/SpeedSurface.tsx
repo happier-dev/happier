@@ -1,6 +1,8 @@
-/** Speed reads hosted Web Vitals for a linked deployment environment and keeps Chrome field data and lab runs independent. */
+/** Speed reads product Web Vitals for a linked deployment environment and keeps Chrome field data and lab runs independent. */
 import { useSeoWords } from './useSeoWords.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
+import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import * as React from 'react';
 import {
   Action,
@@ -128,37 +130,17 @@ export function SeoSiteSpeed(
       ? async (signal) => {
           const rows: SeoRumRow[] = [];
           const path = pathOf(start.page);
+          const address = { serverId: site.serverId, environmentId };
+          const read = deploymentProductAnalyticsReader(host, address, signal);
           for (let offset = 0; ;) {
             signal.throwIfAborted();
-            const { result } = await host.executeAction(
-              'deployments.environments.analytics.query',
-              {
-                operation: 'webVitals',
-                input: {
-                  serverId: site.serverId,
-                  environmentId,
-                  since,
-                  until: today + DAY,
-                  bucketMs: DAY,
-                  path,
-                  offset,
-                },
-              },
-              { signal },
-            );
-            const { rows: resultRows, hasMore } = result;
-            if (!Array.isArray(resultRows) || typeof hasMore !== 'boolean'
-              || (hasMore && !resultRows.length)) {
-              throw new Error('Hosted Analytics returned an unexpected Web Vitals result.');
-            }
-            // The Action validates the result union. Check the row field that selects its Web Vitals arm.
-            type WebVitalsRow = Extract<typeof result, { rows: { p75: number }[] }>['rows'][number];
-            for (const row of resultRows) {
-              if (row === null || typeof row !== 'object' || !('p75' in row)) {
-                throw new Error('Hosted Analytics returned an unexpected Web Vitals row.');
-              }
-              rows.push(row as WebVitalsRow);
-            }
+            const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.webVitals.result.safeParse(await read({
+              operation: 'webVitals', input: { ...address, since, until: today + DAY, bucketMs: DAY, path, offset },
+            }));
+            if (!result.success || (result.data.hasMore && result.data.rows.length === 0))
+              throw new PluginError({ code: 'analytics_result_unavailable' });
+            const { rows: resultRows, hasMore } = result.data;
+            rows.push(...resultRows);
             if (!hasMore) return rows;
             offset += resultRows.length;
           }

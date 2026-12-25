@@ -161,7 +161,7 @@ export type SocialPostMetrics = Readonly<{
 export type SocialSiteAttribution =
   | Readonly<{ status: 'measured'; siteClicks: number; signUps?: number; asOf: number; observedEntries?: number;
       goal?: Readonly<{ event: string; count: number }> }>
-  | Readonly<{ status: 'notMeasured'; reason: 'analyticsMissing' | 'noAttribution' | 'goalRequired' }>;
+  | Readonly<{ status: 'notMeasured'; reason: 'analyticsMissing' | 'noAttribution' | 'goalRequired' | 'unavailable' }>;
 
 /** Whether an optional plugin's Actions were discovered at runtime (the degradation matrix's typed `unavailable`). */
 export type SocialOptionalPlugin = 'available' | 'unavailable';
@@ -908,6 +908,8 @@ export function socialDraftTargets(input: Readonly<{
 export function socialSiteFromVisits(visits: unknown, fallback: SocialSiteAttribution, asOf: number): SocialSiteAttribution {
   if (!visits || typeof visits !== 'object' || !('status' in visits)) return fallback;
   if (visits.status === 'goal_required') return { status: 'notMeasured', reason: 'goalRequired' };
+  if (visits.status === 'unavailable' && 'code' in visits && typeof visits.code === 'string')
+    return { status: 'notMeasured', reason: 'unavailable' };
   if (visits.status !== 'available' || !('count' in visits) || typeof visits.count !== 'number') return fallback;
   const goal: unknown = 'goals' in visits && Array.isArray(visits.goals) ? visits.goals[0] : undefined;
   return {

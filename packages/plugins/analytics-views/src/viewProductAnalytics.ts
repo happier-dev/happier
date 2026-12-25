@@ -1,14 +1,12 @@
 import { isAnalyticsViewVisitMeasureV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
-    isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, parseQualifiedPluginActionId, type ActionsService,
+    isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, type ActionsService,
 } from '@happier-dev/plugin-sdk/actions';
 import {
     TELEMETRY_ANALYTICS_SCHEMAS_V1,
-    TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
-    TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
-    TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
-    TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+    productAnalyticsCollectorActions,
+    resolveProductAnalyticsPlacement,
 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
@@ -30,17 +28,10 @@ type TrendResult = ProtocolSchemaOutput<typeof schemas.trend.result>;
 type BreakdownResult = ProtocolSchemaOutput<typeof schemas.breakdown.result>;
 type OverviewResult = ProtocolSchemaOutput<typeof schemas.overview.result>;
 type FunnelResult = ProtocolSchemaOutput<typeof schemas.funnelRead.result>;
-const collectorActions = {
-    trend: parseQualifiedPluginActionId(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)!,
-    breakdown: parseQualifiedPluginActionId(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)!,
-    overview: parseQualifiedPluginActionId(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)!,
-    funnel: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_READ_ACTION_ID_V1)!,
-};
-
 export function productAnalyticsSource(view: ProductView, query = view.source.query) {
-    const { collectorMachineId } = view.source;
-    if (collectorMachineId) {
-        return { kind: 'collector', machineId: collectorMachineId, action: collectorActions[query.operation], input: query.input } as const;
+    const placement = resolveProductAnalyticsPlacement({ telemetryMachineId: view.source.collectorMachineId, telemetryPlacement: 'hosted' });
+    if (placement.kind === 'collector') {
+        return { ...placement, action: productAnalyticsCollectorActions[query.operation], input: query.input } as const;
     }
     const { serverId, environmentId } = query.input;
     return { kind: 'hosted', action: hostedAnalyticsActionId, input: { serverId, environmentId } } as const;

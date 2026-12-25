@@ -1205,8 +1205,20 @@ describe('Social scheduled publication', () => {
             posts: [{ postKey, siteClicks: 0, cohortLandings: 0, goals: [{ event: 'signup', count: 0 }] }],
         };
         const grouped = vi.fn(async (_input: unknown) => ({ ok: true, result: { rows: [], attribution: measurements } }));
+        const collector = vi.fn(async (_input: unknown, _options: unknown) => ({ rows: [], attribution: {
+            ...measurements, posts: [{ postKey, siteClicks: 7, cohortLandings: 7, goals: [{ event: 'signup', count: 2 }] }],
+        } }));
+        let telemetryMachineId: string | undefined;
         const execute = fixture.trigger.getMockImplementation()!;
         fixture.trigger.mockImplementation((id, raw, options) => {
+            if (id === 'deployments.environments.get') return Promise.resolve({ ok: true, environment: {
+                telemetryPlacement: telemetryMachineId ? 'machine' : 'hosted', telemetryMachineId,
+            } });
+            if (typeof id !== 'string' && id.pluginId === 'happier.telemetry' && id.localId === 'events/referral-channels') {
+                if (options?.machineId) return Promise.reject(new PluginError({ code: 'plugin_action_execution_placement_unavailable' }));
+                if (telemetryMachineId !== project.machineId) return Promise.reject(new PluginError({ code: 'machine_unavailable' }));
+                return collector(raw, options);
+            }
             if (id === 'deployments.environments.analytics.query') return grouped(raw);
             if (typeof id !== 'string' && id.pluginId === 'happier.seo' && id.localId === 'sites/list') {
                 const { siteId } = raw as { siteId: string };
@@ -1295,6 +1307,21 @@ describe('Social scheduled publication', () => {
                 serverId: chosen.serverId, environmentId: chosen.environmentId, since: publishedAt, until: 3001,
                 attribution: { postKeys: [postKey, secondKey], goalEvents: ['signup'] },
             } });
+            telemetryMachineId = project.machineId;
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000))).resolves.toMatchObject({
+                siteVisits: { status: 'available', count: 7, goals: [{ event: 'signup', count: 2 }] },
+            });
+            expect(collector).toHaveBeenCalledWith(expect.objectContaining({ environmentId: chosen.environmentId }),
+                expect.not.objectContaining({ machineId: expect.anything() }));
+            collector.mockRejectedValueOnce(new PluginError({ code: 'collector_unavailable' }));
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000))).resolves.toMatchObject({
+                siteVisits: { status: 'unavailable', code: 'collector_unavailable' },
+            });
+            telemetryMachineId = 'different-computer';
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000))).resolves.toMatchObject({
+                siteVisits: { status: 'unavailable', code: 'machine_unavailable' },
+            });
+            expect(grouped).toHaveBeenCalledTimes(1);
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 
@@ -2165,6 +2192,7 @@ describe('Social v2 Actions', () => {
             }, { expectedRevision: 'absent' });
             const execute = fixture.trigger.getMockImplementation()!;
             fixture.trigger.mockImplementation(async (id, raw, options) => {
+                if (id === 'deployments.environments.get' as string) return { ok: true, environment: { telemetryPlacement: 'hosted' } };
                 if (id === 'deployments.environments.analytics.query' as string) return { ok: true, result: { rows: [], attribution: {
                     since: now - 6 * day, until: now + 1, observedEntries: 40,
                     posts: [{ postKey: 'post.tracked', siteClicks: 6, cohortLandings: 6, goals: [{ event: 'signup', count: 2 }] }] } } };

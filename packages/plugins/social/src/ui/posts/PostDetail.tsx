@@ -564,7 +564,7 @@ export function PerformanceFacts(
     ? t('plugins.social.metric.site.source', 'Happier Analytics')
     : site.reason === 'analyticsMissing'
       ? t('plugins.social.metric.site.missing', 'Analytics not connected')
-      : t('plugins.social.metric.site.none', 'No tagged visits yet');
+      : site.reason === 'noAttribution' ? t('plugins.social.metric.site.none', 'No tagged visits yet') : undefined;
   const goal = site.status === 'measured' ? site.goal : undefined;
   const goalCount = site.status === 'measured' ? goal?.count ?? site.signUps : undefined;
   const facts = [

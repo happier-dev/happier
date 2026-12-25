@@ -1,6 +1,6 @@
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
-import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { collectPages, openSeoDatabase, readJsonPage } from './database.js';
 import { readCloudDeploySearchEvidence, readDeploySearchEvidence } from './gsc.js';
@@ -69,13 +69,9 @@ function deployConversionReader(event: string, readTrend: ConversionTrendReader,
 function siteConversionReader(site: Site, { services, signal }: PluginInvocationContext) {
     const { serverId, environmentId, conversionGoalEvent } = site;
     if (!environmentId || !conversionGoalEvent) return undefined;
-    return deployConversionReader(conversionGoalEvent, async window => {
-        const read = await services.actions.execute('deployments.environments.analytics.query', {
-            operation: 'trend', input: { serverId, environmentId, ...window },
-        }, { signal });
-        if (isPluginActionApprovalRequestCreated(read)) throw new PluginError({ code: 'approval_required' });
-        return read.result;
-    }, signal);
+    const address = { serverId, environmentId };
+    const read = deploymentProductAnalyticsReader(services.actions, address, signal);
+    return deployConversionReader(conversionGoalEvent, window => read({ operation: 'trend', input: { ...address, ...window } }), signal);
 }
 
 type LearningResult = { status: 'no_eligible_deploys' }

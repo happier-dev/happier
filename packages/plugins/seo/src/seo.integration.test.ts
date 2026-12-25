@@ -228,7 +228,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                     sourceConfig: { ...(input as Record<string, JsonValue>), observingSince: 1 } },
                     executionOrigin };
             },
-            async execute(ref: string, input: JsonValue) {
+            async execute(ref: string | { localId: string }, input: JsonValue, _options?: { machineId?: string }) {
                 if (ref === 'workflow.events.list') {
                     expect(input).toMatchObject({ machineId: 'history' });
                     return { machineId: 'history', events: [{ event: { identity: deploymentEvent },
@@ -359,7 +359,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                 }
                 return host.invokeAction(ref.localId, input, placement);
             }
-            return services.actions.execute(ref as string, input);
+            return services.actions.execute(ref as string, input, actionOptions);
         } },
         ...(options.cloudRows ? { growthPlacement: { ...services.growthPlacement,
             ...(options.cloudHistoryMoving ? { async read() { return { revision: 2, placement: {
@@ -1160,7 +1160,7 @@ it('writes editable deploy takeaways and preserves missing evidence as insuffici
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('eligible') });
 });
 
-it('compares the site goal before and after a deployment in its takeaways', async () => {
+it.each(['hosted', 'machine'] as const)('compares the %s site goal before and after a deployment in its takeaways', async source => {
     const web = await siteFixture();
     const { site, action, artifacts, services } = await hostFixture(web.baseUrl, {
         siteOptions: { environmentId: 'production', conversionGoalEvent: 'signup' } });
@@ -1171,12 +1171,24 @@ it('compares the site goal before and after a deployment in its takeaways', asyn
     await action('crawls/run', { siteId: site.id, deploymentId: 'eligible', deploymentObservedAt: deployedAt });
     const execute = services.actions.execute;
     const query = vi.fn((input: JsonValue) => {
-        const { operation, input: { since, event } } = input as { operation: string; input: { since: number; event: string } };
-        expect([operation, event]).toEqual(['trend', 'signup']);
-        return { ok: true, result: { totalEvents: since < deployedAt ? 3 : 11, uniqueActors: null, buckets: [] } };
+        const { since, event } = input as { since: number; event: string };
+        expect(event).toBe('signup');
+        return { totalEvents: since < deployedAt ? 3 : 11, uniqueActors: null, buckets: [] };
     });
-    vi.spyOn(services.actions, 'execute').mockImplementation(async (ref: string, input: JsonValue) =>
-        (ref === 'deployments.environments.analytics.query' ? query(input) : execute(ref, input)) as never);
+    vi.spyOn(services.actions, 'execute').mockImplementation(async (ref: string | { localId: string }, input: JsonValue, options?: { machineId?: string }) => {
+        if (ref === 'deployments.environments.get') return { ok: true, environment: {
+            telemetryPlacement: source, ...(source === 'machine' ? { telemetryMachineId: placement.chosenMachine.machineId } : {}),
+        } } as never;
+        if (source === 'hosted' && ref === 'deployments.environments.analytics.query') {
+            expect(input).toMatchObject({ operation: 'trend' });
+            return { ok: true, result: query((input as { input: JsonValue }).input) } as never;
+        }
+        if (source === 'machine' && typeof ref !== 'string' && ref.localId === 'events/trend') {
+            if (options?.machineId) throw new PluginError({ code: 'plugin_action_execution_placement_unavailable' });
+            return query(input) as never;
+        }
+        return execute(ref, input) as never;
+    });
     await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({ status: 'written', insufficientSample: false });
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('signup 3 → 11') });
     expect(artifacts[0]).not.toMatchObject({ body: expect.stringContaining('evidence is unavailable') });

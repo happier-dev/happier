@@ -1,4 +1,5 @@
 export { DatabaseAccessReadResultV1Schema, type DatabaseAccessReadResultV1 } from './accessRead.js';
+export { deploymentProductAnalyticsReader, productAnalyticsCollectorActions, resolveProductAnalyticsPlacement } from './productAnalyticsPlacement.js';
 export { readDatabaseValueDraft, toDatabaseValueDraft, type DatabaseValueDraft } from './valueDraft.js';
 export {
     DatabaseMaximumBytesBilledV1Schema, DatabaseStatementReadSavedQueryInputV1Schema, SavedDatabaseQueryReadResultV1Schema,

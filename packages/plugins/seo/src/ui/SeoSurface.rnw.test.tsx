@@ -59,6 +59,7 @@ function handlers(offline: boolean, sessions: unknown[]) {
     });
   return {
     executeAction: async ({ action }: { action: unknown }) => {
+      if (action === 'deployments.environments.get') return json({ ok: true, environment: { telemetryPlacement: 'hosted' } });
       const localId =
         typeof action === 'object' && action !== null && 'localId' in action
           ? String(action.localId)
@@ -1988,9 +1989,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
   });
 
   it.each([
-    { scenario: 'when Search Console cannot be read', searchUnavailable: true },
-    { scenario: 'without a Social plugin boundary', searchUnavailable: false },
-  ])('shows measured Hosted Analytics referrals $scenario', async ({ searchUnavailable }) => {
+    { scenario: 'when Search Console cannot be read', searchUnavailable: true, collector: false },
+    { scenario: 'without a Social plugin boundary', searchUnavailable: false, collector: false },
+    { scenario: 'when a computer keeps the events', searchUnavailable: false, collector: true },
+  ])('shows measured Analytics referrals $scenario', async ({ searchUnavailable, collector }) => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
@@ -1998,6 +2000,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         return json({ items: [{ ...SITES[0], environmentId: 'referral-environment' }] });
       if (searchUnavailable && localId === SEO_ACTION_IDS.gscReport)
         throw new PluginError({ code: 'seo_history_machine_unavailable' });
+      if (collector && call.action === 'deployments.environments.get')
+        return json({ ok: true, environment: { telemetryPlacement: 'machine', telemetryMachineId: 'referral-computer' } });
+      if (collector && localId === 'events/referral-channels')
+        return json({ rows: [{ channel: 'ai_referrals', entries: 17 }, { channel: 'social_referrals', entries: 5 }] });
       if (call.action === 'deployments.environments.analytics.query')
         return json({
           ok: true, result: { rows: [
@@ -2019,15 +2025,17 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     } else {
       expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
       const actions = executeAction.mock.calls.map(([call]) => call.action);
-      expect(actions.filter(action => action === 'deployments.environments.analytics.query')).toHaveLength(1);
+      expect(actions.filter(action => action === 'deployments.environments.analytics.query')).toHaveLength(collector ? 0 : 1);
       expect(actions).not.toContainEqual(expect.objectContaining({ pluginId: 'happier.social' }));
     }
-    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'deployments.environments.analytics.query',
-      input: { operation: 'referralChannels', input: {
+    const input = {
         serverId: SITES[0]!.serverId, environmentId: 'referral-environment',
         since: expect.any(Number), until: expect.any(Number), attribution: { goalEvents: [] },
-      } },
+    };
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining(collector ? {
+      action: { pluginId: 'happier.telemetry', localId: 'events/referral-channels' }, input,
+    } : {
+      action: 'deployments.environments.analytics.query', input: { operation: 'referralChannels', input },
     }));
   });
 
@@ -2172,30 +2180,32 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await vi.waitFor(() => expect(mounted!.text()).toContain('Goal event: subscription'));
   });
 
-  it('shows the latest Hosted Analytics Web Vitals result across pages for the selected path', async () => {
+  it.each(['hosted', 'machine'] as const)('shows the latest %s Analytics Web Vitals result across pages for the selected path', async (placement) => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, baseUrl: 'https://example.test/guide', environmentId: 'vitals-environment' };
     const day = 86_400_000;
     const offsets: number[] = [];
-    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+    const executeAction = async (call: PluginUiTestkitExecuteActionInput) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
       if (localId === SEO_ACTION_IDS.cwvRead) return json(CWV);
-      if (call.action === 'deployments.environments.analytics.query') {
-        expect(call.input).toMatchObject({ operation: 'webVitals', input: {
+      if (placement === 'machine' && call.action === 'deployments.environments.get')
+        return json({ ok: true, environment: { telemetryPlacement: 'machine', telemetryMachineId: 'vitals-computer' } });
+      if (placement === 'machine' ? localId === 'events/web-vitals' : call.action === 'deployments.environments.analytics.query') {
+        const input = placement === 'machine' ? call.input : (call.input as { input: unknown }).input;
+        expect(input).toMatchObject({
           serverId: site.serverId, environmentId: site.environmentId, path: '/guide', bucketMs: day,
-        } });
-        const { until, offset } = (call.input as { input: { until: number; offset: number } }).input;
+        });
+        const { until, offset } = input as { until: number; offset: number };
         offsets.push(offset);
-        return json({
-          ok: true, result: {
+        const result = {
             rows: [{
               at: until - (offset === 0 ? 2 : 1) * day, metric: 'LCP', path: '/guide', deploymentId: null,
               p75: offset === 0 ? 780 : 1500, samples: offset === 0 ? 11 : 6,
             }],
             hasMore: offset === 0,
-          },
-        });
+        };
+        return json(placement === 'machine' ? result : { ok: true, result });
       }
       return boundary.executeAction(call);
     };

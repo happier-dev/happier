@@ -3,7 +3,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { sanitizeAnalyticsCampaignLabel } from '@happier-dev/analytics/attribution';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
-import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_GRANT_KEY } from './accounts.js';
@@ -297,14 +297,15 @@ async function readSiteVisits(siteId: string, posts: readonly AttributedPost[], 
         const site = await readAuthorizedSite(siteId, context);
         if (!site.conversionGoalEvent) return every({ status: 'goal_required' });
         if (!site.environmentId) return every(unavailableVisits);
-        const read = await services.actions.execute('deployments.environments.analytics.query', {
-            operation: 'referralChannels', input: { serverId: site.serverId, environmentId: site.environmentId,
+        const address = { serverId: site.serverId, environmentId: site.environmentId };
+        const read = deploymentProductAnalyticsReader(services.actions, address, signal);
+        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(await read({
+            operation: 'referralChannels', input: { ...address,
                 since: Math.min(...posts.map(post => post.publishedAt)), until: invokedAtMs + 1,
                 attribution: { postKeys: posts.map(post => post.publicToken), goalEvents: [site.conversionGoalEvent] } },
-        }, { signal });
-        if (isPluginActionApprovalRequestCreated(read)) return every({ ...unavailableVisits, code: 'approval_required' });
-        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(read.result);
-        const attribution = parsed.success ? parsed.data.attribution : undefined;
+        }));
+        if (!parsed.success) return every({ ...unavailableVisits, code: 'analytics_result_unavailable' });
+        const attribution = parsed.data.attribution;
         return (publicToken: string): SiteVisits => {
             const measured = attribution?.posts.find(post => post.postKey === publicToken);
             if (!attribution?.observedEntries || !measured) return unavailableVisits;

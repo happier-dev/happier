@@ -3,7 +3,7 @@ import {
     databaseActionLocalIdV1, databaseActionMetadata, isPluginActionApprovalRequestCreated, parseQualifiedPluginActionId,
     type PluginAccountActionContext, type PluginActionInputById,
 } from '@happier-dev/plugin-sdk/actions';
-import { resolveDeploymentTelemetryFunnelsV1, TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsFilterV1 } from '@happier-dev/plugin-sdk/database';
+import { resolveDeploymentTelemetryFunnelsV1, resolveProductAnalyticsPlacement, TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsFilterV1 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import {
     TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1,
@@ -40,9 +40,10 @@ export const telemetryAccountRegressionActions = {
                 return detail;
             };
             const { environment, targetLinks } = await readEnvironment();
-            if (environment.telemetryMachineId) {
+            const placement = resolveProductAnalyticsPlacement(environment);
+            if (placement.kind === 'collector') {
                 const result = await actions.execute(collectorCompare, request, {
-                    machineId: environment.telemetryMachineId, machineAvailability: 'current', signal,
+                    machineId: placement.machineId, machineAvailability: 'current', signal,
                 });
                 if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
                 return regressionCompareResultSchema.parse(result);
@@ -53,7 +54,7 @@ export const telemetryAccountRegressionActions = {
             const serviceName = 'serviceName' in input ? input.serviceName : undefined;
             const kind = input.measure.kind;
             if (kind !== 'events' && kind !== 'funnelConversion' && kind !== 'product') return inconclusiveRegression('collector_unavailable');
-            if (environment.telemetryPlacement !== 'hosted') return inconclusiveRegression('events_disabled');
+            if (placement.kind !== 'hosted') return inconclusiveRegression('events_disabled');
 
             const runtimeTarget = targetLinks.find(target => target.id === environment.runtimeTargetLinkId);
             const servingDeploymentId = runtimeTarget ? runtimeTarget.activeDeploymentId ?? null
