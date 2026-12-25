@@ -133,8 +133,8 @@ function WorkSectionAsSetupRow(props: WorkSectionProps) {
         key: sectionKey, title: props.title, expanded, onExpandedChange, available: disclosure !== null,
     }]);
     const value = props.loading ? undefined : (props.summary ?? readCountText(props) ?? undefined);
-    // The closed row is a one-line sheet row like Role beside it, so it parts by spacing (the one list-row rule);
-    // an open section's body is parted from the next row, and the sheet's last row draws none.
+    // Closed, it is a row of its section like Role above it and takes that section's hairline (ruled on the page, none
+    // in the pane); an open section's body is parted from the next row, and the sheet's last row draws none.
     const rowPosition = useItemGroupRowPosition();
     const leadingSpanPx = usePageRowLeadingSpanPx();
     const setupBodyStyle = React.useMemo(() => [stylesheet.setupBody, { paddingLeft: leadingSpanPx }], [leadingSpanPx]);
@@ -142,7 +142,7 @@ function WorkSectionAsSetupRow(props: WorkSectionProps) {
         <View nativeID={props.nativeID} collapsable={false}>
             <ExpandableItem
                 testID={props.testID}
-                showDivider={expanded && rowPosition?.isLast !== true}
+                showDivider={rowPosition?.isLast !== true && (expanded || rowPosition?.ruled === true)}
                 expanded={expanded}
                 onExpandedChange={onExpandedChange}
                 header={({ expanded: open, headerProps }) => (
@@ -153,22 +153,20 @@ function WorkSectionAsSetupRow(props: WorkSectionProps) {
                         icon={props.icon ? <Icon name={props.icon} /> : undefined}
                         // The value stays while open (lab csinfo I2 "Release reviewer ⌄"), beside the quiet operations.
                         detail={value}
-                        showChevron={false}
                         // While open, the section's own operations ("+", search) are controls of their own:
                         // they sit beside the row's press target, never inside it (no button in a button).
                         // The caret stays a pointer target for closing; the row itself is the one toggle that
-                        // assistive tech and the keyboard reach.
+                        // assistive tech and the keyboard reach. Without them the row draws its own caret, so its
+                        // value ends where every other row's does.
                         rightElementOutsidePressable={open && Boolean(props.action)}
-                        rightElement={(
+                        rightElement={open && props.action ? (
                             <View style={stylesheet.setupTrailing}>
-                                {open && props.action ? props.action : null}
-                                {open && props.action ? (
-                                    <Pressable accessible={false} focusable={false} onPress={() => onExpandedChange(false)}>
-                                        <DisclosureCaret expanded={open} />
-                                    </Pressable>
-                                ) : <DisclosureCaret expanded={open} />}
+                                {props.action}
+                                <Pressable accessible={false} focusable={false} onPress={() => onExpandedChange(false)}>
+                                    <DisclosureCaret expanded density="row" />
+                                </Pressable>
                             </View>
-                        )}
+                        ) : undefined}
                     />
                 )}
             >

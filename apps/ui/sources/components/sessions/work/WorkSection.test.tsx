@@ -23,6 +23,8 @@ vi.mock('@/text', async () => {
 
 const { WorkSection, WorkFlatSheet, WorkSectionEmptyLine, WorkSectionPlacementProvider } = await import('./WorkSection');
 const { Item } = await import('@/components/ui/lists/Item');
+const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
 const { CollectionListGroupLabel } = await import('@/components/ui/lists/collection/CollectionList');
 
 /** A row as the section's rows see it: the sheet's row inset, and whether it was asked for a hairline. */
@@ -86,6 +88,20 @@ describe('WorkSection', () => {
             if (!rendersThrough(ancestor, Item) && !isItemRowComposite(ancestor)) expect(typeof ancestor.props.onPress).not.toBe('function');
             ancestor = ancestor.parent;
         }
+    });
+
+    it('rules every Setup row but the last on a page, closed ones included', async () => {
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page"><WorkSectionPlacementProvider value="setup">
+                <ItemGroup title="Setup">
+                    <WorkSection testID="instructions" anatomy="page" title="Instructions" count=""><ProbeRow id="a" /></WorkSection>
+                    <WorkSection testID="memory" anatomy="page" title="Memory" count=""><ProbeRow id="b" /></WorkSection>
+                    <WorkSection testID="notes" anatomy="page" title="Notes" count=""><ProbeRow id="c" /></WorkSection>
+                </ItemGroup>
+            </WorkSectionPlacementProvider></ListPresentationProvider>,
+        );
+        const ruled = (id: string) => screen.findAllHostsByTestId(`${id}:row-divider`).length;
+        expect([ruled('instructions'), ruled('memory'), ruled('notes')]).toEqual([1, 1, 0]);
     });
 
     it('draws a configuration section flat on the pane: title · quiet count · ⓘ · one action, rows on the list inset with no hairlines', async () => {

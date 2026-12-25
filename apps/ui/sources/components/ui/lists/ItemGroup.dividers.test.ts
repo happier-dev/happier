@@ -126,7 +126,7 @@ describe('withItemGroupDividers', () => {
 
         expect(collectShowDividers(firstSegment)).toEqual([true]);
         expect(collectShowDividers(lastSegment)).toEqual([false]);
-        expect(collectRowPositions(firstSegment)).toEqual([{ isFirst: true, isLast: false }]);
-        expect(collectRowPositions(lastSegment)).toEqual([{ isFirst: false, isLast: true }]);
+        expect(collectRowPositions(firstSegment)).toEqual([{ isFirst: true, isLast: false, ruled: true }]);
+        expect(collectRowPositions(lastSegment)).toEqual([{ isFirst: false, isLast: true, ruled: false }]);
     });
 });

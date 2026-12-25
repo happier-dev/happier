@@ -105,6 +105,10 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
   const disclosure = useSessionSetupDisclosure();
   return (
     <>
+    {/* The providers stand around the group: every section is a row of its own in it, with that row's hairline. */}
+    <SessionContextLayersScope session={session} serverId={serverId}>
+    <WorkSectionPlacementProvider value="setup">
+    <WorkSectionSetupDisclosureProvider value={disclosure}>
     <ItemGroup
       testID="session-setup"
       title={t('sessionPages.info.setupTitle')}
@@ -119,21 +123,18 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
       />
       <SessionCrewSetupRow session={session} serverId={serverId} />
       <SessionApprovalProfileSection session={session} serverId={serverId} />
-      <SessionContextLayersScope session={session} serverId={serverId}>
-        <WorkSectionPlacementProvider value="setup">
-          <WorkSectionSetupDisclosureProvider value={disclosure}>
-            <SessionInstructionsSection session={session} serverId={serverId} />
-            <SessionMemorySection session={session} serverId={serverId} />
-            <SessionSkillsRow sessionId={session.id} serverId={serverId} />
-            <SessionHooksSection session={session} serverId={serverId} />
-            {isBot ? null : context}
-            <SessionVoiceSection session={session} serverId={serverId} />
-            {isBot ? context : null}
-            <SessionNotesSection sessionId={session.id} serverId={serverId} />
-          </WorkSectionSetupDisclosureProvider>
-        </WorkSectionPlacementProvider>
-      </SessionContextLayersScope>
+      <SessionInstructionsSection session={session} serverId={serverId} />
+      <SessionMemorySection session={session} serverId={serverId} />
+      <SessionSkillsRow sessionId={session.id} serverId={serverId} />
+      <SessionHooksSection session={session} serverId={serverId} />
+      {isBot ? null : context}
+      <SessionVoiceSection session={session} serverId={serverId} />
+      {isBot ? context : null}
+      <SessionNotesSection sessionId={session.id} serverId={serverId} />
     </ItemGroup>
+    </WorkSectionSetupDisclosureProvider>
+    </WorkSectionPlacementProvider>
+    </SessionContextLayersScope>
     {/* Template follows Setup as its own section (r2 Info Template row). */}
     <SessionTemplateSection session={session} serverId={serverId} />
     </>

@@ -90,7 +90,7 @@ export function withItemGroupDividers(
             const wrapperKey = element.key ?? `row-${index - 1}`;
             return React.createElement(
                 ItemGroupRowPositionProvider,
-                { key: wrapperKey as any, value: { isFirst, isLast } },
+                { key: wrapperKey as any, value: { isFirst, isLast, ruled: showDivider } },
                 React.cloneElement(element, { showDivider }),
             );
         });
@@ -113,7 +113,7 @@ function ItemGroupSheetRow(props: ItemGroupSheetRowProps) {
     const showDivider = props.showDivider === true || (props.continuesAfter && row.props.showDivider !== false);
     return React.createElement(
         ItemGroupRowPositionProvider,
-        { value: props.position },
+        { value: { ...props.position, ruled: showDivider } },
         React.cloneElement(row, { showDivider }),
     );
 }

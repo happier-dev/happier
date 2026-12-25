@@ -447,9 +447,9 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
             </ListPresentationProvider>,
         );
         expect(seen.slice(-3)).toEqual([
-            { name: 'a', position: { isFirst: true, isLast: false } },
-            { name: 'b', position: { isFirst: false, isLast: false } },
-            { name: 'c', position: { isFirst: false, isLast: true } },
+            { name: 'a', position: { isFirst: true, isLast: false, ruled: true } },
+            { name: 'b', position: { isFirst: false, isLast: false, ruled: true } },
+            { name: 'c', position: { isFirst: false, isLast: true, ruled: false } },
         ]);
     });
 
