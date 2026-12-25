@@ -535,12 +535,15 @@ contribution failure is for the call itself failing.
 
 ### Diagnostics
 
-An `advanced` result may carry up to 32 diagnostics. Each is
-`{ code, count, positions }` where `code` is at most 128 code units, `count` is
-a positive integer no smaller than `positions.length`, and `positions` is at
-most 200 non-negative integers. Positions are bounded source-local numeric
-positions such as line numbers or byte offsets. Source content, file paths, and
-identifiers are never diagnostics.
+An `advanced` result or a page may carry up to 32 diagnostics. Each is
+`{ code, severity, count, positions }` where `code` is at most 128 code units,
+`count` is a positive integer no smaller than `positions.length`, and
+`positions` is at most 200 non-negative integers. `severity` is `required` when
+part of the conversation is missing, and `benign` when nothing a reader would
+show was left out. `followTranscript` never goes on over a `required` gap: the
+listener gets `resyncRequired`, and a page read shows what is there. Positions
+are bounded source-local numeric positions such as line numbers or byte offsets.
+Source content, file paths, and identifiers are never diagnostics.
 
 ### Caller budgets (0.3 development)
 
