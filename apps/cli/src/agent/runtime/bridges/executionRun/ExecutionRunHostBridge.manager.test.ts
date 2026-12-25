@@ -94,6 +94,7 @@ import { SessionInputRequestV1Schema, SessionMessageProvenanceV1Schema } from '@
 import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { TaskProfile } from '@/agent/executionRuns/profiles/task/TaskProfile';
 import { buildExecutionRunSessionPromptContext } from './ExecutionRunHostBridge';
+import { RetainedExecutionRunRecordSchema } from './retainedState';
 import { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
 import { registerSessionTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
@@ -374,6 +375,21 @@ it.each([
     expectedCode: 'provider_binding_changed',
     expectedReason: 'reference_stale',
   },
+  // A Preset names its secret without a revision. One that is gone ends with the reason a Session start gives.
+  {
+    name: 'Preset\'s deleted',
+    requestedRevision: undefined,
+    resources: [],
+    expectedCode: 'provider_secret_missing',
+    expectedReason: 'reference_forbidden',
+  },
+  {
+    name: 'Preset\'s withdrawn',
+    requestedRevision: undefined,
+    resources: [{ ...sharedLaunchSecret, materialStatus: 'access_removed' as const, storedContent: null }],
+    expectedCode: 'provider_secret_missing',
+    expectedReason: 'reference_forbidden',
+  },
 ])('rejects a $name launch secret reference before creating any Run effect', async ({
   requestedRevision,
   resources,
@@ -408,15 +424,9 @@ it.each([
     retentionPolicy: 'ephemeral',
     runClass: 'bounded',
     ioMode: 'request_response',
-    secretReferenceOverlay: {
-      v: 1,
-      bindings: {
-        API_KEY: {
-          ref: 'happier:shared-secret:v1:shared-key',
-          revision: requestedRevision,
-        },
-      },
-    },
+    ...(requestedRevision === undefined
+      ? { presetSecretReferences: { API_KEY: 'happier:shared-secret:v1:shared-key' } }
+      : { secretReferenceOverlay: { v: 1, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:shared-key', revision: requestedRevision } } } }),
   })).rejects.toMatchObject({
     code: expectedCode,
     details: {
@@ -508,7 +518,12 @@ it('denies a Run before effects when operation refresh observes a missed shared 
   expect((manager as unknown as { runs: Map<string, ExecutionRunState> }).runs.size).toBe(0);
 });
 
-it('starts with a current reference while passing only materialized process-local values to the runtime', async () => {
+it.each([
+  { source: 'picked', request: { secretReferenceOverlay: { v: 1 as const, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:shared-key', revision: 7 } } } },
+    launch: { ref: 'happier:shared-secret:v1:shared-key', revision: 7 } },
+  { source: 'named by the Preset', request: { presetSecretReferences: { API_KEY: 'happier:shared-secret:v1:shared-key' } },
+    launch: { ref: 'happier:shared-secret:v1:shared-key' } },
+])('starts with a current reference $source while passing only materialized process-local values to the runtime', async ({ request, launch }) => {
   const createRuntime = vi.fn(() => createTestExecutionRunHostRuntime({
     onSendPrompt: async () => {},
     onWaitForTurnCompletion: async () => {},
@@ -553,31 +568,19 @@ it('starts with a current reference while passing only materialized process-loca
     retentionPolicy: 'ephemeral',
     runClass: 'bounded',
     ioMode: 'request_response',
-    secretReferenceOverlay: {
-      v: 1,
-      bindings: {
-        API_KEY: {
-          ref: 'happier:shared-secret:v1:shared-key',
-          revision: 7,
-        },
-      },
-    },
+    ...request,
   });
 
   expect(createExecutionRunRuntimeMock).toHaveBeenCalledWith(expect.objectContaining({
     secretReferenceEnvironment: { API_KEY: 'current-value' },
   }));
   expect(resolveAccountSettingsSnapshot).toHaveBeenCalledExactlyOnceWith({
-    secretReferenceOverlay: {
-      v: 1,
-      bindings: {
-        API_KEY: {
-          ref: 'happier:shared-secret:v1:shared-key',
-          revision: 7,
-        },
-      },
-    },
+    secretReferenceOverlay: { v: 1, bindings: { API_KEY: launch } },
   });
+  // A resumed Run opens it again, so its record must stay readable.
+  expect(RetainedExecutionRunRecordSchema.shape.state.shape.launch.parse(
+    (manager as unknown as { runs: Map<string, ExecutionRunState> }).runs.get(started.runId)?.launch)).toMatchObject({
+    secretReferenceOverlay: { bindings: { API_KEY: launch } } });
   expect(JSON.stringify(manager.get(started.runId))).not.toContain('current-value');
   await manager.stop(started.runId);
 });

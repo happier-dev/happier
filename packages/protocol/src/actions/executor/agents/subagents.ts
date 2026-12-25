@@ -160,6 +160,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
           const {
             teamCredentialSessionBindingConsent: _teamCredentialSessionBindingConsent,
             secretReferenceOverlay: _secretReferenceOverlay,
+            presetSecretReferences: _presetSecretReferences,
             requiredMachineSecretNames: _requiredMachineSecretNames,
             approvalProfileId: _approvalProfileId,
             ...runIntentInput
@@ -223,6 +224,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   ...(data.secretReferenceOverlay
                     ? { secretReferenceOverlay: data.secretReferenceOverlay }
                     : {}),
+                  ...(data.presetSecretReferences ? { presetSecretReferences: data.presetSecretReferences } : {}),
                   ...(data.requiredMachineSecretNames ? { requiredMachineSecretNames: data.requiredMachineSecretNames } : {}),
                   ...(!data.intent || data.intent === intent
                     ? intent === 'voice_agent'

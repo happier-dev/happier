@@ -3331,9 +3331,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
     taskCallerConstraints?: ExecutionRunTaskCallerConstraints,
   ): Promise<ExecutionRunStartResult> {
-    const { requestedBy, ...ingress } = requested;
+    const { requestedBy, presetSecretReferences, ...ingress } = requested;
     const requester = resolveExecutionRunRequester(requestedBy);
-    const request: ExecutionRunIngressStartParams = { ...ingress, ...(requester ? { actionRequestAttributionV1: requester } : {}) };
+    const request: ExecutionRunIngressStartParams = { ...ingress,
+      ...(presetSecretReferences ? { secretReferenceOverlay: { v: 1, bindings: {
+        ...Object.fromEntries(Object.entries(presetSecretReferences).map(([name, ref]) => [name, { ref }])),
+        ...ingress.secretReferenceOverlay?.bindings } } } : {}), ...(requester ? { actionRequestAttributionV1: requester } : {}) };
     // It would answer with the Session's own Agent sign-in and conversation.
     if (isSideQuestionForAnotherAccount({ ...request, executionAuthorization: request.requesterExecutionAuthorization }, this.runtimeAccountId)) {
       throw markExecutionRunStartPreparationFailure(createExecutionRunCodedError(SIDE_QUESTION_RUNNER_UNAVAILABLE.errorCode,

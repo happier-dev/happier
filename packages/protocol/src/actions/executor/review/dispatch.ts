@@ -698,6 +698,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const {
           teamCredentialSessionBindingConsent: _teamCredentialSessionBindingConsent,
           secretReferenceOverlay: _secretReferenceOverlay,
+          presetSecretReferences: _presetSecretReferences,
           approvalProfileId: _approvalProfileId,
           outputs: _outputs,
           narrator: _narrator,

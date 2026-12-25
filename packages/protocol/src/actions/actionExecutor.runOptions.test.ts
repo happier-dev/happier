@@ -457,31 +457,41 @@ it.each([
   { actionId: 'review.start', sessionId: 's1' },
 ] as const)('$actionId (Session $sessionId) uses the account and Saved Secret its Preset names, or refuses', async ({ actionId, sessionId }) => {
   const presetId = 'client-work';
+  const listSecrets = vi.fn(async () => { throw new Error('A start must not list Saved Secrets'); });
   const account = { service: PRESET_ACCOUNT_SERVICE, accountId: 'client-account' };
   const start = async (preset: Readonly<{ connectedAccounts?: unknown; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>,
-    options: Readonly<{ reader?: false; caller?: Record<string, unknown> }> = {}) => {
+    options: Readonly<{ reader?: false; caller?: Record<string, unknown>; token?: readonly string[] }> = {}) => {
     const deps = createDeps({
       profileActionExecute: createRunPresetActionPort(presetId, () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only', ...preset })),
       ...(actionId === 'review.start' ? {} : { sessionStatusGet: async () => ({ session: { id: 's1', machineId: 'm1' } }) }),
       reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
-      personalSavedSecretActionExecute: async () => ({ secrets: [{ secretId: 'stored', name: 'Deploy key', kind: 'apiKey',
-        secretRef: formatSharedSavedSecretRefV1('stored'), updatedAt: 7 }] }),
+      personalSavedSecretActionExecute: listSecrets,
       ...(options.reader === false ? {} : { readCrewRunSetupConnectedServiceFacts: async ({ machineId }) => {
         expect(machineId).toBe('m1');
         return { purposes: [{ purpose: PRESET_ACCOUNT_PURPOSE, service: PRESET_ACCOUNT_SERVICE, teamResource: null, target: null }], resources: [] };
       } }),
     });
-    const result = await createActionExecutor(deps).execute(actionId, {
+    const result = await (options.token ? createActionExecutorWithEmptyAutomationPort(deps) : createActionExecutor(deps)).execute(actionId, {
       sessionId, presetId: actionId === 'execution.run.start' ? presetId : undefined, instructions: 'Do the work',
       ...(actionId === 'execution.run.start' ? { intent: 'agent', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }
         : actionId === 'review.start' ? { scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY, launchProfileId: presetId }] }
           : { launchProfileId: presetId, backendTargetKeys: [START_TARGET_KEY] }),
       ...options.caller,
-    }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, executionRunTargetMachineId: 'm1',
+    }, options.token ? { ...tokenContext(actionId, {}, options.token), executionRunTargetMachineId: 'm1',
+      ...(actionId === 'review.start' ? { expectedSessionMachineId: 'm1' } : {}) } : { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, executionRunTargetMachineId: 'm1',
       ...(actionId === 'review.start' ? { expectedSessionMachineId: 'm1' } : {}) });
     return { result, requests: vi.mocked(deps.executionRunStart!).mock.calls.map(call => ExecutionRunStartRequestSchema.parse(call[1])) };
   };
   const personal = [{ purpose: PRESET_ACCOUNT_PURPOSE, choice: { account: 'personal', target: { kind: 'account', account } } }];
+
+  // A token that may not read Saved Secrets can't reach one through a Preset.
+  const token = await start({ secret: 'stored' }, { token: [actionId] });
+  expect(JSON.stringify(token.result)).toMatch(/credential_scope_denied.*action_not_granted/u);
+  expect(token.requests).toEqual([]);
+  for (const withoutStored of [{}, { secret: 'personal' }] as const) {
+    const tokenStart = await start(withoutStored, { token: [actionId] });
+    expect(tokenStart.requests, JSON.stringify(tokenStart.result)).toHaveLength(1);
+  }
 
   const named = await start({ connectedAccounts: personal });
   expect(named.result, JSON.stringify(named.result)).toMatchObject({ ok: true });
@@ -495,19 +505,33 @@ it.each([
   for (const refused of [
     await start({ connectedAccounts: personal }, { reader: false }),
     await start({ connectedAccounts: [{ purpose: PRESET_ACCOUNT_PURPOSE, choice: { account: 'team', resourceId: 'withdrawn' } }] }),
-    await start({ secret: 'deleted' }),
   ]) {
     expect(refused.requests).toEqual([]);
-    expect(JSON.stringify(refused.result)).toMatch(/connected_services_default_unavailable|resource_unavailable|provider_secret_missing/u);
+    expect(JSON.stringify(refused.result)).toMatch(/connected_services_default_unavailable|resource_unavailable/u);
   }
 
-  for (const [secret, reference] of [['personal', { ref: 'saved-key' }],
-    ['stored', { ref: formatSharedSavedSecretRefV1('stored'), revision: 7 }]] as const) {
+  // The start carries the Preset's reference only, as a Session start does. The launch opens the current
+  // secret or says that it is gone, so nobody's list is read and nobody is asked about reading it.
+  for (const [secret, carried] of [['personal', { secretReferenceOverlay: { v: 1, bindings: { DEPLOY_KEY: { ref: 'saved-key' } } } }],
+    ['stored', { presetSecretReferences: { DEPLOY_KEY: formatSharedSavedSecretRefV1('stored') } }],
+    ['deleted', { presetSecretReferences: { DEPLOY_KEY: formatSharedSavedSecretRefV1('deleted') } }]] as const) {
     const started = await start({ secret });
     expect(started.result, JSON.stringify(started.result)).toMatchObject({ ok: true });
-    expect(started.requests).toMatchObject([{ secretReferenceOverlay: { v: 1, bindings: { DEPLOY_KEY: reference } } }]);
+    expect(started.requests).toMatchObject([carried]);
     expect(started.requests[0]).not.toHaveProperty('requiredMachineSecretNames');
+    expect(JSON.stringify(started.result)).not.toContain(formatSharedSavedSecretRefV1(secret));
   }
+
+  // A secret the caller names itself keeps its exact revision, and without one the start is refused.
+  const own = { ref: formatSharedSavedSecretRefV1('own') };
+  const picked = await start({ secret: 'stored' }, { caller: { secretReferenceOverlay: { v: 1, bindings: { DEPLOY_KEY: { ...own, revision: 3 } } } } });
+  expect(picked.requests, JSON.stringify(picked.result)).toMatchObject([{ secretReferenceOverlay: { v: 1, bindings: { DEPLOY_KEY: { ...own, revision: 3 } } } }]);
+  expect(picked.requests[0]).not.toHaveProperty('presetSecretReferences');
+  const unrevised = await start({ secret: 'stored' }, { caller: { secretReferenceOverlay: { v: 1, bindings: { DEPLOY_KEY: own } } } });
+  expect(unrevised.result).toMatchObject({ ok: false });
+  expect(unrevised.requests).toEqual([]);
+
+  expect(listSecrets).not.toHaveBeenCalled();
 
   // Only the Machine knows whether its environment has a secret the Preset requires and does not store.
   const unbound = await start({ secret: 'unbound' });
@@ -2768,6 +2792,36 @@ describe('run start readiness admission', () => {
   });
 });
 
+const HAND_WRITTEN_SECRET = { presetSecretReferences: { KEY: formatSharedSavedSecretRefV1('own') } };
+const HAND_WRITTEN_START = { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Do the work' };
+const HAND_WRITTEN_REVIEW = { sessionId: 's1', instructions: 'Review', scope: 'repository' };
+it.each([
+  { name: 'a Run', actionId: 'execution.run.start', input: { ...RUN_START_BASE, ...HAND_WRITTEN_SECRET } },
+  { name: 'a Run or its reuse', actionId: 'execution.run.ensure_or_start', input: { sessionId: 's1', start: { ...RUN_START_BASE, sessionId: undefined, ...HAND_WRITTEN_SECRET } } },
+  { name: 'a delegation', actionId: 'subagents.delegate.start', input: { ...HAND_WRITTEN_START, ...HAND_WRITTEN_SECRET } },
+  { name: 'a plan', actionId: 'subagents.plan.start', input: { ...HAND_WRITTEN_START, ...HAND_WRITTEN_SECRET } },
+  { name: 'a voice Agent', actionId: 'voice_agent.start', input: { ...HAND_WRITTEN_START, ...HAND_WRITTEN_SECRET } },
+  { name: 'a reviewer', actionId: 'review.start', input: { ...HAND_WRITTEN_REVIEW, reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY, ...HAND_WRITTEN_SECRET }] } },
+  { name: 'all reviewers', actionId: 'review.start', input: { ...HAND_WRITTEN_REVIEW, reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }], ...HAND_WRITTEN_SECRET } },
+] as const)('starts $name with a secret written as its Preset\'s only for a token that may list secrets', async ({ actionId, input }) => {
+  const start = async (ids: readonly string[] | 'the person') => {
+    const executionRunEnsureOrStart = vi.fn(async () => ({}));
+    const deps = createDeps({ executionRunEnsureOrStart, reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }) });
+    const result = await createActionExecutorWithEmptyAutomationPort(deps).execute(actionId, input, {
+      ...(ids === 'the person' ? { surface: actionId === 'execution.run.ensure_or_start' ? 'rpc' as const : 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } } : tokenContext(actionId, {}, ids)),
+      executionRunTargetMachineId: 'm1', ...(actionId === 'review.start' ? { expectedSessionMachineId: 'm1' } : {}) });
+    return { result, starts: [...vi.mocked(deps.executionRunStart!).mock.calls, ...executionRunEnsureOrStart.mock.calls] as unknown as readonly (readonly unknown[])[] };
+  };
+  const refused = await start([actionId]);
+  expect(JSON.stringify(refused.result)).toMatch(/credential_scope_denied.*action_not_granted/u);
+  expect(refused.starts).toEqual([]);
+  for (const caller of [[actionId, 'secrets.list'], 'the person'] as const) {
+    const allowed = await start(caller);
+    expect(allowed.starts, JSON.stringify(allowed.result)).toHaveLength(1);
+    expect((allowed.starts[0]![1] as { intentInput?: object }).intentInput ?? {}).not.toHaveProperty('presetSecretReferences');
+  }
+});
+
 const MODE_LIMITED_PRESET_ID = 'mode-limited-preset';
 it.each([
   { name: 'a Run naming a wider mode', permissionMode: 'yolo', limit: ['read-only'], refused: true },
@@ -2832,11 +2886,12 @@ it.each([
   expect(deps.executionRunStart).not.toHaveBeenCalled();
 });
 
-function tokenContext(actionId: string, limits: Partial<Pick<ApiTokenGrantV1, 'models' | 'permissionModes'>>): ActionExecutorContext {
+function tokenContext(actionId: string, limits: Partial<Pick<ApiTokenGrantV1, 'models' | 'permissionModes'>>,
+  ids: readonly string[] = [actionId]): ActionExecutorContext {
   return { surface: 'api', authority: 'account_automation', defaultSessionId: 's1',
     serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
     externalActionCredential: { accountId: 'account', principalId: 'token', credentialId: 'token', grant: {
-      v: 1, actions: { families: [], ids: [actionId] }, targets: { sessions: ['s1'], machines: [] }, approve: false,
+      v: 1, actions: { families: [], ids: [...ids] }, targets: { sessions: ['s1'], machines: [] }, approve: false,
       origins: [], models: null, permissionModes: null, create: null, ...limits,
     } } };
 }

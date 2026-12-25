@@ -22,6 +22,7 @@ import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
@@ -37,7 +38,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { isInstalledAccountExecutionRun, isUnnamedOwnerExecutionRun } from './requesterScope';
-import { registerOwnPresets } from './testkit/presetHome';
+import { registerOwnPresets, registerOwnSavedSecrets } from './testkit/presetHome';
 import { runRequesterAttributionCase, withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 
 const SAMPLE_NAMES = ['EXAMPLE_HOST_VALUE', 'OPENAI_API_KEY'] as const;
@@ -65,6 +66,7 @@ function stubEnvironment() {
 }
 
 const PRESET = 'my-preset';
+const SECRETS = { own: 'same-id', private: 'computer-owner-only' };
 /** A first start imports the Agent's runtime. */
 const SLOW = { timeout: 30_000 };
 
@@ -89,6 +91,7 @@ it.each([
   let answersEncrypted = false;
   await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true, registerHomeRoutes: home => {
       registerOwnPresets(PRESET, 'PRESET_CHOICE')(home);
+      registerOwnSavedSecrets(SECRETS, 'account-a')(home);
       home.addHook('preValidation', async (request, reply) => {
         if (!answersEncrypted) return;
         if (request.url === '/v1/account/encryption') return reply.send({ mode: 'e2ee', updatedAt: 1 });
@@ -149,10 +152,11 @@ it.each([
         resolveProjectLaunchContext: async context => context.signal ? {
           ingress: { ...context, signal: context.signal, localActionContext: { ...context } }, isCurrent: () => !context.signal!.aborted,
           resolveRuntime: async () => { throw new Error('This Run has no Project'); } } : null } });
-    const start = (intent: 'plan' | 'review') => actions.execute('execution.run.start', {
+    const start = (intent: 'plan' | 'review', secret: string = SECRETS.own) => actions.execute('execution.run.start', {
       sessionId: null, intent, ...(intent === 'review' ? { intentInput: { engineIds: [agentId], instructions: 'Review.', changeType: 'all' } } : {}), backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
       instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
       ioMode: 'request_response', modelSelection: null, connectedServices: null, launchProfileId: PRESET,
+      ...(encrypted ? {} : { presetSecretReferences: { PRESET_SECRET: formatSharedSavedSecretRefV1(secret) } }),
     }, buildActionExecutorContextForRpc({ actionId: 'execution.run.start', serverId: requester.serverId,
       callerAuthority: 'present_user', callerInputAuthorization: custody.authorization, localActionContext: { surface: 'rpc',
         ...(encrypted ? { startedCrewRunRow: { rowId: 'build', title: 'Build', job: 'Build it.' } } : {}) },
@@ -173,6 +177,13 @@ it.each([
       }, { machineId: requester.machineId, agentSandbox: { machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false } });
       expect(defaults?.connectedServices).toEqual(lentChoice);
     }
+    // The computer's owner has this one; the person who starts the Run doesn't.
+    if (installedAccountId && !encrypted) {
+      const refused = await start('plan', SECRETS.private);
+      expect(refused).toMatchObject({ ok: false, errorCode: 'provider_secret_missing' });
+      expect(JSON.stringify(refused)).not.toContain('-secret');
+      expect(bridge.listPublic()).toEqual([]);
+    }
     const result = await start('plan');
     if (!result.ok) throw new Error(`Start refused: ${JSON.stringify(result)}`);
     const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
@@ -182,7 +193,9 @@ it.each([
       const { launchEnvironment } = fixture.nativeDetachedOpen.mock.calls[0]![0];
       expect(readNames(launchEnvironment)).toEqual(expected);
       expect(launchEnvironment?.values.PRESET_CHOICE).toBe(encrypted ? undefined : `${requester.accountId}-value`);
+      expect(launchEnvironment?.values.PRESET_SECRET).toBe(encrypted ? undefined : `${requester.accountId}-secret`);
       expect(JSON.stringify(bridge.get(runId))).not.toContain(`${requester.accountId}-value`);
+      expect(JSON.stringify([bridge.get(runId), await readRetainedExecutionRunRecord(runId)])).not.toContain(`${requester.accountId}-secret`);
       if (encrypted) {
         expect((await bridge.captureRequester(runId))?.runSignIns).toEqual(lentToRun);
         // Kept in memory only: the Run's own record names no account content.

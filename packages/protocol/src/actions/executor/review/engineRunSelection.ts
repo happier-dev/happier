@@ -24,6 +24,7 @@ export function readReviewEngineRunSelectionV1(engineId: string, input: EngineRu
     ...(connected.bindings !== undefined ? { connectedServices: connected.bindings } : {}),
     ...(connected.defaultServiceIds.length > 0 ? { connectedServicesDefaultServiceIds: connected.defaultServiceIds } : {}),
     ...(input.secretReferenceOverlay ? { secretReferenceOverlay: input.secretReferenceOverlay } : {}),
+    ...(input.presetSecretReferences ? { presetSecretReferences: input.presetSecretReferences } : {}),
     ...(input.requiredMachineSecretNames ? { requiredMachineSecretNames: input.requiredMachineSecretNames } : {}),
   };
 }

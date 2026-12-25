@@ -71,6 +71,7 @@ export const ReviewEngineReviewerSelectionV1Schema = lazyZodSchema(() => z.stric
   profileSourceCustody: ExecutionRunStartRequestBaseSchema.shape.profileSourceCustody,
   connectedServices: z.optional(ReviewJsonInputSchema),
   secretReferenceOverlay: ExecutionRunStartRequestBaseSchema.shape.secretReferenceOverlay,
+  presetSecretReferences: ExecutionRunStartRequestBaseSchema.shape.presetSecretReferences,
   requiredMachineSecretNames: ExecutionRunStartRequestBaseSchema.shape.requiredMachineSecretNames,
   teamCredentialModel: ExecutionRunStartRequestBaseSchema.shape.teamCredentialModel,
   teamCredentialSessionBindingConsent: ExecutionRunStartRequestBaseSchema.shape.teamCredentialSessionBindingConsent,
@@ -179,7 +180,7 @@ export const ReviewReviewerChangeV1Schema = lazyZodSchema(() => ReviewEngineRevi
 
 /** Launch choices a Review may name once for all its engine reviewers. */
 const SHARED_ENGINE_LAUNCH_KEYS = ['runnerAgentTarget', 'modelId', 'modelSelection', 'launchProfileId', 'profileId', 'profileSourceCustody',
-  'connectedServices', 'secretReferenceOverlay', 'requiredMachineSecretNames', 'teamCredentialModel', 'sessionConfigOptionOverrides'] as const;
+  'connectedServices', 'secretReferenceOverlay', 'presetSecretReferences', 'requiredMachineSecretNames', 'teamCredentialModel', 'sessionConfigOptionOverrides'] as const;
 
 /**
  * The same Review with another engine in the named roster slots, or null when a slot holds no reviewer that runs.

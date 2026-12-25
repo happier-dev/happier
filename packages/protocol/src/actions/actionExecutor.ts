@@ -4270,8 +4270,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (options?.approvalReplay || admittedRunStart && actionId === 'execution.run.start') {
         return classifyExecutionRunStartPreDispatchFailure(actionId, { ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
       }
-      const prepared = await prepareRunStartPresetV1(actionId, readRecord(parsed.data), ctx, deps,
-        () => executeHostChild('secrets.list', {}, ctx));
+      const prepared = await prepareRunStartPresetV1(actionId, readRecord(parsed.data), ctx, deps);
       if (!prepared.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, prepared);
       parsed = { success: true as const, data: prepared.input };
     }
@@ -4705,7 +4704,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
     }
     if (personCrewRun && !ctx.startedCrewRunRow) {
-      const crew = await prepareCrewRunStartV1(actionId, authoredStart, deps, ctx, null, () => executeHostChild('secrets.list', {}, ctx));
+      const crew = await prepareCrewRunStartV1(actionId, authoredStart, deps, ctx, null);
       if (crew && !crew.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, crew);
       if (crew?.ok) {
         admittedInput = crew.input;
@@ -4761,7 +4760,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ctx = { ...ctx, agentStartContext: startContext ?? undefined };
       } else {
         const crewRun = crewRunAction && (explicitCrewRun || roleSelected) && !ctx.startedCrewRunRow
-          ? await prepareCrewRunStartV1(actionId, request, deps, ctx, startContext, () => executeHostChild('secrets.list', {}, ctx)) : undefined;
+          ? await prepareCrewRunStartV1(actionId, request, deps, ctx, startContext) : undefined;
         if (crewRun) {
           if (!crewRun.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, crewRun);
           ctx = { ...ctx, startedCrewRunRow: crewRun.startedCrewRow, startedCrewRunRole: crewRun.role };
@@ -9799,8 +9798,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           preparedTargetArgs = preparedStart.input;
         }
         if (hasUnresolvedRunPresetV1(targetActionId, readRecord(preparedTargetArgs), false)) {
-          const prepared = await prepareRunStartPresetV1(targetActionId, readRecord(preparedTargetArgs), ctx, deps,
-            () => executeHostChild('secrets.list', {}, ctx));
+          const prepared = await prepareRunStartPresetV1(targetActionId, readRecord(preparedTargetArgs), ctx, deps);
           if (!prepared.ok) return classifyExecutionRunStartPreDispatchFailure(targetActionId, prepared);
           preparedTargetArgs = prepared.input;
         }

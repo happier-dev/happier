@@ -39,7 +39,8 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import type { ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams, 'backendTarget'> &
-  Partial<Pick<ExecutionRunManagerStartParams, 'backendTarget'>>;
+  Partial<Pick<ExecutionRunManagerStartParams, 'backendTarget'>>
+  & Readonly<{ /** Saved Secrets the Run's Preset names; the start adds them to its overlay. */ presetSecretReferences?: Readonly<Record<string, string>> }>;
 type RequestedBy = Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
 export type ExecutionRunRequestedStartParams = Omit<ExecutionRunIngressStartParams, 'actionRequestAttributionV1'> & RequestedBy;
 export type ExecutionRunTaskCallerConstraints = Pick<ActionExecutorContext, 'callerInputConstraints' | 'externalActionCredential'>;

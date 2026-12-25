@@ -80,6 +80,7 @@ describe('Actions that change what belongs to the executing Account', () => {
     trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } } };
   const people = [{ kind: 'account', accountId: 'guest' }];
   const grants = { grants: [{ subject: { kind: 'account', accountId: 'third' }, accessLevel: 'edit', canApprovePermissions: true }] };
+  const presetSecretReferences = { KEY: 'happier:shared-secret:v1:secret' };
   const plainWorkflow = { version: 1, defaults: { permissionMode: 'read-only' }, blocks: [{ kind: 'step', id: 'one', document: { text: 'initialTriggers and secretReferenceOverlay' } }] };
   const secretWorkflow = { version: 1, blocks: [{ kind: 'loop', id: 'loop', blocks: [{ kind: 'step', id: 'one', execution: { secretReferenceOverlay: overlay } }] }] };
   /** Steps that would hand one of the Account's Saved Secrets to an address or command of the author's choice. */
@@ -106,12 +107,12 @@ describe('Actions that change what belongs to the executing Account', () => {
     // Without a thread to answer in, the comment opens a Discussion on the document.
     ['doc.comment.reply', [{ target: {}, content: {} }], [{ discussionRef: { serverId: 'home', discussionId: 'discussion' } },
       { parentMessageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'message' } }]],
-    ['execution.run.start', [{ secretReferenceOverlay: overlay }], [{ intent: 'delegate', instructions: 'Read the code' }]],
+    ['execution.run.start', [{ secretReferenceOverlay: overlay }, { presetSecretReferences }], [{ intent: 'delegate', instructions: 'Read the code' }]],
     ['execution.run.ensure_or_start', [{ start: { secretReferenceOverlay: overlay } }], [{ start: {} }]],
     ['subagents.plan.start', [{ secretReferenceOverlay: overlay }], [{ instructions: 'Plan' }]],
-    ['subagents.delegate.start', [{ secretReferenceOverlay: overlay }], [{ instructions: 'Delegate' }]],
+    ['subagents.delegate.start', [{ secretReferenceOverlay: overlay }, { presetSecretReferences }], [{ instructions: 'Delegate' }]],
     ['voice_agent.start', [{ secretReferenceOverlay: overlay }], [{}]],
-    ['review.start', [{ reviewers: [{ secretReferenceOverlay: overlay }] }, { engines: { claude: { default: { secretReferenceOverlay: overlay } } } }], [{ reviewers: [{ roleId: 'role' }] }]],
+    ['review.start', [{ reviewers: [{ secretReferenceOverlay: overlay }] }, { reviewers: [{ presetSecretReferences }] }, { engines: { claude: { default: { secretReferenceOverlay: overlay } } } }], [{ reviewers: [{ roleId: 'role' }] }]],
     ['review.prepare_round', [{ reviewInput: { steps: [{ reviewers: [{ secretReferenceOverlay: overlay }] }] } }], [{ reviewInput: {} }]],
     ['projects.compute.exec', [{ environmentBindings: overlay }], [{ executable: 'pnpm', env: { CI: '1' } }]],
     ['deployments.environments.create', [{ deployerPrincipals: people }, { deployerMode: 'managers' }], [{ mode: 'preview' }]],
@@ -148,7 +149,7 @@ describe('Actions that change what belongs to the executing Account', () => {
   });
 
   it('answers for every input field that carries a trigger, access or a Saved Secret', () => {
-    const carrying = new Set(['sessionPlacement', 'initialTriggers', 'initialAccess', 'primaryTeamId', 'secretReferenceOverlay', 'environmentBindings', 'deployerPrincipals', 'dataEditors', 'audience', 'share', 'savedSecretId']);
+    const carrying = new Set(['sessionPlacement', 'initialTriggers', 'initialAccess', 'primaryTeamId', 'secretReferenceOverlay', 'presetSecretReferences', 'environmentBindings', 'deployerPrincipals', 'dataEditors', 'audience', 'share', 'savedSecretId']);
     const carries = (schema: unknown, seen: ReadonlySet<unknown>, depth = 0): boolean => {
       const def = (schema as { _zod?: { def: Record<string, unknown> } } | undefined)?._zod?.def;
       if (!def || depth > 14 || seen.has(schema)) return false;

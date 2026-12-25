@@ -10,7 +10,7 @@ import { ExecutionRunStatusSchema, ExecutionRunInputTurnV1Schema, ExecutionRunEr
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
-import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { RunSecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { ExecutionRunState } from './executionRunTypes';
@@ -72,7 +72,7 @@ const RetainedRunStateSchema = z.strictObject({
     teamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
     sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),
     connectedServicesSelection: z.optional(z.nullable(ConnectedServiceBindingsV2Schema)),
-    secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
+    secretReferenceOverlay: z.optional(RunSecretReferenceOverlayV1Schema),
   })),
   status: ExecutionRunStatusSchema, startedAtMs: z.number().check(z.int(), z.nonnegative()), finishedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   reviewWorkPreparedCwd: z.optional(z.string().check(z.minLength(1))),

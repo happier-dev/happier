@@ -1,5 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 
@@ -29,5 +32,16 @@ export const registerOwnPresets = (presetId: string, variable: string) => (home:
   for (const path of Object.keys(readPresetHomeAnswers(presetId, undefined))) home.get(path, async request => {
     const { sub } = JSON.parse(Buffer.from(request.headers.authorization!.split('.')[1]!, 'base64url').toString()) as { sub: string };
     return readPresetHomeAnswers(presetId, [{ name: variable, value: `${sub}-value` }])[path];
+  });
+};
+
+/** Adds a Home's Saved Secret read: every Account keeps its own `<accountId>-secret` under one id, and `privateTo` alone has the private one. */
+export const registerOwnSavedSecrets = (ids: Readonly<{ own: string; private: string }>, privateTo: string) => (home: FastifyInstance): void => {
+  home.get(SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1, async request => {
+    const { sub } = JSON.parse(Buffer.from(request.headers.authorization!.split('.')[1]!, 'base64url').toString()) as { sub: string };
+    return { resources: [ids.own, ...(sub === privateTo ? [ids.private] : [])].map(resourceId => ({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content: { v: 1, name: 'Mine', kind: 'apiKey', value: `${sub}-secret` } }),
+      entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner', ownerAccountId: sub, name: 'Mine', kind: 'apiKey',
+        revision: 3, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } })) };
   });
 };

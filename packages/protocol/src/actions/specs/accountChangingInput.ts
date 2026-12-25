@@ -13,8 +13,8 @@ export function hasEntries(value: unknown): boolean {
 
 /** A Session or Run start that also saves a trigger, lets other people in, hands over the Account's Saved Secrets, or has a computer made. */
 export function startChangesAccount(input: unknown): boolean {
-  const start: Readonly<Partial<Record<keyof SessionSpawnNewInputV2, unknown>>> = readRecord(input);
-  return hasEntries(start.initialTriggers) || start.secretReferenceOverlay != null || readRecord(start.sessionPlacement).kind === 'preset' || hasSessionInitialAccessAudienceV1({
+  const start: Readonly<Partial<Record<keyof SessionSpawnNewInputV2 | 'presetSecretReferences', unknown>>> = readRecord(input);
+  return hasEntries(start.initialTriggers) || start.secretReferenceOverlay != null || start.presetSecretReferences != null || readRecord(start.sessionPlacement).kind === 'preset' || hasSessionInitialAccessAudienceV1({
     initialAccess: SessionInitialAccessDraftV1Schema.safeParse(start.initialAccess).data,
     primaryTeamId: typeof start.primaryTeamId === 'string' ? start.primaryTeamId : null,
   });

@@ -50,7 +50,7 @@ import {
 } from './runPrimitives.js';
 import { ExecutionRunResultContractV1Schema } from './resultContractV1.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/providerModelCatalogV1.js';
-import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
+import { PresetSecretReferencesV1Schema, SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { HappierStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
 import { PluginSourceCustodyV1Schema } from '../../plugins/runtime/sourceCustody.js';
 import { AgentSessionToolPolicyShapeV1 } from '../../runtime/permissionIntentV1.js';
@@ -484,6 +484,8 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   profileSourceCustody: zMini.optional(PluginSourceCustodyV1Schema),
   /** Value-free Saved Secret binding overrides for this launch only. */
   secretReferenceOverlay: zMini.optional(SecretReferenceOverlayV1Schema),
+  /** Saved Secrets the Preset of this launch names. A secret the caller picks itself goes in `secretReferenceOverlay`. */
+  presetSecretReferences: z.optional(PresetSecretReferencesV1Schema),
   /** Secret names the Preset requires without a Saved Secret: the starter's own Machine has them, or the Run is refused. */
   requiredMachineSecretNames: z.optional(z.array(z.string().check(z.minLength(1)))),
   initialContext: z.optional(z.string()),

@@ -99,6 +99,15 @@ const AdmittedSavedSecretBindingV1Schema = lazyZodSchema(() => z.strictObject({
   revision: z.optional(z.number().check(z.int(), z.positive())),
 }));
 
+/** Saved Secrets a Run's Preset names, by variable. The launch opens each one's current version. */
+export const PresetSecretReferencesV1Schema = lazyZodSchema(() =>
+  z.record(SecretRequirementNameSchema, SavedSecretReferenceV1Schema.shape.ref));
+
+/** What a started Run keeps to open its secrets again: picked ones at their revision, its Preset's at the current one. */
+export const RunSecretReferenceOverlayV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), bindings: z.record(SecretRequirementNameSchema, AdmittedSavedSecretBindingV1Schema),
+}));
+
 export const AdmittedPresetSecretBindingsV1Schema = lazyZodSchema(() => z.strictObject({
   /** The Preset of the Crew row this start runs on. Absent, the launch values come from the Preset the start itself names. */
   presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),

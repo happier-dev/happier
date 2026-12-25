@@ -101,7 +101,9 @@ export function resolveSecretReferenceOverlayEnvironment(params: SecretReference
   for (const requirementName of listSecretReferenceOverlayV1BindingNames(params.secretReferenceOverlay)) {
     if (!materializer) throw new LaunchSecretReferenceOverlayError('reference_unavailable', requirementName);
     const binding = readSecretReferenceOverlayV1Reference(params.secretReferenceOverlay, requirementName)!;
-    environment[requirementName] = materializeSavedSecretReferenceBinding({ requirementName, binding, materializer, exactReference: true })!;
+    // A shared one without a revision comes from the Run's Preset, which means the current one, as in a Session start.
+    environment[requirementName] = materializeSavedSecretReferenceBinding({ requirementName, binding, materializer,
+      exactReference: binding.revision !== undefined, required: true })!;
   }
   return Object.freeze(environment);
 }

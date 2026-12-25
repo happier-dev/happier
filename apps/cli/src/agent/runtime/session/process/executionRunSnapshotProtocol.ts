@@ -20,7 +20,7 @@ import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverla
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { AgentProbeModelSchema } from '@happier-dev/protocol/capabilities/agentProbeObservation';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
-import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { RunSecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { TeamCredentialProviderModelSelectionV1Schema, TeamCredentialRequestProtocolKindV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
@@ -68,7 +68,7 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
     backendTarget: asHostProtocolZod(StrictBackendTargetRefV2Schema), modelId: z.string().check(z.minLength(1)),
     cwd: z.string().check(z.minLength(1)), runtimeDescriptorV1: z.optional(asHostProtocolZod(PortableRuntimeDescriptorV1Schema)),
     connectedServices: z.optional(z.nullable(asHostProtocolZod(ConnectedServiceBindingsV2Schema))),
-    secretReferenceOverlay: z.optional(asHostProtocolZod(SecretReferenceOverlayV1Schema)) }),
+    secretReferenceOverlay: z.optional(asHostProtocolZod(RunSecretReferenceOverlayV1Schema)) }),
   z.strictObject({ kind: z.literal('execution_run.review_scm_scope.resolve_v1'),
     cwd: z.string().check(z.minLength(1)), intentInput: z.optional(z.unknown()) }),
   z.strictObject({ kind: z.literal('execution_run.commit_message_context.resolve_v1'),

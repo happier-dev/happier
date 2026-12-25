@@ -29,10 +29,12 @@ const providerRequirements = { acceptsProtocols: ['openai-responses'], required:
   materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true };
 
 it.each([
-  { scenario: 'opens the Agent of a Session’s Run with the Saved Secret the person picked for it', readable: true },
+  { scenario: 'opens the Agent of a Session’s Run with the Saved Secret the person picked for it', readable: true, preset: false },
+  { scenario: 'opens the Agent of a Session’s Run with the Saved Secret its Preset names', readable: true, preset: true },
   // The Session has its own value of the same name; it must never stand in for the picked one.
-  { scenario: 'does not start with the Session’s value when the picked Saved Secret is gone', readable: false },
-])('$scenario', async ({ readable }) => {
+  { scenario: 'does not start with the Session’s value when the picked Saved Secret is gone', readable: false, preset: false },
+  { scenario: 'does not start with the Session’s value when the Saved Secret of its Preset is gone', readable: false, preset: true },
+])('$scenario', async ({ readable, preset }) => {
   vi.stubEnv(KEY, 'session-owner-value');
   vi.stubEnv(HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR, JSON.stringify([KEY]));
   let installed: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
@@ -110,7 +112,8 @@ it.each([
     const reply = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
       intent: 'delegate', backendTarget: { kind: 'backend', backendId: h.retainedAgent.agentId }, instructions: 'Say whether you got your key.',
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-      secretReferenceOverlay: { v: 1, bindings: { [KEY]: { ref: 'happier:shared-secret:v1:picked', revision: 7 } } },
+      ...(preset ? { presetSecretReferences: { [KEY]: 'happier:shared-secret:v1:picked' } }
+        : { secretReferenceOverlay: { v: 1, bindings: { [KEY]: { ref: 'happier:shared-secret:v1:picked', revision: 7 } } } }),
     }, { verifiedPeerAuthority: 'present_user', localActionContext: { surface: 'rpc', authority: 'present_user',
       // Home's admission of the person who owns this Machine.
       machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
