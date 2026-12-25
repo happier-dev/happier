@@ -20461,7 +20461,7 @@ settingsSession: {
             readingStarted: "Verlauf wird gelesen · Diagramme füllen sich dabei",
             counted: "Gezählt · aktuell",
             countedPartial: "Gezählt · ein Teil des Verlaufs war nicht lesbar",
-            stopped: "Angehalten · gezählter Verlauf bleibt",
+            stopped: "Angehalten",
             resume: "Fortsetzen",
             stop: "Anhalten",
             deleteHistory: "Verlauf löschen",

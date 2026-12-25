@@ -19945,7 +19945,7 @@ settingsSession: {
             readingStarted: "正在读取历史 · 图表会随之补全",
             counted: "已计入 · 最新",
             countedPartial: "已计入 · 部分历史无法读取",
-            stopped: "已停止 · 已计入的历史会保留",
+            stopped: "已停止",
             resume: "继续",
             stop: "停止",
             deleteHistory: "删除历史",

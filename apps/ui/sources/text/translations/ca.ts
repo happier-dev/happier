@@ -18313,7 +18313,7 @@ settingsSession: {
           readingStarted: "S’està llegint l’historial · els gràfics s’omplen a mesura que avança",
           counted: "Comptat · al dia",
           countedPartial: "Comptat · una part de l’historial no s’ha pogut llegir",
-          stopped: "Aturat · l’historial comptat es conserva",
+          stopped: "Aturat",
           resume: "Reprèn",
           stop: "Atura",
           deleteHistory: "Elimina l’historial",

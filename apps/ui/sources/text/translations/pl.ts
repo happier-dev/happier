@@ -19196,7 +19196,7 @@ settingsSession: {
       readingStarted: "Odczytywanie historii · wykresy wypełniają się na bieżąco",
       counted: "Policzone · aktualne",
       countedPartial: "Policzone · części historii nie udało się odczytać",
-      stopped: "Zatrzymane · policzona historia zachowana",
+      stopped: "Zatrzymane",
       resume: "Wznów",
       stop: "Zatrzymaj",
       deleteHistory: "Usuń historię",

@@ -20579,7 +20579,7 @@ settingsSession: {
             readingStarted: "履歴を読み込み中 · グラフは順次反映されます",
             counted: "集計済み · 最新",
             countedPartial: "集計済み · 一部の履歴は読み取れませんでした",
-            stopped: "停止中 · 集計済みの履歴は保持されます",
+            stopped: "停止中",
             resume: "再開",
             stop: "停止",
             deleteHistory: "履歴を削除",

@@ -20669,7 +20669,7 @@ settingsSession: {
             readingStarted: "Lettura cronologia · i grafici si completano man mano",
             counted: "Conteggiato · aggiornato",
             countedPartial: "Conteggiato · parte della cronologia non era leggibile",
-            stopped: "Interrotto · la cronologia conteggiata resta",
+            stopped: "Interrotto",
             resume: "Riprendi",
             stop: "Interrompi",
             deleteHistory: "Elimina cronologia",

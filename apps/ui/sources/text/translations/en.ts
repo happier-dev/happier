@@ -22691,7 +22691,7 @@ const enUsage = {
       readingStarted: "Reading history · charts fill in as it goes",
       counted: "Counted · up to date",
       countedPartial: "Counted · some history wasn't readable",
-      stopped: "Stopped · counted history kept",
+      stopped: "Stopped",
       resume: "Resume",
       stop: "Stop",
       deleteHistory: "Delete history",

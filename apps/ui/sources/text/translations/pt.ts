@@ -20395,7 +20395,7 @@ settingsSession: {
             readingStarted: "Lendo histórico · os gráficos são preenchidos aos poucos",
             counted: "Contado · atualizado",
             countedPartial: "Contado · parte do histórico não pôde ser lida",
-            stopped: "Parado · histórico contado mantido",
+            stopped: "Parado",
             resume: "Retomar",
             stop: "Parar",
             deleteHistory: "Excluir histórico",

@@ -20292,7 +20292,7 @@ settingsSession: {
             readingStarted: "Leyendo el historial · los gráficos se completan sobre la marcha",
             counted: "Contado · al día",
             countedPartial: "Contado · parte del historial no se pudo leer",
-            stopped: "Detenido · se conserva el historial contado",
+            stopped: "Detenido",
             resume: "Reanudar",
             stop: "Detener",
             deleteHistory: "Eliminar historial",

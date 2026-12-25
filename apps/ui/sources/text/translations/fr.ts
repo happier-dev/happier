@@ -20174,7 +20174,7 @@ settingsSession: {
             readingStarted: "Lecture de l'historique · les graphiques se remplissent au fur et à mesure",
             counted: "Compté · à jour",
             countedPartial: "Compté · une partie de l'historique était illisible",
-            stopped: "Arrêté · l'historique compté est conservé",
+            stopped: "Arrêté",
             resume: "Reprendre",
             stop: "Arrêter",
             deleteHistory: "Supprimer l'historique",
