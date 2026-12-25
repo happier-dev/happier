@@ -7707,9 +7707,13 @@ Session MCP socket when that policy blocks local connections. Use the Agent's
 native Happier tool to run the same Action in that Session.
 Anonymous peer proof still refuses ambiguous registrations. The Session message writer
 (`buildOutboundSessionMessagePayload`) redacts each live registration bearer by
-exact value before storage. Where no socket transport exists (Windows), the
-127.0.0.1 endpoint stays bearer-only; the follow-up is a Windows named-pipe
-transport with peer proof. Placed Sessions retain their target holder transport
+exact value before storage. On Windows the Agent's own tools use the 127.0.0.1
+endpoint, which stays bearer-only. A command in the Agent's shell uses a named
+pipe with a random name per host endpoint (`pipePath` in the same context), opened through
+`utils/ipc/ownerOnlyLocalEndpoint.ts`: only the same Windows user can open it,
+and its native relay proves the caller's process. If the pipe can't start, the
+Session runs on without it and such a command is refused; it never uses the
+person's stored sign-in. Placed Sessions retain their target holder transport
 and receive no Machine endpoint bearer. Their relay MCP config carries only
 `HAPPIER_SESSION_MCP_REGISTRATION_ID`, the SHA-256 projection of that bridge's
 registration bearer. This selects the registration within its hosted scope after
@@ -7758,7 +7762,10 @@ of one of that Session's held Agents or descends from one of its holders or from
 managed process whose custody owner names the Session (an Agent server such as
 OpenCode's, registered at its managed Exec spawn in `subprocess/supervision/sessionHolder.ts`)
 (`mcp/runtime/sessionMcpAgentPeer.ts`), once per connection, so another
-Session's Agent and a managed process no Session owns are refused. The Windows loopback endpoint stays bearer-only. Relay memory
+Session's Agent and a managed process no Session owns are refused. The Windows named pipe applies the same proof, with the Windows Job a holder or managed
+process was started in as the counterpart of the process group; so a command whose own parent
+has ended (a script started from a script in Git Bash) is still found. The Windows loopback
+endpoint stays bearer-only. Relay memory
 (Linux x64, static-pie): about 0.17 MiB USS / 0.33 MiB PSS per Session. Standard MCP source metadata is
 handled by the existing tool-handler decoration owner and delegates selected
 custom profiles to `resolveRunnerMcpServers` and its permission/currentness

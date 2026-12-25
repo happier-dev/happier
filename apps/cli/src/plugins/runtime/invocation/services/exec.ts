@@ -2377,7 +2377,7 @@ export function createStablePluginExecService(params: Readonly<{
         nativeOwner?.retain(supervised);
         // A Session-owned managed process (an Agent server such as OpenCode's) launches that
         // Session's MCP relay as its own child; the Session MCP endpoint admits it by peer proof.
-        if (managedCustody?.sessionOwned) trackSessionManagedProcess(supervised.child);
+        if (managedCustody?.sessionOwned) trackSessionManagedProcess(supervised.child, managedCustody.processCustody?.jobName);
         logger.infoFile('[PluginExec] Launch preparation phase', {
             phase: 'spawn_requested', executableKind: request.executable.kind, pid: supervised.child.pid,
             ...(request.executable.kind === 'systemTool' ? {

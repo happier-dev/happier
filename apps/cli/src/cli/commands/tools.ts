@@ -118,8 +118,8 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
   const subcommand = String(args[0] ?? '').trim();
   const surface = resolveToolsCommandSurface(args);
   const explicitSessionId = getFlagValue(args, '--session-id');
-  const ambientSessionMcp = !explicitSessionId && hasSessionMcpContext() && supportsSessionMcpLocalTransport();
-  const useSessionMcp = (surface === 'agent' && supportsSessionMcpLocalTransport()) || ambientSessionMcp;
+  const ambientSessionMcp = !explicitSessionId && hasSessionMcpContext();
+  const useSessionMcp = (surface === 'agent' && (supportsSessionMcpLocalTransport() || hasSessionMcpContext())) || ambientSessionMcp;
 
   try {
     if (subcommand === 'run') {

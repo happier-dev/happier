@@ -1,8 +1,11 @@
 import { createLocalMcpBearer } from './localMcpBearer';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer as createNetServer, type AddressInfo, type Server } from 'node:net';
+import { randomBytes } from 'node:crypto';
+import { createServer as createNetServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { logger } from '@/ui/logger';
+import { createOwnerOnlyLocalEndpoint, type OwnerOnlyLocalEndpoint } from '@/utils/ipc/ownerOnlyLocalEndpoint';
 import { createSessionNativeDirectory, grantExactUidPathAccess } from '@/utils/fs/unixPathAccess';
 import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { agentVisibleSessionMcpContext, SessionMcpUnavailableError, SESSION_MCP_CONTEXT_FILE_ENV, supportsSessionMcpLocalTransport,
@@ -17,6 +20,8 @@ export type SessionMcpLocalTransport = Readonly<{
     /** HTTP base URL clients use; the socket transport's SDK URL is nominal. */
     readonly url: string | undefined;
     authenticate: (authorization: string | undefined) => boolean;
+    /** The caller's process, where the listener itself proves it (the Windows pipe). */
+    peerPid?: (socket: Socket) => number | undefined;
     listen: (server: Server) => Promise<void>;
     retire: () => Promise<void>;
 }>;
@@ -93,9 +98,11 @@ export async function prepareSessionMcpLocalTransport(options: SessionMcpLocalTr
 
 /**
  * Where no Unix socket transport exists (Windows), the Session MCP listens on 127.0.0.1, which
- * every local process and OS user can reach. The bearer is the admission. The context file the
- * Agent reads names the endpoint only; the bearer reaches the relay through its MCP client config
- * env (`SESSION_MCP_BEARER_ENV`), and the transcript writer redacts it while it is live.
+ * every local process and OS user can reach. The bearer is the admission there; it reaches the relay
+ * through its MCP client config env (`SESSION_MCP_BEARER_ENV`), and the transcript writer redacts it
+ * while it is live. A command in the Agent's shell has no bearer: it uses this OS user's own named
+ * pipe to the same server, which proves the caller's process as the Unix socket does. The context
+ * file the Agent reads names both ways in and no bearer.
  */
 export async function prepareSessionMcpLoopbackTransport(): Promise<SessionMcpLocalTransport> {
     const directory = await mkdtemp(join(tmpdir(), 'happier-mcp-')).catch(() => { throw new SessionMcpUnavailableError(); });
@@ -104,17 +111,34 @@ export async function prepareSessionMcpLoopbackTransport(): Promise<SessionMcpLo
     let localContext: SessionMcpLocalContext | undefined;
     let retired = false;
     let contextFilePath: string | undefined;
+    let pipe: OwnerOnlyLocalEndpoint | undefined;
     const retire = async () => {
         retired = true;
         unregisterTranscriptSecret();
         bearer.retire();
+        await pipe?.remove();
         await rm(directory, { recursive: true, force: true });
+    };
+    /** Without the pipe the Agent's own tools still work; its shell commands are refused, never the person's. */
+    const listenOnPipe = async (server: Server): Promise<string | undefined> => {
+        if (process.platform !== 'win32') return undefined;
+        const endpoint = createOwnerOnlyLocalEndpoint({ windowsPipePrefix: 'happier-session-mcp-',
+            endpointPath: `\\\\.\\pipe\\happier-session-mcp-${randomBytes(16).toString('hex')}` });
+        try {
+            await endpoint.listen(server);
+            pipe = endpoint;
+            return endpoint.endpointPath;
+        } catch (error) {
+            logger.warnLocalFile('[mcp] Commands in the Agent\'s shell cannot reach this Session', { reason: error instanceof Error ? error.name : typeof error });
+            return undefined;
+        }
     };
     return {
         get localContext() { return retired ? undefined : localContext; },
         get contextFilePath() { return contextFilePath; },
         get url() { return retired || !localContext || !('url' in localContext) ? undefined : localContext.url; },
         authenticate: bearer.authenticate,
+        peerPid: socket => pipe?.peerPid(socket),
         listen: async (server: Server) => {
             try {
                 await chmod(directory, 0o700);
@@ -127,7 +151,7 @@ export async function prepareSessionMcpLoopbackTransport(): Promise<SessionMcpLo
                 });
                 localContext = Object.freeze({ v: 1, url: `http://127.0.0.1:${port}`, bearerToken: bearer.token });
                 contextFilePath = join(directory, 'session-mcp.json');
-                await writeFile(contextFilePath, JSON.stringify(agentVisibleSessionMcpContext(localContext)), { mode: 0o600, flag: 'wx' });
+                await writeFile(contextFilePath, JSON.stringify(agentVisibleSessionMcpContext(localContext, await listenOnPipe(server))), { mode: 0o600, flag: 'wx' });
             } catch {
                 await new Promise<void>(resolve => server.close(() => resolve()));
                 await retire();

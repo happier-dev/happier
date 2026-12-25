@@ -1,3 +1,7 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -82,7 +86,28 @@ describe('Windows current-user Agent tools compatibility', () => {
     }
   });
 
-  it('keeps friendly Agent commands credentialed on Windows before the existing authentication refusal', async () => {
+  it.each([
+    { road: 'marked for the Agent', args: ['call', '--agent-bridge', '--source', 'happier', '--tool', 'change_title', '--args-json', '{"title":"x"}', '--json'] },
+    { road: 'as a person would type it', args: ['call', '--source', 'happier', '--tool', 'change_title', '--args-json', '{"title":"x"}', '--json'] },
+  ])('refuses a command $road when its Session has no way in, and never reads the person\'s sign-in', async ({ args }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-windows-name-'));
+    const contextFile = join(directory, 'context.json');
+    // The pipe could not start, or an older host wrote the name: an address without a way in.
+    await writeFile(contextFile, JSON.stringify({ v: 1, url: 'http://127.0.0.1:9/' }), { mode: 0o600 });
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
+    vi.stubEnv('HAPPIER_SESSION_MCP_CONTEXT_FILE', contextFile);
+    const readCredentials = vi.fn(async () => ({ token: 'hap_v1_windows', encryption: null }));
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    try {
+      await handleToolsCommand([...args], { readCredentials });
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'mcp_socket_access_unavailable' } });
+      expect(process.exitCode).toBe(1);
+      expect(readCredentials).not.toHaveBeenCalled();
+    } finally { output.restore(); process.exitCode = previousExitCode; await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it('keeps a friendly Agent command in its Session on Windows and never reads the person\'s sign-in', async () => {
     Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
     vi.stubEnv('HAPPIER_SESSION_MCP_CONTEXT_FILE', '');
     const readCredentialsFn = vi.fn(async () => null);
@@ -93,8 +118,8 @@ describe('Windows current-user Agent tools compatibility', () => {
     try {
       await runCompiledActionCliCommand({ command, argv: ['skills', 'read', '--input-json', '{"skillId":"review"}', '--json'],
         agentBridgeSessionId: 'windows-session', deps: { readCredentialsFn } });
-      expect(output.json()).toMatchObject({ ok: false, error: { code: 'not_authenticated' } });
-      expect(readCredentialsFn).toHaveBeenCalled();
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'action_transport_unavailable' } });
+      expect(readCredentialsFn).not.toHaveBeenCalled();
     } finally { output.restore(); process.exitCode = previousExitCode; }
   });
 });

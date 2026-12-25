@@ -49,7 +49,7 @@ type Endpoint = {
     readonly transport: SessionMcpLocalTransport;
     readonly server: Server;
     readonly sessions: Map<string, Registration>;
-    readonly unixSessions: Map<object, Set<Registration>> | undefined;
+    readonly agentSessions: Map<object, Set<Registration>>;
     closing: Promise<void> | undefined;
 };
 
@@ -58,7 +58,7 @@ type Endpoint = {
  * session host serving N Sessions keeps one listener (one Unix socket per Agent uid, or on Windows
  * one 127.0.0.1 port), not one per Session. Each request and relay upgrade is dispatched to exactly
  * one registered Session, resolved only from the connection: the Session's own bearer, or on the
- * Unix socket a kernel-proven peer in exactly one Session's Agent tree running as that Session's
+ * Unix socket (Windows: the named pipe) a kernel-proven peer in exactly one Session's Agent tree running as that Session's
  * Agent uid. Nothing a client sends selects the Session; a tool request naming another Session is
  * refused by the bound Session's own checks. Anything unresolved or ambiguous is refused.
  *
@@ -80,7 +80,7 @@ function bearerLookupKey(authorization: string): string {
 async function openEndpoint(key: string, options: SessionMcpLocalTransportOptions | undefined): Promise<Endpoint> {
     const transport = options ? await prepareSessionMcpLocalTransport(options) : await prepareSessionMcpLoopbackTransport();
     const sessions = new Map<string, Registration>();
-    const unixSessions = options ? new Map<object, Set<Registration>>() : undefined;
+    const agentSessions = new Map<object, Set<Registration>>();
     // Peer proof runs once per connection; a connection keeps the Session it was proven for.
     const peerSessions = new WeakMap<Socket, Promise<Registration | null>>();
     const resolve = async (socket: Socket, authorization: string | undefined): Promise<Registration | null> => {
@@ -88,10 +88,12 @@ async function openEndpoint(key: string, options: SessionMcpLocalTransportOption
             const session = sessions.get(bearerLookupKey(authorization));
             if (session?.bearer.authenticate(authorization)) return session;
         }
-        if (!options || !unixSessions) return null;
+        const pipePeerPid = transport.peerPid?.(socket);
+        const witness = options ? options.agentUid : pipePeerPid === undefined ? undefined : { peerPid: pipePeerPid };
+        if (witness === undefined) return null;
         let proven = peerSessions.get(socket);
         if (!proven) {
-            proven = resolveSessionMcpAgentPeer(socket, options.agentUid, unixSessions).catch(() => null);
+            proven = resolveSessionMcpAgentPeer(socket, witness, agentSessions).catch(() => null);
             peerSessions.set(socket, proven);
         }
         const session = await proven;
@@ -135,7 +137,7 @@ async function openEndpoint(key: string, options: SessionMcpLocalTransportOption
         await transport.retire().catch(() => undefined);
         throw error;
     }
-    return { key, transport, server, sessions, unixSessions, closing: undefined };
+    return { key, transport, server, sessions, agentSessions, closing: undefined };
 }
 
 async function closeEndpoint(endpoint: Endpoint): Promise<void> {
@@ -193,12 +195,12 @@ export async function registerSessionMcpEndpointSession(
         sockets: new Set(), retired: false,
     };
     endpoint.sessions.set(lookupKey, session);
-    const { unixSessions } = endpoint;
+    const { agentSessions } = endpoint;
     const { holderScope } = handlers;
-    const scopedSessions = unixSessions && session.handleRequest ? (unixSessions.get(holderScope) ?? new Set<Registration>()) : undefined;
-    if (unixSessions && scopedSessions) {
+    const scopedSessions = session.handleRequest ? (agentSessions.get(holderScope) ?? new Set<Registration>()) : undefined;
+    if (scopedSessions) {
         scopedSessions.add(session);
-        unixSessions.set(holderScope, scopedSessions);
+        agentSessions.set(holderScope, scopedSessions);
     }
     const endpointContext = endpoint.transport.localContext;
     const localContext: SessionMcpLocalContext | undefined = !endpointContext ? undefined
@@ -210,7 +212,7 @@ export async function registerSessionMcpEndpointSession(
             bearer.retire();
             unregisterTranscriptSecret();
             endpoint.sessions.delete(lookupKey);
-            if (scopedSessions?.delete(session) && scopedSessions.size === 0) unixSessions?.delete(holderScope);
+            if (scopedSessions?.delete(session) && scopedSessions.size === 0) agentSessions.delete(holderScope);
             for (const socket of session.sockets) socket.destroy();
             session.sockets.clear();
             if (endpoint.sessions.size === 0 && endpoints.get(key) === opening) endpoints.delete(key);

@@ -35,6 +35,16 @@ func TestParseSecurePipeRelayOptionsAdmitsSessionTargetPrefix(t *testing.T) {
 	}
 }
 
+func TestParseSecurePipeRelayOptionsAdmitsSessionMcpPrefix(t *testing.T) {
+	options, err := parseSecurePipeRelayOptions([]string{
+		`--pipe-name=\\.\pipe\happier-session-mcp-test`,
+		"--target-port=43127",
+	})
+	if err != nil || options.pipeName != `\\.\pipe\happier-session-mcp-test` {
+		t.Fatalf("session-mcp prefix: %#v %v", options, err)
+	}
+}
+
 func TestParseSecurePipeRelayOptionsRejectsUnsafeInputs(t *testing.T) {
 	for _, args := range [][]string{
 		{"--target-port=43127"},

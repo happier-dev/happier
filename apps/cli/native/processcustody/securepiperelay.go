@@ -48,5 +48,6 @@ func parseSecurePipeRelayOptions(args []string) (securePipeRelayOptions, error) 
 func hasSecurePipeRelayPrefix(pipeName string) bool {
 	return strings.HasPrefix(pipeName, `\\.\pipe\happier-workspace-sync-`) ||
 		strings.HasPrefix(pipeName, `\\.\pipe\happier-session-rpc-`) ||
-		strings.HasPrefix(pipeName, `\\.\pipe\happier-session-target-`)
+		strings.HasPrefix(pipeName, `\\.\pipe\happier-session-target-`) ||
+		strings.HasPrefix(pipeName, `\\.\pipe\happier-session-mcp-`)
 }

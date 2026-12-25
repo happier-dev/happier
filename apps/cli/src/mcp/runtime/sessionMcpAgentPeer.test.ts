@@ -10,6 +10,7 @@ import { trackSessionManagedProcess } from '@/subprocess/supervision/sessionHold
 const osBoundary = vi.hoisted(() => ({
     peer: null as null | { uid: number; pid: number },
     rows: [] as Array<{ pid: number; ppid: number | null; pgid?: number }>,
+    jobs: new Map<string, readonly number[]>(),
 }));
 
 // The kernel peer observation (process-custody helper) and the /proc census are the OS boundary.
@@ -21,7 +22,8 @@ vi.mock('@/subprocess/supervision/processCustody', async importOriginal => ({
 }));
 vi.mock('@/processes/census/processCensus', async importOriginal => ({
     ...await importOriginal<typeof import('@/processes/census/processCensus')>(),
-    readProcessCensus: async () => ({ status: 'ok', rows: osBoundary.rows }),
+    readProcessCensus: async ({ verifiedJobNames = [] }: { verifiedJobNames?: readonly string[] }) => ({ status: 'ok',
+        rows: osBoundary.rows.map(row => ({ ...row, jobs: verifiedJobNames.filter(name => osBoundary.jobs.get(name)?.includes(row.pid)) })) }),
 }));
 
 import { resolveSessionMcpAgentPeer } from './sessionMcpAgentPeer';
@@ -68,6 +70,28 @@ describe('Session MCP peer resolution on a shared host endpoint', () => {
         expect(await resolveSessionMcpAgentPeer(socket, 1000, registrations)).toBeNull();
         osBoundary.rows = [{ pid: 101, ppid: 1 }];
         expect(await resolveSessionMcpAgentPeer(socket, 1000, registrations)).toBeNull();
+    });
+
+    it('finds a Windows command whose parent has already ended through the Job of its Session\'s Agent', async () => {
+        const inJob = (pid: number, jobName: string) => runAddedHostedSession({ environment: {}, workingDirectory: '/', end: () => {} }, () => {
+            const process = Object.assign(new EventEmitter(), { pid });
+            trackSessionManagedProcess(process, jobName);
+            return { holderScope: readHostedSessionScope()!, process };
+        });
+        const first = inJob(400, 'Local\\happier-svc09-first');
+        const second = inJob(500, 'Local\\happier-svc09-second');
+        const sessions = new Map([[first.holderScope, new Set([first])], [second.holderScope, new Set([second])]]);
+        // A script started from a script in Git Bash: the process between it and the Agent is gone.
+        osBoundary.rows = [{ pid: 402, ppid: null }];
+        osBoundary.jobs = new Map([['Local\\happier-svc09-first', [400, 402]], ['Local\\happier-svc09-second', [500]]]);
+        expect(await resolveSessionMcpAgentPeer(socket, { peerPid: 402 }, sessions)).toBe(first);
+        osBoundary.rows = [{ pid: 602, ppid: null }];
+        expect(await resolveSessionMcpAgentPeer(socket, { peerPid: 602 }, sessions)).toBeNull();
+        osBoundary.rows = [{ pid: 402, ppid: null }];
+        first.process.emit('exit');
+        expect(await resolveSessionMcpAgentPeer(socket, { peerPid: 402 }, sessions)).toBeNull();
+        second.process.emit('exit');
+        osBoundary.jobs.clear();
     });
 });
 

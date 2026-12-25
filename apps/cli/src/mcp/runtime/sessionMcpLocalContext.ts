@@ -40,7 +40,7 @@ export function readSessionMcpToolCallId(
   return typeof bridgeId === 'string' && bridgeId.trim() ? bridgeId.trim() : undefined;
 }
 
-/** Unix-socket transport (and Agent isolation); Windows uses the credentialed route. */
+/** Unix-socket transport (and Agent isolation). Windows has its loopback endpoint and, for commands in the Agent's shell, a named pipe. */
 export function supportsSessionMcpLocalTransport(): boolean {
     return process.platform !== 'win32';
 }
@@ -114,13 +114,15 @@ export const SessionMcpAgentContextSchema = z.union([
     z.strictObject({
         v: z.literal(1),
         url: z.string().check(z.refine(value => /^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/u.test(value))),
+        /** Windows: the same endpoint through a pipe that proves the caller's process, so a command needs no bearer. */
+        pipePath: z.optional(z.string().check(z.refine(value => value.startsWith('\\\\.\\pipe\\')))),
         bearerToken: z.optional(SessionMcpBearerTokenSchema),
     }),
 ]);
 export type SessionMcpAgentContext = Readonly<z.infer<typeof SessionMcpAgentContextSchema>>;
 
 /** The single projection from the host context to what the Agent may read: no bearer. */
-export function agentVisibleSessionMcpContext(context: SessionMcpLocalContext): SessionMcpAgentContext {
+export function agentVisibleSessionMcpContext(context: SessionMcpLocalContext, pipePath?: string): SessionMcpAgentContext {
     return 'socketPath' in context ? Object.freeze({ v: 1, socketPath: context.socketPath })
-        : Object.freeze({ v: 1, url: context.url });
+        : Object.freeze({ v: 1, url: context.url, ...(pipePath ? { pipePath } : {}) });
 }

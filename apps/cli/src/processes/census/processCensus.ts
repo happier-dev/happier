@@ -133,8 +133,9 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
                     ...(requested && !input.includeDescendants ? [`--pids=${[...new Set([...requested, selfPid])].join(',')}`] : []),
                     ...(platform === 'darwin' && input.allowInventoryFallback ? ['--allow-inventory-fallback=true'] : []),
                     ...(input.includeAncestors ? ['--include-ancestors=true'] : []),
-                    ...(helperFields?.length === 0 ? ['--identity-only=true'] : []),
-                    ...(helperFields?.length ? [`--fields=${[...new Set(helperFields)].join(',')}`] : []),
+                    // An identity-only read never looks at Jobs; no fields plus Jobs is a read of exactly those.
+                    ...(helperFields?.length === 0 && !verifiedJobNames.length ? ['--identity-only=true'] : []),
+                    ...(helperFields && (helperFields.length || verifiedJobNames.length) ? [`--fields=${[...new Set(helperFields)].join(',')}`] : []),
                     ...verifiedJobNames.map(name => `--job=${name}`),
                 ] });
                 if (result.state === 'unavailable') return { status: 'unavailable', reason: result.reason === 'helper_missing' ? 'helper_missing' : 'read_failed' };

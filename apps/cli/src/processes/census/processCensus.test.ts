@@ -393,9 +393,11 @@ describe('process census', () => {
     });
     it('observes a verified legacy Job through the same census and retains members outside a PID filter', async () => {
         const name = 'Local\\happier-svc09-fixture';
+        const calls: string[][] = [];
         const self = { pid: 42, ppid: 1, start: { startTimeMs: 900 }, principal: { kind: 'sid', value: 'self' }, name: 'self', memory: null, cpuTimeUs: null };
         const reader = createProcessCensusReader({ platform: 'win32', selfPid: 42, helperExecutablePath: '/helper',
             async execFile(_file, args) {
+                calls.push([...args]);
                 if (!args.includes(`--job=${name}`)) return { stdout: JSON.stringify({ v: 1, capturedAtMs: 1000, logicalCpus: 1, rows: [self] }) };
                 return { stdout: JSON.stringify({ v: 1, capturedAtMs: 1000, logicalCpus: 1,
                     rows: [self, { ...self, pid: 43, jobs: [name] }], jobObservations: [{ name, state: 'live', pids: [43] }] }) };
@@ -406,6 +408,11 @@ describe('process census', () => {
         if (snapshot.status !== 'ok') return;
         expect(snapshot.rows.map(row => row.pid)).toEqual([42, 43]);
         expect(snapshot.jobObservations).toEqual([{ name, state: 'live', pids: [43] }]);
+        // An identity-only read answers before it looks at any Job, so asking for a Job must not become one.
+        const lean = await reader({ freshness: 'fresh', fields: [], verifiedJobNames: [name] });
+        expect(calls.at(-1)).toContain('--fields=');
+        expect(calls.at(-1)).not.toContain('--identity-only=true');
+        expect(lean.status === 'ok' && lean.rows.find(row => row.pid === 43)?.jobs).toEqual([name]);
         const missing = createProcessCensusReader({ platform: 'win32', selfPid: 42, helperExecutablePath: '/helper',
             async execFile() { return { stdout: JSON.stringify({ v: 1, capturedAtMs: 1000, logicalCpus: 1, rows: [self] }) }; },
         });

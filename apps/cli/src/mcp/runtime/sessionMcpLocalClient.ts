@@ -40,7 +40,8 @@ export async function connectSessionMcpClient(context: SessionMcpAgentContext, s
     signal?.throwIfAborted();
     const { Agent, fetch: fetchWithDispatcher } = await loadUndici();
     signal?.throwIfAborted();
-    const dispatcher = 'socketPath' in context ? new Agent({ connect: { socketPath: context.socketPath } }) : new Agent();
+    const socketPath = 'socketPath' in context ? context.socketPath : context.bearerToken ? undefined : context.pipePath;
+    const dispatcher = socketPath ? new Agent({ connect: { socketPath } }) : new Agent();
     const client = new Client({ name: 'happier-session-bridge', version: '1' });
     const transport = new StreamableHTTPClientTransport(new URL('socketPath' in context ? 'http://localhost/mcp' : context.url), {
         // An Agent-tree client has no bearer: the Unix socket admits it by kernel peer proof.
@@ -77,7 +78,7 @@ export async function connectSessionMcpClient(context: SessionMcpAgentContext, s
             if (error instanceof CredentialRequestRedirectError) throw error;
         }
         signal?.throwIfAborted();
-        const socketFailure = 'socketPath' in context ? readSocketConnectFailure(error) : undefined;
+        const socketFailure = socketPath ? readSocketConnectFailure(error) : undefined;
         throw new SessionMcpUnavailableError(error instanceof SdkHttpError
             && (error.status === 401 || error.status === 403) ? 'not_authenticated' : 'mcp_socket_access_unavailable',
         { phase: 'client_connect', ...(error instanceof SdkHttpError ? { httpStatus: error.status } : {}),

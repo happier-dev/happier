@@ -5,7 +5,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { resolveProcessCustodyPeerIdentityExecutable } from './processCustody';
 
 export const OWNER_ONLY_LOCAL_PIPE_PREFIXES = [
-    'happier-workspace-sync-', 'happier-session-rpc-', 'happier-session-target-',
+    'happier-workspace-sync-', 'happier-session-rpc-', 'happier-session-target-', 'happier-session-mcp-',
 ] as const;
 export type OwnerOnlyLocalPipePrefix = typeof OWNER_ONLY_LOCAL_PIPE_PREFIXES[number];
 

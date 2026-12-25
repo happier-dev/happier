@@ -170,20 +170,32 @@ class HolderFrameBuffer {
  * Local Agent-tree roots, indexed by pid so a connection can resolve the scopes that own its
  * observed ancestry or process group without walking other Sessions. Only Agent and managed
  * process roots can match a process group. Holder roots match ancestry only.
+ * Windows has no process groups: there the Job a root was started in keeps a command
+ * whose own parent has ended (a script started from a script in Git Bash).
  */
-type SessionAgentTreeRoot = Readonly<{ scope: object; groupLeader: boolean }>;
+type SessionAgentTreeRoot = Readonly<{ scope: object; groupLeader: boolean; jobName?: string }>;
 const processHolderScope = {};
 const agentTreeRootsByPid = new Map<number, Set<SessionAgentTreeRoot>>();
+const agentTreeScopesByJob = new Map<string, object>();
 
 /** The current Session's custody scope (the process itself outside a session host). */
 export function currentSessionHolderScope(): object {
     return readHostedSessionScope() ?? processHolderScope;
 }
 
+/** The Windows Jobs a census must observe for `readSessionAgentTreeScopes`. */
+export function readSessionAgentTreeJobNames(): readonly string[] {
+    return [...agentTreeScopesByJob.keys()];
+}
+
 export function readSessionAgentTreeScopes(
-    ancestors: readonly Readonly<{ pid: number }>[], processGroupId: number | undefined,
+    ancestors: readonly Readonly<{ pid: number }>[], processGroupId: number | undefined, jobNames: readonly string[] = [],
 ): ReadonlySet<object> {
     const scopes = new Set<object>();
+    for (const jobName of jobNames) {
+        const scope = agentTreeScopesByJob.get(jobName);
+        if (scope) scopes.add(scope);
+    }
     for (const { pid } of ancestors) {
         for (const root of agentTreeRootsByPid.get(pid) ?? []) scopes.add(root.scope);
     }
@@ -199,9 +211,9 @@ export function readSessionAgentTreeScopes(
  * A managed process this Session owns (its custody owner names the Session) roots part of the
  * Session's Agent tree until it exits, like a held Agent.
  */
-export function trackSessionManagedProcess(child: Readonly<{ pid?: number }> & Pick<NodeJS.EventEmitter, 'once'>): void {
+export function trackSessionManagedProcess(child: Readonly<{ pid?: number }> & Pick<NodeJS.EventEmitter, 'once'>, jobName?: string): void {
     if (child.pid === undefined) return;
-    const forget = indexSessionAgentTreeRoot(child.pid, { scope: currentSessionHolderScope(), groupLeader: true });
+    const forget = indexSessionAgentTreeRoot(child.pid, { scope: currentSessionHolderScope(), groupLeader: true, jobName });
     child.once('exit', forget);
     child.once('error', forget);
 }
@@ -211,7 +223,9 @@ function indexSessionAgentTreeRoot(pid: number, root: SessionAgentTreeRoot): () 
     if (!roots) agentTreeRootsByPid.set(pid, roots = new Set());
     const indexed = roots;
     indexed.add(root);
+    if (root.jobName) agentTreeScopesByJob.set(root.jobName, root.scope);
     return () => {
+        if (root.jobName) agentTreeScopesByJob.delete(root.jobName);
         if (indexed.delete(root) && indexed.size === 0) agentTreeRootsByPid.delete(pid);
     };
 }
@@ -527,6 +541,11 @@ export function createSessionHolderSocketPath(platform: NodeJS.Platform = proces
     return join(directory, `${id}.sock`);
 }
 
+/** The Windows Job a holder and its Agent run in, named by the holder's address so a later runner that adopts it finds it. */
+export function sessionHolderWindowsJobName(socketPath: string): string {
+    return createWindowsJobCustodyName(socketPath.slice(socketPath.lastIndexOf('\\') + 1));
+}
+
 /** Short: on macOS the per-user temp root plus this leaf must stay under the socket path limit. */
 const HOLDER_DIRECTORY_NAME = 'happier-h';
 
@@ -810,7 +829,8 @@ export class SessionHolderChild extends HolderProcess {
         // A target's pids are not local. A detached or exited holder cannot admit new peers.
         if (this.target || this.closed || this.hasExitedAgent) return;
         const releaseHolder = this.holderPid === undefined ? undefined
-            : indexSessionAgentTreeRoot(this.holderPid, { scope: this.holderScope, groupLeader: false });
+            : indexSessionAgentTreeRoot(this.holderPid, { scope: this.holderScope, groupLeader: false,
+                ...(process.platform === 'win32' ? { jobName: sessionHolderWindowsJobName(this.socketPath) } : {}) });
         const releaseAgent = this.pid === undefined ? undefined
             : indexSessionAgentTreeRoot(this.pid, { scope: this.holderScope, groupLeader: true });
         this.releaseAgentTree = () => {
@@ -1414,13 +1434,12 @@ export function spawnSessionHolderChild(
         throw new PluginError({ code: 'session_holder_unavailable', retryable: false,
             message: 'The process-custody helper is missing from this Happier build; the Session holder cannot outlive its runner' });
     }
-    const windowsJob = heldLaunchHelper && launch.role !== 'primary' ? {
-        executablePath: heldLaunchHelper, jobName: createWindowsJobCustodyName(randomBytes(16).toString('hex')),
-    } : undefined;
+    const jobName = heldLaunchHelper ? sessionHolderWindowsJobName(launch.socketPath) : undefined;
+    const windowsJob = heldLaunchHelper && jobName && launch.role !== 'primary' ? { executablePath: heldLaunchHelper, jobName } : undefined;
     const retainRunLauncher = windowsJob !== undefined
         && parseProcessOwnerTag(launch.env?.[PROCESS_OWNER_ENV_KEY])?.kind === 'run';
     const holder = heldLaunchHelper
-        ? spawn(heldLaunchHelper, ['held-launch', ...(windowsJob ? [`--job=${windowsJob.jobName}`] : []),
+        ? spawn(heldLaunchHelper, ['held-launch', `--job=${jobName}`,
             ...(retainRunLauncher ? ['--wait-for-holder'] : []), '--', launch.executablePath, ...holderArgs], {
             ...spawnOptions,
             ...(launch.cwd ? { cwd: launch.cwd } : {}),

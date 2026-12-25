@@ -17,7 +17,7 @@ import { ACP_SESSION_HOLDER_HANDSHAKE } from '@/agent/acp/acpSessionHolderHandsh
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
-import { createSessionHolderSocketPath, currentSessionHolderScope, readSessionAgentTreeScopes, SessionHolderChild } from './sessionHolder';
+import { createSessionHolderSocketPath, currentSessionHolderScope, readSessionAgentTreeJobNames, readSessionAgentTreeScopes, sessionHolderWindowsJobName, SessionHolderChild } from './sessionHolder';
 import { createSessionHolderAdoption, JSON_RPC_FRAME_CODEC, JSON_RPC_INITIALIZE_HANDSHAKE, JSON_STREAM_ADOPT_HANDSHAKES, JSON_STREAM_CONTROL_HANDSHAKE } from './sessionHolderAdoption';
 
 /**
@@ -117,6 +117,26 @@ createInterface({ input: process.stdin }).on('line', line => {
   }, 20);
 });
 `;
+
+it('finds an adopted Windows Agent\'s commands through the Job its holder was started in', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    // Another runner started this holder: only its address reaches the one that adopts it.
+    const holder = new SessionHolderChild(createSessionHolderSocketPath('win32'), 'primary');
+    try {
+        holder.holderPid = 4100;
+        Object.defineProperty(holder, 'pid', { value: 4101 });
+        holder.trackAgentTree();
+        const jobName = sessionHolderWindowsJobName(holder.socketPath);
+        expect(readSessionAgentTreeJobNames()).toContain(jobName);
+        expect(readSessionAgentTreeScopes([], undefined, [jobName])).toEqual(new Set([currentSessionHolderScope()]));
+        holder.detach();
+        expect(readSessionAgentTreeJobNames()).not.toContain(jobName);
+    } finally {
+        holder.detach();
+        Object.defineProperty(process, 'platform', platform);
+    }
+});
 
 it('releases local Agent-tree roots when the live holder channel closes', async () => {
     const channel = new PassThrough();
