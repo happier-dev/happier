@@ -79,6 +79,11 @@ vi.mock(
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module,
 );
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+// Supply the native recycler's viewport; the Machine picker keeps one window across its sections.
+vi.mock('@legendapp/list/react-native', async importOriginal => {
+  const original = await importOriginal<typeof import('@legendapp/list/react-native')>();
+  return (await import('@/dev/testkit/mocks/legendList')).createCapturingLegendListMock({ original, renderItems: true }).module;
+});
 // The browser portal/window measurement boundary renders inline; destination/menu logic stays real.
 vi.mock('@/components/ui/popover', async importOriginal =>
   (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
@@ -672,7 +677,7 @@ describe('Service Runs on through the placement and relocation Actions', () => {
         currentTarget: { machineId: 'hz-build-1' }, selectedTarget: { machineId: 'pool-worker' } });
     } finally { await h.screen.unmount(); }
   });
-  it('opens only this Project pending approval bodies across unrelated Starts, Back and reconnect', async () => {
+  it('shows this Project pending Start without opening an approval body across unrelated Starts, Back and reconnect', async () => {
     const bodyReads: string[] = [];
     const h = await setup({ running: false, actualFails: true, liveFeeds: true, sharedObservation: true, waitEnabled: false,
       artifactBodyReads: bodyReads,
@@ -713,13 +718,14 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     try {
       await vi.waitFor(() => expect(h.screen.getTextContent()).toContain('localServices.row.startingOn'));
       await flushHookEffects();
-      expect(bodyReads.length).toBe(1);
-      expect(bodyReads).toEqual(['pending-start']);
+      // The row's own approval header names the service and its Machine.
+      expect(bodyReads).toEqual([]);
       await act(async () => { h.setDetail(true); });
       await act(async () => { h.setDetail(false); });
-      expect(bodyReads).toEqual(['pending-start']);
+      expect(bodyReads).toEqual([]);
       await act(async () => publishHomeAccountChange(h.serverId, undefined, { source: 'connected' }));
-      await vi.waitFor(() => expect(bodyReads).toEqual(['pending-start', 'pending-start']));
+      await flushHookEffects();
+      expect(bodyReads).toEqual([]);
       expect(h.screen.getTextContent()).toContain('localServices.row.startingOn');
     } finally { await h.screen.unmount(); }
   });

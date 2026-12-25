@@ -669,7 +669,7 @@ describe('mounted native and hosted host reads', () => {
             previewPullRequestIds: ['17'],
         } } satisfies PluginUiHostReadReferenceV1;
         const { native, resource: mountedResource } = await mount(request => request.url.pathname === '/v1/deployments/environments'
-            ? Response.json({ ok: true, items: [], nextCursor: null }) : undefined, () => enabled, resource, undefined, 'happier.scm.forge.github');
+            ? Response.json({ ok: true, items: [], artifacts: [], nextCursor: null }) : undefined, () => enabled, resource, undefined, 'happier.scm.forge.github');
         const lists = () => home!.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments');
         try {
             await expect(native.api.readResource(mountedResource)).rejects.toMatchObject({ code: 'action_disabled' });
@@ -690,7 +690,7 @@ describe('mounted native and hosted host reads', () => {
         } } satisfies PluginUiHostReadReferenceV1;
         const { controller, mountAnotherController, native, lifetime, resource } = await mount(request =>
             request.url.pathname === '/v1/deployments/environments'
-                ? Response.json({ ok: true, items: [], nextCursor: null }) : undefined,
+                ? Response.json({ ok: true, items: [], artifacts: [], nextCursor: null }) : undefined,
             true, requested, undefined, 'happier.telemetry');
         const mounts = [controller, mountAnotherController(), mountAnotherController()];
         const resolutions = new Map<number, PluginUiResourceSnapshot>();
@@ -1602,7 +1602,7 @@ describe('mounted native and hosted host reads', () => {
         try {
             await frame.send({ kind: 'negotiate', apiRange: '*' });
             const watch = await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'quota-watch', subscriptionId: 'quota-watch', payload: { resource: quotaReference } });
-            expect(watch.payload).toMatchObject({ kind: 'result', result: { digest: hostEntry.getSnapshot().digest } });
+            expect(watch.payload).toMatchObject({ kind: 'result', result: { digest: read.digest } });
             const result = await frame.send({ kind: 'request', method: 'readResource', requestId: 'quota-read', payload: { resource: quotaReference } });
             expect(result.payload).toMatchObject({ kind: 'result', result: { digest: read.digest } });
             expect(home!.requests.filter(request => request.path.includes('/provider-account-usage/'))

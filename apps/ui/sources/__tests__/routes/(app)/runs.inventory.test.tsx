@@ -60,6 +60,8 @@ async function connectInventory(profileId: string, machine: Machine) {
     connection = await restoreServerAccountForTest({ serverUrl: profile.serverUrl,
         serverIdentityId: profile.serverIdentityId!, accountId: 'runs-account', credentials, request: homes.request });
     await sync.awaitBootstrapForegroundAcquisition();
+    // Nothing on screen asks for the Machine list yet.
+    await sync.refreshMachines();
     await waitForHomeGovernance(() => expect(storage.getState().machineListStatusByServerId[profile.serverIdentityId!]).toBe('idle'));
     // Preserve the real active Home rows while removing the concurrent-list projection.
     storage.setState({ machineListByServerId: {}, machineListStatusByServerId: {} });

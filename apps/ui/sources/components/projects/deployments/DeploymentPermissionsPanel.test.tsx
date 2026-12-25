@@ -194,7 +194,7 @@ describe('Environment → Permissions: approvals', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('writes one Environment-scoped approval from the row, and reads one an agent wrote through the same Action', async () => {
+  it('writes one Environment-scoped approval from the row, and reads one an agent wrote through the same Action once the person approved it', async () => {
     const detail = manager();
     const screen = await renderScreen(
       <DeploymentPermissionsPanel
@@ -238,8 +238,12 @@ describe('Environment → Permissions: approvals', () => {
       },
       { surface: 'agent', serverId: account.scope.serverId },
     );
-    expect(result).toMatchObject({ ok: true });
-    await act(async () => {});
+    // An agent asks the person before it changes what agents may do; nothing changes until they say yes.
+    expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'actions.policy.set' } });
+    const { artifactId } = (result as { result: { artifactId: string } }).result;
+    expect(account.persistedSettings.actionsSettingsV1.scopedApprovalPreferences).toHaveLength(1);
+    expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', serverId: account.scope.serverId })).toMatchObject({ ok: true });
     await vi.waitFor(() =>
       expect(
         screen.findByTestId(

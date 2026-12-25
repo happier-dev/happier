@@ -168,7 +168,7 @@ describe('Add machine Connect and Create entry', () => {
             await import('@/sync/domains/machines/administration/selectionPreferences');
         const adminScope = { serverId: 'srv_resize_add', accountId: 'owner' };
         storage.setState(state => ({ settingsScope: adminScope,
-            settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture(setMachineAdministrationTargetPreferenceFixture(
+            settings: { ...state.settings, managedMachineCreationEnabled: true, ...machineAdministrationTargetPreferencesFixture(setMachineAdministrationTargetPreferenceFixture(
                 readMachineAdministrationTargetPreferencesFixture(adminScope), MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines,
                 { serverIdentityId: 'srv_resize_add', machineId: 'first' }), adminScope)} }));
         routeBoundary.params = { path: 'create', serverId };

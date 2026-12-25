@@ -352,12 +352,14 @@ describe('ProjectRightPanelServicesView', () => {
         </AuthProvider>);
         const text = (node: import('react-test-renderer').ReactTestInstance): string => node.children
             .map(child => typeof child === 'string' ? child : text(child)).join(' ');
-        const allSay = async (word: string) => waitForHomeGovernance(async () => {
+        const allSay = async (word: string, servicesWord = word) => waitForHomeGovernance(async () => {
             await flushHookEffects();
             for (const surface of ['runtime-rail', 'machine-detail-header', 'runtime-services']) {
-                expect(text(screen.findByTestId(surface)!), surface).toContain(word);
+                expect(text(screen.findByTestId(surface)!), surface).toContain(surface === 'runtime-services' ? servicesWord : word);
             }
         });
+        // Services speaks about its checkout: the Machine that holds it is out of reach.
+        const servicesOutOfReach = t('projects.checkouts.outOfReach', { machine: launch.name });
         // Input wake is disabled. Native parking is still Asleep in every surface, and merely
         // reading Services must neither wake it nor invent a second offline recovery.
         await allSay(t('managedPower.asleep'));
@@ -385,12 +387,12 @@ describe('ProjectRightPanelServicesView', () => {
         await act(async () => { await publishMachine(); });
         // Public lifecycle settles before the protected list refreshes. The header must consume
         // that same result, rather than retain its previous native Starting word.
-        await allSay(t('machineDetailPage.offline'));
+        await allSay(t('machineDetailPage.offline'), servicesOutOfReach);
         managed = { ...managed, submittedNativeEffect: undefined,
             observation: { availability: 'present', observedAt: 3, power: 'running', storage: 'retained' } };
         home.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [managed] } });
         await act(async () => { await publishMachine(); publishHomeAccountChange(serverId); });
-        await allSay(t('machineDetailPage.offline'));
+        await allSay(t('machineDetailPage.offline'), servicesOutOfReach);
         expect(screen.findByTestId('machine-detail-managed-power')).toBeNull();
         expect(text(screen.findByTestId('machine-details-native-power')!)).toContain(t('managedMachines.detail.power.running'));
         expect(screen.findByTestId('runtime-services-pane-offline')).toBeNull();
@@ -935,7 +937,14 @@ describe('ProjectRightPanelServicesView', () => {
         await screen.pressByTestIdAsync('project-rightpanel-services-row:inventory:project-feed-share');
         await flushHookEffects();
 
-        expect(modalShowMock).not.toHaveBeenCalled();
+        // Share asks who may open the link and for how long; that choice is the consent, so nothing asks again.
+        expect(runtimeActionExecute).not.toHaveBeenCalled();
+        expect(modalShowMock).toHaveBeenCalledTimes(1);
+        const sheet = (modalShowMock.mock.calls[0]![0] as unknown as { props: {
+            ttlChoices: readonly { ttlMs: number }[]; onResolve: (choice: { mode: 'secret_link'; ttlMs: number }) => void;
+        } }).props;
+        await React.act(async () => sheet.onResolve({ mode: 'secret_link', ttlMs: sheet.ttlChoices[0]!.ttlMs }));
+        await flushHookEffects();
         expect(modalConfirmMock).not.toHaveBeenCalled();
         expect(runtimeActionExecute).toHaveBeenCalledExactlyOnceWith({
             actionId: 'localServices.publicPreview.create',
