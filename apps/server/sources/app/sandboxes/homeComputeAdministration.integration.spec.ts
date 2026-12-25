@@ -9,8 +9,10 @@ import { auth } from '@/app/auth/auth';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { recordHomeProviderRefusalInTx } from './homeComputeProviders';
 import { registerHomeComputeRoutes } from './registerHomeComputeRoutes';
 
 const homeId = `srv_${'h'.repeat(32)}`;
@@ -221,6 +223,35 @@ it('keeps the key while a start is open whose answer got lost, because another a
     const { revision, providers } = await home.read();
     expect(await home.owner.post('/v1/home/compute/providers/key/replace', { expectedRevision: revision, providerId: providers[0]!.entry.id, key: 'e2b_other_account' }))
         .toMatchObject({ status: 409, body: { error: 'home_compute_provider_has_machines' } });
+}, 60_000);
+
+it.each([
+    ['ends a refusal about the key', 'e2b_new_key', undefined],
+    ['leaves an unpaid bill standing', key, 'native_billing_required'],
+] as const)('%s once the operator saves a new key the provider accepts', async (_case, nextKey, unpaid) => {
+    const home = await openHome();
+    await home.connect();
+    // The provider withdrew the saved key: the next start fails.
+    home.web.state.acceptedKey = 'e2b_new_key';
+    const { isAt, managedId, worker } = await orderComputer(home);
+    await isAt('failed');
+    await worker.stop();
+    const { revision, providers: [failed] } = await home.read();
+    const { id } = failed!.entry;
+    expect(failed!.lastStart).toMatchObject({ result: 'failed', code: 'native_authorization_failed' });
+    if (unpaid) await inTx(tx => recordHomeProviderRefusalInTx(tx, { provider: id, code: unpaid, at: new Date() }));
+    home.web.state.acceptedKey = nextKey;
+
+    const replaced = await home.owner.post('/v1/home/compute/providers/key/replace', { expectedRevision: revision, providerId: id, key: nextKey });
+    expect(replaced.status, replaced.text).toBe(200);
+    const shown = async () => (await home.read()).providers[0]!.lastStart;
+    if (unpaid) expect(await shown()).toMatchObject({ result: 'failed', code: unpaid });
+    else {
+        expect(await shown()).toBeUndefined();
+        // A start that fails with the new key is told again.
+        await db.hostedSandboxLease.update({ where: { managedMachineId: managedId }, data: { endedAt: new Date(Date.now() + 1) } });
+        expect(await shown()).toMatchObject({ result: 'failed' });
+    }
 }, 60_000);
 
 it('keeps a computer in the list whose provider has not deleted it yet', async () => {

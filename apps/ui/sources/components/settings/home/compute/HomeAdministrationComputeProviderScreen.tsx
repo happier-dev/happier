@@ -131,16 +131,6 @@ function ProviderSections(props: Readonly<{ context: HomeAdministrationContext; 
           detail={lastStart ? `${t(lastStart.result === 'started' ? 'homeGovernance.compute.startWorked' : 'homeGovernance.compute.startNotWorked')} · ${formatRelativeTime(lastStart.at)}`
             : t('homeGovernance.compute.startNever')} />
       </ItemGroup>
-      <ItemGroup title={t('homeGovernance.compute.limits')} description={t('homeGovernance.compute.limitsBody')}>
-        <HomeComputeLimitRow testID="home-compute-at-once" kind="count" disabled={disabled} title={t('homeGovernance.compute.atOnce')}
-          value={entry.machinesAtOnce} onCommit={(value) => saveLimit('machinesAtOnce', value)} />
-        <HomeComputeLimitRow testID="home-compute-hour-price" kind="usd" disabled={disabled} title={t('homeGovernance.compute.hourPrice')}
-          hint={t('homeGovernance.compute.hourPriceBody')} placeholder={t('homeGovernance.compute.notTracked')}
-          value={entry.standardHourUsd} onCommit={(value) => saveLimit('standardHourUsd', value)} />
-        <HomeComputeLimitRow testID="home-compute-spend-limit" kind="usd" disabled={disabled || entry.standardHourUsd === undefined}
-          title={t('homeGovernance.compute.spendLimit')} hint={entry.standardHourUsd === undefined ? t('homeGovernance.compute.priceFirst') : undefined}
-          value={entry.monthlySpendUsd} onCommit={(value) => saveLimit('monthlySpendUsd', value)} />
-      </ItemGroup>
       <ItemGroup title={t('homeGovernance.compute.key')}>
         <Item
           testID="home-compute-key"
@@ -154,6 +144,16 @@ function ProviderSections(props: Readonly<{ context: HomeAdministrationContext; 
               disabled={disabled} onPress={() => showHomeComputeKeySheet({ kind: 'replace', context, providerId: entry.id })} />
           ) : undefined}
         />
+      </ItemGroup>
+      <ItemGroup title={t('homeGovernance.compute.limits')} description={t('homeGovernance.compute.limitsBody')}>
+        <HomeComputeLimitRow testID="home-compute-at-once" kind="count" disabled={disabled} title={t('homeGovernance.compute.atOnce')}
+          value={entry.machinesAtOnce} onCommit={(value) => saveLimit('machinesAtOnce', value)} />
+        <HomeComputeLimitRow testID="home-compute-hour-price" kind="usd" disabled={disabled} title={t('homeGovernance.compute.hourPrice')}
+          hint={t('homeGovernance.compute.hourPriceBody')} placeholder={t('homeGovernance.compute.notTracked')}
+          value={entry.standardHourUsd} onCommit={(value) => saveLimit('standardHourUsd', value)} />
+        <HomeComputeLimitRow testID="home-compute-spend-limit" kind="usd" disabled={disabled || entry.standardHourUsd === undefined}
+          title={t('homeGovernance.compute.spendLimit')} hint={entry.standardHourUsd === undefined ? t('homeGovernance.compute.priceFirst') : undefined}
+          value={entry.monthlySpendUsd} onCommit={(value) => saveLimit('monthlySpendUsd', value)} />
       </ItemGroup>
       <ItemGroup>
         <Item

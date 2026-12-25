@@ -22,7 +22,7 @@ import { createHostedMachineAccountContext, createHostedMachineMaterializer, hos
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 
-import { readHomeProviderRefusalInTx } from './homeComputeProviders';
+import { endHomeProviderKeyRefusalInTx, readHomeProviderRefusalInTx } from './homeComputeProviders';
 import { readHomeComputeAccess, readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
 import { hostedComputeSizeForTier, readHomeProviderUsageInTx } from './sandboxLedger';
 
@@ -79,16 +79,17 @@ export async function readHomeCompute(input: HomeComputeSettingsRead & Readonly<
             where: { provider: { in: ids }, status: 'hibernated' }, _count: { _all: true } })).map(row => [row.provider, row._count._all]));
         const providers: HomeComputeReadV1['providers'] = [];
         for (const [index, entry] of entries.entries()) {
-            const last = await tx.hostedSandboxLease.findFirst({ where: { provider: entry.id,
-                OR: [{ startedAt: { not: null } }, { status: 'failed' }] }, orderBy: { createdAt: 'desc' },
-                select: { status: true, startedAt: true, createdAt: true } });
             const refusal = await readHomeProviderRefusalInTx(tx, entry.id);
+            const last = await tx.hostedSandboxLease.findFirst({ where: { provider: entry.id,
+                OR: [{ startedAt: { not: null }, status: { not: 'failed' } },
+                    { status: 'failed', ...(refusal?.isEnded ? { endedAt: { gt: new Date(refusal.at) } } : {}) }] }, orderBy: { createdAt: 'desc' },
+                select: { status: true, startedAt: true, createdAt: true } });
             const { on, millicredits } = usage.get(entry.id)!;
             const provider = described[index];
             providers.push({ entry, ...(provider ? { name: provider.name, service: provider.service } : {}),
                 hasKey: Object.hasOwn(keys, entry.id), running: on, stopped: stopped.get(entry.id) ?? 0,
                 standardHoursThisMonth: millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
-                ...(refusal ? { lastStart: { result: 'failed' as const, ...refusal } } : last ? { lastStart: { result: last.status === 'failed' ? 'failed' : 'started',
+                ...(refusal && !refusal.isEnded ? { lastStart: { result: 'failed' as const, code: refusal.code, at: refusal.at } } : last ? { lastStart: { result: last.status === 'failed' ? 'failed' : 'started',
                     at: (last.startedAt ?? last.createdAt).getTime() } } : {}) });
         }
         return { ok: true, result: { revision: input.revision, isDeploymentLocked: ENTRIES.some(entry => readServerConfigRaw(process.env, entry)),
@@ -100,12 +101,12 @@ type SettingsChange = Readonly<{ providers?: readonly HomeComputeProviderV1[]; k
 
 /** Every change goes through the Home settings owner: its rights, revision and audit. The answer is the new state. */
 async function saveCompute(input: HomeComputeSettingsRead & Readonly<{ actorAccountId: string; now: Date; expectedRevision: number;
-    prepareInTx: (tx: Tx) => Promise<SettingsChange | Refusal>;
+    prepareInTx: (tx: Tx) => Promise<SettingsChange | Refusal>; settleInTx?: (tx: Tx) => Promise<void>;
 }>): Promise<Outcome<HomeComputeReadV1>> {
     let change: SettingsChange = {};
     const outcome = await inTx(async tx => {
         const prepared = await input.prepareInTx(tx);
-        return await setHomeSettingsInTx<Readonly<{ status: 'preparation_refused'; error: Refusal }>>(tx, {
+        const saved = await setHomeSettingsInTx<Readonly<{ status: 'preparation_refused'; error: Refusal }>>(tx, {
             actorAccountId: input.actorAccountId, routedKeys: COMPUTE_ROUTED_SETTING_KEYS, basisRevision: input.revision,
             write: () => {
                 if (ENTRIES.some(entry => readServerConfigRaw(process.env, entry))) return { status: 'preparation_refused', error: 'home_compute_deployment_locked' };
@@ -117,6 +118,8 @@ async function saveCompute(input: HomeComputeSettingsRead & Readonly<{ actorAcco
                         ? { replace: JSON.stringify(change.keys) } : { clear: true as const } } } : {}) };
             },
         });
+        if (saved.status === 'applied') await input.settleInTx?.(tx);
+        return saved;
     }, { isolationLevel: 'ReadCommitted' }).catch((error: unknown) => {
         if (error instanceof HomeSettingsMutationAbortError) return { status: error.status } as const;
         throw error;
@@ -212,7 +215,7 @@ export async function replaceHomeComputeProviderKey(input: KeyWrite<Readonly<{ p
             return 'home_compute_provider_has_machines';
         }
         return { keys: { ...readHomeComputeProviderKeys(input.env), [entry.id]: checked.secret } };
-    } });
+    }, settleInTx: tx => endHomeProviderKeyRefusalInTx(tx, { provider: entry.id, at: input.now }) });
 }
 
 export async function removeHomeComputeProvider(input: Write<Readonly<{ expectedRevision: number; providerId: string }>>) {

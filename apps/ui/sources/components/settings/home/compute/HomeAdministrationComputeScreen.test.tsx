@@ -22,6 +22,10 @@ installSettingsViewCommonModuleMocks({
     router: async () => ({ useRouter: () => routerBoundary, useNavigation: () => ({ setOptions: vi.fn() }), useLocalSearchParams: () => ({}) }),
 });
 
+const device = vi.hoisted(() => ({ type: 'desktop' as 'desktop' | 'phone' }));
+vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/utils/platform/responsive')>(), useDeviceType: () => device.type }));
+
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -98,7 +102,7 @@ beforeEach(async () => {
     await harness.reset();
     vi.clearAllMocks();
 });
-afterEach(() => { standardCleanup(); });
+afterEach(() => { device.type = 'desktop'; standardCleanup(); });
 
 describe('Cloud computers', () => {
     it('connects the first provider, and keeps the sheet open with the reason while the provider refuses the key', async () => {
@@ -154,6 +158,24 @@ describe('Cloud computers', () => {
         const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
         await appears(page, 'home-compute-last-start');
         expect(page.getTextContent()).toContain('homeGovernance.compute.billUnpaid');
+    });
+
+    it.each([[25, 'homeGovernance.compute.ofAmount(amount=$25.00)'], [undefined, 'homeGovernance.compute.thisMonth']] as const)(
+        'says on a phone what the spent amount belongs to (limit %s)', async (monthlySpendUsd, ofMonth) => {
+        device.type = 'phone';
+        const priced = provider('first', boat, { standardHoursThisMonth: 10 });
+        const home = await openHome({ read: { providers: [{ ...priced, entry: { ...priced.entry, standardHourUsd: 0.12, ...(monthlySpendUsd === undefined ? {} : { monthlySpendUsd }) } }] } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-provider:first');
+        expect(page.getTextContent()).toContain(`homeGovernance.compute.runningCount(count=0) · $1.20 ${ofMonth}`);
+    });
+
+    it('shows the key right under the last start, where a refused key is told', async () => {
+        const home = await openHome({ read: { providers: [provider('first', boat)] } });
+        const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
+        await appears(page, 'home-compute-key');
+        const order = ['home-compute-last-start', 'home-compute-key', 'home-compute-at-once', 'home-compute-remove'];
+        expect([...new Set(ids(page).filter((id) => order.includes(id)))]).toEqual(order);
     });
 
     it('drains a provider and saves its limits, a spending limit only with a price', async () => {

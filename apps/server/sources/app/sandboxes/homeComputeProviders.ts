@@ -120,19 +120,33 @@ export async function readHomeComputerKeyInTx(tx: Tx, managedMachineId: string):
 }
 
 const providerRefusalKey = (providerId: string) => `home-compute-refusal:${providerId}`;
+/** The provider doesn't take the Home's key. Most provisioners call that `credential_unavailable`; the operator's console has one word for it. */
+const KEY_REFUSED = 'native_authorization_failed';
 
 /** Keeps why a provider last started nothing, for its operator: the computer itself goes on to the next provider. */
 export async function recordHomeProviderRefusalInTx(tx: Tx, refusal: Readonly<{ provider: string; code: string; at: Date }>): Promise<void> {
     const key = providerRefusalKey(refusal.provider);
-    const value = JSON.stringify({ code: refusal.code, at: refusal.at.getTime() });
+    const code = refusal.code === 'credential_unavailable' ? KEY_REFUSED : refusal.code;
+    const value = JSON.stringify({ code, at: refusal.at.getTime() });
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
 }
 
-/** A provider's last refusal; null once a computer started there after it. */
-export async function readHomeProviderRefusalInTx(tx: Tx, provider: string): Promise<Readonly<{ code: string; at: number }> | null> {
+type HomeProviderRefusal = Readonly<{ code: string; at: number; isEnded?: true }>;
+
+/** The provider accepted a new key at `at`: what it refused because of the old one is over. Any other refusal, an unpaid bill say, stays. */
+export async function endHomeProviderKeyRefusalInTx(tx: Tx, input: Readonly<{ provider: string; at: Date }>): Promise<void> {
+    const refusal = await readHomeProviderRefusalInTx(tx, input.provider);
+    if (refusal?.code !== KEY_REFUSED) return;
+    const ended: HomeProviderRefusal = { code: refusal.code, at: input.at.getTime(), isEnded: true };
+    await tx.simpleCache.update({ where: { key: providerRefusalKey(input.provider) }, data: { value: JSON.stringify(ended) } });
+}
+
+/** A provider's last refusal, or since when it is over; null once a computer started there after it. */
+export async function readHomeProviderRefusalInTx(tx: Tx, provider: string): Promise<HomeProviderRefusal | null> {
     const stored = await tx.simpleCache.findUnique({ where: { key: providerRefusalKey(provider) }, select: { value: true } });
     if (!stored) return null;
-    const refusal = JSON.parse(stored.value) as Readonly<{ code: string; at: number }>;
+    const refusal = JSON.parse(stored.value) as HomeProviderRefusal;
+    if (refusal.isEnded) return refusal;
     return await tx.hostedSandboxLease.count({ where: { provider, startedAt: { gt: new Date(refusal.at) } } }) > 0 ? null : refusal;
 }
 

@@ -232,7 +232,7 @@ const ProviderRow = React.memo(function ProviderRow(props: Readonly<{
     : t('homeGovernance.compute.anHour', { amount: formatHomeComputeUsd(entry.standardHourUsd) });
   const ofMonth = spend === null ? null : entry.monthlySpendUsd === undefined ? t('homeGovernance.compute.thisMonth')
     : t('homeGovernance.compute.ofAmount', { amount: formatHomeComputeUsd(entry.monthlySpendUsd) });
-  const facts = [state, price, ...(phone ? [running, spent] : [])].filter(Boolean).join(' · ');
+  const facts = [state, price, ...(phone ? [running, [spent, ofMonth].filter(Boolean).join(' ')] : [])].filter(Boolean).join(' · ');
   return (
     <EntityFlatReorderRow id={entry.id}>
       {({ renderHandle }) => (
