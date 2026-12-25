@@ -9,7 +9,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
 import { resolveHomeAuthenticationTarget, type ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { withHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
-import { fetchAuthEntry, fetchHomeAuthEntry, type AuthEntryFetchResult } from '@/auth/entry/authEntryClient';
+import { fetchAuthEntry, fetchHomeAuthEntry, isHomeAuthEntryProjection, type AuthEntryFetchResult } from '@/auth/entry/authEntryClient';
 import {
     projectAuthEntryMethodCapabilities,
     type HomeAuthenticationAction,
@@ -358,7 +358,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
             const invited = entry.kind === 'ready' && entry.projection.scope.kind === 'invitation';
             if (entry.kind !== 'ready'
                 || (entry.projection.state !== 'ready' && entry.projection.state !== 'admission_required')) {
-                const refusal = invited && entry.projection.state === 'unavailable'
+                const refusal = invited && !isHomeAuthEntryProjection(entry.projection) && entry.projection.state === 'unavailable'
                     ? presentTeamEntryUnavailableReason(entry.projection.reason)
                     : null;
                 setAuthActions(refusal ? { login: [], provision: null, invited, refusal } : null);

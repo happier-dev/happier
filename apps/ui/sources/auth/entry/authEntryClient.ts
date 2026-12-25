@@ -23,7 +23,7 @@ export type HomeAuthEntryFetchResult = AuthEntryFetchResult;
 type HomeAuthEntryProjection = Extract<AuthEntryProjectionV1, { scope: { kind: 'home' } }>;
 export type HomeAuthEntryRefusal = Exclude<HomeAuthEntryProjection, { state: 'ready' }>;
 
-function isHomeAuthEntryProjection(projection: AuthEntryProjectionV1): projection is HomeAuthEntryProjection {
+export function isHomeAuthEntryProjection(projection: AuthEntryProjectionV1): projection is HomeAuthEntryProjection {
     return projection.scope.kind === 'home';
 }
 

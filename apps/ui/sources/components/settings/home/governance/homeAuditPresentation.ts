@@ -38,7 +38,7 @@ import {
 
 /** The part of Happier a Home worker used a saved secret for; a purpose this App doesn't know yet names none. */
 function hostedSecretArea(purpose: string): string {
-    if (purpose.startsWith('growth_')) return t('homeGovernance.costGrowth');
+    if (purpose.startsWith('growth_')) return t('homeGovernance.economics.costGrowth');
     switch (purpose) {
         case 'voice_mint': return t('homeFeatures.voice.title');
         case 'webhook_ingress': return t('homeFeatures.plugins.webhooks.title');

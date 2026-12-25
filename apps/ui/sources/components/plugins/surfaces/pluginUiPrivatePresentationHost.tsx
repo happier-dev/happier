@@ -1026,8 +1026,8 @@ export function createPluginUiPrivatePresentationHost(
                 useSomebodyElsesComputer: function useSomebodyElsesComputer(machine) {
                     const page = automations.context?.externalActionTarget;
                     const machineId = machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : '';
-                    const { scope } = automations.accountLifetime;
-                    return useServerScopedMachine(scope.serverId, machineId, () => isUiAccountActionForeignMachine(scope, machineId));
+                    const scope = automations.accountLifetime?.scope;
+                    return useServerScopedMachine(scope?.serverId, machineId, () => scope !== undefined && isUiAccountActionForeignMachine(scope, machineId));
                 },
                 renderProductionBackup: target => <React.Suspense fallback={null}>
                     <LazyDeploymentWorkbenchProductionBackup target={target} scope={automations} />

@@ -61,7 +61,7 @@ describe('public-profile administration activity', () => {
 describe('hosted worker secret activity', () => {
     it.each([
         ['cloud_machine_wake', 'homeGovernance.activity.hostedSecretUsed(area=homeFeatures.machines.title)'],
-        ['growth_x_publish', 'homeGovernance.activity.hostedSecretUsed(area=homeGovernance.costGrowth)'],
+        ['growth_x_publish', 'homeGovernance.activity.hostedSecretUsed(area=homeGovernance.economics.costGrowth)'],
         ['a_later_purpose', 'homeGovernance.activity.hostedSecretUsed(area=)'],
     ])('names the area that used the secret for %s, never the raw purpose, service or credential', (purpose, verb) => {
         const event = HomeAdministrationEventV1Schema.parse({ ...base, action: 'hosted_worker.secret_used',

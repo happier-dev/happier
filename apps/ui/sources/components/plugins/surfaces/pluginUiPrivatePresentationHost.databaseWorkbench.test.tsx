@@ -190,6 +190,12 @@ describe('mounted database workbench host owners', () => {
                 expect(hook.getCurrent(), machine).toBe(expected);
             }
         } finally { await hook.unmount(); }
+        // A page mounted before its Account is known still renders.
+        const signedOut = createPluginUiPrivatePresentationHost(undefined, { pluginId: DATABASE_PLUGIN_ID_V1,
+            automations: { accountLifetime: null, target: { kind: 'app' }, isCurrent: () => true } });
+        const useTheirsSignedOut = signedOut.databaseWorkbench.useSomebodyElsesComputer!;
+        const without = await renderHook(() => useTheirsSignedOut('theirs'));
+        try { expect(without.getCurrent()).toBe(false); } finally { await without.unmount(); }
     });
 
     it('uses the declared Account cadence and resumes after reconnect and reopen', async () => {
