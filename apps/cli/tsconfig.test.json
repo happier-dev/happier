@@ -5825,7 +5825,7 @@
     "src/terminal/runtime/terminalConfig.test.ts",
     "src/terminal/runtime/terminalMetadata.test.ts",
     "src/terminal/runtime/terminalRuntimeFlags.test.ts",
-    "src/test-setup.integration.test.ts",
+    "src/test-setup.builtFiles.test.ts",
     "src/test-setup.sharedDeps.test.ts",
     "src/test-setup.test.ts",
     "src/testSetupBuildCoordinator.test.ts",
