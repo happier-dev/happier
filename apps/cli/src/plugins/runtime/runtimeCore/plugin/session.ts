@@ -568,7 +568,9 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
             : {}),
         ...(hasClearGoal
             ? {
-                clearGoal: () => runGoalControl(() => currentOperations.clearGoal?.() ?? {
+                clearGoal: (
+                    options?: Parameters<NonNullable<PluginRuntimeHookOperations['clearGoal']>>[0],
+                ) => runGoalControl(() => currentOperations.clearGoal?.(options) ?? {
                     ok: false as const,
                     errorCode: 'native_goal_control_unavailable',
                     error: 'native_goal_control_unavailable',

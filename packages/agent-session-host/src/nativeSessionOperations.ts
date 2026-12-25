@@ -162,7 +162,7 @@ type NativeAgentSessionDirectHostControls = Readonly<{
         objective: string | undefined,
         options?: NativeSessionGoalOptions,
     ) => Promise<unknown>;
-    clearGoal?: () => Promise<unknown>;
+    clearGoal?: (options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn'>) => Promise<unknown>;
     listVendorPlugins?: () => Promise<unknown>;
     listSkills?: () => Promise<unknown>;
     checkUsageLimitRecoveryNow?: (request: Readonly<{
@@ -516,6 +516,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         dispatchedInput: { inputId: string; turnId: string; admitted: boolean } | null;
         settled: boolean;
         error: Error | null;
+        cancelRequested?: boolean;
         readonly waiters: Set<{
             resolve: () => void;
             reject: (error: Error) => void;
@@ -526,6 +527,20 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     // New prompts and turn-neutral native controls share this dispatch boundary.
     // A Goal queued during a turn must not race the next input out of Queue.
     const inputDispatch = new AsyncLock();
+    type WaitingGoal = {
+        /** null clears the Goal. */
+        readonly mutation: AgentSessionGoalMutation | null;
+        readonly setter?: NativeSessionGoalOptions['setter'];
+        ended?: 'replaced' | 'turn-stopped';
+    };
+    // Goals accepted during a turn, applied when it ends.
+    const waitingGoals = new Set<WaitingGoal>();
+    const stopWaitingGoals = (): void => {
+        for (const goal of waitingGoals) {
+            const status = goal.mutation && (goal.mutation.status ?? 'active');
+            if (status === 'active') goal.ended ??= 'turn-stopped';
+        }
+    };
     const ensureTurnCompletion = (): NativeTurnCompletion => {
         if (!turnCompletion || turnCompletion.settled) {
             turnCompletion = {
@@ -546,6 +561,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             if (completion.dispatchedInput && turnId !== completion.dispatchedInput.turnId) return;
             if (completion.observedTurnIds.size > 0 && (!turnId || !completion.observedTurnIds.has(turnId))) return;
         }
+        // Stopped in the Agent's own terminal, without a host cancellation.
+        if (event?.kind === 'turn-cancelled' && !completion.cancelRequested) stopWaitingGoals();
         completion.settled = true;
         completion.error = error ?? (
             event?.kind === 'turn-failed'
@@ -1244,33 +1261,71 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         || invariant.read().runtimeEnded
         || controls.signal.aborted;
     publishRuntimeSteerStatus('open');
-    const runGoalMutation = (effect: (context: AgentSessionGoalControlContext) => Promise<AgentSessionGoalMutationResult>): Promise<AgentSessionGoalMutationResult> => inputDispatch.inLock(async (): Promise<AgentSessionGoalMutationResult> => {
-        // Join the incumbent host turn's completion, including its ordered
-        // publications. A failed turn can still leave a usable native Session.
-        const completion = turnCompletion;
-        if (completion && !completion.settled
-            && (invariant.read().activeTurnId !== null || readPendingNewTurnId() !== null)) {
-            await new Promise<void>(resolve => {
-                completion.waiters.add({ resolve, reject: () => resolve(), cancelDeadline: null });
-            });
-        }
-        if (activeControlUnavailable()) {
-            return { status: 'unavailable', diagnostic: { code: 'native_goal_control_unavailable', severity: 'error' }, retryable: true,
-                goalControlFailure: { phase: 'native_effect' } };
-        }
-        if (!directFacets) throw new Error('Native Agent direct-facet context is unavailable');
-        const context = createControlContext('active');
+    const readRunningHostTurn = (): NativeTurnCompletion | null => turnCompletion && !turnCompletion.settled
+        && (invariant.read().activeTurnId !== null || readPendingNewTurnId() !== null) ? turnCompletion : null;
+    const runGoalMutation = async (
+        requested: WaitingGoal,
+        onWaitsForTurn: (() => void) | undefined,
+        effect: (goal: WaitingGoal, context: AgentSessionGoalControlContext) => Promise<AgentSessionGoalMutationResult>,
+    ): Promise<AgentSessionGoalMutationResult> => {
+        let goal = requested;
+        const waitForTurn = (): void => {
+            if (waitingGoals.has(goal)) return;
+            // The Agent takes one Goal when the turn ends. A status or budget alone changes the Goal
+            // that waits, not the older one still shown.
+            const waiting = [...waitingGoals].filter(({ ended }) => !ended).at(-1);
+            const namesObjective = goal.mutation === null || goal.setter?.objective !== undefined
+                || (!goal.setter && goal.mutation.objective !== undefined);
+            if (goal.mutation && !namesObjective && waiting?.mutation) {
+                const { objective: _shown, ...changes } = goal.mutation;
+                goal = {
+                    mutation: { ...waiting.mutation, ...changes },
+                    setter: goal.setter?.accountId === waiting.setter?.accountId ? waiting.setter : goal.setter,
+                };
+                waiting.ended = 'replaced';
+            } else if (namesObjective) {
+                for (const earlier of waitingGoals) earlier.ended ??= 'replaced';
+            }
+            waitingGoals.add(goal);
+            onWaitsForTurn?.();
+        };
+        if (readRunningHostTurn()) waitForTurn();
         try {
-            await directFacets.prepareNativeGoalOwner?.(context.signal);
-        } catch (error) {
-            return { status: 'rejected', diagnostic: { code: readActionErrorCodeV1(error) ?? 'action_failed', severity: 'error' }, retryable: false };
+            return await inputDispatch.inLock(async (): Promise<AgentSessionGoalMutationResult> => {
+                // Join the incumbent host turn's completion, including its ordered
+                // publications. A failed turn can still leave a usable native Session.
+                const completion = readRunningHostTurn();
+                if (completion) {
+                    waitForTurn();
+                    await new Promise<void>(resolve => {
+                        completion.waiters.add({ resolve, reject: () => resolve(), cancelDeadline: null });
+                    });
+                }
+                if (goal.ended === 'replaced') return { status: 'unchanged', revision: 'replaced' };
+                if (goal.ended === 'turn-stopped') {
+                    return { status: 'rejected', diagnostic: { code: 'native_goal_turn_stopped', severity: 'error' }, retryable: false };
+                }
+                if (activeControlUnavailable()) {
+                    return { status: 'unavailable', diagnostic: { code: 'native_goal_control_unavailable', severity: 'error' }, retryable: true,
+                        goalControlFailure: { phase: 'native_effect' } };
+                }
+                if (!directFacets) throw new Error('Native Agent direct-facet context is unavailable');
+                const context = createControlContext('active');
+                try {
+                    await directFacets.prepareNativeGoalOwner?.(context.signal);
+                } catch (error) {
+                    return { status: 'rejected', diagnostic: { code: readActionErrorCodeV1(error) ?? 'action_failed', severity: 'error' }, retryable: false };
+                }
+                const apply = () => effect(goal, Object.freeze({
+                    ...context,
+                    goalSource: directFacets.context.workState.publisher(directFacets.capabilities.goals!.source),
+                }));
+                return await apply();
+            });
+        } finally {
+            waitingGoals.delete(goal);
         }
-        const apply = () => effect(Object.freeze({
-            ...context,
-            goalSource: directFacets.context.workState.publisher(directFacets.capabilities.goals!.source),
-        }));
-        return await apply();
-    });
+    };
     const liveGoals = directFacets?.goals;
     const liveUsageLimitRecovery = session.usageLimitRecovery ?? directFacets?.usageLimitRecovery;
     const directHostControls: NativeAgentSessionDirectHostControls = directFacets
@@ -1526,9 +1581,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                 diagnostic: { code: 'native_goal_mutation_required' },
                             });
                         }
-                        const result = await runGoalMutation(async context => {
-                            const confirmSetter = directFacets.goalTurnAuthority?.beginWrite(options?.setter);
-                            const result = await liveGoals.set(mutation, context, { signal: context.signal });
+                        const result = await runGoalMutation({ mutation, setter: options?.setter }, options?.onWaitsForTurn, async (goal, context) => {
+                            const confirmSetter = directFacets.goalTurnAuthority?.beginWrite(goal.setter);
+                            const result = await liveGoals.set(goal.mutation ?? mutation, context, { signal: context.signal });
                             if (result.status === 'applied' || result.status === 'unchanged') confirmSetter?.();
                             return result;
                         });
@@ -1539,7 +1594,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             ? result
                             : directControlFailureResult(result);
                     },
-                    async clearGoal() {
+                    async clearGoal(options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn'>) {
                         if (activeControlUnavailable()) {
                             return directControlFailureResult({
                                 status: 'unavailable',
@@ -1547,7 +1602,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                 goalControlFailure: { phase: 'native_effect' },
                             });
                         }
-                        const result = await runGoalMutation(async context => {
+                        const result = await runGoalMutation({ mutation: null }, options?.onWaitsForTurn, async (_goal, context) => {
                             directFacets.goalTurnAuthority?.beginWrite();
                             return liveGoals.clear(context, { signal: context.signal });
                         });
@@ -2461,6 +2516,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             if (disposeStarted || invariant.read().runtimeEnded) return;
             ensureSubscription();
             const turnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
+            if (reason === 'user') stopWaitingGoals();
+            if (turnCompletion) turnCompletion.cancelRequested = true;
             if (!turnId) {
                 compactionStop.abort();
                 compactionStop = new AbortController();

@@ -66,6 +66,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { clearSessionExplicitStopV1FromMetadata, readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { answerGoalDuringTurn } from '@/session/goalControls/answerGoalDuringTurn';
 import { WORKFLOW_STEP_INPUT_EVENT_MESSAGE, isSessionContextOnlyHostInput } from '@/session/shared/sessionTurnLifecycle';
 import { createWorkflowOriginContextInputPort, type WorkflowOriginDeliveryReader } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
 import { readSessionWorkflowOriginBinding } from '@/api/session/snapshotSync';
@@ -4508,6 +4509,10 @@ async function runHostedSessionRuntime(
           readIdentity: (request) => runtimeAuthControl.readIdentity(request),
         })
       : null;
+    const showLateGoalFailure = (message: string): void => {
+      void currentLifecycleSession.enqueueSessionEventCommitted({ type: 'message', message }, undefined, { awaitDelivery: false })
+        .catch(() => logger.warn(`${config.uiLogPrefix} Goal event publication failed`));
+    };
     currentLifecycleSession.setSessionRuntimeControls({
       readToolNormalizationSource: () => toolNormalizationSource,
       resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot,
@@ -4557,9 +4562,11 @@ async function runHostedSessionRuntime(
       ...(nativeRuntime.observeCloudTranscript ? { observeCloudTranscript: nativeRuntime.observeCloudTranscript } : {}),
       ...(typeof nativeRuntime.setGoal === 'function' ? { setGoal: async (...goal: Parameters<NonNullable<typeof nativeRuntime.setGoal>>) => {
         turnRequester.goalSet(goal[1]?.setter?.accountId);
-        return await nativeRuntime.setGoal!(...goal);
+        return await answerGoalDuringTurn(
+          onWaitsForTurn => nativeRuntime.setGoal!(goal[0], { ...goal[1], onWaitsForTurn }), showLateGoalFailure);
       } } : {}),
-      ...(typeof nativeRuntime.clearGoal === 'function' ? { clearGoal: nativeRuntime.clearGoal.bind(nativeRuntime) } : {}),
+      ...(typeof nativeRuntime.clearGoal === 'function' ? { clearGoal: async () => await answerGoalDuringTurn(
+        onWaitsForTurn => nativeRuntime.clearGoal!({ onWaitsForTurn }), showLateGoalFailure) } : {}),
       ...(typeof nativeRuntime.listVendorPlugins === 'function' ? { listVendorPlugins: nativeRuntime.listVendorPlugins.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.listSkills === 'function' ? { listSkills: nativeRuntime.listSkills.bind(nativeRuntime) } : {}),
       readSkillDelivery: () => readAppliedSessionSkillDelivery({

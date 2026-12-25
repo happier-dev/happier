@@ -2,6 +2,7 @@ import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/session
 import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { z } from 'zod/mini';
 import { awaitGoalAcknowledgement } from '@/session/goalControls/awaitGoalAcknowledgement';
+import { isGoalAcceptedForTurnEnd } from '@/session/goalControls/answerGoalDuringTurn';
 
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -99,7 +100,9 @@ export type SessionRuntimeControls = {
     objective: string | undefined,
     options?: import('@happier-dev/agent-session-host/nativeSessionOperationTypes').NativeSessionGoalOptions,
   ) => unknown;
-  clearGoal?: () => unknown;
+  clearGoal?: (
+    options?: Pick<import('@happier-dev/agent-session-host/nativeSessionOperationTypes').NativeSessionGoalOptions, 'onWaitsForTurn'>,
+  ) => unknown;
   listVendorPlugins?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
   listSkills?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
   /** Current acknowledged delivery, read at catalog demand rather than captured at launch. */
@@ -231,6 +234,13 @@ function readRuntimeControlErrorResult(value: unknown) {
     ...(details ? { details } : {}),
     ...(failure.success ? { goalControlFailure: failure.data } : {}),
   };
+}
+
+/** The Agent reads this too: a Goal accepted during a turn isn't in the work state yet. */
+function goalAnswer(outcome: unknown, workState: ReturnType<typeof readWorkState>) {
+  return isGoalAcceptedForTurnEnd(outcome)
+    ? { workState, appliesAfterTurn: true as const, message: 'Accepted. It takes effect when the running turn ends.' }
+    : { workState };
 }
 
 function readCurrentGoalObjective(getSessionMetadata?: (() => Metadata | null) | null): string | null {
@@ -488,7 +498,7 @@ export function registerSessionControlHandlers(
     const origin = context?.sessionActionOrigin;
     const setterAccountId = origin ? origin.actionRequestAttributionV1?.requester?.accountId : context?.actingAccountId;
     const objective = parsed.data.objective ?? readCurrentGoalObjective(opts.getSessionMetadata) ?? undefined;
-    const result = readRuntimeControlErrorResult(await awaitGoalAcknowledgement(() => opts.sessionRuntimeControls!.setGoal!(objective, {
+    const outcome = await awaitGoalAcknowledgement(() => opts.sessionRuntimeControls!.setGoal!(objective, {
       ...(parsed.data.status ? { status: parsed.data.status } : {}),
       ...(setterAccountId ? { setter: {
         accountId: setterAccountId,
@@ -497,9 +507,8 @@ export function registerSessionControlHandlers(
       ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget')
         ? { tokenBudget: parsed.data.tokenBudget ?? null }
         : {}),
-    }), context?.signal));
-    if (result) return result;
-    return { workState: readWorkState(opts.getSessionMetadata) };
+    }), context?.signal);
+    return readRuntimeControlErrorResult(outcome) ?? goalAnswer(outcome, readWorkState(opts.getSessionMetadata));
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_GOAL_CLEAR, async (raw: unknown, context) => {
@@ -513,10 +522,8 @@ export function registerSessionControlHandlers(
     if (typeof opts.sessionRuntimeControls?.clearGoal !== 'function') {
       return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_CLEAR);
     }
-    const result = readRuntimeControlErrorResult(await awaitGoalAcknowledgement(
-      () => opts.sessionRuntimeControls!.clearGoal!(), context?.signal));
-    if (result) return result;
-    return { workState: readWorkState(opts.getSessionMetadata) };
+    const outcome = await awaitGoalAcknowledgement(() => opts.sessionRuntimeControls!.clearGoal!(), context?.signal);
+    return readRuntimeControlErrorResult(outcome) ?? goalAnswer(outcome, readWorkState(opts.getSessionMetadata));
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_REVIEW_START_INLINE, async (raw: unknown) => {

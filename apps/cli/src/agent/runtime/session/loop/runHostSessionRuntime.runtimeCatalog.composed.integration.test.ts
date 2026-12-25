@@ -5902,8 +5902,12 @@ describe('runHostSessionRuntime', () => {
     { name: 'Codex reports a different objective', setter: 'owner', sender: 'owner', setAfterInput: false, allowed: false, native: 'replace' },
     { name: 'another person pauses and resumes the owner’s goal', setter: 'owner', sender: 'owner', setAfterInput: false, allowed: false, native: 'pause-resume' },
     { name: 'a guest types with no goal', setter: null, sender: 'collaborator', setAfterInput: false, allowed: false },
+    { name: 'its Agent set the goal in a turn', setter: undefined, sender: 'owner', setAfterInput: false, allowed: true, ownTurn: 'completed' },
+    { name: 'its Agent set the goal, then Stop', setter: undefined, sender: 'owner', setAfterInput: false, allowed: true, ownTurn: 'interrupted' },
   ] as const)('checks Happier Actions on a self-started Codex turn when $name', async row => {
     const { setter, sender, setAfterInput, allowed } = row;
+    const ownTurn = 'ownTurn' in row ? row.ownTurn : undefined;
+    let nativeTurnId = '';
     const source = 'source' in row ? row.source : undefined;
     const native = 'native' in row ? row.native : undefined;
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -5951,7 +5955,18 @@ describe('runHostSessionRuntime', () => {
     const daemon = await createSessionDaemonAuthorityFixture({
       sessionId,
       controlRoute: { ownAccountId: accountId('owner') },
+      agentStartPolicy: accountSettingsParse({}),
       async execute(operation) {
+        if (ownTurn) {
+          // The daemon carries the Agent's Action back to this same Session over its own RPC.
+          const { createCliActionDeps } = await import('@/session/actions/createCliActionDeps');
+          const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+          const { sessionGoalSet } = createCliActionDeps({ token: harness.opts.credentials.token, credentials: harness.opts.credentials,
+            sessionId, mode: 'plain', ctx: null,
+            invokeBoundSessionRpc: async (method, input) => await harness.session.rpcHandlerManager.invokeLocal(method, input) });
+          return await createActionExecutor({ sessionGoalSet }).execute(operation.actionId, operation.input,
+            { surface: 'cli', authority: 'account_automation' });
+        }
         expect(operation.actionId).toBe(SESSION_LIST_ACTION_ID_V1);
         actionAccountId = operation.witness.actionRequestAttributionV1?.requester?.accountId;
         return { ok: true, result: { sessions: [] } };
@@ -6112,6 +6127,43 @@ describe('runHostSessionRuntime', () => {
           actionRequestAttributionV1: prompt.actionRequestAttributionV1,
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
         });
+        if (ownTurn) {
+          harness.session.rpcHandlerManager = rpc;
+          const mcp = createHappierMcpServer(applyRunnerMcpSessionContext(harness.session as ApiSessionClient, {}));
+          const client = new Client({ name: 'codex-own-goal', version: '1' });
+          const [transport, endpoint] = InMemoryTransport.createLinkedPair();
+          await mcp.mcp.connect(endpoint);
+          await client.connect(transport);
+          const goalWrites = () => fixture.requests.filter(({ method }) => method === 'thread/goal/set')
+            .map(({ params }) => [params.objective, params.status]);
+          try {
+            const setOwnGoal = async (goal: Readonly<{ objective?: string; status?: string }>) => {
+              const response = await client.callTool({ name: 'action_execute', arguments: {
+                actionId: 'session.goal.set', input: { sessionId, ...goal } } }, undefined, { timeout: 5_000 });
+              return JSON.stringify(response.content);
+            };
+            // The tool call belongs to the turn that is still running: it must be answered inside it.
+            expect(await setOwnGoal({ objective: 'First idea' })).toContain('appliesAfterTurn');
+            expect(await setOwnGoal({ objective: 'Finish the release' })).toContain('appliesAfterTurn');
+            // A status alone changes the goal that waits; it doesn't bring an older one back.
+            if (ownTurn === 'completed') expect(await setOwnGoal({ status: 'paused' })).toContain('appliesAfterTurn');
+            expect(goalWrites()).toEqual([]);
+            const threadId = fixture.requests.find(({ method }) => method === 'turn/start')?.params.threadId;
+            if (ownTurn === 'interrupted') await params.runtime.cancelTurn();
+            fixture.emitNotification('turn/completed', { threadId, turn: { id: nativeTurnId, status: ownTurn } });
+            await params.runtime.waitForTurnCompletion();
+            if (ownTurn === 'completed') await vi.waitFor(() => expect(goalWrites()).toEqual([['Finish the release', 'paused']]));
+            else {
+              await vi.waitFor(() => expect(harness.session.enqueueSessionEventCommitted).toHaveBeenCalledWith(
+                { type: 'message', message: expect.stringContaining('goal') }, undefined, { awaitDelivery: false }));
+              expect(goalWrites()).toEqual([]);
+            }
+          } finally {
+            await client.close();
+            await mcp.mcp.close();
+          }
+          return;
+        }
         await params.runtime.waitForTurnCompletion();
         await tryAutonomousAction();
       };
@@ -6119,7 +6171,8 @@ describe('runHostSessionRuntime', () => {
     }, {
       initiallyMaterialized: true,
       onTurnStart({ socket, params, turnId }) {
-        for (const [phase, status] of [['started', 'inProgress'], ['completed', 'completed']]) {
+        nativeTurnId = turnId;
+        for (const [phase, status] of ownTurn ? [['started', 'inProgress']] : [['started', 'inProgress'], ['completed', 'completed']]) {
           socket.send(JSON.stringify({ method: `turn/${phase}`,
             params: { threadId: params.threadId, turn: { id: turnId, status } } }));
         }

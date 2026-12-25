@@ -65,6 +65,8 @@ export type NativeSessionGoalOptions = Readonly<{
     status?: string;
     tokenBudget?: number | null;
     setter?: Readonly<{ accountId: string; objective?: string }>;
+    /** The control is accepted and applies when the running turn ends. The Agent may be calling from inside that turn. */
+    onWaitsForTurn?: () => void;
 }>;
 
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
@@ -110,7 +112,7 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     refreshGoal?: () => unknown;
     refreshSkills?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['refreshSkills'];
     setGoal?: (objective: string | undefined, options?: NativeSessionGoalOptions) => unknown;
-    clearGoal?: () => unknown;
+    clearGoal?: (options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn'>) => unknown;
     listVendorPlugins?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
     listSkills?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
     checkUsageLimitRecoveryNow?: (request: Readonly<{ sessionId: string; agentId?: string; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1 }>) => Promise<unknown> | unknown;
