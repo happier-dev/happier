@@ -484,7 +484,7 @@ export const managedMachinesEn = {
             choose: "Choose an account to see what you can create.",
         },
         power: {
-            pending: ({ provider, state }: { provider: string; state: string }) => `Waiting for ${provider} to confirm ${state}…`,
+            pending: ({ name, state }: { name: string; state: string }) => `Waiting for ${name} to confirm ${state}…`,
         },
         cleanup: {
             unknownCause: "Cleanup isn’t confirmed.",
@@ -547,14 +547,13 @@ export const managedMachinesEn = {
         },
         dependencies: {
             title: "References to this machine",
-            help: "Deleting removes this machine and its disk. Checked configuration references stay unchanged.",
-            helpKeepsWorkspace: ({ computer }: { computer: string }) => `Deleting removes this machine. Its workspace files stay on ${computer} until you delete them there. Checked configuration references stay unchanged.`,
+            help: ({ name }: { name: string }) => `Deleting removes ${name} and its disk.`,
+            helpKeepsWorkspace: ({ name, computer }: { name: string; computer: string }) => `Deleting removes ${name}. Its workspace files stay on ${computer} until you delete them there.`,
             /** The provider reported it gone: Delete ends only what this Home still keeps for it. */
-            helpEnded: "The provider no longer has this machine, so nothing is deleted there. Deleting ends its access to this Home. Checked configuration references stay unchanged.",
-            /** A start that never got its computer to join: nothing can refer to it yet. */
+            helpEnded: "The provider no longer has this machine, so nothing is deleted there. Deleting ends its access to this Home.",
             activeSessions: "Deleting ends any active sessions on this machine. Wait for work to finish if you want to keep it running.",
             busySessions: ({ sessions }: { sessions: string }) => `Deleting ends these working sessions: ${sessions}. Wait for work to finish before deleting if you want to keep it running.`,
-            empty: "No references were found in your checked configuration.",
+            unchanged: "These references stay unchanged.",
             partial: "Some references could not be checked.",
             peopleTitle: "People with access",
             peopleHelp: "Deleting ends their access. Sessions they ran here stay in their history.",
@@ -581,6 +580,7 @@ export const managedMachinesEn = {
             madeFromPreset: ({ preset }: { preset: string }) => `Made from the ${preset} preset.`,
             madeFromPresetOlderImage: ({ preset }: { preset: string }) => `Made from the ${preset} preset, with an older image than it keeps now.`,
             createdOn: ({ provider }: { provider: string }) => `Created by Happier on ${provider}.`,
+            created: "Created by Happier.",
             kindFact: ({ provider, kind }: { provider: string; kind: string }) => `${provider} ${lowerKind(kind)}`,
             kindOnMachine: ({ kind, machine }: { kind: string; machine: string }) => `${kind} on ${machine}`,
             runningFor: ({ duration }: { duration: string }) => `Running ${duration}`,
@@ -998,7 +998,7 @@ export const managedMachinesEn = {
         startsOnSend: 'starts when you send',
         startWaitingForYou: "Waiting for you to approve the start",
         startBeforeSend: 'This Machine must be started before you can send.',
-        waiting: ({ controller }: { controller: string }) => `Message queued · waiting for ${controller}`,
+        waiting: ({ machine }: { machine: string }) => `Message queued · waiting for ${machine}`,
         starting: ({ machine }: { machine: string }) => `Starting ${machine}…`,
         connecting: ({ machine, home }: { machine: string; home: string }) => `Connecting ${machine} to ${home}…`,
         resuming: "Resuming this session…",

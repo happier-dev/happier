@@ -21,14 +21,14 @@ import { managedMachineSandboxController } from './hostMachineSandboxes';
 
 export type ManagedMachineDeleteReview = Readonly<{ machine: ManagedMachineReadSnapshotV1; census: MachineReferenceCensusV1 }>;
 
-/** What Delete removes. Files that stay behind are named with the computer they stay on. */
+/** What Delete removes, by its own name. Files that stay behind are named with the computer they stay on. */
 export function describeManagedMachineDeleteEffect(
-    serverId: string, machine: ManagedMachineReadSnapshotV1, retention: RetentionCapabilitiesV1 | undefined,
+    serverId: string, machine: ManagedMachineReadSnapshotV1, name: string, retention: RetentionCapabilitiesV1 | undefined,
 ): string {
     if (machine.allocation === 'confirmed-absent') return t('managedMachines.dependencies.helpEnded');
     // A Session's folder is copied into its sandbox, not into the volume a provider keeps, so it goes with it.
-    if (!retention?.deleteKeepsWorkspace || machine.allocation !== 'bound' || !machine.controller || managedMachineSandboxController(machine)) return t('managedMachines.dependencies.help');
-    return t('managedMachines.dependencies.helpKeepsWorkspace', { computer:
+    if (!retention?.deleteKeepsWorkspace || machine.allocation !== 'bound' || !machine.controller || managedMachineSandboxController(machine)) return t('managedMachines.dependencies.help', { name });
+    return t('managedMachines.dependencies.helpKeepsWorkspace', { name, computer:
         getMachineSentenceName(resolveServerScopedMachine(storage.getState(), serverId, machine.controller.machineId)) });
 }
 
@@ -129,11 +129,11 @@ export function confirmManagedMachineDeleteReview(
     const name = readManagedMachineSelectionName(draft) ?? t('managedMachines.picker.newMachine');
     return Modal.confirm(t('managedMachines.actions.deleteMachine'), [
         name,
-        describeManagedMachineDeleteEffect(scope.serverId, machine,
+        describeManagedMachineDeleteEffect(scope.serverId, machine, name,
             ('receipt' in draft ? draft.receipt : machine.reviewedFacts)?.retentionCapabilities),
         ...(census.machineId ? [describeManagedMachineDeleteWork(scope, census.machineId)] : []),
-        census.references.length ? census.references.map(reference => reference.name || reference.id).join('\n')
-            : t('managedMachines.dependencies.empty'),
+        ...(census.references.length ? [t('managedMachines.dependencies.title'), census.references.map(reference => reference.name || reference.id).join('\n'),
+            t('managedMachines.dependencies.unchanged')] : []),
         ...(census.coverage === 'partial' ? [t('managedMachines.dependencies.partial')] : []),
     ].join('\n\n'), { cancelText: t('common.keep'), confirmText: t('common.delete'), destructive: true });
 }

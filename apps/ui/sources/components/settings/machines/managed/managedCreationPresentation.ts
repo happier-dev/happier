@@ -259,7 +259,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     const pendingIntent = resolveManagedMachinePendingPowerIntentV1(machine);
     if (pendingIntent === 'stop') return { kind: 'stopPending' };
     if (pendingIntent) {
-        return { kind: 'powerPending', provider: context.provider ?? t('common.machine'), state: t(`managedMachines.actions.${pendingIntent}`) };
+        return { kind: 'powerPending', name, state: t(`managedMachines.actions.${pendingIntent}`) };
     }
     if (machine.observation?.power === 'stopped') {
         // The Home keeps the files of a machine it will delete until that date, whatever its last read said about storage,

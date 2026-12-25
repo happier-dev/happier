@@ -35,7 +35,7 @@ export type ManagedLifecycleState =
   /** Creation settled without a bound native resource. */
   | Readonly<{ kind: 'notCreated'; refusal?: string }>
   | Readonly<{ kind: 'stopPending' }>
-  | Readonly<{ kind: 'powerPending'; provider: string; state: string }>
+  | Readonly<{ kind: 'powerPending'; name: string; state: string }>
   /**
    * Asleep with its storage kept; `wake` says what starts it again, from the wake owner. `startWaiting`: a Start is
    * already waiting for the person (the approval owner's open Start Ask), so the row opens it instead of asking again.
@@ -231,7 +231,7 @@ export function describeManagedLifecycleState(
         'pending',
         {
           detail: t('managedMachines.power.pending', {
-            provider: state.provider,
+            name: state.name,
             state: state.state,
           }),
         },

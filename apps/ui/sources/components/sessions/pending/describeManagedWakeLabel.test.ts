@@ -26,6 +26,13 @@ describe('describeManagedWakeLabel', () => {
         expect(describeManagedWakeLabel(failed('runtime_start_failed', false), names)).toContain('Codex');
     });
 
+    it('waits for the computer the message is for, not for the one it runs on', () => {
+        const label = describeManagedWakeLabel({ kind: 'waiting', inputCustody: 'queued', canWithdraw: true,
+            canRetryAgentStart: false, canRequestWake: true, canResumeRuntime: false }, names);
+        expect(label).toContain('build-vm');
+        expect(label).not.toContain('Studio Mac');
+    });
+
     it('never reads a bare "Status unknown" for queued input', () => {
         const unknown: ManagedWakeProjection = { kind: 'unknown', inputCustody: 'queued', canWithdraw: true,
             canRetryAgentStart: false, canRequestWake: false, canResumeRuntime: false };

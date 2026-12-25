@@ -1602,7 +1602,7 @@ describe('managed creation presentation', () => {
     expect(managedCreationState(starting).kind).toBe('powerPending');
     expect(
       managedCreationState(starting, { provider: 'Hetzner' }),
-    ).toMatchObject({ kind: 'powerPending', provider: 'Hetzner' });
+    ).toMatchObject({ kind: 'powerPending', name: 'Guest' });
     expect(
       managedCreationState({
         ...starting,

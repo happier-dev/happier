@@ -33,7 +33,7 @@ async function question(facts: Readonly<{ deleteKeepsWorkspace?: boolean }>, mac
 describe('the question before a computer is deleted', () => {
     it('says that the disk goes with a sandbox a computer runs for a session, whose files are inside it', async () => {
         const sandbox = { ...made, enrolledMachineId: 'guest', acquisitionMode: 'resource-bound' as const };
-        expect(await question({ deleteKeepsWorkspace: true }, sandbox)).toContain(t('managedMachines.dependencies.help'));
+        expect(await question({ deleteKeepsWorkspace: true }, sandbox)).toContain(t('managedMachines.dependencies.help', { name: 'Box' }));
     });
 
     it('says on which computer the workspace files stay, only when the provider keeps them and the computer was made', async () => {
@@ -42,5 +42,15 @@ describe('the question before a computer is deleted', () => {
         expect(await question({}, joined)).not.toContain('Studio');
         const { resource: _resource, ...unmade } = joined;
         expect(await question({ deleteKeepsWorkspace: true }, { ...unmade, allocation: 'may-exist' })).not.toContain('Studio');
+    });
+
+    it('names what is deleted, and speaks of references only when there are some', async () => {
+        const joined = { ...made, enrolledMachineId: 'guest' };
+        // Beside the computer that keeps the files, "this machine" could be read as that computer.
+        expect(await question({ deleteKeepsWorkspace: true }, joined)).toBe(['Box',
+            t('managedMachines.dependencies.helpKeepsWorkspace', { name: 'Box', computer: 'Studio' })].join('\n\n'));
+        const referred = await question({}, joined, [{ kind: 'machine_pool', id: 'pool', name: 'Builders' }]);
+        expect(referred).toContain('Builders');
+        expect(referred).toContain(t('managedMachines.dependencies.unchanged'));
     });
 });

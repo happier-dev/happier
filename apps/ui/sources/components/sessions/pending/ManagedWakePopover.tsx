@@ -18,7 +18,7 @@ type WakeNames = Readonly<{ controllerName: string; machineName: string; homeNam
 export function describeManagedWakeLabel(projection: ManagedWakeProjection, names: WakeNames): string {
     switch (projection.kind) {
         case 'loading': return t('common.loading');
-        case 'waiting': return t('managedWake.waiting', { controller: names.controllerName });
+        case 'waiting': return t('managedWake.waiting', { machine: names.machineName });
         case 'starting': return t('managedWake.starting', { machine: names.machineName });
         case 'connecting': return t('managedWake.connecting', { machine: names.machineName, home: names.homeName });
         case 'resuming': return t('managedWake.resuming');

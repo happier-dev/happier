@@ -964,15 +964,15 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const hoursGone = !resourceEnded && creationContext.asleepWake?.kind === 'hoursGone';
     // Delete… opens its review in place, under the receipt that holds it (destructive pattern): what references it,
     // who has access and who is using it, then the one closing decision with its consequence.
-    const deleteReviewView = reviewedDependencies ? <View ref={deleteReviewRef} testID="managed-machine.delete-review"><ItemGroup title={t('managedMachines.dependencies.title')}>
+    const deleteReviewView = reviewedDependencies ? <View ref={deleteReviewRef} testID="managed-machine.delete-review">{reviewedDependencies.references.length > 0 || reviewedDependencies.coverage === 'partial'
+        ? <ItemGroup title={t('managedMachines.dependencies.title')} description={reviewedDependencies.references.length > 0 ? t('managedMachines.dependencies.unchanged') : undefined}>
             {reviewedDependencies.references.map(reference => <Item key={`${reference.kind}:${reference.id}`}
                 title={reference.name || reference.id} subtitle={reference.id} mode="info" showChevron={false}
                 testID={`managed-machine.delete-reference.${reference.kind}:${reference.id}`} />)}
             {reviewedDependencies.coverage === 'partial' ? <SurfaceStateCard kind="warning" size="line"
                 title={t('managedMachines.dependencies.partial')} diagnosticCode={reviewedDependencies.unavailable.join(', ') || undefined}
-                testID="managed-machine.delete-coverage" /> : reviewedDependencies.references.length === 0 ?
-                <Item title={t('managedMachines.dependencies.empty')} mode="info" showChevron={false} /> : null}
-        </ItemGroup>
+                testID="managed-machine.delete-coverage" /> : null}
+        </ItemGroup> : null}
         {machine.enrolledMachineId && props.binding?.scope ? <MachineDeleteAudience testID="managed-machine.delete-audience"
             machineId={machine.enrolledMachineId} machineName={machineName} scope={props.binding.scope}
             online={creationContext.enrolledMachine?.online ?? null} /> : null}
@@ -980,7 +980,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             title={describeManagedMachineDeleteWork(props.binding.scope, machine.enrolledMachineId)}
             testID="managed-machine.delete-work-warning" /> : null}
         {/* The decision is one quiet button row: the way back, then the irreversible step last, then its consequence. */}
-        <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={describeManagedMachineDeleteEffect(props.serverId, machine, policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)}
+        <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={describeManagedMachineDeleteEffect(props.serverId, machine, machineName, policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)}
             onCancel={canDelete ? () => setDeleteReview(null) : undefined}
             confirm={{ label: t('managedMachines.actions.deleteMachine'), testID: 'managed-machine.delete-confirm', disabled: !canDelete,
                 loading: pending === 'machines.managed.delete', onPress: () => fireAndForget(deleteReviewed(), { tag: 'ManagedMachineSections.delete' }) }} /></View> : null;
@@ -1291,7 +1291,7 @@ export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnaps
     return { name: fullMachine.launch.name, mark: presentation.mark,
         description: presetName ? (olderImage ? t('managedMachines.detail.madeFromPresetOlderImage', { preset: presetName })
             : t('managedMachines.detail.madeFromPreset', { preset: presetName }))
-            : provider ? t('managedMachines.detail.createdOn', { provider }) : null,
+            : !provider ? null : presentation.kindTitle ? t('managedMachines.detail.createdOn', { provider }) : t('managedMachines.detail.created'),
         meta, presence };
 }
 

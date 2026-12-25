@@ -1233,7 +1233,7 @@ describe('managed Machine detail', () => {
             await flushHookEffects({ cycles: 10 });
             // Nothing is deleted at the provider and nothing works there any more: the review says what Delete still ends.
             expect(screen.getTextContent()).toContain(t('managedMachines.dependencies.helpEnded'));
-            expect(screen.getTextContent()).not.toContain(t('managedMachines.dependencies.help'));
+            expect(screen.getTextContent()).not.toContain(t('managedMachines.dependencies.help', { name: machine.launch.name }));
             expect(screen.findByTestId('managed-machine.delete-work-warning')).toBeNull();
             await act(async () => press('managed-machine.delete-confirm')!.props.onPress());
             expect(submitted).toEqual([['machines.managed.delete', { homeId: machine.homeId, managedId: machine.id, when: 'now',
@@ -5362,6 +5362,12 @@ describe('managed Machine detail', () => {
         const screen = await renderScreen(<Probe machine={machine} />);
         expect(screen.tree.findByType(PageHeader).props.title).toBe('hz-build-2');
         expect(seen.at(-1)?.description).toBe(t('managedMachines.detail.madeFromPreset', { preset: 'Build box' }));
+        // "Docker container" is what was made, not where: nothing is created "on" it.
+        const docker = { pluginId: 'happier.devcontainer', localId: 'devcontainer' };
+        const { reviewedFacts: _facts, ...unnamed } = machine;
+        await screen.update(<Probe machine={{ ...unnamed, launch: { ...launch, provider: docker } }} />);
+        expect(seen.at(-1)?.description).toBe(t('managedMachines.detail.created'));
+        await screen.update(<Probe machine={machine} />);
         expect(seen.at(-1)?.meta.some(fact => fact.key === 'managed-power')).toBe(false);
         // Unknown power says nothing rather than "Running" on a guess.
         await screen.update(<Probe machine={{ ...machine, observation: { availability: 'unavailable', observedAt: 2 } }} />);
