@@ -432,8 +432,8 @@ describe('startExternalSessionPassiveObservation', () => {
             .map((id) => [id, { id }]));
         const fetchExact = vi.fn(async ({ sessionIds }: { sessionIds: readonly string[] }) =>
             new Map(sessionIds.map((id) => [id, rows.get(id) ?? null])));
-        const decryptOwnerMetadataView = vi.fn(({ rawSession }: { rawSession: { id: string } }) =>
-            followed.includes(rawSession.id) ? {
+        const decryptOwnerMetadataView = vi.fn(({ rawSession }: { rawSession: Readonly<{ id?: unknown }> }) =>
+            typeof rawSession.id === 'string' && followed.includes(rawSession.id) ? {
                 externalSessionV1: {
                     v: 1,
                     agentId: 'opencode',

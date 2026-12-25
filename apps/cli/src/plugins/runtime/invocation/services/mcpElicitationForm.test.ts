@@ -192,7 +192,7 @@ describe('mcpElicitationForm', () => {
   });
 
   it('asks Antigravity ask_question fields in numeric order although agy sends their keys lexically', () => {
-    const properties: Record<string, unknown> = {};
+    const properties: NonNullable<Parameters<typeof parseAcpElicitationFormSchema>[0]['properties']> = {};
     for (const n of [1, 10, 11, 2, 3, 4, 5, 6, 7, 8, 9]) {
       properties[`q${n}`] = { type: 'string', title: `Question ${n}?`, oneOf: [{ const: '1', title: 'yes' }, { const: '2', title: 'no' }] };
       properties[`q${n}_other`] = { type: 'string', title: 'Other' };

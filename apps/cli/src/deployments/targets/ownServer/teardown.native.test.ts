@@ -435,7 +435,7 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                 } };
             // Administrator access and the root writer are the boundary; machineFirewall.composed owns what they do.
             const captureNativeSetup = (): DomainNativeSetupForHost => ({
-                readDesired: async () => ({ status: 'ready', policy: createEmptyMachineSetupDesiredV1(), metadataVersion: 0 }),
+                readDesired: async () => ({ status: 'ready', source: 'default', policy: createEmptyMachineSetupDesiredV1(), metadataVersion: 0 }),
                 elevation: { observe: async () => { throw new Error('Unexpected administrator observation'); },
                     readPolicy: async () => { throw new Error('Unexpected administrator policy'); } },
                 async settleCaddyFirewall(change) {

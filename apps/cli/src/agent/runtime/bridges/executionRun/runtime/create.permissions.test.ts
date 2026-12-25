@@ -30,12 +30,12 @@ describe('execution run permission handler', () => {
       questions: [{ question: 'Which branch?', header: 'Branch', options: [{ label: 'Main', description: 'Main branch' }], multiSelect: false }],
     });
     await vi.waitFor(() => expect(published).toHaveLength(1));
-    expect(other.respondToPermissionRequest('question', { decision: 'approved', answers: { Branch: 'Main' } })).toBe(false);
+    expect(other.respondToPermissionRequest('question', { decision: 'approved', answers: { Branch: ['Main'] } })).toBe(false);
     await expect(scope.handler.handleToolCall('write', 'write', { path: 'file.ts', content: 'unsafe' })).resolves.toMatchObject({ decision: 'denied' });
     expect(published).toHaveLength(1);
     if (completion === 'answer') {
-      expect(await scope.respondToPermissionRequest('question', { decision: 'approved', answers: { Branch: 'Main' } })).toMatchObject({ answers: { Branch: 'Main' } });
-      await expect(pending).resolves.toMatchObject({ answers: { Branch: 'Main' } });
+      expect(await scope.respondToPermissionRequest('question', { decision: 'approved', answers: { Branch: ['Main'] } })).toMatchObject({ answers: { Branch: ['Main'] } });
+      await expect(pending).resolves.toMatchObject({ answers: { Branch: ['Main'] } });
     } else {
       await scope.dispose('review stopped');
       await expect(pending).resolves.toMatchObject({ decision: 'denied' });

@@ -10,6 +10,7 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import { MachinePublishedDaemonStateV1Schema, StoredMachinePublishedDaemonStateV1Schema,
     type MachinePublishedDaemonStateV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineResourceSummaryV1Schema, projectMachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 
 describe('Machine resource summary through the real sampler', () => {
     let directory: string;
@@ -206,7 +207,7 @@ describe('Machine resource summary through the real sampler', () => {
         const historyStore = await createMinuteHistoryStore({ directory });
         const sampler = createMachineVitalsSampler({
             historyStore,
-            readPolicy: () => ({
+            readPolicy: () => MachineResourcesPolicyV1Schema.parse({
                 v: 1,
                 monitoring: { mode, intervalMs: 2_000 },
                 alerts: {
@@ -216,7 +217,7 @@ describe('Machine resource summary through the real sampler', () => {
                 },
                 processes: { allProcessesVisible: false, toolIdleCloseMs: 300_000, browserMaxConcurrent: null },
                 storage: { wholeDiskEnabled: false, agentSessionCleanup: {} },
-                guard: { keepAwake: 'off', memoryPressure: { enabled: false }, idleSessions: { enabled: false }, leftBehind: { enabled: false } },
+                guard: { keepAwake: 'off', memoryGuard: { enabled: false }, idleSessions: { enabled: false }, leftBehind: { mode: 'off' } },
             }),
             subscribeMonitoring: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
             readers: { read: async (input): Promise<MachineVitalsReaderResult> => ({

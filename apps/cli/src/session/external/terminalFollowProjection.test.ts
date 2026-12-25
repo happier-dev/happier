@@ -75,7 +75,7 @@ describe('createExternalSessionTerminalFollowProjector', () => {
         type: 'tool-result', callId: id, output: [{ type: 'image' }] } } } });
     const source = { kind: 'claudeConfig', projectId: 'project' };
     await publish({ kind: 'data', phase: 'initial_replay', providerSessionId: 'native-1', source, fromCursor: null, nextCursor: 'cursor-1',
-      items: [image('older', 99), image('undated'), { id: 'row', kind: 'source_observation', data: {} }, image('since', 100)] });
+      items: [image('older', 99), image('undated'), { id: 'row', timestampMs: 100, kind: 'source_observation', data: {} }, image('since', 100)] });
     expect(observed).toEqual(['row']);
     expect(published).toEqual(['row:100', 'tool-result']);
     expect(materializeTranscriptMedia).toHaveBeenCalledOnce();

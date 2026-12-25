@@ -77,7 +77,7 @@ describe('portable Account-purpose materialization through the established runti
         const lease: ConnectedAccountRuntimeLease | ConnectedAccountPortableRuntimeLease = realm === 'host'
             ? { ...identity, owner: 'host', sourceCustody: { kind: 'host' } }
             : realm === 'portable'
-                ? { ...identity, runtime: { ...runtime, authentication: { modes: {} } }, realm: 'account',
+                ? { ...identity, runtime: { ...runtime, authentication: { modes: {} } }, realm: 'account' as const,
                     sourceCustody: pluginCustody, authentication: { acquire: create => create() } }
                 : { ...identity, sourceCustody: pluginCustody };
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });

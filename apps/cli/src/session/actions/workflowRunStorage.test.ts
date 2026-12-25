@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -178,7 +179,7 @@ describe('combined parent Run storage authority', () => {
       const originalContext = { ...context, externalActionTarget: binding.target };
       if (scenario === 'root' || scenario === 'no child') await execute(originalContext);
       else await invokeHostAdmittedSignedReviewedChildV1({
-        context: originalContext, child,
+        context: originalContext, child: { ...child, input: StrictJsonValueSchema.parse(child.input) },
         receivingAdmission: { actorAccountId: binding.accountId, custodianAccountId: 'receiver-owner',
           machineId: scenario === 'wrong receiver' ? 'another-receiver' : machineId,
           installationId: scenario === 'wrong installation' ? 'other-installation' : configuredHost.installationId,

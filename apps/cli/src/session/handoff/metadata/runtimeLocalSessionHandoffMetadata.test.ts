@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -35,12 +36,12 @@ describe('resolveSessionHandoffExportMetadata', () => {
             const startup = {
                 machineId: 'machine-source', host: 'source', path: workspace, flavor: 'claude',
                 claudeSessionId: 'native-claude',
-                runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: { backendMode: 'agentSdk' } },
+                runtimeDescriptorV1: { v: 1 as const, agentId: 'claude', agent: { backendMode: 'agentSdk' } },
             };
             const localMetadata = await buildHandoffSessionMetadataFromTrackedSession({
                 trackedSession: {
                     trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon', pid: 123,
-                    happySessionMetadataFromLocalWebhook: startup,
+                    happySessionMetadataFromLocalWebhook: createTestMetadata(startup),
                 },
             });
             const metadata = resolveSessionHandoffExportMetadata({

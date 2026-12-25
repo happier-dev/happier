@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
@@ -50,7 +51,7 @@ describe('Project Open writer-target ingress', () => {
     // D's signed SOURCE packet, exactly as the honest writer carries it to the TARGET.
     const key = tweetnacl.sign.keyPair();
     const packetMethod = `source:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
-    const execution = { method: packetMethod, requestId: 'transport', params: input, externalActionExecution: { v: 1 as const,
+    const execution = { method: packetMethod, requestId: 'transport', params: StrictJsonValueSchema.parse(input), externalActionExecution: { v: 1 as const,
       authorization, effectActionId: 'projects.open', target: authorization.binding.target, installationId: 'target-installation',
       machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token, effectActionId: 'projects.open',
         target: authorization.binding.target, installationId: 'target-installation', method: packetMethod, requestId: 'transport',
@@ -125,7 +126,7 @@ describe('Project Open writer-target ingress', () => {
       sourceMachineId: 'source', sourceRootPath: '/original', originalActionEnvelope: envelope, sourceContext };
     const key = tweetnacl.sign.keyPair();
     const packetMethod = `source:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
-    const execution = { method: packetMethod, requestId: 'transport', params: input, externalActionExecution: { v: 1 as const,
+    const execution = { method: packetMethod, requestId: 'transport', params: StrictJsonValueSchema.parse(input), externalActionExecution: { v: 1 as const,
       authorization, effectActionId: 'projects.open', target, installationId: 'child-installation',
       machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token, effectActionId: 'projects.open',
         target, installationId: 'child-installation', method: packetMethod, requestId: 'transport',

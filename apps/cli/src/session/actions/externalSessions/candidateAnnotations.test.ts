@@ -91,8 +91,8 @@ describe('annotateExternalSessionCandidates', () => {
             state: 'available' as const, tags,
             sessions: [...(tags.includes(tag) ? [row] : []), ...(tags.includes(configTag) ? [legacy] : [])],
             externalIdentities: [
-                ...(tags.includes(tag) ? [{ sessionId: row.id, externalIdentityTag: tag }] : []),
-                ...(tags.includes(configTag) ? [{ sessionId: legacy.id, externalIdentityTag: configTag }] : []),
+                ...(tags.includes(tag) ? [{ sessionId: row.id, externalIdentityTag: tag, tagMatched: true }] : []),
+                ...(tags.includes(configTag) ? [{ sessionId: legacy.id, externalIdentityTag: configTag, tagMatched: true }] : []),
             ],
         }));
         const legacy = createSessionRecordFixture({ id: 'legacy-config-only', encryptionMode: 'plain', metadata: JSON.stringify({

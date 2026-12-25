@@ -22,7 +22,7 @@ describe('readProfilesFromAccountSettings', () => {
       promptStack: [], skillSeeds: [], secretBindings: {}, definition: { kind: 'legacy' as const, profile: builtin } } },
     { revision: 1, record: {
       v: 1 as const, id: 'custom', enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
-      definition: { kind: 'inline' as const, profile: { v: 2 as const, id: 'custom', name: 'Custom',
+      definition: { kind: 'inline' as const, profile: { v: 3 as const, id: 'custom', name: 'Custom',
         createdAt: 1, updatedAt: 1, extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {},
         defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} } },
     } }];
@@ -36,7 +36,7 @@ describe('readProfilesFromAccountSettings', () => {
     const records = Array.from({ length: 257 }, (_, index): ProfileCatalogRecordV1 => ({
       revision: index + 1,
       record: { v: 1 as const, id: `row-${index}`, enabled: index !== 0, promptStack: [], skillSeeds: [],
-        definition: { kind: 'inline' as const, profile: { v: 2 as const, id: `row-${index}`, name: `Row ${index}`,
+        definition: { kind: 'inline' as const, profile: { v: 3 as const, id: `row-${index}`, name: `Row ${index}`,
           extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
           compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 } },
         secretBindings: index === 256 ? { TOKEN: 'happier:shared-secret:v1:last' } : {},
@@ -78,7 +78,7 @@ describe('readProfilesFromAccountSettings', () => {
   });
 
   it('reads native destination rows without a transfer marker and refuses an unadmitted census', () => {
-    const profile = { v: 2 as const, id: 'native', name: 'Native', createdAt: 1, updatedAt: 1,
+    const profile = { v: 3 as const, id: 'native', name: 'Native', createdAt: 1, updatedAt: 1,
       extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} };
     const catalog = { status: 'ready' as const, source: 'destination' as const, authority: 'inactive' as const,
       control: null, controlRevision: 'absent' as const, diagnostics: [], referenceGuardRevision: 1,

@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { Credentials } from '@/persistence';
+import type { Credentials, StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import {
@@ -27,7 +27,7 @@ const credentials: Credentials = {
   encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
 };
 
-const plaintextCredentials: Credentials = { token: 'token-plain', encryption: null };
+const plaintextCredentials: StoredCredentials = { token: 'token-plain', encryption: null };
 
 describe('buildContinueSelectionModel', () => {
   it.each([true, false])('reconciles recent active=%s with the active feed without losing older running sessions or stopped eligibility', async (recentActive) => {

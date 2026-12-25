@@ -73,7 +73,7 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
     try {
       const { connectedAccountLaunch } = activation.registration('agents', agentId)!;
       const catalogEntry = projectAgentConnectedAccountLaunchCatalogEntry({ pluginId: identity.pluginId, agentId,
-        hostAccess: plugin.manifest.hostAccess, connectedAccountLaunch: connectedAccountLaunch!, isCurrent: () => true });
+        hostAccess: PluginManifestV2Schema.parse(plugin.manifest).hostAccess, connectedAccountLaunch: connectedAccountLaunch!, isCurrent: () => true });
       const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
         agentId,
         contributions: { agentDefinitionsById: new Map([[agentId, {
@@ -139,7 +139,7 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
       const contributions = { agentDefinitionsById: new Map([['codex', {
         identity, richDefinition: { definition: PluginAgentContributionV2Schema.parse(CODEX_PLUGIN.manifest.contributes.agents?.[0]) },
         catalogEntry: projectAgentConnectedAccountLaunchCatalogEntry({ pluginId: identity.pluginId, agentId: 'codex', isCurrent: () => true,
-          hostAccess: CODEX_PLUGIN.manifest.hostAccess, connectedAccountLaunch: agent.connectedAccountLaunch! }),
+          hostAccess: PluginManifestV2Schema.parse(CODEX_PLUGIN.manifest).hostAccess, connectedAccountLaunch: agent.connectedAccountLaunch! }),
       }]]) };
       const inherited = { OPENAI_API_KEY: 'machine-openai', CODEX_API_KEY: 'machine-codex', PATH: '/bin' };
       for (const source of ['connected', 'native'] as const) {

@@ -129,7 +129,8 @@ describe('Session launch cause transport', () => {
     if (source === 'producer') Reflect.set(native.effects, 'platform', 'win32');
     if (source !== 'owner-unavailable') Reflect.set(client, 'agentIsolationMemberOperations', native.members);
     const prepareMember = source !== 'unknown-detail'
-      ? async () => (await client.prepareAgentIsolationMember({ requesterIdentity })).identity
+      ? async () => ({ kind: 'member' as const, requesterIdentity, snapshot: undefined,
+        identity: (await client.prepareAgentIsolationMember({ requesterIdentity })).identity })
       : async () => { throw new PluginError({ code: 'agent_isolation_unavailable', message: 'PRIVATE_MESSAGE', retryable: false,
         details: { reason: 'member_setup_required', phase: 'native_execution_preparation', outcome: 'not_applied',
           reasonCode: 'denied', token: 'PRIVATE_TOKEN', remedy: 'PRIVATE_REMEDY', path: '/PRIVATE_HOME',

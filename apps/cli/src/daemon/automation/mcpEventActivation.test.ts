@@ -52,10 +52,14 @@ describe('createDaemonMcpEventActivationOwner', () => {
       },
     });
 
+    const { registerMcpEventTransport, reconcileMcpEventSubscriptions, getMcpEventOpenConnectionCount } = registry;
+    if (!registerMcpEventTransport || !reconcileMcpEventSubscriptions || !getMcpEventOpenConnectionCount) {
+      throw new Error('Expected the MCP Event runtime');
+    }
     let dialAttempts = 0;
     let clientClosed = 0;
     const owner = createDaemonMcpEventActivationOwner({
-      registry,
+      registry: { registerMcpEventTransport, reconcileMcpEventSubscriptions, getMcpEventOpenConnectionCount },
       connectServer: async (serverId) => {
         dialAttempts += 1;
         if (serverId !== 'github-mcp') return null;

@@ -173,9 +173,9 @@ describe('Session Follow source hydrator', () => {
           createdAt: 1, updatedAt: 1, active: true, activeAt: Date.now(), thinking: false, thinkingAt: null,
           latestTurnStatus: status, latestTurnId: status === 'failed' ? 'completed-turn' : 'a-later-turn',
           ...(status !== 'failed' ? {} : { lastRuntimeIssue: {
-            v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_unavailable',
-            source: 'agent_session_error', occurredAt: 1, sanitizedPreview: 'PRIVATE_OLD_SESSION_PREVIEW',
-            failureCause: { code: 'provider_endpoint_unavailable', phase: 'turn', failureReason: 'unknown',
+            v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const, code: 'provider_endpoint_unavailable' as const,
+            source: 'agent_session_error' as const, occurredAt: 1, sanitizedPreview: 'PRIVATE_OLD_SESSION_PREVIEW',
+            failureCause: { code: 'provider_endpoint_unavailable' as const, phase: 'turn' as const, failureReason: 'unknown' as const,
               retryable: true, requestId: 'native-follow-request', providerErrorMessage: 'PRIVATE_OLD_SESSION_BODY' },
           } }), latestTurnStatusObservedAt: 1,
           latestReadyEventSeq: 9, latestReadyEventAt: 1, meaningfulActivityAt: 1, agentStateVersion: 0, pendingReviewRuns: 0,

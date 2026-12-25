@@ -135,7 +135,7 @@ describe('contributed database engine catalogue compatibility', () => {
             activationEvents: [], manifest: ingested.manifest,
         }] });
         const registry = await activatePluginRuntimeRegistry({ contributes, generation: 1,
-            resolveActivationSource: () => ({ kind: 'bundled', moduleId: '@acme/database/daemon', load: async () => { loads++; return plugin; } }),
+            resolveActivationSource: () => ({ kind: 'bundled', moduleId: '@acme/database/daemon', load: async () => { loads++; return { manifest: plugin.manifest, activate: plugin.activate }; } }),
         });
         const engines = createDatabaseEnginesService({ targets: contributes.activationTargets, registry });
         try {

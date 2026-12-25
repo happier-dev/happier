@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { expect, it } from 'vitest';
 
 import { activate } from '../../../../../../packages/plugins/codex/src/activate';
@@ -29,7 +30,7 @@ it('releases the stopped Codex marketplace checkout while preserving resume data
             pluginId: PLUGIN_MANIFEST.id,
             agentId: 'codex',
             connectedAccountLaunch: launch,
-            hostAccess: PLUGIN_MANIFEST.hostAccess,
+            hostAccess: PluginManifestV2Schema.parse(PLUGIN_MANIFEST).hostAccess,
             isCurrent: () => true,
         });
         // The daemon lifecycle owner supplies the stopped materialization identity root.

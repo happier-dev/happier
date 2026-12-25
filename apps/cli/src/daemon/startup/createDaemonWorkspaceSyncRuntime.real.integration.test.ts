@@ -555,7 +555,7 @@ async function startLiveRuntime(input: Readonly<{
       : []),
   ];
   const snapshot = {
-    source: 'network' as const,
+    source: 'network' as const, accountMode: 'plain' as const,
     workspaceRefs: refs,
     relationships: activeRelationships,
     graphRevision: 1, organizations: [], rows: [],
@@ -1040,7 +1040,7 @@ describe.skipIf(runInstalledArtifactIntegration)(
       const betaCarrierPorts: number[] = [];
       await Promise.all([alphaRoot, betaRoot, gammaRoot].map(async (path) => await mkdir(path, { recursive: true })));
       const snapshot = {
-        source: 'network' as const,
+        source: 'network' as const, accountMode: 'plain' as const,
 
         workspaceRefs: [
           { id: 'alpha-ref', serverId: 'server-1', machineId: machineIds.alpha, rootPath: alphaRoot, createdAtMs: 1 },

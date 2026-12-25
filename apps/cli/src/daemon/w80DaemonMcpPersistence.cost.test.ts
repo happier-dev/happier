@@ -342,13 +342,17 @@ describe('W80 Daemon, Storage & MCP cost contracts', () => {
         admitOccurrence: async () => ({ kind: 'checkpointSafe' }),
       },
     });
+    const { registerMcpEventTransport, reconcileMcpEventSubscriptions, getMcpEventOpenConnectionCount } = registry;
+    if (!registerMcpEventTransport || !reconcileMcpEventSubscriptions || !getMcpEventOpenConnectionCount) {
+      throw new Error('Expected the MCP Event runtime');
+    }
     const serverIds = ['srv-1', 'srv-2', 'srv-3', 'srv-4'];
     let inFlight = 0;
     let maxInFlight = 0;
     const gates: Array<() => void> = [];
 
     const owner = createDaemonMcpEventActivationOwner({
-      registry,
+      registry: { registerMcpEventTransport, reconcileMcpEventSubscriptions, getMcpEventOpenConnectionCount },
       connectServer: async (serverId) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);

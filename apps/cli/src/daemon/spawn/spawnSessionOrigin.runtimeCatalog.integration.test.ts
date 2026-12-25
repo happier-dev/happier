@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,7 +24,7 @@ const rolesEnvKey = 'HAPPIER_SESSION_CREATE_ROLES_V1_JSON';
 const initialSessionRolesV1: SessionRolesV1 = {
   ...snapshotSessionRolesAtSpawnV1({
     leadSessionId: 'lead-1', notes: 'Keep the agreed boundary',
-    roles: { builder: { roleId: 'builder', name: 'Builder', instructions: 'Resolved lead instructions',
+    roles: { builder: { roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Resolved lead instructions'),
       engine: { agentTargetKey: 'agent:codex', modelId: 'worker-model', effort: 'high' },
       runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'encouraged', enabled: true } },
   }),

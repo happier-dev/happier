@@ -264,7 +264,7 @@ describe('resolveEffectiveCodingPromptText', () => {
       ref: entry.ref, revision: { headerVersion: 1, bodyVersion: 1 }, outcome: 'ready' }]);
   });
   it('composes coding behavior from the destination Profile instead of stale Settings', async () => {
-    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],
+    const profile = { v: SESSION_PRESET_BODY_VERSION as typeof SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
       codingPromptBehaviorOverrides: { responseOptions: 'disabled' as const }, createdAt: 1, updatedAt: 1 };
     const profileCatalog = { status: 'ready', source: 'destination', authority: 'active', controlRevision: 1,

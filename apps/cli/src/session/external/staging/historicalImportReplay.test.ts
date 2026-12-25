@@ -461,7 +461,7 @@ describe('historical import replay', () => {
             const firstLocalId = (input.items[0] as { localId: string }).localId;
             if (firstLocalId === 'history:new-1' && refuseNewestOnce) {
                 refuseNewestOnce = false;
-                return { ok: false as const, error: 'internal_error' };
+                return { ok: false as const, error: 'internal_error' as const };
             }
             return {
                 ok: true as const,
@@ -857,7 +857,7 @@ describe('historical import replay', () => {
             const writeHistoricalBatch = vi.fn(async (input: HistoricalImportBatchWriteInput) => {
                 const candidate = input.items[0]!;
                 if (acceptedItem && !isDeepStrictEqual(acceptedItem, candidate)) {
-                    return { ok: false as const, error: 'batch_conflict' };
+                    return { ok: false as const, error: 'batch_conflict' as const };
                 }
                 if (!acceptedItem) {
                     acceptedItem = candidate;

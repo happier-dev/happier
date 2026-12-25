@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -44,16 +45,16 @@ describe('rpcHandlers.sessionGoals', () => {
   };
 
   let handlers: Map<string, (raw: unknown, context?: RpcHandlerContext) => Promise<unknown>>;
-  let sessionGoalSet: ReturnType<typeof vi.fn>;
-  let sessionGoalClear: ReturnType<typeof vi.fn>;
-  let sessionGoalGet: ReturnType<typeof vi.fn>;
-  let sessionUsageLimitWaitResumeEnable: ReturnType<typeof vi.fn>;
-  let sessionUsageLimitWaitResumeCancel: ReturnType<typeof vi.fn>;
-  let sessionUsageLimitCheckNow: ReturnType<typeof vi.fn>;
-  let sessionUsageLimitSwitchAccountNow: ReturnType<typeof vi.fn>;
-  let sessionUsageLimitConsumeResetCredit: ReturnType<typeof vi.fn>;
-  let sessionVendorPluginCatalogList: ReturnType<typeof vi.fn>;
-  let sessionSkillCatalogList: ReturnType<typeof vi.fn>;
+  let sessionGoalSet: Mock<NonNullable<ActionExecutorDeps['sessionGoalSet']>>;
+  let sessionGoalClear: Mock<NonNullable<ActionExecutorDeps['sessionGoalClear']>>;
+  let sessionGoalGet: Mock<NonNullable<ActionExecutorDeps['sessionGoalGet']>>;
+  let sessionUsageLimitWaitResumeEnable: Mock<NonNullable<ActionExecutorDeps['sessionUsageLimitWaitResumeEnable']>>;
+  let sessionUsageLimitWaitResumeCancel: Mock<NonNullable<ActionExecutorDeps['sessionUsageLimitWaitResumeCancel']>>;
+  let sessionUsageLimitCheckNow: Mock<NonNullable<ActionExecutorDeps['sessionUsageLimitCheckNow']>>;
+  let sessionUsageLimitSwitchAccountNow: Mock<NonNullable<ActionExecutorDeps['sessionUsageLimitSwitchAccountNow']>>;
+  let sessionUsageLimitConsumeResetCredit: Mock<NonNullable<ActionExecutorDeps['sessionUsageLimitConsumeResetCredit']>>;
+  let sessionVendorPluginCatalogList: Mock<NonNullable<ActionExecutorDeps['sessionVendorPluginCatalogList']>>;
+  let sessionSkillCatalogList: Mock<NonNullable<ActionExecutorDeps['sessionSkillCatalogList']>>;
   let createCliActionDepsParams: unknown;
   let stageUsageLimitRecoveryMutation: Mock;
 

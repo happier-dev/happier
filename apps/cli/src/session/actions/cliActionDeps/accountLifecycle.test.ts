@@ -15,7 +15,7 @@ const tokenFor = (accountId: string) => `header.${Buffer.from(JSON.stringify({ s
 const terminalCredentials = (accountId = 'owner'): StoredCredentials => ({
   token: tokenFor(accountId), encryption: null, credentialProvenance: 'stored_session',
 } as StoredCredentials);
-const terminal: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
+const terminal = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const satisfies ActionExecutorContext;
 
 async function home(reply: (attempt: number) => Readonly<{ status: number; body: unknown }>, profile: unknown = { id: 'owner' },
   machines: unknown[] = [], preview: unknown = { sharedEnvironments: [], managedResources: [], erasureBlocked: false }) {
@@ -234,7 +234,7 @@ describe('CLI Account self-deletion', () => {
       [withPort, 'account.signOut', { ...terminal, surface: 'ui' }],
       [createCliTerminalClientActionExecutor(fallback, { accountLifecycle: false }), 'account.delete', terminal],
     ] as const) {
-      await expect(executor({ actionId, input, context: context as ActionExecutorContext, execute }))
+      await expect(executor({ actionId, input, context: context as Parameters<typeof withPort>[0]['context'], execute }))
         .resolves.toEqual({ ok: true, result: 'fallback' });
     }
     expect(execute).toHaveBeenCalledOnce();

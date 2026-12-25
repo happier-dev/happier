@@ -116,7 +116,7 @@ describe('Machine RPC replacement Home custody', () => {
         { kind: 'accountPresetOpaque', presetId: 'saved', presetRevision: 1, setupRevision: 3, contentEncryptionMode: 'plain' },
       ],
     }] });
-    const envelope = { v: 1 as const, requestId: 'setup-apply', target, input };
+    const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'setup-apply', target, input });
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-setup-root', binding: {
       accountId: 'session-account', custodianAccountId: 'session-account', authentication: { kind: 'account', tokenEpoch: 0 },
       accountEncryptionMode: 'plain', serverIdentityId: input.homeId, machineId: 'current', installationId: 'installation',
@@ -247,7 +247,7 @@ describe('Machine RPC replacement Home custody', () => {
       authentication: { kind: 'account' as const, tokenEpoch: 0 }, requestId: 'session-spawn',
       target: { kind: 'machine' as const, machineId: 'current' } };
     const envelope = accountMode === 'plain'
-      ? { v: 1 as const, requestId: encryptionBinding.requestId, target: encryptionBinding.target, input }
+      ? ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: encryptionBinding.requestId, target: encryptionBinding.target, input })
       : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: encryptionBinding, input, material: { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) },
         randomBytes: nacl.randomBytes });

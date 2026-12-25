@@ -398,7 +398,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       happyLibDir: '/home/user/.happy/lib', happyToolsDir: '/home/user/.happy/tools',
     };
     type Birth = { tag: string; encryptionMode?: string; dataEncryptionKey: string | null;
-      sharedMetadata: { ciphertext: string }; ownerMetadata: unknown };
+      sharedMetadata: { ciphertext: string }; ownerMetadata: Parameters<typeof createSessionRecordFixture>[0]['ownerMetadata'] };
 
     /** A Home that enrolls the Account after the first preparation read it and before the first create arrives. */
     async function startEnrollingHome(afterEnrollment: 'current' | 'older' | 'plain', acceptCurrent = true) {

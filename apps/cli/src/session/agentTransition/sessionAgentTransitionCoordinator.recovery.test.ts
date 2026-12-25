@@ -16,6 +16,7 @@ import { buildSpawnResumeUnreachableErrorResult } from '@/daemon/connectedServic
 import { ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
@@ -225,7 +226,7 @@ describe('section 7.5 recovery projection', () => {
           pendingVersion: 1,
         }) as never,
         mode: 'plain',
-        accountEncryptionCurrentness: { mode: 'plain' },
+        accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
         ctx: null,
       }),
       decryptOwnerMetadataView: () => metadata,
@@ -236,7 +237,8 @@ describe('section 7.5 recovery projection', () => {
       },
       sendSessionMessage: async ({ localId, message }) => {
         pending = { localId, message };
-        return { ok: true, sessionId: TEST_SESSION_ID, localId: localId!, waited: false };
+        return { ok: true, sessionId: TEST_SESSION_ID, localId: localId!, waited: false,
+          admissionResult: { status: 'accepted', localId: localId! } };
       },
       requestInactiveSessionResume: async ({ sessionId, transitionLaunchNonce }) => {
         const launch = observeTransitionTargetSpawn(sessionId, transitionLaunchNonce);

@@ -48,7 +48,7 @@ function createPromptRoleInventoryBoundary(onRead?: () => void) {
   // and rendering remain the production owners.
   const read = createRoleSourceReader({
     readPluginRoles: () => available ? [{ pluginId: 'external-roles', localId: 'builder',
-      role: { ...BUILT_IN_ROLES_V1.builder, instructions } }] : [],
+      role: { ...BUILT_IN_ROLES_V1.builder, instructions: roleInstructionsFromTextV1(instructions) } }] : [],
     artifactStore: {
       read: async roleId => {
         if (!available || !roleIds.includes(roleId)) return null;
@@ -87,7 +87,7 @@ describe('session role prompt-plan context', () => {
     } } }), readOrganization: async () => ({}), readRoleSources: boundary.read,
       readAccountRoleOverrides: () => ({ status: 'ready', overrides: settingsOverrides }), readDefaultEngine: () => defaultEngine });
     const first = renderSessionRoleBlockV1((await owner.resolvePromptContext())!);
-    expect(first).toContain(roleId === 'builder' ? BUILT_IN_ROLES_V1.builder.instructions : 'SELECTED_FIRST_REVISION');
+    expect(first).toContain(roleId === 'builder' ? readRoleInlineInstructionsV1(BUILT_IN_ROLES_V1.builder.instructions) : 'SELECTED_FIRST_REVISION');
     expect(boundary.costs).toEqual({ pages: 0, bodies: bodiesPerPrompt });
     expect(() => owner.readResolvedRoles()).toThrow('role_source_incomplete');
     boundary.revise();
@@ -233,11 +233,11 @@ describe('session role prompt-plan context', () => {
       credentials, getAccountEncryptionMode: async () => accountMode,
     }) });
     expect((await read(undefined, { roleIds: ['selected-role'] })).entries).toMatchObject([
-      { roleId: 'selected-role', role: { instructions }, revision: { headerVersion: 1, bodyVersion: 1 } },
+      { roleId: 'selected-role', role: { instructions: roleInstructionsFromTextV1(instructions) }, revision: { headerVersion: 1, bodyVersion: 1 } },
     ]);
     instructions = 'Selected updated revision'; bodyVersion = 2;
     expect((await read(undefined, { roleIds: ['selected-role'] })).entries).toMatchObject([
-      { roleId: 'selected-role', role: { instructions }, revision: { headerVersion: 1, bodyVersion: 2 } },
+      { roleId: 'selected-role', role: { instructions: roleInstructionsFromTextV1(instructions) }, revision: { headerVersion: 1, bodyVersion: 2 } },
     ]);
     expect(paths).toEqual(Array.from({ length: 2 }, () => ['/v1/artifacts/selected-role',
       ...(mode === 'e2ee' ? ['/v1/artifacts/selected-role/access/recipients'] : [])]).flat());

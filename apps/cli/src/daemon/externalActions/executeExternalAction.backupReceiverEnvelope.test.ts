@@ -30,8 +30,8 @@ it.each(['names a receiver', 'names no receiver'] as const)(
     } });
     const contexts: ActionExecutorContext[] = [];
     // The native Backup effect is the boundary; this records the context the executor receives.
-    const executor = { execute: async (_id: string, _input: unknown, context: ActionExecutorContext) => {
-      contexts.push(context);
+    const executor = { execute: async (_id: string, _input: unknown, context?: ActionExecutorContext) => {
+      if (context) contexts.push(context);
       return { ok: false as const, errorCode: 'fixture_stop', error: 'fixture_stop' };
     } };
     await executeExternalAction({ actionId, envelope, principal: account,

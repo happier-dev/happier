@@ -20,7 +20,7 @@ describe('resolveProfileForAgent', () => {
       expect(failure).toMatchObject({ errorCode: 'invalid_arguments', errorMessage: expect.stringContaining(query) });
     });
   it('resolves a profile before an implicit target is selected and applies canonical deny-only compatibility to exact targets', () => {
-    const profile = { v: 2 as const, id: 'configured', name: 'Configured', extraEnvironmentVariables: [],
+    const profile = { v: 3 as const, id: 'configured', name: 'Configured', extraEnvironmentVariables: [],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
       compatibilityByTargetKey: { 'agent:happier.agent.custom-acp/custom-acp:definition:blocked': false,
         'agent:happier.agent.claude/claude': true },
@@ -48,7 +48,7 @@ describe('resolveProfileForAgent', () => {
     expect(() => start('work', presets({ id: 'mine', name: 'Work' }))).toThrow(/ambiguous.*builtin:work.*mine/i);
   });
   it('refuses a disabled destination profile by id or name', () => {
-    const profile = { v: 2 as const, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],
+    const profile = { v: 3 as const, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
       enabled: false, profileRecordRevision: 4, createdAt: 1, updatedAt: 1 };
     for (const query of [profile.id, profile.name]) {
@@ -82,7 +82,7 @@ describe('resolveProfileForAgent', () => {
 
   it('resolves a slim profile by id and enforces its target compatibility', () => {
     const profile = {
-      v: 2 as const, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],
+      v: 3 as const, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
       compatibilityByTargetKey: { 'agent:claude': true, 'agent:codex': false }, createdAt: 1, updatedAt: 1,
     };
@@ -120,7 +120,7 @@ describe('resolveProfileForAgent', () => {
 
   it('requires known Provider migration facts only for the affected retained legacy selection', () => {
     const retained = AIBackendProfileSchema.parse({ id: 'deepseek', name: 'Retained DeepSeek', environmentVariables: [] });
-    const slim = { v: 2 as const, id: 'modern', name: 'Modern', extraEnvironmentVariables: [],
+    const slim = { v: 3 as const, id: 'modern', name: 'Modern', extraEnvironmentVariables: [],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
       createdAt: 1, updatedAt: 1 };
     for (const query of [retained.id, retained.name]) {

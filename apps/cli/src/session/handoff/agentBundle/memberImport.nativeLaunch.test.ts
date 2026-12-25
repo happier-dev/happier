@@ -542,7 +542,7 @@ it.skipIf(process.platform !== 'linux').each([
       const source = imported.directSource;
       const launchHome = launch.agentLaunchMaterials?.environment[agentId === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'];
       expect(launchHome).toBeTruthy();
-      if (source.kind === 'claudeConfig' && source.projectId && agentId === 'claude') {
+      if (source.kind === 'claudeConfig' && typeof source.projectId === 'string' && agentId === 'claude') {
         expect(source.configDir).toBe(launchHome);
         await expect(readFile(join(launchHome!, 'projects', source.projectId, 'native.jsonl'), 'utf8')).resolves.toBe(transcript);
       } else if (source.kind === 'codexHome' && agentId === 'codex') {
@@ -612,7 +612,7 @@ it.skipIf(process.platform !== 'linux')('moves a guest\'s conversation to and fr
     if (!launch.ok) throw new Error(launch.result.errorMessage);
     onTestFinished(async () => { await launch.auth?.cleanupOnExit?.(); });
     const source = imported.directSource;
-    if (source.kind !== 'claudeConfig' || !source.projectId) throw new Error('Missing imported Claude project');
+    if (source.kind !== 'claudeConfig' || typeof source.projectId !== 'string' || typeof source.configDir !== 'string') throw new Error('Missing imported Claude project');
     expect(source.configDir).toBe(launch.agentLaunchMaterials?.environment.CLAUDE_CONFIG_DIR);
     await expect(readdir(join(home, '.claude/projects'))).resolves.toEqual(['owner']);
 
@@ -620,7 +620,7 @@ it.skipIf(process.platform !== 'linux')('moves a guest\'s conversation to and fr
     const leave = (file: string, from: Readonly<Record<string, string>>, conversation: string) => writeMemberSessionHandoffArtifact({
       member: runtime!, agentId: 'claude', materializationKey: sessionId, filePath: join(root, file), signal: member.context.signal,
       request: { sessionId: conversation, metadata: { externalSessionSource: { kind: 'claudeConfig', ...from } } } });
-    await leave('own.bin', { configDir: source.configDir!, projectId: source.projectId }, 'native');
+    await leave('own.bin', { configDir: source.configDir, projectId: source.projectId }, 'native');
     expect(await readSessionHandoffAgentBundleRecords(await readSessionHandoffAgentBundleFile(join(root, 'own.bin')))).toEqual([record]);
     await expect(leave('other.bin', { configDir: join(home, '.claude'), projectId: 'owner' }, 'private')).rejects.toThrow();
     expect(boundary.childFailure).toBeUndefined();

@@ -2593,7 +2593,7 @@ describe('bounded selected-page candidate hydration', () => {
             candidates: input.candidates.map(candidate => ({
                 remoteSessionId: candidate.remoteSessionId, title: 'Hydrated', cwd: '/project', messageCount: 4,
                 candidateIndexState: { ignored: Number.NaN }, updatedAtMs: -1,
-                get linkData() { throw new Error('ignored link data'); },
+                get linkData(): never { throw new Error('ignored link data'); },
             })),
         } })) });
         expect(wrapped.supportsCandidateHydration).toBe(true);

@@ -214,7 +214,7 @@ describe('createLazyExecutionRunHostRuntime', () => {
       deliverInput: ExecutionRunHostRuntime['deliverInput'];
       getRuntimeLifetimeSignal: ExecutionRunHostRuntime['getRuntimeLifetimeSignal'];
       cancel: () => Promise<void>;
-      subscribeMessages: ReturnType<typeof vi.fn>;
+      subscribeMessages: ExecutionRunHostRuntime['subscribeMessages'];
       dispose: () => Promise<void>;
     }) => void;
 
@@ -224,7 +224,7 @@ describe('createLazyExecutionRunHostRuntime', () => {
       deliverInput: ExecutionRunHostRuntime['deliverInput'];
       getRuntimeLifetimeSignal: ExecutionRunHostRuntime['getRuntimeLifetimeSignal'];
       cancel: () => Promise<void>;
-      subscribeMessages: ReturnType<typeof vi.fn>;
+      subscribeMessages: ExecutionRunHostRuntime['subscribeMessages'];
       dispose: () => Promise<void>;
     }>((resolve) => {
       resolveRuntime = resolve;
@@ -260,7 +260,7 @@ describe('createLazyExecutionRunHostRuntime', () => {
       deliverInput: ExecutionRunHostRuntime['deliverInput'];
       getRuntimeLifetimeSignal: ExecutionRunHostRuntime['getRuntimeLifetimeSignal'];
       cancel: () => Promise<void>;
-      subscribeMessages: ReturnType<typeof vi.fn>;
+      subscribeMessages: ExecutionRunHostRuntime['subscribeMessages'];
       dispose: () => Promise<void>;
     }) => void;
 
@@ -270,7 +270,7 @@ describe('createLazyExecutionRunHostRuntime', () => {
       deliverInput: ExecutionRunHostRuntime['deliverInput'];
       getRuntimeLifetimeSignal: ExecutionRunHostRuntime['getRuntimeLifetimeSignal'];
       cancel: () => Promise<void>;
-      subscribeMessages: ReturnType<typeof vi.fn>;
+      subscribeMessages: ExecutionRunHostRuntime['subscribeMessages'];
       dispose: () => Promise<void>;
     }>((resolve) => {
       resolveRuntime = resolve;

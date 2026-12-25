@@ -94,7 +94,7 @@ describe('service launch environment contribution activation', () => {
         const registry = await activatePluginRuntimeRegistry({ contributes, generation: 1,
             resolveActivationSource: target => target.pluginId === workbench.manifest.id
                 ? { kind: 'bundled', moduleId: '@happier-dev/plugins-database-workbench', load: async () => workbench }
-                : { kind: 'bundled', moduleId: '@acme/capture/daemon', load: async () => plugin },
+                : { kind: 'bundled', moduleId: '@acme/capture/daemon', load: async () => ({ manifest: plugin.manifest, activate: plugin.activate }) },
         });
         try {
             // Workbench's eager contributions already activate it. Capture remains dormant;

@@ -5,7 +5,7 @@ import { getBuiltInBackendProfile } from '@happier-dev/protocol/profiles/builtIn
 import { getHistoricalBuiltInAiLaunchProfileV1 } from '@happier-dev/protocol/profiles/historicalCompatibilityV1';
 
 const slim = {
-  v: 2 as const,
+  v: 3 as const,
   id: 'focused',
   name: 'Focused',
   extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: '1' }],

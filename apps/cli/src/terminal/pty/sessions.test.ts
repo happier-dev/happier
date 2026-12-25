@@ -483,7 +483,6 @@ it('settles an interactive holder terminal when its presenter exits during Stop'
   const pty = Object.assign(fixturePty, {
     terminateTree: async () => {
       fixturePty.emitExit({ exitCode: 0 });
-      return false;
     },
   });
   const manager = createTerminalPtySessionManager({ ptyProvider: { spawn: () => pty },
