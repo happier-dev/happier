@@ -23,11 +23,11 @@ import { automationActionIndexSelect, canProjectSharedAutomationTriggerSummary, 
     type AutomationActionIndexDefinition } from './automationActionIndex';
 import { emitAutomationUpsert, publishAutomationAssignmentResidencyChangesInTx, type AutomationAssignmentResidencyTarget } from './automationChangePublisher';
 import { isRunnableAutomationSchedule, projectStoredAutomationSchedule } from './automationSchedulingService';
-import type { AutomationListItem, AutomationTriggerItem } from './automationTypes';
+import type { AutomationListItem } from './automationTypes';
 import { readAssignedAutomationSourceTargets } from './automationEventStoredDefinitionService';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import type { ActionAutomationIndexSelectionV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import type { Prisma } from '@prisma/client';
+import type { AutomationTrigger, Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { ArtifactCoarseKindV1Schema, getArtifactTeamResourceStoredKindsV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -488,8 +488,9 @@ export async function readAutomationActorConsentReferencesInTx(tx: Tx, input: Re
     return [...references.values()];
 }
 
-type PublishedAutomationDefinition = AutomationActionIndexDefinition & Pick<AutomationListItem, 'deploymentEnvironmentId' | 'assignments'> & Readonly<{
-    triggers: readonly (AutomationActionIndexDefinition['triggers'][number] & Pick<AutomationTriggerItem,
+type PublishedAutomationDefinition = AutomationActionIndexDefinition & Pick<AutomationListItem, 'deploymentEnvironmentId'> & Readonly<{
+    assignments: readonly Pick<AutomationListItem['assignments'][number], 'machineId' | 'enabled'>[];
+    triggers: readonly (AutomationActionIndexDefinition['triggers'][number] & Pick<AutomationTrigger,
         'scheduleKind' | 'remainingOccurrences' | 'observationTransport' | 'watcherMachineId' | 'watcherMachineInstallationId'>)[];
 }>;
 

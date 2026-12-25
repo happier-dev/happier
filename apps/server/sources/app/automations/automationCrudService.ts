@@ -67,7 +67,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { AutomationOccurrenceEvidenceEqualityTagV1Schema, AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1, type AutomationStoredActionDefinitionRecipeV1, type AutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationTemplatePayloadV1Schema } from '@happier-dev/protocol/automations/automationTemplatePayloadV1';
-import { AutomationObservationOnlyDefinitionV1Schema, parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2, type AutomationManagedTargetV1, type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { AutomationObservationOnlyDefinitionV1Schema, AutomationStoredWorkflowDefinitionV2ReadSchema, parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2, type AutomationManagedTargetV1, type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { AUTOMATION_ACTION_TRIGGER_FIELDS_CLEARED, automationConsentReferenceSelect, decodeAutomationActionTriggerConfiguration, isAutomationConsentDefinition } from './automationActionTriggerConfiguration';
 import { normalizeAutomationActionTriggerWriteInTx, readAutomationActionDefinitionEnvelope,
@@ -1542,6 +1542,11 @@ const automationMigrationDefinitionSelect = {
             eventPluginId: true,
             eventLocalId: true,
             sourceSelectorId: true,
+            scheduleKind: true,
+            remainingOccurrences: true,
+            observationTransport: true,
+            watcherMachineId: true,
+            watcherMachineInstallationId: true,
         },
         orderBy: { id: "asc" },
     },
@@ -6006,7 +6011,7 @@ async function attachRetainedPreviewEnrollmentTx(tx: Tx, input: Readonly<{
     if (input.mode === 'plain') {
         if (retained.recipe.workflow.t !== 'plain') throw new AutomationValidationError('Retained preview content is unavailable');
         const address = receipt ? readDeploymentPreviewReceiptTemplateV1(readPlainAutomationPluginEventDefinition(row, trigger).sourceConfig)
-            : retained.recipe.workflow.v.deploymentPreview;
+            : AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(retained.recipe.workflow.v).data?.deploymentPreview;
         if (address?.serverId !== attachment.serverId || address.environmentId !== attachment.environmentId) {
             throw new AutomationValidationError('Preview attachment must preserve the retained Environment');
         }
@@ -6586,8 +6591,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             ...requestedLifecycleSourceScope(params.input.triggers.map(item => item.trigger), params.input.scopeSessionId),
             automationDefinitionWrite: { id: params.automationId, accountId: params.accountId,
                 workflowDefinitionId: params.input.workflowDefinitionId, scopeSessionId: params.input.scopeSessionId,
-                executionRecipe: params.input.executionRecipe,
-                triggers: params.input.triggers.flatMap(item => item.trigger ? [item.trigger] : []) },
+                executionRecipe: params.input.executionRecipe },
             machineIds: params.input.assignments.map(assignment => assignment.machineId) }, { intent: lockIntent });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,

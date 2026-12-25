@@ -7,7 +7,7 @@ import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
-import type { AutomationTriggerSummarySource, AutomationTriggerItem } from "./automationTypes";
+import type { AutomationTriggerSummarySource } from "./automationTypes";
 
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { readStoredSep3415DeliveryAttention, readStoredSep3415SubscriptionMetadata, type Sep3415StoredSubscriptionMetadataV1 } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
@@ -24,7 +24,7 @@ export type AutomationEventStatusProjection = Readonly<{
     durablePushEndpointMaterializationRef: PluginMachineMaterializationRefV1 | null;
 }>;
 
-type PluginEventTrigger = AutomationTriggerItem & Readonly<{ kind: "pluginEvent" }>;
+type PluginEventTrigger = AutomationTriggerSummarySource['triggers'][number] & Readonly<{ kind: "pluginEvent" }>;
 
 type CatalogStatusLookup = Readonly<{
     triggerId: string;

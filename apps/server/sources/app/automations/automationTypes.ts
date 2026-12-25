@@ -256,7 +256,9 @@ export type AutomationListItem = Readonly<{
 }>;
 
 /** Batched status projection needs identity and public trigger facts, never recipe content. */
-export type AutomationTriggerSummarySource = Pick<AutomationListItem, 'id' | 'accountId' | 'enabled' | 'triggers'>;
+export type AutomationTriggerSummarySource = Pick<AutomationListItem, 'id' | 'accountId' | 'enabled'> & Readonly<{
+    triggers: readonly Omit<AutomationTriggerItem, 'definitionEnvelope'>[];
+}>;
 
 export type AutomationTriggerItem = Readonly<AutomationActionTriggerColumns & {
     id: string;
@@ -284,11 +286,8 @@ export type AutomationTriggerItem = Readonly<AutomationActionTriggerColumns & {
     watcherMachineInstallationId: string | null;
     watcherPluginId: string | null;
     watcherMaterializationId: string | null;
-    /**
-     * The trigger's private definition envelope. Present on full definition
-     * reads; the list-specific read intentionally never loads it.
-     */
-    definitionEnvelope?: string | null;
+    /** The trigger's private definition envelope. Every definition read selects it. */
+    definitionEnvelope: string | null;
     schedulePolicyEnvelope?: string | null;
     sessionLifecycleEventsJson: string | null;
     sessionLifecycleFilterJson: string | null;

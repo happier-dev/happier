@@ -13,10 +13,9 @@ import {
     projectAutomationOccurrenceState,
     isTerminalAutomationRunState,
     type AutomationTriggerSummarySource,
-    type AutomationTriggerItem,
 } from "./automationTypes";
 
-type SessionLifecycleTrigger = AutomationTriggerItem & Readonly<{
+type SessionLifecycleTrigger = AutomationTriggerSummarySource['triggers'][number] & Readonly<{
     kind: "sessionLifecycle";
 }>;
 

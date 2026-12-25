@@ -28,6 +28,7 @@ import type {
     AutomationRunV3ListItem,
     AutomationTargetType,
     AutomationTriggerItem,
+    AutomationTriggerSummarySource,
 } from "./automationTypes";
 import { projectAutomationOccurrenceState } from "./automationTypes";
 import { projectStoredAutomationSchedule } from "./automationSchedulingService";
@@ -62,7 +63,7 @@ function targetTypeV3(targetType: AutomationTargetType | null) {
 
 
 function triggerProjection(
-    trigger: AutomationTriggerItem,
+    trigger: AutomationTriggerSummarySource['triggers'][number] & Partial<Pick<AutomationTriggerItem, 'definitionEnvelope'>>,
     statuses: ReadonlyMap<string, AutomationEventStatusProjection>,
     lifecycleStatuses: ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus>,
     includeDefinition: boolean,
@@ -152,7 +153,7 @@ function triggerProjection(
 
 /** Selected summaries reuse the trigger owner without accepting any private-definition mode. */
 export function toAutomationTriggerSummaryProjection(
-    trigger: AutomationTriggerItem,
+    trigger: AutomationTriggerSummarySource['triggers'][number],
     statuses: ReadonlyMap<string, AutomationEventStatusProjection>,
     lifecycleStatuses: ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus>,
 ) {

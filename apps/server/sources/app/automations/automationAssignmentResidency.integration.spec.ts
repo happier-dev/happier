@@ -6,6 +6,7 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/pr
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { buildMachineAutomationAssignmentResidencyChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 
+import { migrateAutomationAccountEncryptionInTx } from './automationCrudService';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { setAccountStatusInTx } from '@/app/home/governance/accountLifecycle';
@@ -198,6 +199,25 @@ describe('Machine Automation residency', () => {
                 expect((await read()).json()).toMatchObject({ assignments: [], hasAdditionalAssignmentResidency: true });
             },
         );
+    });
+
+    it("withdraws residency from a foreign Machine when an encryption change clears the Automations", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId);
+        const { accountId: requesterAccountId } = await createAccountWithMachine(randomUUID());
+        const automation = await createAutomationWithAssignments({
+            accountId: requesterAccountId, machineIds: [machineId], name: 'Cleared schedule',
+        });
+        await db.automationTrigger.create({ data: { automationId: automation.id, kind: 'schedule',
+            enabled: true, scheduleKind: 'interval', everyMs: 60_000, nextRunAt: new Date(Date.now() + 60_000) } });
+
+        expect(await inTx(tx => migrateAutomationAccountEncryptionInTx({
+            tx, accountId: requesterAccountId, toMode: 'e2ee', directive: { action: 'clear' },
+        }))).toEqual({ status: 'applied' });
+
+        expect(await db.accountChange.findFirst({ where: { accountId, kind: 'account',
+            entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1(machineId) }, select: { hint: true } }))
+            .toEqual({ hint: null });
     });
 
     it("withdraws erased Automation residency from retained foreign Machines", async () => {
