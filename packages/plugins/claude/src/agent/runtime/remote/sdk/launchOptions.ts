@@ -22,6 +22,7 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
     mcpServers: ClaudeAgentSdkTurnOperationsParams['mcpServers'];
     skillOverrides: Readonly<Record<string, 'off'>>;
     resolvePermission: NonNullable<QueryOptions['canCallTool']>;
+    onMcpElicitation: QueryOptions['onMcpElicitation'] | null;
     getOAuthToken: QueryOptions['getOAuthToken'] | null;
 }>): Readonly<{ options: QueryOptions; launchEffort: string | null }> {
     const { sandbox, ...advancedOptions } = params.advancedOptions ?? {};
@@ -62,6 +63,7 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
             ],
             ...(settingsJson ? { settingsJson } : {}),
             ...(params.unlistedTools !== 'deny' || !state.hookPluginDir ? { canCallTool: state.resolvePermission } : {}),
+            ...(state.onMcpElicitation ? { onMcpElicitation: state.onMcpElicitation } : {}),
             ...(state.getOAuthToken ? { getOAuthToken: state.getOAuthToken } : {}),
             ...advancedOptions,
             ...(params.enableFileCheckpointing ? { enableFileCheckpointing: true } : {}),

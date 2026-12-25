@@ -100,6 +100,12 @@ export interface CanCallToolCallback {
     }): Promise<PermissionResult>;
 }
 
+/** A question of an MCP server, as Claude sends it on its control channel. */
+export interface McpElicitationCallback {
+    (request: Readonly<Record<string, unknown>>, options: Readonly<{ requestId: string; signal: AbortSignal }>):
+        Promise<Readonly<{ action: 'accept' | 'decline' | 'cancel'; content?: unknown }>>;
+}
+
 export interface GetOAuthTokenCallback {
     (options: { signal: AbortSignal }): Promise<string | null>;
 }
@@ -131,6 +137,7 @@ export interface QueryOptions extends ClaudeRemoteAdvancedOptions {
     strictMcpConfig?: boolean;
     settingSources?: readonly ClaudeSettingSourceV2[];
     canCallTool?: CanCallToolCallback;
+    onMcpElicitation?: McpElicitationCallback;
     getOAuthToken?: GetOAuthTokenCallback;
     /** Await the admitted host Turn witness at native UserPromptSubmit, before generation. */
     beforePromptGeneration?: (options: Readonly<{ signal: AbortSignal }>) => Promise<void>;

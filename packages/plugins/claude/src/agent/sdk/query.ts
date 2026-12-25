@@ -10,6 +10,7 @@ import { createClaudeManagedMcpPolicyConflictError, createClaudeMcpConfigUnavail
 
 import type {
     CanCallToolCallback,
+    McpElicitationCallback,
     GetOAuthTokenCallback,
     PermissionResult,
     QueryOptions,
@@ -983,7 +984,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private async processControlRequest(
         record: ControlRequestRecord,
         signal: AbortSignal,
-    ): Promise<PermissionResult | OAuthTokenRefreshResult | Readonly<Record<string, never>>> {
+    ): Promise<PermissionResult | OAuthTokenRefreshResult | Awaited<ReturnType<McpElicitationCallback>> | Readonly<Record<string, never>>> {
         if (record.request.subtype === 'hook_callback') {
             const onSessionHook = this.config.options?.onSessionHook;
             if (!onSessionHook || record.request.callback_id !== CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID || !isRecord(record.request.input)) {
@@ -1022,6 +1023,11 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 ...(agentId ? { agentId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
             });
+        }
+        if (record.request.subtype === 'elicitation') {
+            // Claude's own SDK also declines a question nobody here can show.
+            return await this.config.options?.onMcpElicitation?.(record.request, { requestId: record.request_id, signal })
+                ?? { action: 'decline' };
         }
         throw new Error(`Unsupported control request subtype: ${record.request.subtype}`);
     }

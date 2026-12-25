@@ -814,6 +814,25 @@ describe('Claude plugin SDK query', () => {
         });
     });
 
+    it.each([true, false])('hands the question of an MCP server to its reader and otherwise declines it (reader %s)', async (hasReader) => {
+        const { ctx, spawnClient, stream } = createContextFixture();
+        const elicit = vi.fn(async () => ({ action: 'accept' as const, content: { region: 'west' } }));
+        const running = query(ctx, { prompt: prompt(), options: hasReader ? { onMcpElicitation: elicit } : {} });
+        const request = { subtype: 'elicitation', mcp_server_name: 'records', message: 'Which region?', mode: 'form',
+            requested_schema: { type: 'object', properties: { region: { type: 'string' } } } };
+        try {
+            await spawnClient.mock.results[0]?.value;
+            await stream.emit({ type: 'control_request', request_id: 'question-1', request });
+            if (hasReader) expect(elicit).toHaveBeenCalledWith(request, { requestId: 'question-1', signal: expect.any(AbortSignal) });
+            expect(stream.written).toContainEqual({ type: 'control_response', response: {
+                subtype: 'success', request_id: 'question-1',
+                response: hasReader ? { action: 'accept', content: { region: 'west' } } : { action: 'decline' },
+            } });
+        } finally {
+            await running.dispose();
+        }
+    });
+
     it('acknowledges live permission controls and rejects provider failure or disposal', async () => {
         const { ctx, stream } = createContextFixture();
         const sdkQuery = query(ctx, { prompt: prompt() });

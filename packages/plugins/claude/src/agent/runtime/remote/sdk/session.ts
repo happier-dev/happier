@@ -16,7 +16,7 @@ import {
     type SessionContextUsageSnapshotV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isAsyncSubagentLaunchToolResult, isGenericSubagentToolName } from '@happier-dev/plugin-sdk/sessions/subagents';
-import { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService, type AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeMcpUsageWitness, type ClaudeMcpNativeInventory } from './mcpUsage.js';
 import { createClaudeBackgroundTaskCauses, startsClaudeRun, type ClaudeBackgroundTaskCauses } from './backgroundTaskCauses.js';
 import { createClaudeSkillUsageWitness } from './skillUsage.js';
@@ -62,6 +62,7 @@ import { ClaudeSdkQuery, type ClaudeSdkPromptTransportOutcome } from '../../../s
 import { isClaudeEmptyTaskNotificationResult, readClaudeStartedUserMessageUuids } from '../../../sdk/promptSettlement.js';
 import type {
     CanCallToolCallback,
+    McpElicitationCallback,
     PermissionResult,
     QueryOptions,
     SDKAssistantMessage,
@@ -210,7 +211,11 @@ export type ClaudeAgentSdkSessionContext = ClaudeAgentSdkContextBase & Readonly<
         transcripts: ClaudeUnifiedTerminalContext['agentRuntime']['transcripts'];
         accountUsage: ClaudeUnifiedTerminalContext['agentRuntime']['accountUsage'];
     }>;
-    sessions: ClaudeUnifiedTerminalContext['sessions'];
+    sessions: Readonly<{
+        current: ClaudeUnifiedTerminalContext['sessions']['current'] & Readonly<{
+            mcp?: Pick<NonNullable<AgentSessionRuntimeContext['services']['sessions']['current']>['mcp'], 'elicit'>;
+        }>;
+    }>;
 }>;
 
 export type ClaudeAgentSdkExecutionRunContext = ClaudeAgentSdkContextBase & Readonly<{
@@ -1741,7 +1746,7 @@ export function createClaudeAgentSdkTurnOperations(
             skills: currentSkills, permissionMode: currentPermissionMode, workspaceWrites: currentWorkspaceWrites,
             modelId: currentModelId, providerModel: currentProviderModel, fallbackModel: currentFallbackModel,
             effort: currentEffort, ultracode: currentUltracode, hookPluginDir, mcpServers, skillOverrides,
-            resolvePermission, getOAuthToken: getClaudeSdkOAuthToken,
+            resolvePermission, onMcpElicitation, getOAuthToken: getClaudeSdkOAuthToken,
         });
     }
 
@@ -2098,6 +2103,23 @@ export function createClaudeAgentSdkTurnOperations(
         }
         return providerSessionId ?? readString(params.happierSessionId) ?? 'claude-agent-sdk';
     }
+
+    const sessionMcp = sessionContext?.sessions.current.mcp;
+    const onMcpElicitation: McpElicitationCallback | null = sessionMcp ? async (request, { requestId, signal }) => {
+        const prompt = readString(request.message);
+        const result = await sessionMcp.elicit({
+            requestId,
+            serverName: readString(request.mcp_server_name) ?? 'MCP server',
+            toolName: 'elicitation',
+            input: request,
+            ...(prompt ? { prompt } : {}),
+            ...(request.mode !== 'url' && request.requested_schema !== undefined ? { schema: request.requested_schema } : {}),
+        }, { signal });
+        if (result.status === 'accepted') {
+            return { action: 'accept', ...(request.mode === 'url' ? {} : { content: result.content ?? {} }) };
+        }
+        return { action: result.status === 'declined' ? 'decline' : 'cancel' };
+    } : null;
 
     async function resolvePermission(
         toolName: string,

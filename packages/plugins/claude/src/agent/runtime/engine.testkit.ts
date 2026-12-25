@@ -617,6 +617,7 @@ export function createPluginContextFixture(
     settingsValues?: Readonly<Record<string, unknown>>;
     sessionHooks?: unknown;
     sessionPermissions?: unknown;
+    sessionMcp?: unknown;
     sessionWriteAgentState?: unknown;
     sessionWriteStateField?: unknown;
     sessionPublishWorkflowHeadline?: unknown;
@@ -655,6 +656,7 @@ export function createPluginContextFixture(
   });
   const currentSession = {
     permissions: sessionPermissions,
+    ...(extras?.sessionMcp ? { mcp: extras.sessionMcp } : {}),
     ...(extras?.sessionWriteAgentState ? { writeAgentState: extras.sessionWriteAgentState } : {}),
     writeStateField: extras?.sessionWriteStateField ?? vi.fn(async () => undefined),
     workflowActivity: {

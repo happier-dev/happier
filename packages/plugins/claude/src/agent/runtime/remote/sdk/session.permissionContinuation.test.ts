@@ -10,9 +10,42 @@ import { createClaudeNativePermissionEngine } from '../../../permissions/nativeP
 import type { PermissionResult } from '../../../sdk/types.js';
 import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../engine.testkit.js';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
+import { createClaudeNativeAgentSdkContext } from '../../nativeServices.js';
 import { createClaudeAgentSdkTurnOperations } from './session.js';
 
 describe('Claude SDK tool permission continuation', () => {
+  it.each([
+    { result: { status: 'accepted', decision: 'approved', content: { region: 'west' } }, answer: { action: 'accept', content: { region: 'west' } } },
+    { result: { status: 'declined', decision: 'denied' }, answer: { action: 'decline' } },
+    { result: { status: 'cancelled', decision: 'abort' }, answer: { action: 'cancel' } },
+    { url: true, result: { status: 'accepted', decision: 'approved' }, answer: { action: 'accept' } },
+  ])('shows the person what an MCP server asks and returns $answer.action', async ({ url, result, answer }) => {
+    const exec = createSdkExecFixture();
+    const elicit = vi.fn(async () => result);
+    // The host's Session reaches Claude through the same adapter as in the product.
+    const { mcp } = createClaudeNativeAgentSdkContext({
+      services: { logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, exec: {}, sessions: { current: { mcp: { elicit } } } },
+      session: { services: {} },
+    } as unknown as AgentSessionRuntimeContext).sessions.current;
+    const operations = createClaudeAgentSdkTurnOperations({
+      ctx: createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service, sessionMcp: mcp }),
+      directory: '/tmp/claude-mcp-question', launchEnv: {}, happierSessionId: 'mcp-question', permissionMode: 'default',
+    });
+    const schema = { type: 'object', properties: { region: { type: 'string' } } };
+    try {
+      operations.beginProviderTurn('turn-1');
+      await operations.sendProviderTurnPrompt('Ask the server');
+      await exec.emit({ type: 'control_request', request_id: 'question-1', request: { subtype: 'elicitation', mcp_server_name: 'records',
+        message: 'Which region?', ...(url ? { mode: 'url', url: 'https://records.example/sign-in' } : { mode: 'form', requested_schema: schema }) } });
+      await vi.waitFor(() => expect(exec.written).toContainEqual({ type: 'control_response', response: {
+        subtype: 'success', request_id: 'question-1', response: answer } }));
+      expect(elicit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: 'question-1', serverName: 'records', prompt: 'Which region?',
+        ...(url ? { input: expect.objectContaining({ url: 'https://records.example/sign-in' }) } : { schema }) }), { signal: expect.any(AbortSignal) });
+    } finally {
+      await operations.disposeProviderSession();
+    }
+  });
+
   it.each([
     { scenario: 'Read-only title refusal', mode: 'read-only', behavior: 'deny', choiceId: null, interrupt: false },
     { scenario: 'allowed title change', mode: 'default', behavior: 'allow', choiceId: null, interrupt: false },

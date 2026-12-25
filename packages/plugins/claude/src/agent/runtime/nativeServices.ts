@@ -248,6 +248,7 @@ export function createClaudeNativeAgentSdkContext(
     sessions: {
       current: {
         ...(currentSession?.media ? { media: currentSession.media } : {}),
+        ...(currentSession?.mcp ? { mcp: currentSession.mcp } : {}),
         auth: {
           services: {
             async refreshRuntimeAuth(request, options) {
