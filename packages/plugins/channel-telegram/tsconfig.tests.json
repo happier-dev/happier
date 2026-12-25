@@ -3,6 +3,7 @@
   "compilerOptions": {
     "noEmit": true,
     "incremental": false,
+    "types": ["node"],
     // The test tree deliberately reaches sibling workspace sources through the
     // shared testkits, so the published `src` root cannot contain the program.
     "rootDir": "../../.."
