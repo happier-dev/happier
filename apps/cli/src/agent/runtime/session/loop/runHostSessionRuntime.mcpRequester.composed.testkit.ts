@@ -1,3 +1,4 @@
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { ApiClient } from '@/api/api';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { StoredCredentials } from '@/persistence';
@@ -203,7 +204,15 @@ export async function startMcpRequesterParent(input: Readonly<{
       },
       submitUserPrompt(text: string, permissionMode: 'default' | 'yolo' = 'default') {
         if (!parent?.messageQueue) throw new Error('Host prompt queue is unavailable');
-        parent.messageQueue.push({ text, localId: crypto.randomUUID(), userMessageSeq: 1 }, { permissionMode });
+        // The Home's receipt names who typed a message; intake hands that on with it.
+        const localId = crypto.randomUUID();
+        const { sessionId } = liveSession;
+        const serverId = liveSession.getServerIdentityId();
+        const accountId = readAccountIdFromToken(input.credentials.token);
+        const actionRequestAttributionV1 = serverId && accountId
+          ? { requestRef: localId, requester: { serverId, accountId }, persona: { serverId, sessionId }, origin: null } : undefined;
+        parent.messageQueue.push({ text, localId, userMessageSeq: 1, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) },
+          { permissionMode, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) });
       },
       async submitNativePrompt(text: string) {
         if (!startedRuntime) throw new Error('Native Session runtime is unavailable');

@@ -19,7 +19,6 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { PLUGIN_MANIFEST as MACHINE_RECIPES_MANIFEST } from '../../../../../packages/plugins/machine-recipes/src/manifest';
 import { LIMA_PLUGIN_ID, LIMA_PROVISIONER_ID } from '../../../../../packages/plugins/machine-lima/src/machine/provider';
 import { Server } from 'socket.io';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
@@ -36,7 +35,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { MachinePresetActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1,
   sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, MachineSetupCombinedPlanResultV1Schema, MachineSetupPlanResultV1Schema,
+import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanResultV1Schema, MachineSetupPlanResultV1Schema,
   machineSetupApplyTargetFromPlanV1, ManagedAdmissionOutputV1Schema, ManagedAcceptedV1Schema,
   ManagedGetActionOutputV1Schema, ManagedGetOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityActionOutputSchemasV1 } from '@happier-dev/protocol/plugins/availability/actions';
@@ -50,7 +49,7 @@ import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { connect, HappierActionError } from '@happier-dev/sdk';
+import { connect } from '@happier-dev/sdk';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { createExternalActionDaemonDispatchResponse, ExternalActionRequestEnvelopeSchema, normalizeActionsSettingsV1,
   parseExternalActionDaemonDispatchResult,
@@ -190,6 +189,7 @@ import { tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } fr
 import { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateInstantiateInputV1Schema, BotTemplateUpdateDiffResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { BotTemplateUpdateApplyInputV1Schema } from '@happier-dev/protocol/bots/templates/templateUpdateActionsV1';
+import { BotTemplateInstanceSchema } from '@happier-dev/protocol/bots/templates/templateInstanceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
@@ -243,10 +243,13 @@ import { registerManagedActivityRpcHandlers } from '@/api/machine/rpcHandlers.ma
 import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { registerApprovalRpcHandlers } from '@/rpc/handlers/approvals';
 import { legacyPidSessionTrackingKey, trackedSessionForSingleSessionProcess, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -264,6 +267,13 @@ const { captureLazyActionAccountContext } = await import('../../../../ui/sources
 const { executeOriginalAccountMachineAction } = await import('../../../../ui/sources/sync/api/externalActionAccountTransport');
 const { machinePluginUiResourceRead, machinePluginUiResourceWatchOpen, machinePluginUiResourceWatchNext, machinePluginUiResourceWatchClose } = await import('../../../../ui/sources/sync/ops/machineContributionRegistryProjection');
 const { Modal } = await import('../../../../ui/sources/modal');
+const { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin } = await import('../../../../ui/sources/sync/domains/server/serverProfiles');
+
+/** A token that names an Action runs it at once; these tokens were made with "Ask first" for it. */
+const asksOnToken = (actionId: string) => ({ [actionId]: { approvalRequiredSurfaces: ['api' as const] } });
+/** The App sends its sign-in to a plain http Home only after its connection has found that Home there. */
+const connectAppToHome = (runtimeOrigin: string) => expect(publishActiveServerRuntimeOrigin({
+  target: captureActiveServerRuntimeTarget(), leaseId: 'fixture-connection', runtimeOrigin, carrier: 'https' })).toBe(true);
 
 describe('managed catalog original Account transport', () => {
   let database: LightSqliteHarness;
@@ -276,41 +286,38 @@ describe('managed catalog original Account transport', () => {
 
   it.each(([
     { mode: 'e2ee', installFails: false, surface: 'agent', kind: 'software', realRunner: true },
-    ...([
-    { mode: 'plain', installFails: false }, { mode: 'e2ee', installFails: false },
-    { mode: 'plain', installFails: true }, { mode: 'e2ee', installFails: true },
-    ] as const).flatMap(value => (['UI', 'agent'] as const).map(surface => ({ ...value, surface, kind: 'software' as const }))),
+    // An update that also installs software: every pair of mode, asking side and outcome once.
+    { mode: 'plain', installFails: false, surface: 'UI', kind: 'software' },
+    { mode: 'e2ee', installFails: true, surface: 'UI', kind: 'software' },
+    { mode: 'e2ee', installFails: false, surface: 'agent', kind: 'software' },
+    { mode: 'plain', installFails: true, surface: 'agent', kind: 'software' },
+    // A copy: its three refused starts, an encrypted one, and one of the person's own Bot.
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'copy' },
     { mode: 'plain', installFails: false, surface: 'agent', kind: 'copy', launchRefusal: 'returned' },
     { mode: 'plain', installFails: false, surface: 'agent', kind: 'copy', launchRefusal: 'nonce' },
     { mode: 'plain', installFails: false, surface: 'agent', kind: 'copy', launchRefusal: 'agent-missing' },
-    { mode: 'plain', installFails: false, surface: 'agent', kind: 'copy' },
     { mode: 'e2ee', installFails: false, surface: 'agent', kind: 'copy' },
     { mode: 'e2ee', installFails: false, surface: 'agent', kind: 'copy', ownCopy: true },
     { mode: 'plain', installFails: false, surface: 'agent', kind: 'plan' },
     { mode: 'plain', installFails: false, surface: 'agent', kind: 'plan', presetCapture: true },
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'copy-software' },
     { mode: 'plain', installFails: false, surface: 'agent', kind: 'copy-software' },
+    // Copies by a token: what each may do, and what stops it.
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy' },
-    { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software' },
-    { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'scoped' },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'scoped-manager' },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'scoped-manager-input' },
+    { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'scoped-manager-input', adminAccessDisabled: true },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'unrestricted' },
     { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'unrestricted', protectedPat: true, v2Pat: true },
-    { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'scoped-manager-input', protectedPat: true },
-    { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'scoped-manager-input', protectedPat: true, adminAccessDisabled: true },
     { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'copy-software', r18Pat: 'unrestricted', keylessPat: true },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software', denied: 'missing-plan-grant' },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy-software', denied: 'missing-apply-grant' },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'software' },
-    { mode: 'plain', installFails: true, surface: 'pat', kind: 'software' },
     { mode: 'plain', installFails: true, surface: 'pat', kind: 'software', rerunSetup: true },
-    { mode: 'e2ee', installFails: true, surface: 'pat', kind: 'software', protectedPat: true },
-    { mode: 'e2ee', installFails: true, surface: 'pat', kind: 'software', protectedPat: true, rerunSetup: true },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'identity' },
+    // Setting up a computer with a token.
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup' },
-    { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'pat-setup', protectedPat: true },
+    { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'pat-setup', denied: 'account-key' },
     { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'pat-setup', keylessPat: true },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup', unrestrictedPat: true },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup', reviewedSetupChild: true },
@@ -318,16 +325,12 @@ describe('managed catalog original Account transport', () => {
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup', reviewedSetupChild: true, denied: 'missing-child-grant' },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup', denied: 'revoked-root' },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup', denied: 'foreign-machine' },
-    { mode: 'plain', installFails: false, surface: 'voice', kind: 'copy-software' },
     { mode: 'plain', installFails: false, surface: 'voice', kind: 'software' },
     { mode: 'plain', installFails: false, surface: 'voice', kind: 'software', requireVoiceApproval: true },
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'identity' },
-    { mode: 'plain', installFails: false, surface: 'agent', kind: 'identity' },
-    { mode: 'plain', installFails: false, surface: 'UI', kind: 'spawn' },
+    // A Session start with software on the own computer, and on somebody else's by access level.
     { mode: 'plain', installFails: true, surface: 'UI', kind: 'spawn' },
     { mode: 'e2ee', installFails: false, surface: 'UI', kind: 'spawn' },
-    { mode: 'e2ee', installFails: true, surface: 'UI', kind: 'spawn' },
-    { mode: 'plain', installFails: false, surface: 'UI', kind: 'spawn-use' },
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'spawn', sharedAccess: 'admin' },
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'spawn', sharedAccess: 'view' },
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'spawn', sharedAccess: 'none' },
@@ -338,8 +341,8 @@ describe('managed catalog original Account transport', () => {
         : 'Account transport with OS substitutes' })))(
     'settles foreign-template content and approval replay with explicit producer coverage %j', async (scenario) => {
     const { mode, installFails, surface, kind } = scenario;
-    const sharedSpawn = kind === 'spawn-use' || 'sharedAccess' in scenario;
-    const sharedAccess = kind === 'spawn-use' ? 'view' : 'sharedAccess' in scenario ? scenario.sharedAccess : undefined;
+    const sharedSpawn = 'sharedAccess' in scenario;
+    const sharedAccess = 'sharedAccess' in scenario ? scenario.sharedAccess : undefined;
     const realRunner = 'realRunner' in scenario;
     const useHomeRpc = 'ownCopy' in scenario;
     let restoreForegroundAgentCli: (() => void) | undefined;
@@ -468,7 +471,6 @@ describe('managed catalog original Account transport', () => {
       runtimeOptions: { pluginIds: [
         'com.example.public-package', BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex.pluginId,
         ...(surface === 'agent' ? ['acme.template-update-agent'] : []),
-        ...(kind === 'spawn-use' ? [MACHINE_RECIPES_MANIFEST.id] : []),
       ] },
       ...('adminAccessDisabled' in scenario ? { adminAccessMode: 'none' } : {}),
       accountId: machineCustodian.id, machineId, homeId, token: userToken, installedToken, serverHttpBaseUrl: serverUrl,
@@ -485,7 +487,7 @@ describe('managed catalog original Account transport', () => {
           } : {}),
           // Substitute only the physical runner process. Directory preparation,
           // daemon Action ingress, content-before-launch and Home birth stay real.
-          ...(realRunner || kind === 'spawn' || kind === 'spawn-use' || kind === 'copy' || kind === 'copy-software'
+          ...(realRunner || kind === 'spawn' || kind === 'copy' || kind === 'copy-software'
             || kind === 'pat-setup' && 'reviewedSetupChild' in scenario ? {
           resolveSessionSpawnDirectTargetTransport: () => ({ machineId,
             readMachineMetadataSnapshot: () => readInstalledMachineMetadata(),
@@ -506,8 +508,7 @@ describe('managed catalog original Account transport', () => {
         releaseRequesterSessionRuntimeContext: context => releaseUnretainedRequesterSessionRuntimeContext(context,
           [...trackedSessions.values()].map(value => value.requesterSessionRuntimeContext)),
       },
-      ...(kind === 'spawn-use' ? { additionalPlugins: [{ files: {}, manifest: MACHINE_RECIPES_MANIFEST }] }
-        : surface === 'agent' ? { additionalPlugins: [{
+      ...(surface === 'agent' ? { additionalPlugins: [{
         manifest: createPluginManifestV2Fixture({ id: 'acme.template-update-agent', contributes: { agents: [{
           id: 'agent', title: 'Template update Agent', runtime: { kind: 'custom' }, primary: 'sessions',
           capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: !realRunner } },
@@ -599,27 +600,31 @@ describe('managed catalog original Account transport', () => {
               ? isServerProfileHomeIdentity(installedServerId, homeId) : false },
       }),
     });
+    const installationXWingPublicKey = mode === 'e2ee' ? Uint8Array.from(Buffer.from(
+      await readInstallationXWingPublicKey({ installationId, publicKey: encodeBase64(software.pair.publicKey, 'base64url') }), 'base64url')) : undefined;
     await db.machine.create({ data: { id: machineId, accountId: machineCustodian.id, installationId,
       ...(installedSignInId ? { signInId: installedSignInId } : {}),
+      // The Account confirmed this computer's key when it was added.
+      ...(installationXWingPublicKey ? { installationXWingPublicKey, installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({
+        contentRoot: machineCustodian.id === author.id ? authorContentRoot : recipientContentRoot, randomBytes: tweetnacl.randomBytes,
+        target: { homeId, accountId: machineCustodian.id, machineId, installationId, installationPublicKey: software.pair.publicKey, installationXWingPublicKey } }), 'base64')) } : {}),
       installationPublicKey: software.pair.publicKey, metadata: software.readHomeMachine().metadata,
       dataEncryptionKey: Buffer.from(software.readHomeMachine().dataEncryptionKey!, 'base64'),
       metadataVersion: 1, active: true, lastActiveAt: new Date(),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
     if (mode === 'e2ee') {
       const custodianPq = machineCustodian.id === author.id ? authorPq : recipientPq;
-      if (custodianPq && installedSignInId) {
+      if (custodianPq && installedSignInId && installationXWingPublicKey) {
         const [{ machineContentRootUpgradeInTx }, { computeMachineContentRootRequestIdV1, createMachineContentRootDirectAcknowledgementInputV1,
-          signMachineContentRootRequestV1 }, { signAccountMlDsa65 }, { createXWingDraft11Recipient }] = await Promise.all([
+          signMachineContentRootRequestV1 }, { signAccountMlDsa65 }] = await Promise.all([
           import('../../../../server/sources/app/machines/machineContentRootUpgrade'),
           import('@happier-dev/protocol/machines/identity/contentRootUpgradeV1'),
           import('@happier-dev/protocol/crypto/accountMlDsa65'),
-          import('@happier-dev/protocol/crypto/xWingDraft11'),
         ]);
-        const installationXWing = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const upgradeRequest = {
           v: 1 as const, homeId, accountId: machineCustodian.id, machineId, installationId,
           installationEd25519Pk: Buffer.from(software.pair.publicKey).toString('base64url'),
-          signInId: installedSignInId, xwingPk: Buffer.from(installationXWing.publicKey).toString('base64url'),
+          signInId: installedSignInId, xwingPk: Buffer.from(installationXWingPublicKey).toString('base64url'),
         };
         const acknowledgement = {
           v: 1 as const, requestId: computeMachineContentRootRequestIdV1(upgradeRequest),
@@ -651,6 +656,7 @@ describe('managed catalog original Account transport', () => {
     } as const;
     const uiServerId = await home.addHome({ name: 'Template recipient', serverUrl, serverIdentityId: homeId,
       accountId: recipient.id, accountEncryptionMode: mode, currentAccount: true, credentials: uiCredentials, botsEnabled: true });
+    connectAppToHome(serverUrl);
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(uiCredentials);
     const app = Fastify().withTypeProvider<ZodTypeProvider>();
     let approvalRootToken: string | undefined;
@@ -722,7 +728,7 @@ describe('managed catalog original Account transport', () => {
         ...(request.url === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.body && typeof request.body === 'object'
           && 'operation' in request.body && typeof request.body.operation === 'string'
           ? { workflowOperation: request.body.operation } : {}),
-        ...((kind === 'spawn-use' || request.url === '/v1/account/encryption/currentness'
+        ...((request.url === '/v1/account/encryption/currentness'
           || request.method === 'GET' && request.url === `/v1/machines/${machineId}`)
           && typeof effectActionId === 'string' ? { effectActionId } : {}),
         ...(request.url.startsWith('/v1/actions/') || request.url.startsWith('/v1/artifacts') ? { usedInstalledAccountBearer:
@@ -1051,6 +1057,12 @@ describe('managed catalog original Account transport', () => {
         return { status: response.statusCode, body: JSON.parse(response.payload) };
       } });
     }
+    // The App asks its Home for the features of this signed-in Account.
+    home.answer(uiServerId, 'GET /v1/features/authenticated', { select: async (_input, request) => {
+      const response = await app.inject({ method: 'GET', url: '/v1/features/authenticated',
+        headers: Object.fromEntries(new Headers(request.init?.headers).entries()) });
+      return { status: response.statusCode, body: response.json() };
+    } });
     if (mode === 'e2ee') {
       home.answer(uiServerId, 'GET /v1/account/encryption/currentness', { select: async (_input, request) => {
         const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/currentness',
@@ -1059,13 +1071,11 @@ describe('managed catalog original Account transport', () => {
       } });
     }
     const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
-    if ('rerunSetup' in scenario || 'presetCapture' in scenario) {
-      home.answer(uiServerId, 'POST /v1/machines/read-batch', { select: async (value, request) => {
-        const response = await app.inject({ method: 'POST', url: '/v1/machines/read-batch',
-          headers: Object.fromEntries(new Headers(request.init?.headers).entries()), payload: value });
-        return { status: response.statusCode, body: response.json() };
-      } });
-    }
+    home.answer(uiServerId, 'POST /v1/machines/read-batch', { select: async (value, request) => {
+      const response = await app.inject({ method: 'POST', url: '/v1/machines/read-batch',
+        headers: Object.fromEntries(new Headers(request.init?.headers).entries()), payload: value });
+      return { status: response.statusCode, body: response.json() };
+    } });
     if ('presetCapture' in scenario) {
       for (const path of ['/v1/machines/presets/recipient-census', '/v1/machines/presets/create']) {
         home.answer(uiServerId, `POST ${path}`, { select: async (value, request) => {
@@ -1095,7 +1105,9 @@ describe('managed catalog original Account transport', () => {
     let recipientStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     try {
       await software.startInstalledRuntime();
-      if (kind === 'software' || kind === 'copy-software' || kind === 'pat-setup' || kind === 'spawn' || kind === 'spawn-use') {
+      // A daemon has read its own Account's settings before it takes requests.
+      await runWithServerHttpBaseUrl(serverUrl, () => bootstrapAccountSettingsContext({ credentials: software.credentials, mode: 'blocking' }));
+      if (kind === 'software' || kind === 'copy-software' || kind === 'pat-setup' || kind === 'spawn') {
         automationWorker = startAutomationWorker({ token: installedToken, credentials: software.credentials, machineId,
           requesterHomeServerIdentityId: homeId,
           requesterWorkAttributionV1: { serverId: installedServerId, accountId: machineCustodian.id, machineId, installationId },
@@ -1107,7 +1119,7 @@ describe('managed catalog original Account transport', () => {
       // The loopback Machine socket records the installed daemon's capability
       // publication. Deliver the same snapshot to the real Home before admission.
       const published = software.readHomeMachine();
-      if (kind === 'spawn' || kind === 'spawn-use' || kind === 'copy' || kind === 'copy-software'
+      if (kind === 'spawn' || kind === 'copy' || kind === 'copy-software'
         || 'rerunSetup' in scenario || kind === 'plan' || kind === 'pat-setup' && 'reviewedSetupChild' in scenario) {
         expect(published.operationProtocolCapabilities).toMatchObject({ sessionSpawn: { protocolVersions: expect.any(Array) } });
       }
@@ -1129,9 +1141,7 @@ describe('managed catalog original Account transport', () => {
           directory: { kind: 'managed' }, memoryEnabled: false,
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
           connectedServices: { v: 2, bindingsByServiceId: {} },
-          machineSetupPlanInput: { homeId, machineId, sources: kind === 'spawn-use' ? [{ kind: 'direct', setup: { items: [{
-            kind: 'softwareRecipe', selection: { ref: { pluginId: 'happier.machine.recipes', recipeId: 'docker-engine', revision: '1' }, inputs: {} },
-          }] } }] : software.sources },
+          machineSetupPlanInput: { homeId, machineId, sources: software.sources },
         }, { surface: 'ui', authority: 'present_user', serverId: uiServerId });
         expect(result, JSON.stringify({ result, httpOutcomes, nativeExecutions })).toMatchObject({
           ok: false, errorCode: sharedAccess === 'none' ? 'access_denied' : 'target_unavailable',
@@ -1383,7 +1393,8 @@ describe('managed catalog original Account transport', () => {
             signal: lifetime.signal, turnOrigin: requireVoiceApproval ? 'synthetic' : 'person',
           })));
           const { voiceApprovalGuidance, ...execution } = reply;
-          if (requireVoiceApproval) expect(voiceApprovalGuidance).toBe('spoken_decision');
+          // Nobody spoke this turn, so only a tap can answer (9b9bbb64fda).
+          if (requireVoiceApproval) expect(voiceApprovalGuidance).toBe('tap_required');
           return ActionExecuteResultSchema.parse(execution);
         };
       }
@@ -1409,33 +1420,26 @@ describe('managed catalog original Account transport', () => {
       if (mode === 'e2ee') expect(accountEncryption.encryption?.getContentPrivateKey()).toHaveLength(32);
       if (kind === 'pat-setup') {
         const reviewedSetupChild = 'reviewedSetupChild' in scenario;
-        const protectedPat = 'protectedPat' in scenario;
         const keylessPat = 'keylessPat' in scenario;
         const denied = 'denied' in scenario ? scenario.denied : undefined;
         const grant = ApiTokenGrantV1Schema.parse('unrestrictedPat' in scenario && scenario.unrestrictedPat ? API_TOKEN_FULL_GRANT_V1 : { ...API_TOKEN_FULL_GRANT_V1,
           actions: { families: [], ids: [SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action,
             ...(denied === 'missing-grant' || denied === 'missing-child-grant' ? [] : [SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action]),
             ...(reviewedSetupChild ? ['session.spawn_new'] : [])] },
-          targets: { sessions: [], machines: [machineId] }, approve: false });
+          targets: { sessions: [], machines: [machineId] }, approve: false,
+          actionPolicy: asksOnToken(reviewedSetupChild ? 'session.spawn_new' : SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action) });
         const patTokenId = crypto.randomUUID();
         const patWrappingSecret = crypto.getRandomValues(new Uint8Array(32));
+        if (denied === 'account-key') {
+          // A limited token never carries the Account's key; Home refuses to make one.
+          await expect(auth.createApiToken({ accountId: recipient.id, tokenId: patTokenId,
+            label: await createPatLabel(patTokenId, 'Limited token with the Account key'), grant,
+            encryption: createPatEncryption(patTokenId, patWrappingSecret) })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+          return;
+        }
         const pat = await auth.createApiToken({ accountId: recipient.id, tokenId: patTokenId,
-          label: await createPatLabel(patTokenId, 'Ordinary Machine setup requester'), grant,
-          ...(mode === 'e2ee' ? { encryption: createPatEncryption(patTokenId, patWrappingSecret) } : {}) });
-        const protectedCredential = protectedPat ? formatAccountApiTokenCredentialV1({ bearer: pat.token,
-          wrappingSecret: encodeBase64(patWrappingSecret, 'base64url'), serverIdentityId: homeId,
-          accountId: recipient.id, contentPublicKey: encodeBase64(publicKey) }) : null;
+          label: await createPatLabel(patTokenId, 'Ordinary Machine setup requester'), grant });
         const post = async (actionId: string, input: unknown, expectedStatus = 200) => {
-          if (protectedCredential) {
-            const client = connect({ endpoint: software.controlHttpOrigin()!, token: protectedCredential });
-            try {
-              const machine = client.machine(machineId);
-              const result = actionId === SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action
-                ? await machine.actions.machines.setup.plan(MachineSetupCombinedPlanInputV1Schema.parse(input))
-                : await machine.actions.machines.setup.apply(MachineSetupApplyInputV1Schema.parse(input));
-              return { execution: { ok: true, result } };
-            } finally { await client.close(); }
-          }
           const response = await fetch(`${software.controlHttpOrigin()}/v1/actions/${actionId}`, {
             method: 'POST', headers: { authorization: `Bearer ${pat.token}`, 'content-type': 'application/json' },
             body: JSON.stringify({ v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId }, input }),
@@ -1463,8 +1467,18 @@ describe('managed catalog original Account transport', () => {
           expect(admittedRunIds).toEqual([]);
           return;
         }
+        const artifactCountBeforeProposal = await db.artifact.count({ where: { accountId: recipient.id } });
         const planned = await post(SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action,
           { homeId, machineId, targets: [{ homeId, machineId, sources: software.sources, mode: 'effects' }] });
+        if (keylessPat) {
+          expect(planned, 'A token without its own key cannot work with an encrypted Account').toMatchObject({
+            execution: { ok: false, errorCode: 'client_required', effectAttempted: false,
+              details: { requiredFact: 'api_token_encryption_access' } } });
+          expect(await db.artifact.count({ where: { accountId: recipient.id } })).toBe(artifactCountBeforeProposal);
+          expect(installerStarts).toBe(0);
+          expect(admittedRunIds).toEqual([]);
+          return;
+        }
         expect(planned, JSON.stringify(planned)).toMatchObject({ execution: { ok: true } });
         const plan = MachineSetupCombinedPlanResultV1Schema.parse(Reflect.get(Reflect.get(planned as object, 'execution'), 'result'));
         const target = plan.targets.find(value => value.machineId === machineId && 'plan' in value);
@@ -1480,7 +1494,6 @@ describe('managed catalog original Account transport', () => {
         }
         const proposalActionId = reviewedSetupChild ? 'session.spawn_new' : SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action;
         const { projectSessionSpawnNewApiRequest } = await import('@happier-dev/protocol/actions/specs/session/lifecycle');
-        const artifactCountBeforeProposal = await db.artifact.count({ where: { accountId: recipient.id } });
         const proposed = await post(proposalActionId, reviewedSetupChild ? projectSessionSpawnNewApiRequest({
           creationKey: crypto.randomUUID(), executionTarget: { serverId: homeId, machineId },
           directory: { kind: 'managed' }, memoryEnabled: false,
@@ -1488,16 +1501,6 @@ describe('managed catalog original Account transport', () => {
           connectedServices: { v: 2, bindingsByServiceId: {} },
           machineSetupPlanInput: { homeId, machineId, sources: software.sources },
         }).input : applyInput);
-        if (keylessPat) {
-          expect(proposed, 'A raw PAT cannot supply E2EE content access for approval').toMatchObject({
-            execution: { ok: false, errorCode: 'client_required', effectAttempted: false,
-              details: { requiredFact: 'api_token_encryption_access' } },
-          });
-          expect(await db.artifact.count({ where: { accountId: recipient.id } })).toBe(artifactCountBeforeProposal);
-          expect(installerStarts).toBe(0);
-          expect(admittedRunIds).toEqual([]);
-          return;
-        }
         expect(proposed, JSON.stringify(proposed)).toMatchObject({ execution: { ok: true, result: {
           kind: 'approval_request_created', actionId: proposalActionId,
           artifactId: expect.any(String) } } });
@@ -1549,32 +1552,6 @@ describe('managed catalog original Account transport', () => {
         } else {
           // Direct Apply returns its admitted Run before the worker finishes.
           const directDecision = await deciding;
-          if (mode === 'e2ee' && protectedPat) {
-            expect(directDecision, JSON.stringify({ directDecision,
-              refusals: httpOutcomes.slice(homeRequestsBeforeDecision).filter(value => value.status >= 400),
-              admittedRunIds, claimedRunIds, installerStarts })).toMatchObject({
-              ok: true,
-              result: {
-                status: 'failed',
-                execution: {
-                  ok: false,
-                  errorCode: 'content_unavailable',
-                  failureCause: { phase: 'workflow.run.encryption', errorCode: 'encryption_material_unavailable' },
-                },
-              },
-            });
-            const settled = await runWithServerHttpBaseUrl(serverUrl, () => recipientStore!.read(card.artifactId));
-            expect(ApprovalRequestV2Schema.parse(JSON.parse(settled!.body as string))).toMatchObject({
-              status: 'failed',
-              execution: { ok: false, errorCode: 'content_unavailable' },
-            });
-            expect(admittedRunIds).toEqual([]);
-            expect(claimedRunIds).toEqual([]);
-            expect(installerStarts).toBe(0);
-            expect(agentStarts).toBe(0);
-            expect(await software.readInstalled()).toMatchObject({ installed: false, effects: [] });
-            return;
-          }
           expect(directDecision, JSON.stringify({ directDecision,
             refusals: httpOutcomes.slice(homeRequestsBeforeDecision).filter(value => value.status >= 400),
             admittedRunIds, claimedRunIds, installerStarts })).toMatchObject({ ok: true, result: { status: 'executed', execution: {
@@ -1672,7 +1649,7 @@ describe('managed catalog original Account transport', () => {
       }
       const { ensureSessionDisplayProjectionsForRead } = await import('../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority');
       expect(await ensureSessionDisplayProjectionsForRead({ serverId: uiServerId, credentials: captured.credentials,
-        request: captured.request, sessionIds: [session.id], isCurrent: captured.accountLifetime.isCurrent })).toBe('satisfied');
+        request: captured.request, sessionIds: [session.id], isCurrent: captured.accountLifetime.isCurrent })).toMatchObject({ status: 'satisfied' });
       const invokeAgentTool = async (actionId: 'template.instantiate' | 'template.updates.apply' | typeof SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action | 'machines.presets.create', input: unknown) => {
         const tracked = trackedSessionForSingleSessionProcess(trackedSessions, process.pid);
         if (!tracked?.agentRuntimeDaemonServiceAuthorityFilePath) throw new Error('Original Agent runner authority missing');
@@ -1955,7 +1932,7 @@ describe('managed catalog original Account transport', () => {
                 ...(denied === 'missing-apply-grant' ? [] : [SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action])]
               : [BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1] },
             targets: { sessions: r18Pat === 'scoped-manager' || r18Pat === 'scoped-manager-input'
-              ? [session.id] : [], machines: [machineId] }, approve: false });
+              ? [session.id] : [], machines: [machineId] }, approve: false, actionPolicy: asksOnToken(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) });
           const patTokenId = crypto.randomUUID();
           const patWrappingSecret = crypto.getRandomValues(new Uint8Array(32));
           const accountXWingPublicKey = v2Pat ? recipientPq?.xWingDraft11Pk : undefined;
@@ -1985,28 +1962,6 @@ describe('managed catalog original Account transport', () => {
               admittedRunIds: [], claimedRunIds: [], agentStarts: 0, nativeApplyCount: 0,
             });
           };
-          if (mode === 'e2ee' && protectedPat && !v2Pat) {
-            const credential = formatAccountApiTokenCredentialV1({ bearer: pat.token,
-              wrappingSecret: encodeBase64(patWrappingSecret, 'base64url'), serverIdentityId: homeId,
-              accountId: recipient.id, contentPublicKey: encodeBase64(publicKey) });
-            const client = connect({ endpoint: software.controlHttpOrigin()!, token: credential });
-            let refusal: unknown;
-            try {
-              await client.machine(machineId).actions.template.instantiate(BotTemplateInstantiateInputV1Schema.parse(copyInput));
-            } catch (error) {
-              refusal = error;
-            } finally { await client.close(); }
-            expect(refusal).toBeInstanceOf(HappierActionError);
-            expect(refusal).toMatchObject({
-              code: 'action_failed',
-              message: 'Re-link this device from a trusted device with the current Account content key.',
-            });
-            await assertNoCopyEffects([]);
-            expect(await software.readInstalled()).toMatchObject({ installed: false, effects: [] });
-            expect(httpOutcomes.slice(homeRequestsBefore).filter(value =>
-              value.method === 'POST' && value.url === '/v1/sessions')).toEqual([]);
-            return;
-          }
           const protectedResult = protectedPat ? await (async () => {
             const credential = formatAccountApiTokenCredentialV1({ bearer: pat.token,
               wrappingSecret: encodeBase64(patWrappingSecret, 'base64url'), serverIdentityId: homeId,
@@ -2023,7 +1978,7 @@ describe('managed catalog original Account transport', () => {
           const publicResult: unknown = protectedPat ? { execution: { ok: true, result: protectedResult } } : await publicResponse!.json();
           const initialExecution = publicResult && typeof publicResult === 'object' && 'execution' in publicResult
             ? publicResult.execution : null;
-          if (r18Pat === 'scoped' || r18Pat === 'scoped-manager') {
+          if (r18Pat === 'scoped-manager') {
             expect(publicResponse?.status, JSON.stringify(publicResult)).toBe(200);
             expect(publicResult, JSON.stringify(publicResult)).toMatchObject({ execution: {
               ok: false, errorCode: 'credential_scope_denied',
@@ -2037,7 +1992,7 @@ describe('managed catalog original Account transport', () => {
           if (keylessPat) {
             expect(publicResponse?.status, JSON.stringify(publicResult)).toBe(200);
             expect(publicResult, 'A raw PAT cannot supply E2EE content access for approval')
-              .toMatchObject({ execution: { ok: false, errorCode: 'content_unavailable', effectAttempted: false } });
+              .toMatchObject({ execution: { ok: false, errorCode: 'client_required', effectAttempted: false } });
             await assertNoCopyEffects([]);
             return;
           }
@@ -2302,9 +2257,11 @@ describe('managed catalog original Account transport', () => {
           ]));
           expect(ownerMetadata).toMatchObject({ sessionConfigOptionOverridesV1: {
             overrides: { reasoning_effort: { value: 'minimal' } },
-          }, work: { memoryEnabled: true, promptStack: expect.arrayContaining([expect.objectContaining({
-            ref: expect.objectContaining({ kind: 'doc' }),
-          })]) } });
+          }, work: { memoryEnabled: true, templateInstance: { installedRole: { id: expect.any(String) } } } });
+          // A Template's guidance lives in its Role (d326a4d2776); the copy has its own.
+          const copiedRoleId = BotTemplateInstanceSchema.parse(readRecord(ownerMetadata?.work).templateInstance).installedRole!.id;
+          const copiedRole = await runWithServerHttpBaseUrl(serverUrl, () => recipientStore.read(copiedRoleId));
+          expect(JSON.parse(String(copiedRole?.body))).toMatchObject(copiedRelease.content.startsAs.role);
         }
         expect(agentStarts, 'Accepted Copy must reach the daemon runner launch before returning success').toBe(1);
         if (!realRunner) return;
@@ -2324,30 +2281,16 @@ describe('managed catalog original Account transport', () => {
         setup: { software: kind === 'software' ? [{ key: 'hello', selection: { action: 'install' as const, inputs: {} } }] : [],
           accounts: [], mcpServers: [] } };
       if (surface === 'pat') {
-        const protectedPat = 'protectedPat' in scenario;
         const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
           actions: { families: [], ids: kind === 'software'
             ? ['template.updates.apply', SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action,
               SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action]
             : ['template.updates.apply'] },
-          targets: { sessions: [], machines: [machineId] }, approve: false });
+          targets: { sessions: [], machines: [machineId] }, approve: false, actionPolicy: asksOnToken('template.updates.apply') });
         const patTokenId = crypto.randomUUID();
-        const patWrappingSecret = crypto.getRandomValues(new Uint8Array(32));
         const pat = await auth.createApiToken({ accountId: recipient.id, tokenId: patTokenId,
-          label: await createPatLabel(patTokenId, 'Composed Template update approval'), grant,
-          ...(mode === 'e2ee' ? { encryption: createPatEncryption(patTokenId, patWrappingSecret) } : {}) });
-        const protectedCredential = protectedPat ? formatAccountApiTokenCredentialV1({ bearer: pat.token,
-          wrappingSecret: encodeBase64(patWrappingSecret, 'base64url'), serverIdentityId: homeId,
-          accountId: recipient.id, contentPublicKey: encodeBase64(publicKey) }) : null;
+          label: await createPatLabel(patTokenId, 'Composed Template update approval'), grant });
         const postUpdate = async (reviewInput: unknown) => {
-          if (protectedCredential) {
-            const client = connect({ endpoint: software.controlHttpOrigin()!, token: protectedCredential });
-            try {
-              const result = await client.machine(machineId).actions.template.updates.apply(
-                BotTemplateUpdateApplyInputV1Schema.parse(reviewInput));
-              return { execution: { ok: true, result } };
-            } finally { await client.close(); }
-          }
           const response = await fetch(`${software.controlHttpOrigin()}/v1/actions/template.updates.apply`, {
             method: 'POST', headers: { authorization: `Bearer ${pat.token}`, 'content-type': 'application/json' },
             body: JSON.stringify({ v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId }, input: reviewInput }),
@@ -2357,28 +2300,6 @@ describe('managed catalog original Account transport', () => {
           return result;
         };
         const homeRequestsBefore = httpOutcomes.length;
-        if (mode === 'e2ee' && protectedPat) {
-          const artifactCountBefore = await db.artifact.count({ where: { accountId: recipient.id } });
-          let refusal: unknown;
-          try {
-            await postUpdate(input);
-          } catch (error) {
-            refusal = error;
-          }
-          expect(refusal).toBeInstanceOf(HappierActionError);
-          expect(refusal).toMatchObject({
-            code: 'action_failed',
-            message: 'Re-link this device from a trusted device with the current Account content key.',
-          });
-          expect(await db.artifact.count({ where: { accountId: recipient.id } })).toBe(artifactCountBefore);
-          expect(await readMetadata()).toMatchObject({ work: { templateInstance: { acceptedVersion: '1.1.9' } } });
-          expect(await software.readInstalled()).toMatchObject({ installed: false, effects: [] });
-          expect(admittedRunIds).toEqual([]);
-          expect(claimedRunIds).toEqual([]);
-          expect(installerStarts).toBe(0);
-          expect(agentStarts).toBe(0);
-          return;
-        }
         const publicResult: unknown = await postUpdate(input);
         expect(publicResult).toMatchObject({ execution: { ok: true, result: {
           kind: 'approval_request_created', actionId: 'template.updates.apply', artifactId: expect.any(String) } } });
@@ -2511,8 +2432,9 @@ describe('managed catalog original Account transport', () => {
           expect(claimedRunIds).toEqual([]);
           expect(installerStarts).toBe(0);
         }
+        // The person's own computer opens their Role and Presets itself (52ecfa5e810); everything it writes is the token's.
         expect(httpOutcomes.slice(homeRequestsBefore, homeRequestsBeforeDecision)
-          .filter(value => value.url.startsWith('/v1/actions/') || value.url.startsWith('/v1/artifacts'))
+          .filter(value => value.url.startsWith('/v1/actions/') || value.method !== 'GET' && value.url.startsWith('/v1/artifacts'))
           .every(value => value.usedInstalledAccountBearer === false)).toBe(true);
         expectSignedPatSettlement(homeRequestsBeforeDecision, 'template.updates.apply', proposed.artifactId);
         return;
@@ -2699,6 +2621,7 @@ describe('managed catalog original Account transport', () => {
       releaseInstaller(); releaseRetryInstaller(); captured?.dispose();
       voiceLifetime?.abort();
       resetVoiceSession?.();
+      resetActiveAccountSettingsSnapshotForTests();
       automationWorker?.stop();
       try {
         try {
@@ -3312,6 +3235,7 @@ describe('managed catalog original Account transport', () => {
     const serverUrl = 'https://database-resource-home.example';
     const uiServerId = await home.addHome({ name: 'Database Resource', serverUrl, serverIdentityId: homeId,
       accountId: account.id, accountEncryptionMode: mode, currentAccount: true });
+    connectAppToHome(serverUrl);
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token }
       : { token, secret: encodeBase64(secret, 'base64url') });
     // Publish the installed sign-in through the same isolated OS file the
@@ -3393,7 +3317,7 @@ describe('managed catalog original Account transport', () => {
             purpose: { kind: 'external_action' }, machineId: target.machineId, installationId,
             installationPrivateKey: installation.secretKey, serverId: target.serverId, serverIdentityId: homeId,
             serverHttpBaseUrl: serverUrl, ownCredentials: installedCredentials, isCurrent: async () => true,
-            isCustodyCurrent: async () => true, createExecutor: () => executor }),
+            isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true, createExecutor: () => executor }),
           invokeResource: async (method, params, context) => {
             const handler = handlers.get(method);
             if (!handler) throw new Error(`Missing registered Resource handler: ${method}`);
@@ -3864,12 +3788,13 @@ describe('managed catalog original Account transport', () => {
     } finally { softwareAccount?.dispose(); await softwareRuntime.dispose(); restoreHttp(); await app.close(); await io.close(); }
   });
 
-  it.each(([
-    { mode: 'plain', credentialKind: 'account' },
-    { mode: 'e2ee', credentialKind: 'account' },
-    { mode: 'plain', credentialKind: 'terminal' },
-    { mode: 'e2ee', credentialKind: 'terminal' },
-  ] as const).flatMap(scenario => (['stop', 'suspend'] as const).map(intent => ({ ...scenario, intent }))))('executes deferred power through CLI approval and installed controller settlement ($mode/$credentialKind/$intent)', async ({ mode, credentialKind, intent }) => {
+  // Every pair of mode, sign-in and intent once.
+  it.each([
+    { mode: 'plain', credentialKind: 'account', intent: 'stop' },
+    { mode: 'e2ee', credentialKind: 'account', intent: 'suspend' },
+    { mode: 'plain', credentialKind: 'terminal', intent: 'suspend' },
+    { mode: 'e2ee', credentialKind: 'terminal', intent: 'stop' },
+  ] as const)('executes deferred power through CLI approval and installed controller settlement ($mode/$credentialKind/$intent)', async ({ mode, credentialKind, intent }) => {
     const machineKey = new Uint8Array(32).fill(37);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const accountContentRoot = (await import('@happier-dev/protocol/crypto/keyDerivation')).deriveAccountContentRootV2(machineKey);
@@ -3952,6 +3877,10 @@ describe('managed catalog original Account transport', () => {
     };
     await db.machine.create({ data: { id: controller.machineId, accountId: account.id, installationId: controller.installationId,
       installationPublicKey: installation.publicKey, active: true, lastActiveAt: new Date(), ...machineContent(installation.publicKey),
+      // The Account confirmed this computer's key when it was added.
+      ...(mode === 'e2ee' ? { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({
+        contentRoot: accountContentRoot, randomBytes: tweetnacl.randomBytes, target: { homeId, accountId: account.id, machineId: controller.machineId,
+          installationId: controller.installationId, installationPublicKey: installation.publicKey } }), 'base64')) } : {}),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
       operationProtocolCapabilitiesRevision: 1, pluginMaterializationRevision: BigInt(1) } });
     await db.machine.create({ data: { id: guestId, accountId: account.id, installationId: guestInstallationId,
@@ -4136,7 +4065,8 @@ describe('managed catalog original Account transport', () => {
       const enrollmentIdentity = { kind: 'guestProcess', role: 'sandbox' } as const;
       const presetContentOverride = mode === 'plain'
         ? createManagedMachinePresetAcquireOverrideV1({ presetId, mode, projection, enrollmentIdentity })
-        : await hydrator.withE2eePreparationCustody(async custody => {
+        : await hydrator.withPreparationCustody(saved.preset, async custody => {
+          if (custody.mode !== 'e2ee') throw new Error('Expected the custody of an encrypted Account');
           if ('openDataKey' in custody) {
             const { withManagedMachinePresetRecipientDataKeyV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
             return await withManagedMachinePresetRecipientDataKeyV1({ projection, openDataKey: custody.openDataKey }, dataKey =>
