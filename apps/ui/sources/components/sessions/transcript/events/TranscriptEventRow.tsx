@@ -48,6 +48,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { useSessionStopRecord } from './useSessionStopRecord';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { isOwnerWaitEvent } from './visitorTranscriptRows';
 import Animated, { FadeInUp } from 'react-native-reanimated';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -566,7 +567,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
     const stopRecord = readSessionStopTranscriptRecordV1(props.event);
     const terminalComposerDraftBlocked = isTerminalComposerDraftBlockedEvent(props.event);
     const terminalComposerClearSessionId = typeof props.sessionId === 'string' ? props.sessionId.trim() : '';
-    const showTerminalComposerClearAction = terminalComposerDraftBlocked && terminalComposerClearSessionId.length > 0;
+    const showTerminalComposerClearAction = terminalComposerDraftBlocked && !isEmbedWindowContext() && terminalComposerClearSessionId.length > 0;
     if (stopRecord && isEmbedWindowContext()) return <VisitorChatEndedRow sessionId={props.sessionId ?? ''}
         idle={stopRecord.rule === 'idle_sessions'} deemphasized={deemphasized} />;
     if (stopRecord) return <SessionStopMarkerRow event={props.event} sessionId={props.sessionId} serverId={props.serverId}
@@ -604,7 +605,12 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         );
     }
 
-    if (terminalComposerDraftBlocked && readEventRecord(props.event).type === 'terminal-composer-draft-blocked') {
+    if (isEmbedWindowContext() && isOwnerWaitEvent(props.event)) {
+        // What it waits for is the owner's; the visitor learns only that nobody can answer.
+        testID = 'transcript-event-nobody-can-answer';
+        iconName = 'clock';
+        text = t('session.embedded.nobodyCanAnswer');
+    } else if (terminalComposerDraftBlocked && readEventRecord(props.event).type === 'terminal-composer-draft-blocked') {
         testID = 'transcript-event-terminal-composer-draft-blocked';
         iconName = 'pause-circle';
         text = readTerminalComposerDraftBlockedMessage(props.event)

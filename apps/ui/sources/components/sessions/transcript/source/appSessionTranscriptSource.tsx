@@ -42,6 +42,7 @@ export { useTranscriptVisualContext } from './SessionTranscriptSourceContext';
 import type { SessionTranscriptSource, TranscriptHistoryState } from './types';
 import type { PendingAnswerSurface } from '@/activity/source/pendingNavigationRuntime';
 import type { SessionMessagesWindowState } from '@/sync/runtime/sessionMessagesWindowState';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { createAppSessionTranscriptActions } from './appSessionTranscriptActions';
 import { TranscriptNicknameReferences } from '../references/TranscriptNicknameReferences';
 
@@ -149,6 +150,8 @@ export function useSessionIntentionalRestartSourceEvents(): readonly TranscriptI
 
 function selectIntentionalRestartEvents(messages: readonly Message[]): readonly TranscriptIntentionalRestartEvent[] {
     const events: TranscriptIntentionalRestartEvent[] = [];
+    // The owner's account switches aren't a visitor's to read, in a row or in the status line.
+    if (isEmbedWindowContext()) return events;
     for (const message of messages) {
         if (message.kind === 'agent-event' && (message.event.type === 'connected-service-account-switch'
             || message.event.type === 'connected-service-account-switch-attempt')) {

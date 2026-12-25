@@ -25,6 +25,8 @@ import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { Text } from '@/components/ui/text/Text';
 import { describeWorkerUpdateHeadline, isContentFreeWorkerUpdateHeadline, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { presentSessionRuntimeIssue, readUnexplainedTurnReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { readableRuntimeIssue } from '@/components/sessions/presentation/visitorRuntimeIssue';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -71,18 +73,22 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const resultIsFailure = Boolean(update.runtimeIssueV1 && update.result
         && (update.result === update.runtimeIssueV1.code || update.result === preview || (preview && update.result.includes(preview))));
     // A Run worker is run again, never restarted as a Session; a Session worker is a Session the person can restart.
-    const issue = presentSessionRuntimeIssue(update.runtimeIssueV1, {
+    const runtimeIssue = update.runtimeIssueV1 && readableRuntimeIssue(update.runtimeIssueV1);
+    const issue = presentSessionRuntimeIssue(runtimeIssue, {
         sessionRestart: update.workerKind === 'session' ? undefined : 'unavailable',
-        ...(resultIsFailure ? { failureText: update.result } : {}),
+        ...(resultIsFailure && runtimeIssue === update.runtimeIssueV1 ? { failureText: update.result } : {}),
     });
     // Why, where the worker carries the Agent's reason; a known cause keeps its own words.
-    const issueText = (update.runtimeIssueV1 ? readUnexplainedTurnReason(issue, update.runtimeIssueV1) : null)
-        ?? (issue.unexplained && issue.details === update.runtimeIssueV1?.code ? `${issue.summary} ${t('approvals.failureNoReason')}` : issue.summary);
-    const workflowEvent = update.workerKind === 'workflow_run' ? classifyWorkerUpdateEventV1(update) : null;
+    const issueText = (runtimeIssue ? readUnexplainedTurnReason(issue, runtimeIssue) : null)
+        ?? (issue.unexplained && issue.details === runtimeIssue?.code ? `${issue.summary} ${t('approvals.failureNoReason')}` : issue.summary);
+    const event = classifyWorkerUpdateEventV1(update);
+    const workflowEvent = update.workerKind === 'workflow_run' ? event : null;
     const workflowProblem = !resultIsFailure && update.result && (workflowEvent === 'failed_or_stopped' || workflowEvent === 'needs_you')
         ? describeKnownWorkflowRunFailure(update.result) : null;
     const title = options.title ?? workerUpdateFallbackTitle(update);
-    const result = resultIsFailure || workflowProblem ? null : readWorkerResult(update);
+    // What a failed worker left behind can be the raw cause; a visitor reads only that it failed.
+    const hidesCause = isEmbedWindowContext() && (runtimeIssue !== undefined || event === 'failed_or_stopped' || workflowProblem !== null);
+    const result = resultIsFailure || workflowProblem || hidesCause ? null : readWorkerResult(update);
     return {
         title,
         state: describeWorkerUpdateHeadline(update, { title, stateWord: options.stateWord }),
@@ -92,8 +98,8 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
         reviewId: result?.reviewId ?? null,
         deviations: update.deviations,
         nextStep: update.nextStep,
-        issue: workflowProblem?.message ?? (!resultIsFailure && issueText === update.result ? null : issueText),
-        technicalLines: workflowProblem && update.result ? [{ key: 'output', label: t('toolView.output'), value: update.result }] : issue.technicalLines,
+        issue: hidesCause ? runtimeIssue ? issueText : null : workflowProblem?.message ?? (!resultIsFailure && issueText === update.result ? null : issueText),
+        technicalLines: hidesCause ? [] : workflowProblem && update.result ? [{ key: 'output', label: t('toolView.output'), value: update.result }] : issue.technicalLines,
         reset: issue.reset,
         engine: engineLabel ? joinHappierFacts(engineLabel, engine?.modelId) : null,
         truncated: update.truncated ? t('sessionWork.workerUpdate.truncated') : null,

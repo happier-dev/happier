@@ -12,6 +12,8 @@ import {
   readRuntimeIssueMessageMeta,
 } from './runtimeIssueMessage';
 import { createSpokenTurnRepeatReader } from './spokenTurnRepeat';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { filterVisitorTranscriptMessageIds } from './visitorTranscriptRows';
 
 export type TranscriptRuntimeIssueRepeatCountByMessageId = Readonly<
   Record<string, number>
@@ -105,6 +107,8 @@ function resolveTranscriptVisibilityProjection(
   ) {
     return cached;
   }
+  // A visitor's frame starts from the rows a visitor may read.
+  const readableIds = isEmbedWindowContext() ? filterVisitorTranscriptMessageIds(messageIdsOldestFirst, messagesById) : messageIdsOldestFirst;
 
   let hasContextCompactionLifecycle = false;
   let hidden: Set<string> | null = null;
@@ -114,8 +118,8 @@ function resolveTranscriptVisibilityProjection(
   let runLength = 0;
   const readSpokenTurnRepeat = createSpokenTurnRepeatReader();
 
-  for (let index = 0; index < messageIdsOldestFirst.length; index += 1) {
-    const messageId = messageIdsOldestFirst[index]!;
+  for (let index = 0; index < readableIds.length; index += 1) {
+    const messageId = readableIds[index]!;
     const message = messagesById[messageId];
     if (message && readContextCompactionLifecycleId(message) !== null) {
       hasContextCompactionLifecycle = true;
@@ -144,7 +148,7 @@ function resolveTranscriptVisibilityProjection(
   let resolvedCounts: TranscriptRuntimeIssueRepeatCountByMessageId;
   if (hasContextCompactionLifecycle) {
     const compactionVisible = filterVisibleContextCompactionLifecycleMessageIds(
-      messageIdsOldestFirst,
+      readableIds,
       messagesById,
     );
     const runs = collectHiddenTranscriptRows(compactionVisible, messagesById, workflowRunStarts);
@@ -154,8 +158,8 @@ function resolveTranscriptVisibilityProjection(
     resolvedCounts = runs?.counts ?? EMPTY_REPEAT_COUNTS;
   } else {
     visible = hidden
-      ? messageIdsOldestFirst.filter((messageId) => !hidden!.has(messageId))
-      : messageIdsOldestFirst.slice();
+      ? readableIds.filter((messageId) => !hidden!.has(messageId))
+      : readableIds.slice();
     resolvedCounts = counts ?? EMPTY_REPEAT_COUNTS;
   }
 

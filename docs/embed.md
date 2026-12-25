@@ -256,6 +256,8 @@ codes under "Technical details" (`readableActionFailure`). Only a refusal of the
 choice or access keeps its fixed words, by its code. A new chat otherwise learns only whether trying again can help.
 A turn that fails after it started says only that the answer failed and whether writing again can help, in the transcript
 and the status line, without technical details (`readableRuntimeIssue`).
+Transcript rows only the owner can act on (account switches, sign-in recovery, limits, the computer's own notices) are
+left out (`filterVisitorTranscriptMessageIds`). While the chat stands still because of one, its row says only that nobody can answer.
 
 When a chat ended by itself, the frame says that it ended because nobody wrote, or only that it ended. It
 reads the reason from the transcript line it already has, never the stop record with its measurements.
