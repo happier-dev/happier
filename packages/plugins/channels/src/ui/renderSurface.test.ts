@@ -11626,21 +11626,22 @@ describe('Channels collapsed row identity', () => {
       reply = 'Updated reply';
       sessionReads.length = 0;
       const formattedReplyTimes: number[] = [];
-      const readFormat = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'format')!.get!;
-      const formatSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'format', 'get').mockImplementation(function (this: Intl.DateTimeFormat) {
-        const format = readFormat.call(this) as Intl.DateTimeFormat['format'];
-        return (value) => {
+      // TypeScript declares this getter as a method, which a getter spy refuses.
+      const formatProperty = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'format')!;
+      Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', { ...formatProperty, get(this: Intl.DateTimeFormat) {
+        const format: Intl.DateTimeFormat['format'] = formatProperty.get!.call(this);
+        return (value?: Date | number) => {
           if (value instanceof Date) formattedReplyTimes.push(value.getTime());
           return format(value);
         };
-      });
+      } });
       try {
         await act(async () => { fixture.invalidateSession('session-window-000', `sha256:${'a'.repeat(64)}`); });
         await vi.waitFor(async () => { expect((await firstRow()).text).toContain('Updated reply'); });
         expect(formattedReplyTimes).toContain(changedRowReplyAt);
         expect(formattedReplyTimes).not.toContain(otherRowReplyAt);
       } finally {
-        formatSpy.mockRestore();
+        Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', formatProperty);
       }
       expect(sessionReads).toEqual(['session-window-000']);
       expect(document.querySelector('[data-testid="channels-page-bots"]')).not.toBeNull();
