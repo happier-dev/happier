@@ -31,7 +31,7 @@ import { actionInputValidationFailure } from '@happier-dev/protocol/actions/exec
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
-import { isMachineSetupPlanOrApplyActionIdV1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedAccountNativeControlInvocationV1, managedAccountNativeReadEffectActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isMachineSetupPlanOrApplyActionIdV1, isManagedStartV1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedAccountNativeControlInvocationV1, managedAccountNativeReadEffectActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readSessionAgentReadinessChildActionV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1,
   type ReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -1593,7 +1593,8 @@ async function prepareOriginalAccountAction(
     // exact preset-backed Session; this does not create direct Machine access.
     scopedController = { ...presetController, ...sessionCreationDefaults.managedPresetControllerAccess };
   }
-  if (managedAdmission && managedAdmission.actionId !== 'machines.managed.power.set'
+  const managedStart = managedAdmission && isManagedStartV1(managedAdmission);
+  if (managedAdmission && (managedStart || managedAdmission.actionId !== 'machines.managed.power.set')
     && accountId && input.serverIdentityId && input.target.kind === 'machine' && !workflow) {
     const managed = managedAdmission.input;
     const managedHomeId = 'homeId' in managed ? managed.homeId : managed.selection.homeId;
@@ -1610,6 +1611,10 @@ async function prepareOriginalAccountAction(
       if ((row.enrollmentAccountId === accountId || managedAdmission.actionId === MANAGED_EXEC_ACTION_ID_V1)
         && row.custodianAccountId !== accountId) {
         if (!row.controller || !row.controllerAccess) return fail('controller_unavailable');
+        scopedController = { ...row.controller, ...row.controllerAccess };
+      }
+      // Whoever may start it needs no access to the computer that manages it.
+      if (managedStart && row.custodianAccountId !== accountId && row.controller && row.controllerAccess) {
         scopedController = { ...row.controller, ...row.controllerAccess };
       }
     } else if ('selection' in managed && managed.selection.kind === 'preset') {

@@ -35,7 +35,7 @@ import { storeOpaquePresetLaunch } from './managedMachineProjection';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { managedMachineActionEndpointPathV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isOriginalTerminalExecutionAction, resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
@@ -677,6 +677,96 @@ describe('Account-owned managed control without a controller', () => {
         await db.managedMachine.update({ where: { id: test.row.id }, data: { desired: 'delete', intentRevision: { increment: 1 } } });
         await expect(admit(power('start'))).rejects.toMatchObject({ code: 'intent_changed' });
         expect(await stored()).toMatchObject({ desired: 'delete' });
+    });
+
+    describe('someone who may only use the computer', () => {
+        const opaque = (row: { id: string }, extra: object = {}) => db.managedMachine.update({ where: { id: row.id }, data: {
+            presetId: `preset-${row.id}`, presetRevision: 1, desired: 'stop', bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'private-key' },
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: { v: 1, name: 'Cloud' } } }), ...extra } });
+        const controls = (managedId: string, expectedRevision: number) => {
+            const power = (intent: 'start' | 'resume' | 'stop' | 'suspend', when: 'now' | 'after-idle' = 'now') => ({ action: 'machines.managed.power.set' as const,
+                input: when === 'now' ? { homeId, managedId, when, intent, expectedRevision } : { homeId, managedId, when, intent, afterMs: 0 } });
+            return { start: power('start'), others: [power('stop'), power('suspend'), power('start', 'after-idle'),
+                { action: 'machines.managed.resize' as const, input: { homeId, managedId, size: { cpuCores: 2 } } },
+                { action: 'machines.managed.retention.update' as const, input: { homeId, managedId, expectedIntentRevision: expectedRevision,
+                    retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: true } },
+                { action: 'machines.managed.delete' as const, input: { homeId, managedId, when: 'now' as const, intent: 'delete' as const,
+                    expectedRevision, reviewedDependencies: true as const } }] };
+        };
+        type ControlInput = Parameters<typeof admitManagedControl>[0]['input'];
+        const request = (control: { action: string; input: object }) => ({ ...control, requestId: randomUUID() }) as ControlInput;
+
+        it('starts it when its owner lets messages start it, and changes nothing else', async () => {
+            const test = await createRetainedGuestFixture(true);
+            await opaque(test.row, { enrolledMachineId: test.guest.id, wakeOnAcceptedMessage: false });
+            const { start, others } = controls(test.row.id, test.row.intentRevision);
+            const admit = (actorAccountId: string, control: typeof start | typeof others[number], signed = true) => admitManagedControl({ actorAccountId,
+                custodianAccountId: test.owner.id, ...(signed ? { signedController: true as const } : {}), input: request(control) });
+            const stored = () => db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } });
+            await expect(admit(test.other.id, start)).rejects.toMatchObject({ code: 'permission_denied' });
+
+            await db.managedMachine.update({ where: { id: test.row.id }, data: { wakeOnAcceptedMessage: true } });
+            for (const control of others) await expect(admit(test.other.id, control)).rejects.toMatchObject({ code: 'permission_denied' });
+            // Without its controller's signature nobody would carry it out, and the answer holds the owner's preset.
+            await expect(admit(test.other.id, start, false)).rejects.toMatchObject({ code: 'permission_denied' });
+            const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await expect(admit(stranger.id, start)).rejects.toMatchObject({ code: 'permission_denied' });
+            expect(await stored()).toMatchObject({ desired: 'stop', intentRevision: test.row.intentRevision });
+
+            // A message doesn't take back the owner's Delete, so their Start doesn't either.
+            await db.managedMachine.update({ where: { id: test.row.id }, data: { desired: 'delete' } });
+            await expect(admit(test.other.id, start)).rejects.toMatchObject({ code: 'permission_denied' });
+            expect(await stored()).toMatchObject({ desired: 'delete', intentRevision: test.row.intentRevision });
+            await db.managedMachine.update({ where: { id: test.row.id }, data: { desired: 'stop' } });
+
+            await admit(test.other.id, start);
+            expect(await stored()).toMatchObject({ desired: 'start', intentRevision: test.row.intentRevision + 1 });
+        });
+
+        it.each([
+            { who: 'the member', starts: true },
+            { who: 'the member', now: 'left the Team', starts: false },
+            { who: 'the member', now: 'waits for its Delete', starts: false },
+            { who: 'the member', now: 'may not start it with a message', starts: false },
+            { who: 'another member', starts: false },
+        ])('starts one a Team preset made for a member only for that member, while they may start from the preset ($who, now=$now)', async ({ who, now, starts }) => {
+            const test = await createRetainedGuestFixture(true);
+            const team = await db.team.create({ data: { name: 'Harbour works' } });
+            const colleague = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: test.owner.id, role: 'owner' },
+                { teamId: team.id, accountId: test.other.id, role: 'member' }, { teamId: team.id, accountId: colleague.id, role: 'member' }] });
+            const preset = await db.managedMachinePreset.create({ data: { id: randomUUID(), homeId, teamId: team.id, name: 'Build computer',
+                launch: test.row.launch as object, controllerMachineId: test.controller!.machineId,
+                controllerInstallationId: test.controller!.installationId, teamAcquireDelegated: true } });
+            // Both may use the computer itself.
+            await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: test.owner.id, machineId: test.guest.id,
+                principal: { kind: 'account', accountId: colleague.id }, level: 'admin' }));
+            await opaque(test.row, { enrolledMachineId: test.guest.id, presetId: preset.id, admittedInput: { enrollmentAccountId: test.other.id },
+                ...(now === 'waits for its Delete' ? { desired: 'delete' } : {}),
+                ...(now === 'may not start it with a message' ? { wakeOnAcceptedMessage: false } : {}) });
+            if (now === 'left the Team') await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: test.other.id } });
+            const { start, others } = controls(test.row.id, test.row.intentRevision);
+            const admit = (control: typeof start | typeof others[number]) => admitManagedControl({ signedController: true,
+                actorAccountId: who === 'the member' ? test.other.id : colleague.id, custodianAccountId: test.owner.id, input: request(control) });
+            for (const control of others.filter(other => other.action !== 'machines.managed.delete')) {
+                await expect(admit(control)).rejects.toMatchObject({ code: 'permission_denied' });
+            }
+            if (starts) await admit(start);
+            else await expect(admit(start)).rejects.toMatchObject({ code: 'permission_denied' });
+            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).intentRevision)
+                .toBe(test.row.intentRevision + (starts ? 1 : 0));
+        });
+
+        it.each([true, false])('starts one only the Home runs with no controller, without naming the owner’s key (home runs it=%s)', async homeRuns => {
+            const test = await createRetainedGuestFixture(false);
+            await opaque(test.row, { enrolledMachineId: test.guest.id, ...(homeRuns ? {} : { bootstrapCredentialRef: { kind: 'account_saved_secret' } }) });
+            const answer = admitManagedControl({ actorAccountId: test.other.id, custodianAccountId: test.owner.id,
+                input: request(controls(test.row.id, test.row.intentRevision).start) });
+            if (!homeRuns) return expect(await answer.catch(error => error)).toMatchObject({ code: 'managed_power_required' });
+            const admitted = ManagedAdmissionOutputV1Schema.parse(await answer);
+            expect(admitted.machine).toMatchObject({ id: test.row.id, intentRevision: test.row.intentRevision + 1 });
+            expect(JSON.stringify(admitted)).not.toContain('private-key');
+        });
     });
 
     it.each(['machines.managed.power.set', 'machines.managed.delete'] as const)('admits the signed owning Account independently of controller custody for %s', async action => {

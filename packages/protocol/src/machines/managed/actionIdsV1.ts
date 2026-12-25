@@ -162,8 +162,8 @@ export function isManagedCreationMutationActionIdV1(actionId: string): actionId 
 /**
  * What the enrollment requester may start on its own managed resource without Manage: finish or
  * abandon creation, and Delete it after reviewing its dependencies. Home admits each one through its
- * creator owner (`requireManagedCreationAccessInTx` for Cancel and Delete); power, resize, Archive
- * and controller moves stay with Manage.
+ * creator owner (`requireManagedCreationAccessInTx` for Cancel and Delete); resize, Archive, controller
+ * moves and power stay with Manage, except a Start (`isManagedStartV1`), which has its own rule.
  */
 export const MANAGED_CREATOR_ACTION_IDS_V1 = [
   'machines.managed.bootstrap.respond', MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, 'machines.managed.cancel',
@@ -200,6 +200,12 @@ export function isManagedEnrollmentRecoveryChildV1(rootActionId: string, childAc
   const isolation = childActionId === 'machines.agentIsolation.preview' || childActionId === 'machines.agentIsolation.set';
   return rootActionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 && isManagedEnrollmentPolicyChildActionIdV1(childActionId)
     || rootActionId === 'machines.managed.inspect' && isolation;
+}
+
+/** A Start or Resume now: the one change to a computer that somebody who can't manage it may ask for. */
+export function isManagedStartV1(control: Readonly<{ actionId: string; input?: unknown }>): boolean {
+  const input = readRecord(control.input);
+  return control.actionId === MANAGED_POWER_SET_ACTION_ID_V1 && input.when === 'now' && (input.intent === 'start' || input.intent === 'resume');
 }
 
 /** Power and Delete share the admitted native-control lifecycle. */

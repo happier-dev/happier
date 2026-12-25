@@ -22,8 +22,8 @@ export function useWaitingMachine(serverId: string | null, machineId: string | n
     const router = useRouter();
     const presence = useMachinePresenceSummary(serverId, serverId ? machineId : null);
     const off = serverId !== null && machineId !== null && presence.reachability === 'unreachable';
-    const { profileId, binding, managed, target } = useControllableManagedMachine(serverId, off ? machineId : null);
-    const start = useManagedMachineStart({ serverId: serverId ?? '', target, binding,
+    const { profileId, binding, managed, startTarget } = useControllableManagedMachine(serverId, off ? machineId : null);
+    const start = useManagedMachineStart({ serverId: serverId ?? '', target: startTarget, binding,
         scopeKey: JSON.stringify([profileId, binding?.accountId, managed?.id, managed?.controller]) });
     const approvalId = useOpenManagedMachineStartApprovalId(managed ? { homeId: managed.homeId, managedId: managed.id } : null);
 

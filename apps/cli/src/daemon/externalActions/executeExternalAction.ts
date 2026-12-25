@@ -1419,12 +1419,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && originalRootCurrentness !== undefined && managedControllerCodec
     && nativeAdmission?.actionId === actionId.data && 'authority' in nativeAdmission
     && nativeAdmission.authority === 'creator_recovery' && sameStrictJsonValue(nativeAdmission.input, decodedInput);
-  // Home admitted this exact Start or Stop under the Manage grant. Creating an Ask here
+  // Home admitted this exact power change for the requester. Creating an Ask here
   // would use the controller's credential for a private requester Artifact.
   const approvedManagedPower = actionId.data === 'machines.managed.power.set'
     && originalRootCurrentness !== undefined && managedControllerCodec
     && nativeAdmission?.actionId === actionId.data
-    && (nativeAdmission.input.intent === 'start' || nativeAdmission.input.intent === 'stop')
+    && nativeAdmission.input.intent !== 'delete'
     && sameStrictJsonValue(nativeAdmission.input, decodedInput);
   // This exact request spends the admitted Account operation's cancellation
   // scope. The requesting client owns Action policy, confirmation and automation admission.

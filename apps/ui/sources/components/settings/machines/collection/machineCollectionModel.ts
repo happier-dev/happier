@@ -13,7 +13,7 @@ import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/ma
 import { isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperations/managedMachineOperation';
 import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
-import { canPresentManagedMachineControl, canRetryManagedInstallation, describeManagedCreation, isManagedCloudComputer, isManagedMachineListArchived, managedMachineEnrolledDetailId,
+import { canPresentManagedMachineControl, canStartManagedMachine, canRetryManagedInstallation, describeManagedCreation, isManagedCloudComputer, isManagedMachineListArchived, managedMachineEnrolledDetailId,
     managedReceiptPowerIntents } from '../managed/managedCreationPresentation';
 import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from '../managed/managedProvisionerKind';
 import { describeCloudComputerPayer } from '../managed/cloudComputerPresentation';
@@ -208,17 +208,20 @@ function readCloudFacts(machine: ManagedMachineV1, input: Readonly<{
     enrolled?: Readonly<{ machineId: string; online: boolean }>;
 }>): MachineCollectionCloudFacts | undefined {
     const controller = input.machines.find(candidate => candidate.id === machine.controller?.machineId) ?? null;
-    if (!canPresentManagedMachineControl(input.accountId, machine, controller)) return undefined;
+    const manages = canPresentManagedMachineControl(input.accountId, machine, controller);
+    if (!manages && !canStartManagedMachine(input.accountId, machine, controller)) return undefined;
     const provider = machine.launch?.provider;
     const supported = machine.reviewedFacts?.retentionCapabilities.supportedIntents
         ?? (provider ? readManagedProvisionerDescriptor(provider)?.retention.supportedIntents : undefined) ?? [];
+    const power = machine.creationState === 'active' ? managedReceiptPowerIntents(machine, supported, input.enrolled)[0] : undefined;
+    // Who pays and when it stops is for whoever manages it.
+    if (!manages) return power === 'start' || power === 'resume' ? { managedId: machine.id, power } : undefined;
     const providerName = provider ? describeManagedProvisionerKind(provider)?.provider : undefined;
     // Before its resource exists, only its own page knows whether an account or included hours will pay.
     const hours = readManagedMachineIncludedHours(machine);
     // The row doesn't read the Team's name; the computer's own page says which Team pays.
     const payer = hours?.kind && !hours.teamId ? describeCloudComputerPayer({}) : hours ? t('managedMachines.receipt.paidByIncludedHours')
         : providerName && machine.allocation === 'bound' ? t('managedMachines.receipt.paidByAccount', { provider: providerName }) : undefined;
-    const power = machine.creationState === 'active' ? managedReceiptPowerIntents(machine, supported, input.enrolled)[0] : undefined;
     const running = machine.observation?.power === 'running' || input.enrolled?.online === true;
     return { managedId: machine.id, ...(payer ? { payer } : {}),
         ...(running ? { stops: describeRetention(machine.retention, undefined, retentionParking(supported)) } : {}),

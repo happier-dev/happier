@@ -1,5 +1,5 @@
 import type { Tx } from '@/storage/inTx';
-import { resolveCurrentMachineRecipientAccountIdsInTx } from '@/app/machines/machineAccess';
+import { resolveCurrentMachineRecipientAccountIdsInTx, resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 
 /** A guest may act only for its own row. A shared Account daemon needs the owner's scoped control proof. */
 export async function resolveSignedManagedAccountExecutorInTx<TMachine extends Readonly<{
@@ -16,7 +16,9 @@ custody: Readonly<{ custodianAccountId: string; managedId?: string; enrolledMach
 
 /**
  * The computer whose Agent may have the Home make one new computer for a Session: a person's own, whoever else uses it,
- * or a cloud computer of theirs with the full sign-in that nobody else uses. It gains nothing over any other cloud computer.
+ * or a cloud computer of theirs with the full sign-in that nobody else can manage. Whoever manages a computer reaches its
+ * sign-in; with separate users, the default on a new cloud computer, whoever may only use it doesn't. It gains nothing
+ * over any other cloud computer.
  */
 export async function resolveHomeMadeSessionCallerInTx(tx: Tx, machineId: string | undefined, accountId: string): Promise<{ id: string } | null> {
     const machine = machineId ? await tx.machine.findUnique({ where: { id: machineId }, select: { id: true, accountId: true, kind: true,
@@ -25,6 +27,8 @@ export async function resolveHomeMadeSessionCallerInTx(tx: Tx, machineId: string
     if (!guest) return resolveSignedManagedAccountExecutorInTx(tx, machine, { custodianAccountId: accountId, ownerControlProof: true });
     if (machine.kind !== 'persistent' || machine.accountId !== accountId || machine.accessClass !== 'full' || guest.custodianAccountId !== accountId
         || guest.desired === 'delete' || guest.creationState !== 'active' || guest.archivedAt) return null;
-    const recipients = await resolveCurrentMachineRecipientAccountIdsInTx(tx, machine.id);
-    return recipients.every(recipient => recipient === accountId) ? machine : null;
+    const others = (await resolveCurrentMachineRecipientAccountIdsInTx(tx, machine.id)).filter(recipient => recipient !== accountId);
+    if (others.length === 0) return machine;
+    const roles = (await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds: [machine.id], accountIds: others })).get(machine.id);
+    return others.some(other => roles?.get(other) === 'manage') ? null : machine;
 }

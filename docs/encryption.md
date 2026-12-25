@@ -430,10 +430,18 @@ still share a saved secret, disconnect the Account certificate or revoke an API
 token. That computer signs these requests itself. The Home checks its signature, not
 the approval, so the computer's owner could send such a request without asking.
 
-A cloud computer with the full sign-in that only its person uses can also ask the
+A cloud computer with the full sign-in that nobody else may manage can also ask the
 Home for further cloud computers, one for each Session it starts on that person's
 own unencrypted Preset and up to the Preset's limit. There too the Home checks the
-computer's signature, not the approval.
+computer's signature, not the approval. With separate
+users, the default on a new cloud computer, someone who may only use it can't reach
+its sign-in. Without separate users, someone who may use it can reach its sign-in.
+Someone who may manage it always can, so then the Home refuses.
+
+Whoever may use a cloud computer that starts for messages can start it without access
+to the computer that manages it. The Home checks each Start and names the managing
+computer's public key. The request is sealed to that computer with a key made for this
+one request. It carries neither a sign-in nor another key of the person.
 
 It is still a sign-in to the Account. Whoever holds it can read and change the
 Account's content, share Sessions, make public links, act in the person's Teams

@@ -579,6 +579,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 ...(request.body.action === 'machines.managed.controller.update' ? { controllerDestination: request.body.input.controller } : {}) });
         if (proof.requestId !== request.body.requestId) throw new ManagedMachineError("request_conflict");
         return admitManagedControl({ actorAccountId: request.userId, custodianAccountId: proof.custodianAccountId,
+            ...(request.externalActionExecutionAuthorized === true ? { signedController: true } : {}),
             ...(request.externalActionRootActionId === MANAGED_EXEC_ACTION_ID_V1
                 && request.externalActionReviewedChildAdmission?.actionId === MANAGED_POWER_SET_ACTION_ID_V1
                 && request.externalActionReviewedChildAdmission.role === 'managed-wake' ? { admittedWake: true } : {}),

@@ -3,7 +3,7 @@ import { removeMachinePluginDeclarationsInTx } from '@/app/plugins/availability/
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { readManagedCreationBirthInTx } from './managedCreationBirth';
 import { admitsManagedTargetInTx, projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx,
-    readManagedPairingBinding, revokePendingManagedPairingInTx } from './managedRead';
+    projectManagedMachineForActorInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from './managedRead';
 import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { type ManagedControllerResizeReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { digestManagedControllerPresetContentV1, type ManagedControllerSubmitInputV1, type ManagedControllerCurrentnessV1, type ManagedControllerReportV1, type ManagedEnrollmentCorrelationV1, type ManagedBootstrapCredentialCreateV1, type ManagedControlAdmissionInputV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -50,6 +50,7 @@ import {
     readManagedController, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, requireManagedHomeInTx, resolveManagedMachineRoleInTx,
     hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey, type StoredManagedAdmission,
 } from "./managedRows";
+import { mayControlManagedMachineInTx } from './managedWakeBinding';
 import { canHomeStartManagedMachine, hasManagedHomeLifecycle, isHomeProvidedMachine, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
@@ -272,6 +273,8 @@ export async function admitManagedControl(params: Readonly<{
     admittedWake?: true;
     /** The operator stops a computer the Home pays for; whoever it belongs to starts it again. */
     admittedHomeOperator?: true;
+    /** The computer that manages this one signed the request, so the answer goes there and not to the person who asked. */
+    signedController?: true;
     input: ManagedControlAdmissionInputV1;
 }>) {
     const request = params.input;
@@ -283,6 +286,7 @@ export async function admitManagedControl(params: Readonly<{
             managedId: 'managedMachineId' in input ? input.managedMachineId : input.managedId });
         const controller = readManagedController(row);
         if (row.custodianAccountId !== params.custodianAccountId) throw new ManagedMachineError('permission_denied');
+        let startedByUser = false;
         if (params.admittedWake) {
             if (request.action !== MANAGED_POWER_SET_ACTION_ID_V1 || request.input.when !== 'now'
                 || (request.input.intent !== 'start' && request.input.intent !== 'resume')) {
@@ -296,12 +300,19 @@ export async function admitManagedControl(params: Readonly<{
         } else {
             const role = await resolveManagedMachineRoleInTx(tx, row, params.actorAccountId);
             if (role === null) throw new ManagedMachineError('permission_denied');
-            if (role !== 'manage') throw new ManagedMachineError(request.action === 'machines.managed.power.set' && !controller
+            // A Start nobody would carry out is refused: the Home does its own, a controller only what it signed for.
+            startedByUser = role === 'use' && await mayControlManagedMachineInTx(tx, row, params.actorAccountId, role, { actionId: request.action, input })
+                && (controller ? params.signedController === true : canHomeStartManagedMachine(row));
+            if (role !== 'manage' && !startedByUser) throw new ManagedMachineError(request.action === 'machines.managed.power.set' && !controller
                 ? 'managed_power_required' : 'permission_denied');
         }
         const projectControl = async (current: StoredManagedMachine) => {
             if (!isManagedMetadataControlActionIdV1(request.action)) {
-                return projectManagedAdmissionCarrier(current);
+                const carrier = projectManagedAdmissionCarrier(current);
+                if (!startedByUser || controller) return carrier;
+                // Someone who may only use it gets this answer themselves: what they may read of it, and no more.
+                const machine = await projectManagedMachineForActorInTx(tx, current, params.actorAccountId);
+                return 'presetContent' in carrier && carrier.presetContent ? { machine, presetContent: { ...carrier.presetContent, recipients: [] } } : { machine };
             }
             const admittedRole = current.controllerMachineId === row.controllerMachineId ? 'manage' : undefined;
             const read = await projectManagedMachineReadForActorInTx(tx, current, params.actorAccountId, admittedRole);

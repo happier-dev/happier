@@ -3,6 +3,7 @@ import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machine
 import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { isManagedStartV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -73,6 +74,19 @@ export async function mayMemberStillStartInTx(tx: Tx, row: StoredManagedMachine)
         if (error instanceof ManagedMachineError) return false;
         throw error;
     }
+}
+
+/**
+ * Every change to a computer is Manage, except its Start: when its owner lets messages start it, whoever may use it can
+ * start it with a message, so their Start is the same wish. Like a message, it never takes back a Delete. One that a Team
+ * Preset made for a member is started by that member, not by others who may use it.
+ */
+export async function mayControlManagedMachineInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, role: MachineAccessRoleV1 | null,
+    control: Readonly<{ actionId: string; input: object }>): Promise<boolean> {
+    if (role !== 'use') return role === 'manage';
+    const memberAccountId = readManagedEnrollmentAccountId(row);
+    return isManagedStartV1(control) && row.wakeOnAcceptedMessage && row.desired !== 'delete'
+        && (memberAccountId === row.custodianAccountId || memberAccountId === actorAccountId) && await mayMemberStillStartInTx(tx, row);
 }
 
 function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefined, guest: WakeMachine | undefined,

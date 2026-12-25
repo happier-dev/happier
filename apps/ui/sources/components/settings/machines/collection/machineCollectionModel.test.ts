@@ -518,6 +518,19 @@ describe('buildMachineCollection', () => {
             expect(rowsOf(build([controller('manage')], [others]), cloudTitle)[0]?.cloud).toBeDefined();
         });
 
+        it('offer only Start to a person who may use one its owner lets messages start', () => {
+            const facts = (power: 'running' | 'suspended', overrides: Partial<ManagedMachinePublicFullV1> = {}) => rowsOf(build([], [cloud('others', {
+                custodianAccountId: 'alice', guestActivityRole: 'use', homePower: true, wakeOnAcceptedMessage: true,
+                observation: { availability: 'present', observedAt: 1, power }, ...overrides })]), cloudTitle)[0]?.cloud;
+            expect(facts('suspended')).toEqual({ managedId: 'others', power: 'resume' });
+            expect(facts('running')).toBeUndefined();
+            expect(facts('suspended', { wakeOnAcceptedMessage: false })).toBeUndefined();
+            expect(facts('suspended', { desired: 'delete' })).toBeUndefined();
+            expect(facts('suspended', { enrollmentAccountId: 'alice' })).toEqual({ managedId: 'others', power: 'resume' });
+            expect(facts('suspended', { enrollmentAccountId: 'collection-account' })).toEqual({ managedId: 'others', power: 'resume' });
+            expect(facts('suspended', { enrollmentAccountId: 'somebody else' })).toBeUndefined();
+        });
+
         it('offer no power change for a canceled, gone or unread computer', () => {
             const power = (overrides: Partial<ManagedMachinePublicFullV1>) => rowsOf(build([], [cloud('one', overrides)]), cloudTitle)[0]?.cloud?.power;
             expect(power({})).toBe('suspend');

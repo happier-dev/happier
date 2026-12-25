@@ -1,4 +1,4 @@
-import { MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1,
+import { isManagedStartV1, MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1,
     readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema,
     projectManagedMetadataControlResultV1, isManagedPresetAcquireInputV1, resolveManagedAcquireReviewV1,
@@ -247,6 +247,8 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             if (foreignManagedCustody && !row.controllerAccess) return failure('controller_unavailable');
             scopedControllerAccess = row.controllerAccess;
         }
+        // Whoever may start it needs no access to the computer that manages it.
+        if (foreignManagedCustody && isManagedStartV1({ actionId, input })) scopedControllerAccess = row.controllerAccess;
         // Move is admitted at its selected receiver; other retained operations
         // still execute through the resource's current controller.
         if (actionId !== 'machines.managed.controller.update') controller = row.controller;

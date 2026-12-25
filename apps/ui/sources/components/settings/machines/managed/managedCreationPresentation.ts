@@ -26,6 +26,22 @@ export function canPresentManagedMachineControl(
         || (controller?.access?.role === 'manage' && controller.access.accessState === 'ready');
 }
 
+/**
+ * Whoever may use a computer its owner lets messages start can press Start as well; the Home decides the same. One
+ * nobody but the owner's own App could start (no computer manages it, the Home doesn't either) offers them none, and
+ * neither does one that a Team preset made for somebody else.
+ */
+export function canStartManagedMachine(
+    accountId: string | undefined,
+    machine: Pick<ManagedMachineReadSnapshotV1, 'custodianAccountId' | 'enrollmentAccountId' | 'guestActivityRole' | 'wakeOnAcceptedMessage' | 'desired' | 'controller' | 'homePower' | 'homeStop'>,
+    controller: Parameters<typeof canPresentManagedMachineControl>[2],
+): boolean {
+    return canPresentManagedMachineControl(accountId, machine, controller)
+        || (machine.guestActivityRole !== undefined && machine.wakeOnAcceptedMessage && machine.desired !== 'delete'
+            && [undefined, machine.custodianAccountId, accountId].includes(machine.enrollmentAccountId)
+            && Boolean(machine.controller || machine.homePower || machine.homeStop));
+}
+
 const BOOTSTRAP_FAILURE_PREFIX = 'bootstrap.';
 
 /** A creation's failure code in the app's words. A Home with no CLI to install reads as it does on Add machine. */

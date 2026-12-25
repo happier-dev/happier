@@ -298,14 +298,20 @@ function withCreationRequest<Machine extends ManagedMachineV1>(row: StoredManage
     return creator && row.controllerMachineId === null ? { ...machine, creationRequestId: row.admittedActionRequestId } : machine;
 }
 
-function projectManagedMachineWithController(row: StoredManagedMachine, { roles, creator }: ManagedMachineActorFacts,
+/** Who may send the managing computer a request about this one: a request is sealed for that computer. */
+function mayReachManagedController(row: StoredManagedMachine, { roles, creator }: ManagedMachineActorFacts): boolean {
+    return creator || roles.guestActivityRole === 'manage' || roles.guestActivityRole === 'use' && row.wakeOnAcceptedMessage;
+}
+
+function projectManagedMachineWithController(row: StoredManagedMachine, facts: ManagedMachineActorFacts,
     controller: ManagedControllerAccessRow, admittedRole?: 'manage'): ManagedMachineV1 {
     const machine = projectManagedMachine(row);
+    const { roles, creator } = facts;
     const role = roles.guestActivityRole;
     const viewerMachine = (admittedRole ?? roles.resourceRole) === 'manage'
         ? machine : redactManagedMachineCredentialReferences(machine);
     const projected = withCreationRequest(row, role ? { ...viewerMachine, guestActivityRole: role } : viewerMachine, creator);
-    if ((!creator && role !== 'manage') || !row.controllerMachineId || !row.controllerInstallationId) return projected;
+    if (!mayReachManagedController(row, facts) || !row.controllerMachineId || !row.controllerInstallationId) return projected;
     const controllerAccess = projectManagedControllerAccess(controller, { installationId: row.controllerInstallationId });
     return { ...projected, ...(controllerAccess ? { controllerAccess } : {}) };
 }
@@ -335,7 +341,7 @@ export async function getManagedMachineBatch({ actorAccountId, input }: Readonly
                 row.enrolledMachineId ? access.get(row.enrolledMachineId)?.get(actorAccountId) ?? null : null);
             const facts: ManagedMachineActorFacts = { roles, creator: isManagedMachineCreator(row, actorAccountId) };
             factsById.set(row.id, facts);
-            if (canReadManagedMachine(facts) && (facts.creator || roles.guestActivityRole === 'manage')
+            if (canReadManagedMachine(facts) && mayReachManagedController(row, facts)
                 && row.controllerMachineId && row.controllerInstallationId) {
                 controllerIds.push(row.controllerMachineId);
             }
@@ -364,8 +370,7 @@ export async function projectManagedMachineForActorInTx(tx: Tx, row: StoredManag
 
 async function projectManagedMachineWithActorFactsInTx(tx: Tx, row: StoredManagedMachine,
     facts: ManagedMachineActorFacts, admittedRole?: 'manage'): Promise<ManagedMachineV1> {
-    const { roles, creator } = facts;
-    const needsController = (creator || roles.guestActivityRole === 'manage') && row.controllerMachineId && row.controllerInstallationId;
+    const needsController = mayReachManagedController(row, facts) && row.controllerMachineId && row.controllerInstallationId;
     const controller = needsController
         ? await tx.machine.findUnique({ where: { id: row.controllerMachineId! }, select: MANAGED_CONTROLLER_ACCESS_SELECT })
         : null;

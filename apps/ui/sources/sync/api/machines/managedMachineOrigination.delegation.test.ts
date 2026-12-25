@@ -120,6 +120,69 @@ describe('delegated managed guest command origination', () => {
     });
 });
 
+describe('a Start by somebody who may only use the computer', () => {
+    it('reaches the computer that manages it, sealed for that computer and without their sign-in', async () => {
+        const actionId = 'machines.managed.power.set';
+        const homeId = 'srv_use_start';
+        const serverUrl = 'https://use-start.example.test';
+        const accountId = 'guest-user';
+        const custodianAccountId = 'guest-owner';
+        const controller = { machineId: 'company-controller', installationId: 'company-installation' };
+        const binding = { serverIdentityId: homeId, accountId, actionId, requestId: 'use-start',
+            target: { kind: 'machine' as const, machineId: controller.machineId }, authentication: { kind: 'account' as const, tokenEpoch: 0 } };
+        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(53), 'base64url') };
+        const provider = { pluginId: 'custom.compute', localId: 'vm' };
+        const machine = ManagedMachineFullV1Schema.parse({ id: 'team-guest', homeId, custodianAccountId, controller, guestActivityRole: 'use',
+            controllerAccess: { custodian: { accountId: custodianAccountId }, installationPublicKey: encodeBase64(keys.publicKey, 'base64url') },
+            launch: { provider, schemaVersion: 1, name: 'Team guest', choices: {} }, allocation: 'bound', creationState: 'active',
+            desired: 'stop', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+            resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-guest' } } });
+        const input = { homeId, managedId: machine.id, when: 'now', intent: 'start', expectedRevision: 1 };
+        const output = { kind: 'accepted', managedId: machine.id, intentRevision: 2 };
+        const route = `/v1/actions/${actionId}`;
+        await upsertServerProfile({ serverUrl, name: 'Team Home' });
+        await setServerProfileIdentityForUrl(serverUrl, homeId);
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, credentials)).toBe(true);
+        const paths: string[] = [];
+        let delivered: unknown;
+        setRuntimeFetch(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (isServerFetchConnectivityProbeRequest(url)) return Response.json({});
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+            if (path === '/v1/machines/managed/actions/get') return Response.json(machine);
+            // They have no access to the managing computer, so the Home doesn't show it.
+            if (!path.startsWith(route)) return Response.json({ error: 'not_found' }, { status: 404 });
+            paths.push(path);
+            expect(String(init?.body)).not.toContain(credentials.token);
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            if (envelope.v !== 2) throw new Error('Expected a sealed request');
+            if (path === `${route}/execution-authorization`) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
+                v: 1, token: 'home-signed-start', binding: { ...binding, ...controller, custodianAccountId, restrictedTarget: true,
+                    ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+                    accountEncryptionMode: 'e2ee', managedAdmission: envelope.managedAdmission,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } }));
+            const opened = openManagedControllerActionCodecV1({ authorization: executionAuthorization!, serverIdentityId: homeId,
+                ...controller, installationPrivateKey: keys.secretKey, includeInvocation: true });
+            if (!opened) throw new Error('Expected the managing computer to open the request');
+            expect(Object.keys(opened).sort()).toEqual(['invocation', 'material']);
+            delivered = openExternalActionRequestV2({ envelope, binding, material: opened.material,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            return Response.json(prepareExternalActionResponseV2({ request: envelope, binding, material: opened.material, randomBytes: getRandomBytes,
+                executedMachineId: controller.machineId, execution: { ok: true, result: output } }).response);
+        });
+        onTestFinished(resetRuntimeFetch);
+        const account = await captureLazyActionAccountContext(homeId);
+        onTestFinished(() => account.dispose());
+        expect(await executeManagedMachineNativeAction({ account, actionId, input,
+            context: { surface: 'ui', authority: 'present_user', actionRequestId: binding.requestId } })).toMatchObject({ ok: true, result: output });
+        expect(delivered).toMatchObject({ input });
+        expect(paths).toEqual([`${route}/execution-authorization`, route]);
+    });
+});
+
 describe('delegated managed preset origination', () => {
     it.each(['current', 'pool', 'pool-unavailable', 'pool-malformed', 'stale'] as const)(
         'binds opaque preset origins through the canonical public Pool projection ($mode)',

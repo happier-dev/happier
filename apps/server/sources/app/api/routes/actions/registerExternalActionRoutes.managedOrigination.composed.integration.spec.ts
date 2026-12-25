@@ -234,7 +234,7 @@ describe('composed CLI managed Action origination', () => {
                     methods: ['POST'] } }], optional: [] } } : {}), contributes: {
                 machineProvisioners: [{ id: 'compute', title: 'Compute', icon: 'machine', resourceKind: 'VM', schemaVersion: 1,
                     launchSchema: launch.jsonSchema, resourceSchema: native.jsonSchema, platforms: ['linux'], prerequisites: [],
-                    billing: { location: 'local', stoppedBilling: 'not-billed' }, retention: { supportedIntents: ['start', 'stop', 'delete'] },
+                    billing: { location: 'local', stoppedBilling: 'not-billed' }, retention: { supportedIntents: ['start', 'stop', 'resume', 'delete'] },
                     actions: { check: 'check', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy', ...(nativeControls ? { resize: 'resize' } : {}) },
                     ...(workspaceAttachment ? {
                         workspaceAttachment: { when: { op: 'eq', path: 'image', value: 'linux' }, resourceIdentityPaths: ['id', 'agent'] },
@@ -1835,14 +1835,14 @@ describe('composed CLI managed Action origination', () => {
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
     }
 
-    it.each(['own computer, also a shared one', 'cloud computer only they use'] as const)('makes one computer at the Home for an Agent on its person\'s %s, and starts its Session there', async where => {
+    it.each(['own computer, also a shared one', 'cloud computer only they use', 'cloud computer others may use'] as const)('makes one computer at the Home for an Agent on its person\'s %s, and starts its Session there', async where => {
         const owner = await fixture(true);
         const coworker = await fixture(true);
         const guest = await fixture(true);
         await db.machine.update({ where: { id: guest.controller.machineId }, data: { accountId: owner.account.id } });
-        if (where === 'cloud computer only they use') await asCloudComputer(owner);
-        // Whoever else may use the person's own computer changes nothing for their own Session.
-        else await db.machineGrant.create({ data: { machineId: owner.controller.machineId, createdByAccountId: owner.account.id,
+        if (where !== 'own computer, also a shared one') await asCloudComputer(owner);
+        // Whoever else may use the computer changes nothing for the person's own Session.
+        if (where !== 'cloud computer only they use') await db.machineGrant.create({ data: { machineId: owner.controller.machineId, createdByAccountId: owner.account.id,
             principalKind: 'account', accountId: coworker.account.id, accessLevel: 'view' } });
         const { presetId } = await createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key',
             retention: { kind: 'until-delete' }, accountId: owner.account.id });
@@ -1921,8 +1921,8 @@ describe('composed CLI managed Action origination', () => {
     });
 
     it.each([
-        ['somebody else may use', async ({ owner, other }) => { await db.machineGrant.create({ data: { machineId: owner.controller.machineId,
-            createdByAccountId: owner.account.id, principalKind: 'account', accountId: other.account.id, accessLevel: 'view' } }); }],
+        ['somebody else can manage', async ({ owner, other }) => { await db.machineGrant.create({ data: { machineId: owner.controller.machineId,
+            createdByAccountId: owner.account.id, principalKind: 'account', accountId: other.account.id, accessLevel: 'admin' } }); }],
         ['has a Restricted sign-in', async ({ owner }) => { await db.machine.update({ where: { id: owner.controller.machineId }, data: { accessClass: 'restricted' } }); }],
         ['somebody else pays for', async ({ row, other }) => { await db.managedMachine.update({ where: { id: row.id }, data: { custodianAccountId: other.account.id } }); }],
         ['is being deleted', async ({ row }) => { await db.managedMachine.update({ where: { id: row.id }, data: { desired: 'delete' } }); }],
@@ -2858,11 +2858,30 @@ describe('composed CLI managed Action origination', () => {
                 expect(unsignedCreator.json()).toMatchObject({ code: 'intent_changed' });
             }
             if (!manage) {
-                const forbidden = await instance.inject({ method: 'POST', url: '/v1/actions/machines.managed.power.set/execution-authorization',
+                const power = async (intent: 'start' | 'stop') => (await instance.inject({ method: 'POST',
+                    url: '/v1/actions/machines.managed.power.set/execution-authorization',
                     headers: { authorization: `Bearer ${requester.token}` }, payload: { v: 1, machineId: target.machineId,
                         envelope: { v: 1, requestId: crypto.randomUUID(), target, input: { homeId, managedId: admitted.machine.id,
-                            when: 'now', expectedRevision: 0, intent: 'stop' } } } });
-                expect(forbidden.statusCode, forbidden.body).toBe(409);
+                            when: 'now', expectedRevision: 0, intent } } } })).statusCode;
+                expect([await power('start'), await power('stop')]).toEqual([409, 409]);
+                if (actionId === 'machines.managed.delete') {
+                    // They may use the computer itself, and its owner lets messages start it: Start is theirs too, Stop is not.
+                    // One the Team's preset made for them stays theirs to start as well, but not one it made for somebody else.
+                    const { admittedInput } = await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } });
+                    const madeFor = (accountId: string) => db.managedMachine.update({ where: { id: admitted.machine.id },
+                        data: { admittedInput: { ...admittedInput as object, enrollmentAccountId: accountId } } });
+                    expect(admittedInput).toMatchObject({ enrollmentAccountId: requester.account.id });
+                    const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: requester.account.id, metadata: '{}' } });
+                    const before = { enrolledMachineId: null, wakeOnAcceptedMessage: false, admittedInput: admittedInput as object };
+                    await db.managedMachine.update({ where: { id: admitted.machine.id }, data: { enrolledMachineId: guest.id } });
+                    expect([await power('start'), await power('stop')]).toEqual([409, 409]);
+                    await db.managedMachine.update({ where: { id: admitted.machine.id }, data: { wakeOnAcceptedMessage: true } });
+                    for (const [accountId, start] of [[requester.account.id, 200], [selected.account.id, 200], [stranger.account.id, 409]] as const) {
+                        await madeFor(accountId);
+                        expect([await power('start'), await power('stop')]).toEqual([start, 409]);
+                    }
+                    await db.managedMachine.update({ where: { id: admitted.machine.id }, data: before });
+                }
             }
             const requestId = crypto.randomUUID();
             const envelope = { v: 1 as const, requestId, target, input };
@@ -3338,8 +3357,14 @@ describe('composed CLI managed Action origination', () => {
     it.each([
         { direction: 'Stop', intent: 'stop', previousIntent: 'start', previousPower: 'running', expectedRevision: 0 },
         { direction: 'Start', intent: 'start', previousIntent: 'stop', previousPower: 'stopped', expectedRevision: 1 },
-    ] as const)('dispatches immediate $direction of an E2EE managed guest using its foreign Manage grant', async ({
-        intent, previousIntent, previousPower, expectedRevision,
+        { direction: 'Resume', intent: 'resume', previousIntent: 'suspend', previousPower: 'suspended', expectedRevision: 1 },
+        { direction: 'Start', intent: 'start', previousIntent: 'stop', previousPower: 'stopped', expectedRevision: 1, who: 'somebody who may only use it' },
+        { direction: 'Start', intent: 'start', previousIntent: 'stop', previousPower: 'stopped', expectedRevision: 1, who: 'the member a Team preset made it for' },
+        { direction: 'Start', intent: 'start', previousIntent: 'stop', previousPower: 'stopped', expectedRevision: 1, who: 'a former member', refused: true },
+        { direction: 'Stop', intent: 'stop', previousIntent: 'start', previousPower: 'running', expectedRevision: 0, who: 'somebody who may only use it', refused: true },
+    ] as Array<{ direction: string; intent: 'start' | 'resume' | 'stop'; previousIntent: 'start' | 'stop' | 'suspend'; previousPower: string;
+        expectedRevision: number; who?: string; refused?: true }>)('dispatches immediate $direction of an E2EE managed guest (by $who, refused=$refused; without a name: its foreign Manage grant)', async ({
+        intent, previousIntent, previousPower, expectedRevision, who, refused,
     }) => {
         const selected = await fixture(true, 'e2ee');
         const requester = await fixture(true, 'e2ee');
@@ -3354,14 +3379,15 @@ describe('composed CLI managed Action origination', () => {
         }));
         const ownerEnvelope = sealFor(custodianKey);
         await db.machine.update({ where: { id: selected.controller.machineId }, data: { dataEncryptionKey: ownerEnvelope } });
-        await db.machineGrant.create({ data: { principalKind: 'account', machineId: selected.controller.machineId,
+        if (!who) await db.machineGrant.create({ data: { principalKind: 'account', machineId: selected.controller.machineId,
             accountId: requester.account.id, accessLevel: 'admin', createdByAccountId: selected.account.id } });
-        await db.machineKeyEnvelope.create({ data: { machineId: selected.controller.machineId,
+        if (!who) await db.machineKeyEnvelope.create({ data: { machineId: selected.controller.machineId,
             recipientAccountId: requester.account.id, encryptedDataKey: sealFor(recipientKey),
             machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKey) } });
-        expect(await resolveMachineAccess({ actorAccountId: requester.account.id, machineId: selected.controller.machineId }))
-            .toMatchObject({ accessState: 'ready', owned: false, role: 'manage', encryptionMode: 'e2ee' });
+        const controllerAccess = await resolveMachineAccess({ actorAccountId: requester.account.id, machineId: selected.controller.machineId });
+        if (who) expect(controllerAccess).toBeNull();
+        else expect(controllerAccess).toMatchObject({ accessState: 'ready', owned: false, role: 'manage', encryptionMode: 'e2ee' });
         const actionId = 'machines.managed.power.set';
         const target = { kind: 'machine' as const, machineId: selected.controller.machineId };
         const acquireInput = ManagedAcquireInputV1Schema.parse(selected.input);
@@ -3375,6 +3401,25 @@ describe('composed CLI managed Action origination', () => {
             observation: { observedAt: Date.now(), availability: 'present', power: previousPower, storage: 'retained',
                 billing: { location: 'local', stoppedBilling: 'not-billed' } },
             resource: { contributionRef: selected.input.selection.launch.provider, schemaVersion: 1, value: { id: 'retained-vm' } } } });
+        if (who) {
+            // They have no access to the managing computer, only to the computer itself.
+            const guest = await db.machine.create({ data: { id: crypto.randomUUID(), metadata: '{}',
+                accountId: who === 'somebody who may only use it' ? selected.account.id : requester.account.id } });
+            await db.managedMachine.update({ where: { id: admitted.machine.id }, data: { enrolledMachineId: guest.id, wakeOnAcceptedMessage: true } });
+            if (who === 'somebody who may only use it') await db.machineGrant.create({ data: { principalKind: 'account', machineId: guest.id,
+                accountId: requester.account.id, accessLevel: 'view', createdByAccountId: selected.account.id } });
+            else {
+                const team = await db.team.create({ data: { name: 'Harbour works' } });
+                await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: selected.account.id, role: 'owner' },
+                    ...(who === 'a former member' ? [] : [{ teamId: team.id, accountId: requester.account.id, role: 'member' as const }])] });
+                const preset = await db.managedMachinePreset.create({ data: { id: crypto.randomUUID(), homeId, teamId: team.id, name: 'Build computer',
+                    launch: selected.input.selection.launch as object, controllerMachineId: selected.controller.machineId,
+                    controllerInstallationId: selected.controller.installationId, teamAcquireDelegated: true } });
+                const { admittedInput } = await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } });
+                await db.managedMachine.update({ where: { id: admitted.machine.id }, data: { presetId: preset.id,
+                    admittedInput: { ...admittedInput as object, enrollmentAccountId: requester.account.id } } });
+            }
+        }
         const credentials = { token: selected.token, credentialProvenance: 'stored_session' as const,
             encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } };
         const storedSettings = { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } } };
@@ -3383,6 +3428,7 @@ describe('composed CLI managed Action origination', () => {
             controller: selected.controller, externalActionMachineRequestPrivateKey: selected.keys.secretKey } as ManagedMachineAcquisitionDriverInput;
         const phases: Array<{ phase: string; elapsedMs: number; status?: number }> = [];
         let artifactWrites = 0;
+        let dispatched = 0;
         const receiver = createCliActionExecutor({ token: credentials.token, credentials, sessionId: '', mode: 'e2ee', ctx: null,
             serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl, runtimeActionMachineId: selected.controller.machineId,
             externalActionMachineRequestPrivateKey: selected.keys.secretKey,
@@ -3413,6 +3459,13 @@ describe('composed CLI managed Action origination', () => {
             expect(dispatch.executionAuthorization?.binding).toMatchObject({ accountId: requester.account.id,
                 custodianAccountId: selected.account.id, authentication: { kind: 'terminal' },
                 managedAdmission: { actionId, input: { homeId, managedId: admitted.machine.id, when: 'now', intent, expectedRevision } } });
+            // Whoever asks, the managing computer gets the request and a key made for it: no sign-in and no key of theirs.
+            expect(JSON.stringify(dispatch)).not.toContain(requesterToken);
+            expect(openManagedControllerActionCodecV1({ authorization: dispatch.executionAuthorization!, installationPrivateKey: selected.keys.secretKey,
+                installationId: selected.controller.installationId, machineId: selected.controller.machineId, serverIdentityId: homeId,
+                includeInvocation: true })).toEqual({ material: { type: 'dataKey', machineKey: expect.any(Uint8Array) },
+                invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' } });
+            dispatched++;
             expect(request.admittedMachineTarget).toMatchObject({ custodianAccountId: selected.account.id,
                 machineId: selected.controller.machineId,
                 installationId: selected.controller.installationId });
@@ -3448,9 +3501,10 @@ describe('composed CLI managed Action origination', () => {
                 invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
                 onRequesterSessionCredentialDisclosure: async () => { throw new Error('Manage power must not disclose requester credentials'); },
             });
-            expect(execution, JSON.stringify({ execution, phases })).toMatchObject({ ok: true });
+            expect(execution, JSON.stringify({ execution, phases })).toMatchObject({ ok: !refused });
+            expect(dispatched).toBe(refused ? 0 : 1);
             expect(await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } }))
-                .toMatchObject({ desired: intent, intentRevision: expectedRevision + 1 });
+                .toMatchObject(refused ? { desired: previousIntent, intentRevision: expectedRevision } : { desired: intent, intentRevision: expectedRevision + 1 });
             expect(artifactWrites).toBe(0);
         } finally { restoreHttp(); resetActiveAccountSettingsSnapshotForTests(); await appInstance.close(); }
     });

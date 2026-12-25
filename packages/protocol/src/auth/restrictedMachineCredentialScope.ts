@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
 import { isRequesterOperationActionIdV1 } from '../actions/operations/actionIdsV1.js';
-import { isManagedEnrollmentRecoveryChildV1 } from '../machines/managed/actionIdsV1.js';
+import { isManagedEnrollmentRecoveryChildV1, isManagedStartV1 } from '../machines/managed/actionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 const scopeIdentifier = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
@@ -85,7 +85,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     restrictedReviewStartCodec?: true;
     telemetryCollectorCodec?: true;
     managedAcquireDelegation?: true;
-    managedAdmission?: Readonly<{ actionId: string; authority?: 'creator_recovery' }>;
+    managedAdmission?: Readonly<{ actionId: string; authority?: 'creator_recovery'; input?: unknown }>;
     requesterOperationRead?: true;
     actionId?: string;
     accountId?: string;
@@ -98,15 +98,16 @@ export function readRestrictedRequesterAccountRefusalV1(
   const delegatedAcquire = binding.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && binding.managedAcquireDelegation === true
     && 'authentication' in binding && binding.accountId !== binding.custodianAccountId;
   // A person's own cloud computer on someone else's controller: Home signs creator recovery for Cancel and Delete, and
-  // names the exact computer for Inspect, Retry and its operations. Other managed Actions stay refused.
+  // names the exact computer for Inspect, Retry and its operations. A Start it signed is for whoever may use the computer.
+  // Other managed Actions stay refused.
   const managedAdmission = binding.managedAdmission;
-  const managedCreatorRecovery = managedAdmission !== undefined && managedAdmission.actionId === binding.actionId
+  const managedCodec = managedAdmission !== undefined && managedAdmission.actionId === binding.actionId
     && 'authentication' in binding && binding.accountId !== binding.custodianAccountId
-    && (managedAdmission.authority === 'creator_recovery' || isRequesterOperationActionIdV1(managedAdmission.actionId)
+    && (managedAdmission.authority === 'creator_recovery' || isManagedStartV1(managedAdmission) || isRequesterOperationActionIdV1(managedAdmission.actionId)
       || isManagedEnrollmentRecoveryChildV1(managedAdmission.actionId, 'machines.agentIsolation.preview'));
   // A requester's read of its own operations travels with a one-use transport codec, never the person's sign-in.
   const scopedCodec = binding.restrictedSessionSpawnCodec || binding.restrictedReviewStartCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead
-    || delegatedAcquire || managedCreatorRecovery || isDelegatedPresetStartV1(binding);
+    || delegatedAcquire || managedCodec || isDelegatedPresetStartV1(binding);
   if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
   return refuseActionOnSessionWithoutRequesterSignInV1();
 }

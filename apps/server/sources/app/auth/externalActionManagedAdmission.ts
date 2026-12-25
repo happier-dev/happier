@@ -17,6 +17,7 @@ import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { resolveMachinePresetForAcquireInTx } from '@/app/machines/managed/machinePresetService';
 import { admitsManagedTargetInTx, isManagedMachineCreator, requireManagedCreationAccessInTx } from '@/app/machines/managed/managedRead';
 import { ManagedMachineError, readManagedMachineInTx, readManagedAdmissionState, readManagedAcquisitionIdentity, projectManagedAcquisitionComputeInput, sameManagedInput, resolveManagedMachineRole, resolveManagedMachineRoleInTx, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { mayControlManagedMachineInTx } from '@/app/machines/managed/managedWakeBinding';
 import type { Tx } from '@/storage/inTx';
 import { resolveHomeMadeSessionCallerInTx, resolveSignedManagedAccountExecutorInTx } from '@/app/machines/managed/managedRequestAuthority';
 
@@ -316,7 +317,8 @@ export async function resolveManagedActionMachineAdmissionInTx(reader: Tx,
             if (row.controllerMachineId !== input.machineId) return denied;
             const creationAccess = input.actionId === 'machines.managed.delete'
                 ? await requireManagedCreationAccessInTx(reader, row, input.actorAccountId) : undefined;
-            if (!creationAccess && await resolveManagedMachineRoleInTx(reader, row, input.actorAccountId) !== 'manage') return denied;
+            if (!creationAccess && !await mayControlManagedMachineInTx(reader, row, input.actorAccountId,
+                await resolveManagedMachineRoleInTx(reader, row, input.actorAccountId), control)) return denied;
             // This exact resource's native Action uses custody as its carrier.
             // It grants no ordinary controller access, contents or key material.
             const controller = await resolveMachineAdmissionInTx(reader, { actorAccountId: row.custodianAccountId,

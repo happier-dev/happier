@@ -42,6 +42,22 @@ describe('a person\'s sign-in on a Machine that runs their work without it', () 
     expect(readRestrictedRequesterAccountRefusalV1(managed(actionId), 'forwarded_context')).not.toBeNull();
   });
 
+  it('lets a Start the Home admitted travel with the codec, never with their sign-in, and no other change', () => {
+    const control = (actionId: string, input: object) => ({ ...managed(actionId), managedAdmission: { actionId, input } });
+    const power = (intent: string, when = 'now') => control('machines.managed.power.set', { homeId: 'home', managedId: 'one', when, intent });
+    for (const intent of ['start', 'resume']) {
+      expect(readRestrictedRequesterAccountRefusalV1(power(intent), 'forwarded_context')).toBeNull();
+      expect(readRestrictedRequesterAccountRefusalV1(power(intent), 'account_credentials')).not.toBeNull();
+      // Without the Home's admission, or with one for another Action, it stays here.
+      expect(readRestrictedRequesterAccountRefusalV1({ ...power(intent), managedAdmission: undefined }, 'forwarded_context')).not.toBeNull();
+      expect(readRestrictedRequesterAccountRefusalV1({ ...power(intent), actionId: 'machines.managed.resize' }, 'forwarded_context')).not.toBeNull();
+    }
+    for (const refused of [power('stop'), power('suspend'), power('delete'), power('start', 'after-idle'), control('machines.managed.resize', {}),
+      control('machines.managed.archive', {}), control('machines.managed.delete', { when: 'now', intent: 'delete' })]) {
+      expect(readRestrictedRequesterAccountRefusalV1(refused, 'forwarded_context')).not.toBeNull();
+    }
+  });
+
   it('still refuses a new computer on another person\'s Machine without the Preset\'s delegation', () => {
     expect(readRestrictedRequesterAccountRefusalV1(managed('machines.managed.acquire'), 'forwarded_context')).not.toBeNull();
   });

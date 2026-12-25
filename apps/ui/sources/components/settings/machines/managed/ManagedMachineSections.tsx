@@ -78,7 +78,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedLifecycleState, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
-import { buildManagedInstallationRetryInput, canPresentManagedMachineControl, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
+import { buildManagedInstallationRetryInput, canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
 import { useManagedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { publishActionOperationObservation, reconcileActionOperationsOnce } from '@/sync/domains/actionOperations/actionOperationRuntime';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -357,14 +357,16 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const supportedIntents = (policyParent?.capabilities.supportedIntents ?? machine.reviewedFacts?.retentionCapabilities.supportedIntents ?? [])
         .filter(intent => !attached || intent !== 'delete' && intent !== 'rebuild');
     const canManage = canPresentManagedMachineControl(props.binding?.accountId, machine, requiredController);
+    const mayStart = canStartManagedMachine(props.binding?.accountId, machine, requiredController);
     const creatorScoped = isManagedMachineEnrollmentRequester(machine, props.binding?.accountId);
     // The installation that managed it is gone: the computer left the Account, or Happier was installed again on it.
     // Nothing it is asked reaches the machine, so its controls say why instead of sending a request nobody can run.
     const controllerGone = Boolean(machine.controller) && !creatorScoped && requiredController === null && controllerName !== null;
     // Whoever created it from another person's preset can't see that person's machine: it is private, not offline.
     const othersController = Boolean(machine.controller) && creatorScoped && requiredController === null && controllerName === undefined;
-    const canMutate = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
-        && canManage && pending === null && !approval.approvalPending;
+    const settled = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
+        && pending === null && !approval.approvalPending;
+    const canMutate = settled && canManage;
     // Home admits Delete for the member who created this resource as well as for Manage
     // (requireManagedCreationAccessInTx); power, resize, Archive and moves stay with Manage.
     // Archived or not, an ended computer whose access was never ended keeps its Delete.
@@ -472,7 +474,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         const binding = props.binding;
         const interest = interestRef.current;
         if (!binding?.isCurrent() || !props.current || pendingRef.current || !interest || interest.signal.aborted
-            || (actionId !== 'machines.managed.inspect' && !canManage && !(creatorScoped && isManagedCreatorActionIdV1(actionId)))) return false;
+            || (actionId !== 'machines.managed.inspect' && !canManage && !(mayStart && actionId === 'machines.managed.power.set')
+                && !(creatorScoped && isManagedCreatorActionIdV1(actionId)))) return false;
         pendingRef.current = true;
         setPending(actionId);
         setError(null);
@@ -780,14 +783,15 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         }
     })(), { tag: 'ManagedMachineSections.rebuildReview' });
     // Native controls sit at the receipt's foot, where its cost and launch state the consequence.
-    const allReceiptActions: NonNullable<ManagedReceiptModel['secondary']> = (canManage || creatorScoped) && bound && machine.archivedAt === undefined ? [
-        ...(canManage && machine.creationState === 'active' ? managedReceiptPowerIntents(machine, supportedIntents, enrolledMachine && reachabilityScope ? {
+    const allReceiptActions: NonNullable<ManagedReceiptModel['secondary']> = (mayStart || creatorScoped) && bound && machine.archivedAt === undefined ? [
+        ...(mayStart && machine.creationState === 'active' ? managedReceiptPowerIntents(machine, supportedIntents, enrolledMachine && reachabilityScope ? {
             machineId: enrolledMachine.id,
             online: enrolledPresence?.online ?? false,
-        } : undefined) : []).map(intent => {
+        } : undefined) : []).filter(intent => canManage || intent === 'start' || intent === 'resume').map(intent => {
             return { label: t(`managedMachines.actions.${intent}`), testID: `managed-machine.${intent}`, tone: 'bordered' as const,
                 ...(intent === 'stop' ? { icon: <Icon name="stop" size={14} color={theme.colors.text.primary} /> } : {}),
-                disabled: !canMutate || resourceGone || Boolean(machine.controller
+                // Someone who may only use it may not see the computer that manages it: then the Home says whether it answers.
+                disabled: !settled || resourceGone || Boolean(machine.controller && (canManage || controller)
                     && (intent === 'start' || intent === 'resume') && wakeAvailability.kind === 'unavailable'),
                 loading: pending === 'machines.managed.power.set',
                 onPress: () => fireAndForget(run('machines.managed.power.set', { ...target, when: 'now', expectedRevision: machine.intentRevision,
@@ -800,10 +804,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             tone: 'bordered' as const, disabled: !canRebuild,
             loading: pending === 'machines.provisioners.options' || pending === 'machines.managed.rebuild', onPress: reviewRebuild }] : []),
         // Reinstalled and not movable: nothing can delete it from here any more, and the page offers Remove instead.
-        ...(supportedIntents.includes('delete') && !(controllerReinstalled && !movable) ? [{ label: t('managedMachines.actions.delete'), testID: 'managed-machine.delete',
+        ...((canManage || creatorScoped) && supportedIntents.includes('delete') && !(controllerReinstalled && !movable) ? [{ label: t('managedMachines.actions.delete'), testID: 'managed-machine.delete',
             tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
             loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: () => reviewDependencies() }] : []),
-    ].map(action => controllerGone ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];
+    ].map(action => controllerGone && canManage ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];
     const receiptController = machine.reviewedFacts?.controller ?? machine.controller;
     const receipt: ManagedReceiptModel = { ...buildManagedConfigurationReceipt({ launch: machine.launch,
         setup: machine.machineSetup?.setup, reviewedFacts: machine.reviewedFacts,

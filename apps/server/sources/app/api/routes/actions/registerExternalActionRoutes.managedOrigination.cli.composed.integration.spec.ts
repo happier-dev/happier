@@ -2017,6 +2017,44 @@ describe('ordinary Account managed Action origination', () => {
         } finally { await instance.close(); }
     });
 
+    it('carries a Start by somebody who may only use the computer to the controller they have no access to', async () => {
+        const actionId = 'machines.managed.power.set';
+        const controller = await fixture(true);
+        const colleague = await fixture(true, 'e2ee');
+        const created = await admitManagedAcquire({ custodianAccountId: controller.account.id, requesterAccountId: controller.account.id,
+            requestEnvelopeDigest: 'colleague-start', input: { input: controller.input, requestId: crypto.randomUUID(), continuationPresent: false } });
+        const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: controller.account.id, metadata: '{}' } });
+        await db.machineGrant.create({ data: { machineId: guest.id, createdByAccountId: controller.account.id, principalKind: 'account',
+            accountId: colleague.account.id, accessLevel: 'view' } });
+        await db.managedMachine.update({ where: { id: created.machine.id }, data: { enrolledMachineId: guest.id, wakeOnAcceptedMessage: true } });
+        const forwarded: Parameters<ExternalActionForwardRpcCall>[0][] = [];
+        const instance = await app(async call => { forwarded.push(call); throw new Error('The controller is not part of this test'); });
+        const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
+        const send = async (intent: 'start' | 'stop') => {
+            const body = { v: 1, machineId: controller.controller.machineId, envelope: sealExternalActionRequestV2({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                binding: { serverIdentityId: homeId, accountId: colleague.account.id, authentication: { kind: 'account', tokenEpoch: colleague.account.tokenEpoch },
+                    actionId, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: controller.controller.machineId } },
+                input: { homeId, managedId: created.machine.id, when: 'now', intent, expectedRevision: 0 },
+                material, randomBytes: length => new Uint8Array(length).fill(3) }) };
+            const headers = { authorization: `Bearer ${colleague.token}` };
+            const minted = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId), headers, payload: body });
+            if (minted.statusCode !== 200) return minted;
+            return instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload: { ...body,
+                executionAuthorization: sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()),
+                    material, installationPublicKey: controller.keys.publicKey, randomBytes: length => new Uint8Array(length).fill(5) }) } });
+        };
+        try {
+            expect((await send('stop')).statusCode).toBe(409);
+            expect(forwarded).toHaveLength(0);
+            const started = await send('start');
+            expect(started.body).not.toContain('requester_account_material_unavailable');
+            expect(forwarded, started.body).toHaveLength(1);
+            expect(forwarded[0]?.receivingMachineAdmission ?? forwarded[0]?.machineAdmission).toMatchObject({
+                actorAccountId: colleague.account.id, custodianAccountId: controller.account.id });
+        } finally { await instance.close(); }
+    });
+
     it.each(['machines.managed.inspect', 'machines.managed.bootstrap.retry', 'machines.managed.cancel', 'machines.managed.delete',
         'action.operations.list', 'action.operations.get'] as const)(
         'authorizes only the creator resource for sealed %s recovery on the custodian controller', async actionId => {
