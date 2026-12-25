@@ -320,7 +320,9 @@ A hosted Session change first uses its existing eligibility projection or an
 exact batched metadata lookup. An ineligible Session needs no transcript read.
 For full coverage, hosted hint indexing skips an already applied watermark
 and reads an append strictly after its last applied sequence. A failed
-summary or record commit keeps later shards pending. Explicit revisions and
+summary or record commit keeps later shards pending. One summary pass runs per
+Session at a time: a second request waits for it and then summarizes only what is
+left, so the same messages never cost two model turns. Explicit revisions and
 coverage policies that replace the projection still reconcile the affected
 coverage window.
 

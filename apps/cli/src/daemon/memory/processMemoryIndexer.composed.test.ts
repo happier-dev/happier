@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AxiosAdapter, AxiosRequestConfig } from 'axios';
 import { mkdir, readFile, rmdir, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, type PathLike } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -13,6 +13,7 @@ import type { MemorySettingsV1 } from '@/settings/memorySettings';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { BackgroundServiceProcessPluginHost } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessBootstrap';
 import type { AdmittedBackgroundServicePlugin } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessSource';
+import type { SessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 const { mockIo, httpFixture } = vi.hoisted(() => ({ mockIo: vi.fn(), httpFixture: {
@@ -57,6 +58,17 @@ function deferred() {
   return { promise, resolve };
 }
 
+/** The Home lists compact rows; a reader that needs the documents asks for them as one batch. */
+async function serveSessionDocuments(readSessions: () => readonly SessionRecordFixture[]) {
+  const { createSessionReadBatchResponseFixture } = await import('@/testkit/backends/sessionFixtures');
+  vi.spyOn((await import('axios')).default, 'post').mockImplementation(async (url, body) => {
+    const path = new URL(String(url)).pathname;
+    if (path !== '/v2/sessions/read-batch') throw new Error(`Unexpected Session document HTTP path: ${path}`);
+    return { status: 200, data: createSessionReadBatchResponseFixture({
+      request: typeof body === 'string' ? JSON.parse(body) : body, sessions: readSessions() }) };
+  });
+}
+
 async function expireChildGrace() {
   // Let the settled operation's bridge replies admit the child's idle grace,
   // then fire that exact owner deadline. No wall-time timeout is increased.
@@ -76,8 +88,9 @@ describe('Memory process placement composition', () => {
   });
   afterEach(async () => {
     for (const connection of connections.splice(0)) await connection.retire();
-    vi.useRealTimers();
+    // Timer spies hold the fake clock as their original: undo them before the real one returns.
     vi.restoreAllMocks();
+    vi.useRealTimers();
     restoreEnvValues(env);
     vi.resetModules();
     await removeTempDir(home);
@@ -199,10 +212,11 @@ describe('Memory process placement composition', () => {
       await entered.promise;
       expect(boundary.children).toHaveLength(1);
       expect(boundary.runs).toBe(1);
-      await vi.waitFor(() => expect(client.isMachineControlRegistrationReady()).toBe(true));
+      // Memory still waits for the Home here: a start that waited for it would never return.
       const running = await starting;
-      const memory = running.memoryWorker;
-      expect(memory).not.toBeNull();
+      await vi.waitFor(() => expect(client.isMachineControlRegistrationReady()).toBe(true));
+      const memory = running.roleActivations?.get('memory')?.worker;
+      expect(memory).toBeDefined();
       expect(memory!.getSettings().enabled).toBe(true);
       expect(memory!.getDeepDbPath()).toBeNull();
       expect(memory!.getWorkerStatus().state).not.toBe('idle');
@@ -252,7 +266,7 @@ describe('Memory process placement composition', () => {
       held = false; release.resolve();
       await starting;
       await Promise.all(pending);
-      await runtime?.memoryWorker?.stop();
+      await runtime?.roleActivations?.stop();
       runtime?.machineConnectionStateCleanup?.();
       runtime?.disposeInactiveSessionUsageLimitRecovery();
       await runtime?.stopPeerMediationLoopbackServer();
@@ -310,15 +324,17 @@ describe('Memory process placement composition', () => {
     let held = false;
     vi.resetModules();
     // A single OS read is slow; all settings parsing, secrets admission and
-    // worker policy remain real, and unrelated reads are not delayed.
+    // worker policy remain real, and unrelated reads are not delayed. Every settings
+    // read starts by looking at the file, also when its unchanged content is already held.
     vi.doMock('node:fs/promises', async importOriginal => {
       const actual = await importOriginal<typeof import('node:fs/promises')>();
-      return { ...actual, readFile: async (...args: Parameters<typeof actual.readFile>) => {
-        if (!held && args[0] === settingsFile) {
+      const stat = async (path: PathLike) => {
+        if (!held && path === settingsFile) {
           held = true; entered.resolve(); await release.promise;
         }
-        return await actual.readFile(...args);
-      } };
+        return await actual.stat(path);
+      };
+      return { ...actual, stat };
     });
     const { prepareMemoryWorker } = await import('./memoryWorker');
     const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
@@ -1058,17 +1074,18 @@ describe('Memory process placement composition', () => {
   });
 
   it('serializes admitted inventory once across scale-shaped status changes', async () => {
-    const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { createSessionRecordFixture, createCompactSessionListRowFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
     const sessions = Array.from({ length: 1024 }, (_, index) => createSessionRecordFixture({
       id: `publication-${index}`, seq: 0, createdAt: 1, updatedAt: 1, encryptionMode: 'plain',
       metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })),
     }));
+    await serveSessionDocuments(() => sessions);
     const axios = (await import('axios')).default;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-      if (path === '/v2/sessions') return { status: 200, data: { sessions, hasNext: false, nextCursor: null } };
+      if (path === '/v2/sessions') return { status: 200, data: { sessions: sessions.map(createCompactSessionListRowFixture), hasNext: false, nextCursor: null } };
       throw new Error(`Unexpected publication HTTP path: ${path}`);
     });
     const { createMemoryIndexer } = await import('./memoryIndexer');
@@ -1094,15 +1111,16 @@ describe('Memory process placement composition', () => {
   });
 
   it('does not withdraw qualified inventory while a same-policy child is reborn', async () => {
-    const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { createSessionRecordFixture, createCompactSessionListRowFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
     const session = createSessionRecordFixture({ id: 'retained-publication', seq: 0, createdAt: 1, updatedAt: 1,
       encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
+    await serveSessionDocuments(() => [session]);
     const axios = (await import('axios')).default;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-      if (path === '/v2/sessions') return { status: 200, data: { sessions: [session], hasNext: false, nextCursor: null } };
+      if (path === '/v2/sessions') return { status: 200, data: { sessions: [createCompactSessionListRowFixture(session)], hasNext: false, nextCursor: null } };
       throw new Error(`Unexpected rebirth HTTP path: ${path}`);
     });
     const state = await setup({}, { enabled: true });
@@ -1163,7 +1181,7 @@ describe('Memory process placement composition', () => {
   });
 
   it.each(['command', 'scheduler continuation', 'global scheduler continuation'] as const)('lets a purge abort held HTTP transcript work in the %s phase before acknowledging settlement', async phase => {
-    const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { createSessionRecordFixture, createCompactSessionListRowFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
     const session = createSessionRecordFixture({ id: 'removed-in-flight', seq: phase === 'command' ? 1 : 2, createdAt: 1, updatedAt: 2,
       encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
@@ -1171,12 +1189,13 @@ describe('Memory process placement composition', () => {
     const firstPageRead = deferred();
     let transcriptAborted = false;
     let heldAfterSeq: number | undefined;
+    await serveSessionDocuments(() => [session]);
     const axios = (await import('axios')).default;
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const request = new URL(String(url));
       const path = request.pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-      if (path === '/v2/sessions') return { status: 200, data: { sessions: [session], hasNext: false, nextCursor: null } };
+      if (path === '/v2/sessions') return { status: 200, data: { sessions: [createCompactSessionListRowFixture(session)], hasNext: false, nextCursor: null } };
       if (path === `/v2/sessions/${session.id}`) return { status: 200, data: { session } };
       if (path === `/v1/sessions/${session.id}/messages`) {
         const afterSeq = Number(request.searchParams.get('afterSeq'));
@@ -1185,7 +1204,7 @@ describe('Memory process placement composition', () => {
           return { status: 200, data: {
           messages: [{ id: 'first-page', seq: 1, createdAt: 1000, updatedAt: 1000, messageRole: 'user',
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'removed retained first page marker' } } } }],
-          hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+          hasMore: true, nextBeforeSeq: null, nextAfterSeq: 1,
           } };
         }
         heldAfterSeq = afterSeq;
@@ -1279,16 +1298,17 @@ describe('Memory process placement composition', () => {
   });
 
   it('starts a fresh child without rereading an unchanged full Session snapshot', async () => {
-    const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { createSessionRecordFixture, createCompactSessionListRowFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
     const session = createSessionRecordFixture({ id: 'unchanged-retained', seq: 1, createdAt: 1, updatedAt: 2,
       encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
     let transcriptReads = 0;
+    await serveSessionDocuments(() => [session]);
     const axios = (await import('axios')).default;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const request = new URL(String(url));
       if (request.pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-      if (request.pathname === '/v2/sessions') return { status: 200, data: { sessions: [session], hasNext: false, nextCursor: null } };
+      if (request.pathname === '/v2/sessions') return { status: 200, data: { sessions: [createCompactSessionListRowFixture(session)], hasNext: false, nextCursor: null } };
       if (request.pathname === `/v2/sessions/${session.id}`) return { status: 200, data: { session } };
       if (request.pathname === `/v1/sessions/${session.id}/messages`) {
         transcriptReads += 1;
@@ -1335,15 +1355,16 @@ describe('Memory process placement composition', () => {
   });
 
   it('admits the current inventory on a deadline tick and exits after indexing', async () => {
-    const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { createSessionRecordFixture, createCompactSessionListRowFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
     const session = createSessionRecordFixture({ id: 'deadline-source', seq: 1, createdAt: 1, updatedAt: 2,
       encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
+    await serveSessionDocuments(() => [session]);
     const axios = (await import('axios')).default;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const request = new URL(String(url));
       if (request.pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-      if (request.pathname === '/v2/sessions') return { status: 200, data: { sessions: [session], hasNext: false, nextCursor: null } };
+      if (request.pathname === '/v2/sessions') return { status: 200, data: { sessions: [createCompactSessionListRowFixture(session)], hasNext: false, nextCursor: null } };
       if (request.pathname === `/v2/sessions/${session.id}`) return { status: 200, data: { session } };
       if (request.pathname === `/v1/sessions/${session.id}/messages`) return { status: 200, data: {
         messages: Number(request.searchParams.get('afterSeq')) === 0 ? [{ id: 'deadline-row', seq: 1,
@@ -1368,16 +1389,17 @@ describe('Memory process placement composition', () => {
 
   it('has no resident child or births in fifteen settled minutes, then indexes an append in a fresh child', async () => {
     applyEnvValues({ HAPPIER_LOG_LEVEL: 'silent' });
-    const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { createSessionRecordFixture, createCompactSessionListRowFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
     const session = createSessionRecordFixture({ id: 'demand-source', seq: 1, createdAt: 1, updatedAt: 2,
       encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
     let seq = 1;
+    await serveSessionDocuments(() => [{ ...session, seq }]);
     const axios = (await import('axios')).default;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const request = new URL(String(url));
       if (request.pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-      if (request.pathname === '/v2/sessions') return { status: 200, data: { sessions: [{ ...session, seq }], hasNext: false, nextCursor: null } };
+      if (request.pathname === '/v2/sessions') return { status: 200, data: { sessions: [createCompactSessionListRowFixture({ ...session, seq })], hasNext: false, nextCursor: null } };
       if (request.pathname === `/v2/sessions/${session.id}`) return { status: 200, data: { session: { ...session, seq } } };
       if (request.pathname === `/v1/sessions/${session.id}/messages`) return { status: 200, data: {
         messages: Array.from({ length: seq }, (_, index) => ({ id: `demand-row-${index + 1}`, seq: index + 1,
@@ -1727,6 +1749,7 @@ describe('Memory process placement composition', () => {
   });
 
   it('runs one hint turn when concurrent commands reach the same Session', async () => {
+    vi.useRealTimers();
     const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
     const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
@@ -1761,6 +1784,61 @@ describe('Memory process placement composition', () => {
     });
     await Promise.all([connection.refresh(session.id), connection.refresh(session.id), connection.refresh(session.id)]);
     expect(hintRuns).toBe(1);
+  });
+
+  it('runs one more hint turn when two commands wait for a running one and a message is left', async () => {
+    vi.useRealTimers();
+    const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
+    const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
+    const session = createSessionRecordFixture({ id: 'hint-session', seq: 1, createdAt: 1, updatedAt: 2,
+      encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
+    const axios = (await import('axios')).default;
+    let sessionReads = 0;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (parsed.pathname === '/v2/sessions/hint-session') { sessionReads++; return { status: 200, data: { session: { ...session } } }; }
+      if (parsed.pathname === '/v1/sessions/hint-session/messages') {
+        const afterSeq = Number(parsed.searchParams.get('afterSeq') ?? 0);
+        return { status: 200, data: { messages: Array.from({ length: session.seq }, (_, index) => index + 1).filter(seq => seq > afterSeq)
+          .map(seq => ({ id: `hint-row-${seq}`, seq, createdAt: 1000 * seq, updatedAt: 1000 * seq, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `hint marker ${seq}` } } } })),
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+      }
+      throw new Error(`Unexpected hint HTTP fixture path: ${parsed.pathname}`);
+    });
+    const running = deferred();
+    const finish = deferred();
+    const prompts: string[] = [];
+    const { connection } = await setup({
+      publish: () => {},
+      runHint: async request => {
+        prompts.push(request.prompt);
+        if (prompts.length === 1) { running.resolve(); await finish.promise; }
+        else await new Promise(resolve => setTimeout(resolve, 50));
+        return JSON.stringify({ shard: { v: 1, seqFrom: 0, seqTo: 0, createdAtFromMs: 0, createdAtToMs: 0,
+          summary: 'Single summary', keywords: ['single'], entities: [], decisions: [] },
+        synopsis: { v: 1, seqTo: 0, updatedAtMs: 0, synopsis: 'Single synopsis' } });
+      },
+      commitHint: async () => {},
+    }, { enabled: true, indexMode: 'hints', backfillPolicy: 'all_history', coveragePolicy: { type: 'full' },
+      hints: { ...DEFAULT_MEMORY_SETTINGS.hints, enabled: true, updateMode: 'continuous',
+        summarizerRunner: { v: 1, mode: 'auto', permissionMode: 'read_only' } },
+    });
+    const first = connection.refresh(session.id);
+    await running.promise;
+    session.seq = 2;
+    const readsBefore = sessionReads;
+    const waiting = [connection.refresh(session.id), connection.refresh(session.id)];
+    try {
+      await vi.waitFor(() => expect(sessionReads).toBe(readsBefore + 2));
+      for (let turn = 0; turn < 20; turn++) await new Promise<void>(resolve => { setImmediate(resolve); });
+      expect(prompts).toHaveLength(1);
+    } finally { finish.resolve(); await Promise.all([first, ...waiting]); }
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain('hint marker 2');
+    expect(prompts[1]).not.toContain('hint marker 1');
   });
 
   it.each(['continuous', 'deadline admitted during settlement', 'unroutable legacy runner'] as const)('respects runner settings before delegating hint work to daemon-bound authorities (%s)', async mode => {

@@ -98,13 +98,10 @@ function logMemoryWorkerServerEndpointFailure(operation: string, error: unknown)
   });
 }
 
-async function awaitEmbeddingsResolutionEpoch(
-  promise: Promise<EmbeddingsProviderResolution | null>,
-  signal?: AbortSignal,
-): Promise<EmbeddingsProviderResolution | null> {
+async function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return await promise;
   signal.throwIfAborted();
-  return await new Promise<EmbeddingsProviderResolution | null>((resolve, reject) => {
+  return await new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
     promise.then(resolve, reject).finally(() => {
@@ -150,6 +147,8 @@ export async function createMemoryIndexer(params: Readonly<{
   let inventoryAdmitted = false;
   let schedulerAdmitted = false;
   const hintWorkAtBySessionId = new Map<string, number>();
+  /** Settles with the Session's running summary pass, whatever its result. */
+  const hintPassBySessionId = new Map<string, Promise<void>>();
   const attemptedSessionFrontiers = new Map<string, number>();
   let inventoryBackfillPolicy: MemorySettingsV1['backfillPolicy'] = 'new_only';
   let inventoryIncludeArchivedSessions = DEFAULT_MEMORY_SETTINGS.includeArchivedSessions;
@@ -279,13 +278,13 @@ export async function createMemoryIndexer(params: Readonly<{
         });
       embeddingsResolution = pending;
     }
-    return awaitEmbeddingsResolutionEpoch(embeddingsResolution, signal);
+    return awaitWithSignal(embeddingsResolution, signal);
   };
 
   const retryEmbeddings = async (signal?: AbortSignal): Promise<void> => {
     const previous = embeddingsResolution;
     if (previous) {
-      const resolution = await awaitEmbeddingsResolutionEpoch(previous, signal);
+      const resolution = await awaitWithSignal(previous, signal);
       if (embeddingsResolution === previous) {
         if (resolution?.provider) return;
         embeddingsResolution = null;
@@ -734,6 +733,13 @@ export async function createMemoryIndexer(params: Readonly<{
       signal?: AbortSignal;
     }>,
   ): Promise<void> => {
+    // A summary spends a model turn. A second pass over the same Session starts after the
+    // running one has moved the cursor, so the same messages are summarized once.
+    for (;;) {
+      const running = sessionIds.map(sessionId => hintPassBySessionId.get(sessionId)).find(pass => pass !== undefined);
+      if (!running) break;
+      await awaitWithSignal(running, options?.signal);
+    }
     if (stopped) return;
     if (!settings.enabled) return;
     if (!tier1) return;
@@ -743,7 +749,7 @@ export async function createMemoryIndexer(params: Readonly<{
     const choice = settings.hints.summarizerRunner;
     if (choice === null) return;
 
-    await syncMemoryHintsForSessionsOnce({
+    const pass = syncMemoryHintsForSessionsOnce({
       sessionIds,
       forceSnapshotSessionIds: options?.forceSnapshotSessionIds,
       ...(options?.allowInitialBackfillWhenUninitializedSessionIds
@@ -789,6 +795,10 @@ export async function createMemoryIndexer(params: Readonly<{
       commitArtifacts: (request, signal) => params.host.commitHint(request, signal),
       ...(options?.signal ? { signal: options.signal } : {}),
     });
+    const settled = pass.then(() => {}, () => {});
+    for (const sessionId of sessionIds) hintPassBySessionId.set(sessionId, settled);
+    try { await pass; }
+    finally { for (const sessionId of sessionIds) hintPassBySessionId.delete(sessionId); }
   };
 
   const syncDeepForSessions = async (sessionIds: readonly string[], signal?: AbortSignal, forceSnapshot = false,
