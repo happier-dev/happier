@@ -1057,9 +1057,9 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         expect(actionId).toBe('scm.diffSummary.capture');
         captures.push(ScmComparisonCaptureInputSchema.parse(input));
         return ScmComparisonCaptureOutputSchema.parse({ success: true,
-          comparison: { id: comparisonId, source: { kind: 'workingTree', area: 'pending' },
+          comparison: { id: comparisonId, source: { kind: 'workingTree', area: 'both' },
             repository: { rootPath: '/workspace' }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
-          metadata: { sourceKey: comparisonId, source: { kind: 'workingTree', area: 'pending' } },
+          metadata: { sourceKey: comparisonId, source: { kind: 'workingTree', area: 'both' } },
         });
       },
       homeDomainAction: async ({ actionId, input }) => {
@@ -1093,7 +1093,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     }, { surface: 'cli', ...(defaultSessionId ? { defaultSessionId } : {}) });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionId: null, results: [],
       reviewRound: { reviewId: expect.any(String), roundOrdinal: 1 } } });
-    expect(captures).toEqual([expect.objectContaining({ cwd: '/workspace', source: { kind: 'workingTree', area: 'pending' } })]);
+    expect(captures).toEqual([expect.objectContaining({ cwd: '/workspace', source: { kind: 'workingTree', area: 'both' } })]);
     expect(requested?.reviewers).toEqual([{ principal: person.principal, required: true }]);
     expect((await records.read(requested!.reviewId))?.rounds).toEqual([
       expect.objectContaining({ state: 'completed', runs: [], reviewerIds: [], comparisonId }),
