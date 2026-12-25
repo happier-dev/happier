@@ -1353,7 +1353,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             const engineProfiles = options.profileChoices.filter(candidate => candidate.compatibleAgentIds.includes(choice.backendId));
             const member = presentReviewLauncherReviewer(reviewer, index, reviewers, choice, reviewInheritedModel);
             // Only a numbered panel member needs its name over the detail; a lone reviewer's row already says it.
-            const renderDetail = () => <>{member.label !== choice.title ? <Text variant="label" emphasis="strong"
+            const renderDetail = () => <>{member.label !== choice.title ? <Text variant="label" emphasis="semiBold"
                 style={styles.memberTitle} testID="review-runner-member-title">{member.label}</Text> : null}
                 {choice.reviewInventoryItem?.runnerAgents?.length ? <ExecutionRunEngineRunnerPicker engine={choice}
                 sessionId={props.sessionId} serverId={serverId} machineId={machineId}

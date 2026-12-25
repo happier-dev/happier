@@ -60,7 +60,7 @@ function OpenedPreview({ header, title, storedBody, binaryBytes, load, children 
         '--line': theme.colors.border.default,
         '--focus': theme.colors.border.focus,
         '--btn': theme.colors.button.primary.background,
-        '--btn-fg': theme.colors.button.primary.foreground,
+        '--btn-fg': theme.colors.button.primary.tint,
         colorScheme: theme.dark ? 'dark' : 'light',
         // A viewer fills a bounded frame and takes its own height in a scrolling page.
         display: state === 'fallback' ? 'none' : 'flex',

@@ -162,7 +162,7 @@ function WidgetPlacementCheck(props: Readonly<{
 }>) {
     const openSection = useOpenAppSection();
     const openPhoneHome = useOpenPhoneHome();
-    const { open: openProject } = useOpenProject();
+    const openProject = useOpenProject();
     const [checking, setChecking] = React.useState(false);
     const openDestination = async (surface: WidgetSurfaceRefV1) => {
         const active = getActiveServerAccountScope();

@@ -143,6 +143,27 @@ it.each([
   }
 });
 
+it('hangs who reacted from the near edge of a pill on the right', async () => {
+  const screen = await renderAt({ width: 1440, height: 900 }, { x: 1100, y: 196 }, (anchorRef) => (
+    <MessageReactorListPopover
+      testID="reactors"
+      open
+      anchorRef={anchorRef}
+      initialKey={null}
+      viewerAccountId="alice"
+      pills={[{ key: 'unicode:👍', reaction: { kind: 'unicode', emoji: '👍' }, count: 1, actorIds: ['bob'], mine: false, viewerToken: null }]}
+      resolveActor={(accountId) => ({ label: accountId, avatar: { id: accountId, imageUrl: null } })}
+      onClose={() => {}}
+    />
+  ));
+  try {
+    const { left, width } = screen.panel()!.style;
+    expect(Number.parseFloat(left) + Number.parseFloat(width)).toBe(1128);
+  } finally {
+    await screen.unmount();
+  }
+});
+
 it('offers explicit replacement only for the viewer’s own reaction', async () => {
   const onReplace = vi.fn();
   const screen = await renderAt(

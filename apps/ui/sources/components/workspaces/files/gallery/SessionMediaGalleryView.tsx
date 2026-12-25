@@ -187,7 +187,7 @@ export function SessionMediaGalleryView(props: SessionMediaGalleryViewProps) {
         ) : null}
         {capturesRefused || !model.captureScopeAvailable ? (
           <GalleryFootLine
-            icon="monitor"
+            icon="desktop"
             testID="media-captures-unreadable"
             text={t('files.pane.gallery.capturesUnreadable')}
           />

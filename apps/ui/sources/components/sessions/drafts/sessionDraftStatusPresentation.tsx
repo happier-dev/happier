@@ -76,5 +76,5 @@ export function buildSessionDraftSyncStatusBadge(input: SessionDraftSyncBadgeSta
 }
 
 const styles = StyleSheet.create(theme => ({
-    explanation: { padding: theme.space.s3 },
+    explanation: { padding: theme.space.s12 },
 }));

@@ -23,7 +23,7 @@ const SOURCE_GLYPH: Readonly<Record<SourceKind, IconName>> = {
   alert: 'shield',
   localTerminal: 'terminal',
   entry: 'link',
-  databaseFinding: 'server',
+  databaseFinding: 'database',
 };
 
 function sourceKindLabel(kind: SourceKind): string {

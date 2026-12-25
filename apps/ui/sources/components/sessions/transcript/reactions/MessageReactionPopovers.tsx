@@ -33,7 +33,8 @@ import { messageReactionKey, type MessageReactionPillModel } from './messageReac
 
 const REACTOR_AVATAR_PX = 28;
 const REACTOR_LIST_WIDTH_PX = 320;
-const QUICK_BAR_PORTAL_OPTIONS = { ...MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, sizeToContent: true } as const;
+const QUICK_BAR_PORTAL_OPTIONS = { ...MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, sizeToContent: true, anchorAlignVertical: 'start' } as const;
+const REACTOR_LIST_PORTAL_OPTIONS = { ...MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, anchorAlign: 'auto' } as const;
 
 /**
  * The quick bar ☺+ opens (Design Lab 4): six reactions and + for the full picker, beside the pressed control so it
@@ -88,7 +89,6 @@ export function MessageQuickReactionPopover(
       open={props.open}
       anchorRef={props.anchorRef as React.RefObject<View>}
       placement="right"
-      anchorAlignVertical="start"
       gap={theme.space.s4}
       onRequestClose={props.onClose}
       // Sized to its six reactions and +, not to the popover width cap (W5 QA: ~512 px of trailing space).
@@ -269,11 +269,10 @@ export function MessageReactorListPopover(
       open={props.open}
       anchorRef={props.anchorRef as React.RefObject<View>}
       placement="bottom"
-      anchorAlign="auto"
       gap={theme.space.s4}
       maxWidthCap={REACTOR_LIST_WIDTH_PX}
       onRequestClose={props.onClose}
-      portal={MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS}
+      portal={REACTOR_LIST_PORTAL_OPTIONS}
     >
       {({ maxHeight }) => (
         <FloatingOverlay

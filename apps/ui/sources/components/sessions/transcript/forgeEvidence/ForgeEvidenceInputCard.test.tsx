@@ -21,7 +21,7 @@ it('identifies database evidence and discloses its structured data on request', 
     expect(screen.getTextContent()).toContain(t('message.forgeEvidence.kind.databaseFinding'));
     expect(screen.getTextContent()).toContain('Selected database connection');
     expect(screen.getTextContent()).not.toContain('inspect_database_schema');
-    expect(screen.findByProps({ name: 'server' })).toBeTruthy();
+    expect(screen.findByProps({ name: 'database' })).toBeTruthy();
     await screen.pressByTestIdAsync('database-evidence.item.0.evidence');
     expect(screen.getTextContent()).toContain('inspect_database_schema');
     await screen.pressByTestIdAsync('database-evidence.item.0.evidence');
