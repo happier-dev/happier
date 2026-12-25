@@ -2499,6 +2499,7 @@ export type DeploymentsActionResultById = {
             nativeActivation?: ActionDtoShape_180cdbf58afc15cc;
             statefulService?: string | undefined;
             secretRecipient?: string | undefined;
+            projectRepository?: string | undefined;
         })[];
         nextCursor: null | string;
         liveReferencedDeploymentIds?: string[] | undefined;
