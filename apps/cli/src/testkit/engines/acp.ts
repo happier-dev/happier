@@ -155,7 +155,8 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             ...(wire.steering === 'injected' ? { _meta: { steering: { supported: true } } } : {}),
           } });
           else if (method === 'authenticate' && params.methodId === wire.authMethod) write(socket, { id, result: {} });
-          else if (method === 'session/new' && refusal !== null) write(socket, { id, error: { code: -32000, message: refusal } });
+          // Neither refusal is about the sign-in, for which ACP has -32000.
+          else if (method === 'session/new' && refusal !== null) write(socket, { id, error: { code: -32603, message: refusal } });
           else if (method === 'fixture/gemini_home' && wire.journal === 'gemini') {
             geminiLaunchHome = typeof params.home === 'string' ? params.home : undefined;
           } else if (method === 'session/new') {

@@ -54,6 +54,9 @@ function fixture(dir: string, scenario: string) {
         else if (scenario === 'agy-missing-session' && r.method === 'session/load') {
           error = { code: -32002, message: 'Session not found: ' + r.params.sessionId };
         }
+        // ACP's own codes, in words that name neither a missing conversation nor a sign-in.
+        else if (scenario === 'any-missing-session' && r.method === 'session/load') error = { code: -32002, message: 'Resource not found' };
+        else if (scenario === 'any-sign-in') error = { code: -32000, message: 'Please run /login' };
         // Droid 1.40.0's own answer to session/load for an unknown id, and a constructed other refusal.
         else if (scenario === 'droid-missing-session' && r.method === 'session/load') {
           error = { code: -32602, message: 'Invalid params: Unknown session identifier', data: { sessionId: r.params.sessionId } };
@@ -79,6 +82,14 @@ function fixture(dir: string, scenario: string) {
           ? { ...option, currentValue: 'gateway-default', options: [{ value: 'gateway-default', name: 'Default' }, { value: 'gateway-model', name: 'Selected' }] }
           : option);
         result = { configOptions };
+      }
+      if (r.method === 'session/set_config_option' && ['effort', 'fast'].includes(r.params.configId)) {
+        const option = configOptions.find(option => option.id === r.params.configId);
+        if (!option.options.some(choice => choice.value === r.params.value)) error = { code: -32602, message: 'Invalid value' };
+        else {
+          configOptions = configOptions.map(entry => entry === option ? { ...option, currentValue: r.params.value } : entry);
+          result = { configOptions };
+        }
       }
       if (r.method === 'session/prompt') result = { stopReason: 'end_turn' };
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: r.id, ...(error ? { error } : { result }) }) + '\\n');
@@ -121,6 +132,8 @@ describe('public ACP startup recovery', () => {
   it.each([
     ['gemini-missing-journal', 'AGENT_RESUME_PROVIDER_STATE_MISSING'],
     ['gemini-internal-error', 'acp_session_start_failed'],
+    ['any-missing-session', 'AGENT_RESUME_PROVIDER_STATE_MISSING'],
+    ['any-sign-in', 'provider_endpoint_auth_required'],
     ['agy-missing-session', 'AGENT_RESUME_PROVIDER_STATE_MISSING'],
     ['droid-missing-session', 'AGENT_RESUME_PROVIDER_STATE_MISSING'],
     ['droid-invalid-params', 'acp_session_start_failed'],
@@ -130,7 +143,7 @@ describe('public ACP startup recovery', () => {
       try {
         const error: unknown = await createPublicAcpSession({ kind: 'resume', sessionId: 'host-session', cwd: dir,
           providerSessionId: 'native-session' }, { ...options, definition: scenario.startsWith('agy-') ? AGY_ACP_RUNTIME_DEFINITION
-            : scenario.startsWith('droid-') ? createDroidAcpDefinition() : GEMINI_ACP_RUNTIME_DEFINITION }, f.dependencies)
+            : scenario.startsWith('any-') ? options.definition : scenario.startsWith('droid-') ? createDroidAcpDefinition() : GEMINI_ACP_RUNTIME_DEFINITION }, f.dependencies)
           .then(async session => { await session.dispose(); throw new Error('Unrecoverable native session unexpectedly opened'); }, error => error);
         const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
           error: sanitizeNativeAgentSessionBoundaryError(error, true) });
@@ -202,6 +215,24 @@ describe('public ACP startup recovery', () => {
         const setters = f.requests().filter(request => request.method === 'session/set_config_option');
         expect(setters.map(request => request.params.value)).toEqual(model === 'foreign-model' ? [] : [model]);
         expect(f.publications.modelsSource.read().currentModelId).toBe(model === 'foreign-model' ? 'gpt-6.1-sol' : model);
+      } finally { await session.dispose(); f.publications.dispose(); }
+    });
+  });
+
+  it.each(['create', 'resume'] as const)('opens (%s) without a saved choice the Agent no longer offers and applies the others', async kind => {
+    await withTempDir('happier-acp-gone-choice-', async dir => {
+      const f = fixture(dir, 'models');
+      const configuration = { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 },
+        options: { effort: { value: 'minimal', updatedAtMs: 1 }, fast: { value: 'true', updatedAtMs: 1 } } };
+      const session = await createPublicAcpSession(kind === 'resume'
+        ? { kind, sessionId: 'host-session', cwd: dir, providerSessionId: 'native-session', configuration }
+        : { kind, sessionId: 'host-session', cwd: dir, configuration }, options, f.dependencies);
+      try {
+        expect(f.requests().filter(request => request.method === 'session/set_config_option').map(request => request.params.value)).toEqual(['true']);
+        // Choosing it now is a request of its own, and the person hears the Agent's refusal.
+        await expect(session.updateConfiguration!({ ...configuration, options: { effort: { value: 'none', updatedAtMs: 2 } } }))
+          .resolves.toMatchObject({ status: 'rejected' });
       } finally { await session.dispose(); f.publications.dispose(); }
     });
   });

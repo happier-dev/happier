@@ -1,6 +1,6 @@
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
-import { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic, SESSION_OPEN_URL_ACTION_LABEL_KEYS, type AgentConnectedAccountRuntimeFailureClassificationV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderLimitDiagnostic, SESSION_OPEN_URL_ACTION_LABEL_KEYS, type AgentConnectedAccountRuntimeFailureClassificationV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 type FailureReason = 'authentication_required' | 'usage_limit' | 'plan' | 'capacity';
 type Classification = Required<Pick<AgentConnectedAccountRuntimeFailureClassificationV1, 'kind' | 'limitCategory'> &
@@ -196,20 +196,6 @@ export function projectAntigravityNativeFailure(input: Readonly<{
     },
     failureCause: { phase: 'turn' as const, failureReason: failure.failureReason, providerErrorMessage: failure.message },
   } };
-}
-
-/**
- * agy's refusal of a request for a conversation it no longer has. Observed on agy 1.5.25 `session/load`
- * of an unknown id: `-32002 "Session not found: <id>"` (ACP's resource-not-found). `session/resume` of
- * the same id answers `-32603 "Failed to read session …; retry"`, which proves nothing and stays unclassified.
- */
-const MISSING_SESSION_REQUEST_ERROR = Object.freeze({ code: -32002, message: /^Session not found\b/u });
-
-/** The missing-native-state diagnostic for that refusal, or `null` for any other request error. */
-export function projectAntigravityMissingSession(evidence: Readonly<{ code: number | string | null; message: string }>) {
-  return evidence.code === MISSING_SESSION_REQUEST_ERROR.code && MISSING_SESSION_REQUEST_ERROR.message.test(evidence.message)
-    ? buildAgentResumeStateMissingDiagnostic({ providerErrorCode: evidence.code })
-    : null;
 }
 
 /** A projected verification failure that carried no link: the user is told where to verify instead. */

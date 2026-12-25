@@ -9,6 +9,7 @@ import { createLegacyHandlerContextFixture } from '../../__tests__/legacyToolRun
 import { createAcpTransportHandlerFromDefinition } from '../../runtime/definition/transport';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { createPublicAcpPermissionHandler } from '../../runtime/publicSession/createPublicAcpPermissionHandler';
+import { createPublicAcpDiagnostic } from '../../runtime/publicSession/diagnostic';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createNativeAgentCurrentSessionUiServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
@@ -372,6 +373,22 @@ describe('createAcpClientConnection', () => {
     const peer = new AcpAgentPeer(context as unknown as ClientContext, new AbortController().signal);
     await expect(peer.loadSession({ sessionId: 'missing', cwd: '/tmp', mcpServers: [] })).rejects.toBe(failure);
     expect(failure).not.toHaveProperty('authenticationSetupFailure');
+  });
+
+  it.each([
+    ['sign-in', new RequestError(-32000, 'Please run /login'), 'auth_error'],
+    ['usage limit', new RequestError(-32000, 'You have reached your usage limit.', { statusCode: 429 }), 'usage_limit'],
+  ] as const)('reads the code of a refused message as a missing sign-in, but a limit first (%s)', (_name, error, source) => {
+    const peer = new AcpAgentPeer({} as unknown as ClientContext, new AbortController().signal);
+    expect(createPublicAcpDiagnostic('acp_turn_failed', error.message, peer.normalizeRequestError(error, 'prompt')))
+      .toMatchObject({ details: { source, requestErrorCode: -32000 } });
+  });
+
+  it('leaves the same code alone when the Agent refuses one of its settings', async () => {
+    const context = { request: async () => { throw new RequestError(-32000, 'effort rejected'); } };
+    const peer = new AcpAgentPeer(context as unknown as ClientContext, new AbortController().signal);
+    const error: unknown = await peer.setSessionConfigOption({ sessionId: 's', configId: 'effort', value: 'max' }).catch(failure => failure);
+    expect(createPublicAcpDiagnostic('acp_configuration_update_failed', 'effort rejected', error)).toMatchObject({ details: { source: 'agent_session_error' } });
   });
 
   it('uses one public app connection for standard requests and notifications', async () => {

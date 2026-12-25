@@ -327,20 +327,6 @@ it('fails a refused turn as a usage limit: agy maps only an exhausted quota to r
   expect(project?.({ kind: 'prompt_response', stopReason: 'end_turn', meta: null }, { providerSessionId: null })).toBeNull();
 });
 
-it('reports a resumed conversation agy no longer has as the missing native state, and nothing else', async () => {
-  const [{ options }] = await openAll({}) as [Opened];
-  const project = options.definition?.sessionUpdates?.projectTerminalEvidence;
-  // Observed (agy 1.5.25 `session/load` of an unknown id, raw ACP, 2026-12-07).
-  const missing = project?.({ kind: 'request_error', code: -32002, message: 'Session not found: 7d0c1b5e-0000-4000-8000-000000000000', data: null });
-  expect(missing).toMatchObject({ code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', details: {
-    source: 'agent_session_error',
-    failureCause: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', phase: 'thread_open', providerErrorCode: -32002, retryable: false },
-  } });
-  // Observed for `session/resume` of the same id; it asks for a retry and proves nothing about the conversation.
-  expect(project?.({ kind: 'request_error', code: -32603, message: 'Failed to read session x; retry, or load it with session/load', data: null })).toBeNull();
-  expect(project?.({ kind: 'request_error', code: -32000, message: 'Authentication required', data: null })).toBeNull();
-});
-
 // Shapes observed in local agy 1.5.x conversation stores (values replaced).
 const RECORDED_QUOTA_ERROR = `Individual quota reached. Resets in 1h33m38s.\u0001RESOURCE_EXHAUSTED (code 429): Individual quota reached.
 { "error": { "code": 429, "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo",

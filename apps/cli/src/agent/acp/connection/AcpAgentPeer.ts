@@ -28,6 +28,7 @@ import {
   type SetSessionModeRequest,
   type SetSessionModeResponse,
 } from '@agentclientprotocol/sdk/unstable';
+import { buildAgentResumeStateMissingDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes } from '@happier-dev/protocol/bugs/reports/redaction';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 
@@ -36,6 +37,12 @@ import { projectAcpPromptFailureCause } from './projectAcpPromptFailureCause';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 
 const ACP_ERROR_DIAGNOSTIC_MAX_BYTES = 16_384;
+
+/** What a request was for, where the same ACP error code means something only there. */
+type AcpRequestPurpose = 'open' | 'reopen' | 'prompt';
+/** ACP's own codes. Agents also answer a refused setting with -32000, so it counts only for a conversation or a message. */
+const ACP_AUTH_REQUIRED = -32000;
+const ACP_RESOURCE_NOT_FOUND = -32002;
 
 function cloneErrorWithSanitizedData(
   error: Error,
@@ -71,7 +78,7 @@ export class AcpAgentPeer {
 
   private async requestWithDiagnostics<Response>(
     request: () => Promise<Response>,
-    prompt = false,
+    purpose?: AcpRequestPurpose,
     projectRefusal?: (error: RequestError) => Error | null,
   ): Promise<Response> {
     try {
@@ -84,13 +91,13 @@ export class AcpAgentPeer {
         const refusal = projectRefusal(error);
         if (refusal) throw refusal;
       }
-      throw this.normalizeRequestError(error, prompt);
+      throw this.normalizeRequestError(error, purpose);
     }
   }
 
   /** Normalize provider failures from both a live RPC and an adopted request. */
-  normalizeRequestError(error: Error, prompt: boolean): Error {
-    const failureCause = prompt && error instanceof RequestError ? projectAcpPromptFailureCause(error) : undefined;
+  normalizeRequestError(error: Error, purpose?: AcpRequestPurpose): Error {
+    let failureCause = purpose === 'prompt' && error instanceof RequestError ? projectAcpPromptFailureCause(error) : undefined;
     const data = (error as Error & { data?: unknown }).data;
     const dataRecord = data && typeof data === 'object' && !Array.isArray(data)
       ? data as Record<string, unknown>
@@ -111,6 +118,9 @@ export class AcpAgentPeer {
         message: error.message,
         data: jsonData.success ? jsonData.data : null,
       });
+    }
+    if (!projectedDiagnostic && purpose === 'reopen' && error instanceof RequestError && error.code === ACP_RESOURCE_NOT_FOUND) {
+      projectedDiagnostic = buildAgentResumeStateMissingDiagnostic({ providerErrorCode: error.code });
     }
     // Keep diagnostic identity alongside prose, without retaining arbitrary
     // provider payloads (request bodies, headers or credential material).
@@ -171,6 +181,12 @@ export class AcpAgentPeer {
         value: projectedDiagnostic,
       });
     }
+    // Some Agents send a limit with the same code, so its evidence comes first.
+    if (!failureCause && !authenticationSetupFailure && limitCategory === 'unknown'
+      && purpose && error instanceof RequestError && error.code === ACP_AUTH_REQUIRED) {
+      failureCause = { phase: 'authentication', failureReason: 'authentication_required',
+        providerErrorCode: error.code, providerErrorMessage: safeError.message };
+    }
     if (failureCause && !projectedDiagnostic) {
       Object.defineProperty(safeError, 'failureCause', { configurable: true, value: failureCause });
     }
@@ -197,18 +213,19 @@ export class AcpAgentPeer {
 
   authenticate(params: AuthenticateRequest): Promise<AuthenticateResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(methods.agent.authenticate, params));
+    return this.requestWithDiagnostics(() => this.context.request(methods.agent.authenticate, params), 'open');
   }
 
   newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.new, params));
+    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.new, params), 'open');
   }
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
     this.assertActive();
     return await this.requestWithDiagnostics(
       () => this.context.request(methods.agent.session.load, params),
+      'reopen',
     ) ?? {};
   }
 
@@ -217,12 +234,13 @@ export class AcpAgentPeer {
     this.assertActive();
     return await this.requestWithDiagnostics(
       () => this.context.request(methods.agent.session.resume, params),
+      'reopen',
     ) ?? {};
   }
 
   forkSession(params: ForkSessionRequest, projectRefusal?: (error: RequestError) => Error | null): Promise<ForkSessionResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.fork, params), false, projectRefusal);
+    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.fork, params), undefined, projectRefusal);
   }
 
   listSessions(params: ListSessionsRequest): Promise<ListSessionsResponse> {
@@ -242,7 +260,7 @@ export class AcpAgentPeer {
 
   prompt(params: PromptRequest): Promise<PromptResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.prompt, params), true);
+    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.prompt, params), 'prompt');
   }
 
   setSessionMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse> {

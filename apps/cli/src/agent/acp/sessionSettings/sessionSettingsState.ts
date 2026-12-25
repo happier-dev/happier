@@ -62,6 +62,20 @@ export function resolveAdvertisedSessionConfigOptionIds(
   ]);
 }
 
+/** Whether the Agent, for its current model, can take this value; one that lists no values may take any. */
+export function offersSessionConfigOptionValue(
+  configOptions: ReadonlyArray<SessionConfigOption> | null,
+  modelState: SessionModelState | null,
+  id: string,
+  value: string | number | boolean | null,
+): boolean {
+  const choices = [
+    ...(configOptions ?? []),
+    ...(modelState?.availableModels.find(model => model.id === modelState.currentModelId)?.modelOptions ?? []),
+  ].find(option => option.id === id)?.options;
+  return !choices?.length || choices.some(choice => choice.value === normalizeSessionConfigOptionValue(value));
+}
+
 export type SessionModelProjector = (
   rawModel: Readonly<Record<string, unknown>>,
   normalizedModel: SessionModel,

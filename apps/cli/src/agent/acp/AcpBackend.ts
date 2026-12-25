@@ -2924,7 +2924,7 @@ export class AcpBackend implements CatalogAcpBackend {
       if ('error' in answer) {
         const error = asRecord(answer.error);
         const requestError = new RequestError(Number(error?.code ?? -32603), String(error?.message ?? 'ACP prompt failed'), error?.data);
-        this.failPendingResponseWait(peer.normalizeRequestError(requestError, true));
+        this.failPendingResponseWait(peer.normalizeRequestError(requestError, 'prompt'));
         return;
       }
       await this.handlePromptResponseForTurn(answer.result, turnGeneration);

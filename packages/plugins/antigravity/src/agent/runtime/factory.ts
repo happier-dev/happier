@@ -17,7 +17,7 @@ import { createAntigravityBackgroundContinuation } from './backgroundContinuatio
 import { createAntigravityEphemeralRunIsolation } from './ephemeralRunIsolation.js';
 import { adoptAntigravityLegacyConversation } from './legacyConversation.js';
 import { ANTIGRAVITY_MODEL_CONFIG_ID, antigravityModelControls } from './modelControls.js';
-import { isUnlinkedAntigravityVerificationFailure, projectAntigravityMissingSession, projectAntigravityNativeFailure } from './nativeFailures.js';
+import { isUnlinkedAntigravityVerificationFailure, projectAntigravityNativeFailure } from './nativeFailures.js';
 import { readAntigravityTurnErrorRecord } from './turnErrorRecord.js';
 import { ANTIGRAVITY_PERMISSION_MODE_MAPPING } from './permissionModes.js';
 import { createAntigravitySubagentActivity } from './subagentActivity.js';
@@ -160,9 +160,7 @@ export function resolveAntigravityLaunch(input: Readonly<{
           project: projectAntigravityAutoReview,
           projectOutputDiagnostic: (text, turn) => projectAntigravityNativeFailure({ text, turnText: turn?.turnText, connectedServiceId,
             readRecord: () => readAntigravityTurnErrorRecord(geminiDir, turn?.providerSessionId, input.onTurnErrorRecordUnreadable ?? (() => {})) }),
-          projectTerminalEvidence: (evidence, turn) => evidence.kind === 'request_error'
-            ? projectAntigravityMissingSession(evidence)
-            : evidence.stopReason === 'refusal'
+          projectTerminalEvidence: (evidence, turn) => evidence.kind === 'prompt_response' && evidence.stopReason === 'refusal'
             ? projectAntigravityNativeFailure({ refusal: true, connectedServiceId,
               readRecord: () => readAntigravityTurnErrorRecord(geminiDir, turn?.providerSessionId, input.onTurnErrorRecordUnreadable ?? (() => {})) })
             : null,

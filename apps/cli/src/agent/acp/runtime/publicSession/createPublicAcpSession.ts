@@ -117,6 +117,7 @@ import {
 import {
   readSessionModelStateFromSessionResponse,
   readSessionModelStateFromSessionResponseAwaitable,
+  offersSessionConfigOptionValue,
   resolveAdvertisedSessionConfigOptionIds,
   resolveSessionModelConfigOption,
 } from '@/agent/acp/sessionSettings/sessionSettingsState';
@@ -2605,11 +2606,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         .find(model => model.id === priorModelState.currentModelId)?.modelOptions?.map(option => option.id));
       const standaloneOptionIds = new Set(configOptionsState
         ?.filter(option => !scopedOptionIds.has(option.id)).map(option => option.id));
+      // A saved choice the Agent no longer offers must not block opening, as a saved mode doesn't.
+      const isGoneChoice = (id: string, value: string | number | boolean | null) => applyOptions?.initial === true
+        && !offersSessionConfigOptionValue(backend.getSessionConfigOptionsState(), backend.getSessionModelState(), id, value);
       // Standalone settings can scope the model catalog. Consume their accepted
       // snapshots before selecting the model and applying its advertised controls.
       // Remaining options always stay strictly sequential (agent-owned order/reset semantics).
       for (const [id, value] of requestedOptions) {
         if (!standaloneOptionIds.has(id)) continue;
+        if (isGoneChoice(id, value.value)) continue;
         applyOptions?.signal?.throwIfAborted();
         await applyAcpRuntimeSessionConfigOption(controlContext, id, value.value);
       }
@@ -2648,6 +2653,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const projectedOptionUpdates = [];
       let projectionModel = targetModel;
       for (const [id, value] of applicableOptions) {
+        if (isGoneChoice(id, value.value)) continue;
         // Native controls take precedence over a plugin's legacy model projection.
         if (standaloneOptionIds.has(id) || nativeOptions?.some((option) => option.id === id)) continue;
         if (
@@ -2694,6 +2700,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         );
       }
       for (const [id, value] of applicableOptions) {
+        if (isGoneChoice(id, value.value)) continue;
         applyOptions?.signal?.throwIfAborted();
         if (!standaloneOptionIds.has(id) && !projectedOptionUpdates.some((entry) => entry.id === id)) {
           await applyAcpRuntimeSessionConfigOption(controlContext, id, value.value);
