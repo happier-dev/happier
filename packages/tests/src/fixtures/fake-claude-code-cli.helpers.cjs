@@ -30,8 +30,9 @@ function parseMcpConfigs(argv) {
     if (typeof raw !== 'string') continue;
     i++;
     try {
-      const parsed = JSON.parse(raw);
-      configs.push(parsed);
+      // Claude Code takes either the JSON itself or the path of a file that holds it.
+      const text = raw.trimStart().startsWith('{') ? raw : fs.readFileSync(raw, 'utf8');
+      configs.push(JSON.parse(text));
     } catch {
       configs.push({ _parseError: true, raw });
     }

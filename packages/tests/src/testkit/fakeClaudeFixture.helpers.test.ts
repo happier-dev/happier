@@ -33,6 +33,15 @@ describe('fake Claude fixture helpers', () => {
     expect(configs[1]).toEqual({ _parseError: true, raw: '{"broken"' });
   });
 
+  it('reads an mcp config that is passed as a file path', async () => {
+    await withTempDir({ prefix: 'fake-claude-mcp-config-' }, async ({ path: dir }) => {
+      const configPath = join(dir, 'mcp-config.json');
+      await writeFile(configPath, '{"mcpServers":{"happier":{"type":"stdio"}}}', 'utf8');
+
+      expect(parseMcpConfigs(['--mcp-config', configPath])).toEqual([{ mcpServers: { happier: { type: 'stdio' } } }]);
+    });
+  });
+
   it('merges mcp server maps with last-write-wins', () => {
     const merged = mergeMcpServers([
       { mcpServers: { one: { command: 'a' }, two: { command: 'b' } } },

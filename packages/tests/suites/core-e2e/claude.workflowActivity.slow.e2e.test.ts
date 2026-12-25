@@ -301,15 +301,14 @@ describe('core e2e: Claude Dynamic Workflow activity roundtrip', () => {
     expect(beta).toBeDefined();
     expect(alpha!.title).toBe('workflow-alpha');
     expect(beta!.title).toBe('workflow-beta');
-    // Workflow agent ids are run-local (`workflow-agent:1`, `workflow-agent:2`), so isolation is
-    // proven by each run keeping its own rows/titles/statuses instead of by global id uniqueness.
+    // Each run keeps its own agents, under the ids Claude gave them.
     expect(alpha!.agents.map((a) => [a.id, a.title, a.status])).toEqual([
-      ['workflow-agent:1', 'alpha_search', 'complete'],
-      ['workflow-agent:2', 'alpha_coder', 'complete'],
+      ['agent_a1', 'alpha_search', 'complete'],
+      ['agent_a2', 'alpha_coder', 'complete'],
     ]);
     expect(beta!.agents.map((a) => [a.id, a.title, a.status])).toEqual([
-      ['workflow-agent:1', 'beta_coder', 'complete'],
-      ['workflow-agent:2', 'beta_tester', 'failed'],
+      ['agent_b1', 'beta_coder', 'complete'],
+      ['agent_b2', 'beta_tester', 'failed'],
     ]);
     expect(beta!.failedAgents).toBe(1);
 

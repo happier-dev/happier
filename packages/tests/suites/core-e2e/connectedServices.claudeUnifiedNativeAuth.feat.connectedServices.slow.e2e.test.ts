@@ -374,7 +374,8 @@ describe('core e2e: Claude Unified connected services native auth', () => {
       hasCredentialFile: true,
       hasClaudeAiOauth: true,
       hasAccessToken: true,
-      hasRefreshToken: true,
+      // The daemon renews the login, so the refresh token never reaches Claude's folder.
+      hasRefreshToken: false,
       hasOauthEnvToken: false,
       hasSetupEnvToken: false,
     });
@@ -563,7 +564,7 @@ describe('core e2e: Claude Unified connected services native auth', () => {
       hasCredentialFile: true,
       hasClaudeAiOauth: true,
       hasAccessToken: true,
-      hasRefreshToken: true,
+      hasRefreshToken: false,
       hasOauthEnvToken: false,
       hasSetupEnvToken: false,
     });
@@ -632,7 +633,7 @@ describe('core e2e: Claude Unified connected services native auth', () => {
       hasCredentialFile: true,
       hasClaudeAiOauth: true,
       hasAccessToken: true,
-      hasRefreshToken: true,
+      hasRefreshToken: false,
       hasOauthEnvToken: false,
       hasSetupEnvToken: false,
     });

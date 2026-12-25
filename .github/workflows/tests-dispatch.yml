@@ -28,6 +28,11 @@ on:
         required: false
         default: ""
         type: string
+      e2e_core_slow_files:
+        description: "Slow core E2E — Optional pattern for test file names, e.g. codexHotApply|workflow; blank runs all"
+        required: false
+        default: ""
+        type: string
       network_transfer:
         description: "Also run the network transfer workload"
         required: false
@@ -210,6 +215,7 @@ jobs:
       run_cli_daemon_e2e: ${{ needs.resolve.outputs.run_cli_daemon_e2e == 'true' }}
       run_e2e_core: ${{ needs.resolve.outputs.run_e2e_core == 'true' }}
       run_e2e_core_slow: ${{ needs.resolve.outputs.run_e2e_core_slow == 'true' }}
+      e2e_core_slow_files: ${{ inputs.e2e_core_slow_files }}
       run_server_db_contract: ${{ needs.resolve.outputs.run_server_db_contract == 'true' }}
       run_providers: ${{ needs.resolve.outputs.run_providers == 'true' }}
       providers_preset: ${{ inputs.providers_preset }}

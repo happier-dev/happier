@@ -88,6 +88,10 @@ on:
         required: false
         default: false
         type: boolean
+      e2e_core_slow_files:
+        required: false
+        default: ''
+        type: string
       checkout_sha:
         required: false
         default: ''
@@ -2859,16 +2863,22 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run exact server-v0.2.1 compatibility gate
+        if: ${{ inputs.e2e_core_slow_files == '' }}
         run: yarn workspace @happier-dev/tests test:compat:released-server-v0.2.1
 
       - name: Run core e2e suite (slow)
         env:
+          HAPPIER_E2E_CORE_SLOW_FILES: ${{ inputs.e2e_core_slow_files }}
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
           HAPPIER_E2E_DB_PROVIDER: sqlite
           # One folder per test file; the default of 50 drops the first half of the suite.
           HAPPIER_E2E_RUN_LOG_KEEP_COUNT: "500"
-        run: yarn test:e2e:core:slow
+        run: |
+          set -euo pipefail
+          # A pattern that matches no file must not fall back to the whole suite.
+          find packages/tests/suites/core-e2e -name '*.slow.e2e.test.ts' | grep -E -- "${HAPPIER_E2E_CORE_SLOW_FILES:-.}" | sort
+          yarn test:e2e:core:slow
 
       # The whole suite leaves more separate files than the upload action can hold in memory.
       - name: Pack e2e artifacts (on failure)

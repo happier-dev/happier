@@ -150,13 +150,10 @@ function inspectNativeOauthContract() {
   const hasCredentialFile = fs.existsSync(credentialsPath);
   const hasAccessToken = typeof claudeAiOauth?.accessToken === 'string' && claudeAiOauth.accessToken.length > 0;
   const hasRefreshToken = typeof claudeAiOauth?.refreshToken === 'string' && claudeAiOauth.refreshToken.length > 0;
-  // Agent SDK auth leases intentionally materialize access-only native credentials.
-  const allowAccessOnly = process.env.HAPPIER_E2E_FAKE_CLAUDE_ALLOW_ACCESS_ONLY_NATIVE_OAUTH === '1';
   const ok =
     hasClaudeConfigDirEnv &&
     hasCredentialFile &&
     hasAccessToken &&
-    (hasRefreshToken || allowAccessOnly) &&
     missingScopes.length === 0 &&
     !hasOauthEnvToken &&
     !hasSetupEnvToken;
