@@ -60,6 +60,7 @@ import {
   type WorkspaceSyncTargetBootstrapDependencies,
   type WorkspaceSyncTargetBootstrapInput,
 } from './workspaceSyncTargetBootstrap';
+import type { WorkspaceSyncSeedCarrierRequest } from './workspaceSyncSeedTransfer';
 import { isPreviousFilesSetAside } from '@/scm/workspace/settleReplacedWorkspaceTarget';
 import { matchesWorkspaceSyncFinalReadyFact, type WorkspaceSyncRequesterCopyCustody } from './workspaceSyncFinalReadyFact';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
@@ -129,6 +130,8 @@ export type WorkspaceSyncTargetPhaseDescriptor = Readonly<{
   /** Live containing operation ports; transported only by the private request continuation. */
   operationContext?: RpcHandlerContext['localActionContext'];
   retainedCheckoutTeardown?: RpcHandlerContext['retainedCheckoutTeardown'];
+  /** Asks Home for the carrier of the bytes this call prepares at the target. */
+  carrier?: WorkspaceSyncSeedCarrierRequest;
   signal?: AbortSignal;
 }>;
 /** Host-admitted personal retirement; approval and foreign requester ingress stay at their owners. */
@@ -379,7 +382,8 @@ export type WorkspaceSyncTargetAuthorityDependencies = Readonly<{
   }> | null>;
   requestResolutionExport?: (request: WorkspaceSyncTargetConflictStageV1 & WorkspaceSyncResolutionIngress & Readonly<{
     /** Asks the linked computer with the request the person signed, where they linked two shared computers. */
-    callLinkedMachine?: (method: WorkspaceSyncTargetPhaseDescriptor['method'], request: unknown, signal?: AbortSignal) => Promise<unknown>;
+    callLinkedMachine?: (method: WorkspaceSyncTargetPhaseDescriptor['method'], request: unknown, signal?: AbortSignal,
+      carrier?: WorkspaceSyncSeedCarrierRequest) => Promise<unknown>;
   }>) => Promise<Readonly<{
     requestPayload(request: Readonly<{ transferId: string; destinationPath: string; expectedSizeBytes?: number; expectedManifestHash?: string }>): Promise<void>;
     release(): Promise<void>;
@@ -3004,8 +3008,10 @@ export function createWorkspaceSyncTargetAuthority(
       targetMachineId: machineId, targetRootPath: targetWorkspace.rootPath };
     const requester = (await import('@/daemon/startup/requesterTargetPhaseContext')).buildSignedCopyTargetPhaseContext(context,
       { target: routing, sourceRootPath: sourceWorkspace.rootPath });
-    return requester && (async (method: WorkspaceSyncTargetPhaseDescriptor['method'], request: unknown, signal?: AbortSignal) =>
-      await callPhase({ machineId, method, request, routing, ...(signal ? { signal } : {}) }, { ...requester, ...(signal ? { signal } : {}) }));
+    return requester && (async (method: WorkspaceSyncTargetPhaseDescriptor['method'], request: unknown, signal?: AbortSignal,
+      carrier?: WorkspaceSyncSeedCarrierRequest) =>
+      await callPhase({ machineId, method, request, routing, ...(carrier ? { carrier } : {}), ...(signal ? { signal } : {}) },
+        { ...requester, ...(signal ? { signal } : {}) }));
   };
   /** The relationship's other endpoint, read from the same rows that named the TARGET. */
   const findRelationshipSourceWorkspace = (relationshipId: string, targetWorkspace: WorkspaceRefV1) => {

@@ -92,11 +92,24 @@ export function assertWorkspaceSyncSeedExportSucceeded(response: unknown): void 
   });
 }
 
+/** The computer that holds the chosen version did answer: its refusal keeps its reason and never reads as a computer that is offline. */
+export function assertWorkspaceSyncResolutionExportSucceeded(response: unknown): void {
+  if (response && typeof response === 'object' && 'success' in response && response.success === true) return;
+  const code = readActionErrorCodeV1(response);
+  const reason = response && typeof response === 'object' && 'error' in response && typeof response.error === 'string'
+    ? `: ${redactBugReportSensitiveText(response.error)}` : '';
+  throw Object.assign(new Error(`The computer with the chosen version did not hand it over${reason}`),
+    code && code !== 'peer_unavailable' && code !== 'agent_unavailable' ? { code } : {});
+}
+
+/** The caller's half of the key Home binds a carrier to, and where that carrier arrives. */
+export type WorkspaceSyncSeedCarrierRequest = Readonly<{ publicKey: string; onGranted: (carrier: WorkspaceSyncSeedCarrierV1) => void }>;
+
 export type CallWorkspaceSyncSeedExport = (descriptor: Readonly<{
   machineId: string;
   request: WorkspaceSyncSeedExportPrepareV1 | WorkspaceSyncResolutionExportPrepareV1;
   signal?: AbortSignal;
-  carrier?: Readonly<{ publicKey: string; onGranted: (carrier: WorkspaceSyncSeedCarrierV1) => void }>;
+  carrier?: WorkspaceSyncSeedCarrierRequest;
 }>, context: RpcHandlerContext) => Promise<unknown>;
 
 /** Project the admitted writer-target phase for target custody and its reverse seed. */
@@ -132,6 +145,17 @@ export async function prepareSignedWorkspaceSyncSeed(input: Readonly<{
       && source.source.sourceContext.machineAdmission.custodianAccountId === target.targetContext.machineAdmission.custodianAccountId)) {
     return { result: await input.callExport(descriptor, context) };
   }
+  return await prepareAdmittedWorkspaceSyncTransfer({ ...input, callExport: carrier => input.callExport({ ...descriptor, carrier }, context) });
+}
+
+/** One admitted export at another computer, and the carrier Home grants with its answer. The receiver opens it. */
+export async function prepareAdmittedWorkspaceSyncTransfer(input: Readonly<{
+  sourceMachineId: string;
+  request: WorkspaceSyncSeedExportPrepareV1 | WorkspaceSyncResolutionExportPrepareV1;
+  callExport: (carrier: WorkspaceSyncSeedCarrierRequest) => Promise<unknown>;
+  openTunnel: WorkspaceSyncMachineTunnelOpen | undefined;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ result: unknown; tunnel: FiniteTransferMachineTunnel }>> {
   if (!input.openTunnel) throw Object.assign(new Error('Workspace seed carrier is unavailable'), { code: 'peer_unavailable' });
   let result: unknown;
   const tunnel = await input.openTunnel({
@@ -141,8 +165,9 @@ export async function prepareSignedWorkspaceSyncSeed(input: Readonly<{
     ...(input.signal ? { signal: input.signal } : {}),
     prepareAdmittedFiniteTransfer: async publicKey => {
       let grant: WorkspaceSyncSeedCarrierV1 | undefined;
-      result = await input.callExport({ ...descriptor, carrier: { publicKey, onGranted: value => { grant = value; } } }, context);
-      assertWorkspaceSyncSeedExportSucceeded(result);
+      result = await input.callExport({ publicKey, onGranted: value => { grant = value; } });
+      if (input.request.t === 'workspace_sync_resolution_v1') assertWorkspaceSyncResolutionExportSucceeded(result);
+      else assertWorkspaceSyncSeedExportSucceeded(result);
       if (!result || typeof result !== 'object' || !('transferId' in result) || result.transferId !== input.request.operationId) {
         throw Object.assign(new Error('Workspace seed export does not match the admitted operation'), { code: 'peer_unavailable' });
       }

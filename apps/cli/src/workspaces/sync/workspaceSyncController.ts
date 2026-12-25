@@ -232,6 +232,11 @@ function readErrorCode(error: unknown): string | undefined {
     : undefined);
 }
 
+/** A computer that could not be asked: its owner here says so, or Home found it not connected. */
+function meansOffline(code: string | undefined): boolean {
+  return code === 'peer_unavailable' || code === 'agent_unavailable' || code === 'target_unavailable';
+}
+
 function reportRootCleanup(error: unknown, operationId: string): void {
   try {
     logger.warnLocalFile('[Workspace Sync] Root custody cleanup failed', {
@@ -2089,7 +2094,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         }
       } catch (error) {
         const code = readErrorCode(error);
-        if (code !== 'peer_unavailable' && code !== 'agent_unavailable') throw error;
+        if (!meansOffline(code)) throw error;
         for (const target of valid.targets) outcomes.set(target.workspaceRefId, { workspaceRefId: target.workspaceRefId, status: 'offline' });
         return finish();
       }
@@ -2155,7 +2160,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
               }
             } catch (error) {
               const code = readErrorCode(error);
-              recordAlternative(index, code === 'peer_unavailable' || code === 'agent_unavailable'
+              recordAlternative(index, meansOffline(code)
                 ? { status: 'offline' } : { status: 'failed', errorCode: code ?? 'indeterminate' });
               continue;
             }
@@ -2181,7 +2186,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             const code = readErrorCode(error);
             recordAlternative(index, code === 'conflict_changed'
               ? { status: 'changed' }
-              : code === 'peer_unavailable' || code === 'agent_unavailable'
+              : meansOffline(code)
                 ? { status: 'offline' }
                 : code === 'cancelled' || signal?.aborted
                   ? { status: 'cancelled' }
@@ -2232,7 +2237,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             }
           } catch (error) {
             const code = readErrorCode(error);
-            if (code !== 'peer_unavailable' && code !== 'agent_unavailable') throw error;
+            if (!meansOffline(code)) throw error;
             outcomes.set(target.workspaceRefId, { workspaceRefId: target.workspaceRefId, status: 'offline' });
             continue;
           }
@@ -2253,7 +2258,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           if (code === 'approval_required' || code === 'approval_stale') throw error;
           outcomes.set(target.workspaceRefId, code === 'conflict_changed'
             ? { workspaceRefId: target.workspaceRefId, status: 'changed' }
-            : code === 'peer_unavailable' || code === 'agent_unavailable'
+            : meansOffline(code)
               ? { workspaceRefId: target.workspaceRefId, status: 'offline' }
               : code === 'cancelled' || signal?.aborted
                 ? { workspaceRefId: target.workspaceRefId, status: 'cancelled' }

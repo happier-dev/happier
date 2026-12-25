@@ -410,12 +410,18 @@ export const WorkspaceSyncSourceWriterTargetRoutingV1Schema: z.ZodMiniObject<{
     }>>;
     target: ReturnType<typeof z.omit<typeof WorkspaceSyncTargetRoutingV1Schema, { targetContext: true }>>;
     sourceWriter: ReturnType<typeof zMini.pick<typeof SocketRpcMachineAdmissionContextV1Schema, { machineId: true; installationId: true }>>;
+    carrierPublicKey: z.ZodMiniOptional<typeof PeerRouteEphemeralPublicKeyV2Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   source: z.extend(WorkspaceSyncSourceRoutingV1Schema, { sourceContext: WorkspaceSyncSourceContextV1Schema }),
   target: z.omit(WorkspaceSyncTargetRoutingV1Schema, { targetContext: true }),
   sourceWriter: zMini.pick(SocketRpcMachineAdmissionContextV1Schema, { machineId: true, installationId: true }),
+  /** Settling a conflict with the target's version: Home answers with the carrier for those bytes, as for a seed. */
+  carrierPublicKey: z.optional(PeerRouteEphemeralPublicKeyV2Schema),
 }).check(z.superRefine((routing, ctx) => {
+  if (routing.carrierPublicKey !== undefined && routing.target.phase !== 'resolve') {
+    ctx.addIssue({ code: 'custom', path: ['carrierPublicKey'], message: 'Only a conflict settlement fetches bytes from the target' });
+  }
   if (routing.source.accountServerId !== routing.target.accountServerId) {
     ctx.addIssue({ code: 'custom', path: ['target', 'accountServerId'], message: 'Workspace phases must retain the same Home' });
   }

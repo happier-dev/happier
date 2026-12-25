@@ -458,6 +458,13 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       workspaceSyncSourceWriterTargetRouting: routing })).toBe(true);
     return execution.authorization;
   };
+  /** The stream back from the TARGET is this fixture's too, and so is the grant that opens it. */
+  const withTargetCarrier = (payload: object, response: unknown) => {
+    const routing = 'workspaceSyncSourceWriterTargetRouting' in payload
+      ? WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(payload.workspaceSyncSourceWriterTargetRouting) : undefined;
+    return routing?.carrierPublicKey && response && typeof response === 'object' && 'ok' in response && response.ok === true
+      ? { ...response, workspaceSyncSeedCarrier: fixture.mintAdmittedSeedCarrier(routing.carrierPublicKey, 'target') } : response;
+  };
   let sendContinuationFrame: ((peer: 'source' | 'target', frame: unknown) => void) | undefined;
   const targetContinuationSocket = options.withRetainedCopyRemoval ? createApiSessionSocketStub({ connected: true,
     emit: (event, [frame]) => {
@@ -478,7 +485,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       const receiverInstallation = options.remoteTarget ? targetInstallation : installed.installation;
       if (!receiver || !payload || typeof payload !== 'object' || !('method' in payload)
         || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Missing physical target receiver');
-      if (options.forwardHomeRpc) return options.forwardHomeRpc(payload, packet =>
+      if (options.forwardHomeRpc) return withTargetCarrier(payload, await options.forwardHomeRpc(payload, packet =>
         options.remoteTarget
           ? withTargetInstallation(() => receiver.handleRequest(packet, undefined, 'authenticated_home_socket'))
           : receiver.handleRequest(packet, undefined, 'authenticated_home_socket'), undefined, targetContinuationSocket ? {
@@ -490,7 +497,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
           if (peer === 'target') withTargetInstallation(() => targetContinuationSocket.trigger(event, frame));
           else requesterWorkspaceSyncTargetInstallationFiles.exit(() => sourceSocket.trigger(event, frame));
         },
-      } : undefined);
+      } : undefined));
       const routing = 'workspaceSyncSourceWriterTargetRouting' in payload
         ? WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(payload.workspaceSyncSourceWriterTargetRouting) : undefined;
       const sourceContext = routing?.source.sourceContext;

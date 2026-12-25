@@ -5426,7 +5426,8 @@ export class ApiMachineClient {
                 : await this.callWorkspaceSyncPhysicalMachineRpc({ ...input,
                 originalMachineId: workspaceSyncSourceWriterTargetRouting.source.sourceMachineId,
                 accountServerId: input.routing.accountServerId, requireCurrentAdmission: input.routing.phase !== 'release',
-                signedEffectActionId: input.context.callerInputAuthorization.binding.actionId, routing: { workspaceSyncSourceWriterTargetRouting } });
+                signedEffectActionId: input.context.callerInputAuthorization.binding.actionId, routing: { workspaceSyncSourceWriterTargetRouting },
+                ...(input.carrier ? { seedCarrier: input.carrier } : {}) });
             // Copy and dependency phases return to their owner's result reader unparsed.
             return input.routing.phase === 'preflight' ? HandoffTargetReplacementPreflightResultV1Schema.parse(result)
                 : input.routing.phase === 'prepare' ? WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse(result)
@@ -5743,6 +5744,12 @@ export class ApiMachineClient {
             || !input.context.externalActionTarget || !externalActionTargetsEqualV1(signedBinding.target, input.context.externalActionTarget))) {
             throw unavailable();
         }
+        const { seedCarrier } = input;
+        const receiveSeedCarrier = seedCarrier ? { onResponse: (ack: unknown) => {
+            if (!ack || typeof ack !== 'object' || !('workspaceSyncSeedCarrier' in ack)) return;
+            const parsed = WorkspaceSyncSeedCarrierV1Schema.safeParse(ack.workspaceSyncSeedCarrier);
+            if (parsed.success) seedCarrier.onGranted(parsed.data);
+        } } : {};
         if (seedRouting) {
             const packet = input.context.workspaceSyncSourceExecution;
             if (!signedAuthorization) throw unavailable();
@@ -5762,19 +5769,15 @@ export class ApiMachineClient {
             const content = await sealToDestination(destination, seedRouting);
             return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
                 params: input.request, content,
-                workspaceSyncSeedRouting: input.seedCarrier ? { ...seedRouting, carrierPublicKey: input.seedCarrier.publicKey } : seedRouting,
+                workspaceSyncSeedRouting: seedCarrier ? { ...seedRouting, carrierPublicKey: seedCarrier.publicKey } : seedRouting,
                 ...(packet ? { workspaceSyncSourceExecution: packet } : {}), timeoutMs: null,
-                ...(input.seedCarrier ? { onResponse: (ack: unknown) => {
-                    if (!ack || typeof ack !== 'object' || !('workspaceSyncSeedCarrier' in ack)) return;
-                    const parsed = WorkspaceSyncSeedCarrierV1Schema.safeParse(ack.workspaceSyncSeedCarrier);
-                    if (parsed.success) input.seedCarrier?.onGranted(parsed.data);
-                } } : {}),
+                ...receiveSeedCarrier,
                 createExternalActionExecution: wire => {
                     const execution = createExternalActionMachineRpcExecution({ context: { ...input.context,
                         externalActionExecutionAuthorization: signedAuthorization, externalActionTarget: signedAuthorization.binding.target },
                         effectActionId: signedAuthorization.binding.actionId, installationId: installation.installationId,
                         method: wire.method, requestId: wire.requestId, params: wire.params,
-                        workspaceSyncSeedRouting: input.seedCarrier ? { ...seedRouting, carrierPublicKey: input.seedCarrier.publicKey } : seedRouting,
+                        workspaceSyncSeedRouting: seedCarrier ? { ...seedRouting, carrierPublicKey: seedCarrier.publicKey } : seedRouting,
                         privateKey: installation.privateKey });
                     if (!execution) throw unavailable();
                     return execution;
@@ -5872,9 +5875,11 @@ export class ApiMachineClient {
                 && destination.machineId === writerTarget.target.targetMachineId) {
                 input.onBootstrapTargetWitnessed?.(destination);
             }
+            // Home reads the carrier's key and forwards the routing without it, which is what the content is sealed to.
+            const sentWriterTarget = seedCarrier ? { ...writerTarget, carrierPublicKey: seedCarrier.publicKey } : writerTarget;
             const result = readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
-                params: input.request, content, workspaceSyncSourceWriterTargetRouting: writerTarget,
-                ...removalContinuation,
+                params: input.request, content, workspaceSyncSourceWriterTargetRouting: sentWriterTarget,
+                ...removalContinuation, ...receiveSeedCarrier,
                 ...(projectSourceExecution ? { workspaceSyncSourceExecution: projectSourceExecution } : {}),
                 ...(jointTarget ? { workspaceSyncTargetRouting: targetRouting } : {}), timeoutMs: null,
                 ...((forwardWork || retainedWriterCopyPhase || signedWriterRelease) && authorizationForTarget ? { createExternalActionExecution: wire => {
@@ -5882,7 +5887,7 @@ export class ApiMachineClient {
                         externalActionExecutionAuthorization: authorizationForTarget, externalActionTarget: authorizationForTarget.binding.target },
                         effectActionId: authorizationForTarget.binding.actionId, installationId: installation.installationId,
                         method: wire.method, requestId: wire.requestId, params: wire.params,
-                        workspaceSyncSourceWriterTargetRouting: writerTarget, privateKey: installation.privateKey });
+                        workspaceSyncSourceWriterTargetRouting: sentWriterTarget, privateKey: installation.privateKey });
                     if (!execution) throw unavailable('notSent', { stage: 'request_signing', reason: 'signed_preflight_unavailable' });
                     return execution;
                 } } : {}), ...(input.signal ? { signal: input.signal } : {}) }));

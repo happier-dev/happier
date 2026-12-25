@@ -2,7 +2,7 @@ import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, projectA
 import { readWorkspaceSyncRuntimeErrorCode } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';
 import { startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { assertWorkspaceSyncSeedExportSucceeded, prepareSignedWorkspaceSyncSeed, workspaceSyncSeedCopyProgress, type CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
+import { assertWorkspaceSyncResolutionExportSucceeded, assertWorkspaceSyncSeedExportSucceeded, prepareAdmittedWorkspaceSyncTransfer, prepareSignedWorkspaceSyncSeed, workspaceSyncSeedCopyProgress, type CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1, WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { readWorkspaceSyncRequestRowsV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { admitWorkspaceSyncDeviceSnapshot, assertWorkspaceSyncDeviceCreationRows, createWorkspaceSyncDeviceRowsCustody,
@@ -937,18 +937,19 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               ...(exportSignal ? { signal: exportSignal } : {}) })
           : await Promise.reject(compositionError('workspace_sync_update_required', 'The installed SOURCE seed transport is unavailable'))
         : callLinkedMachine
-          ? { result: await callLinkedMachine(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, exportRequest, exportSignal), tunnel: undefined }
+          ? await (request.sourceMachineId === input.localMachineId
+            ? callLinkedMachine(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, exportRequest, exportSignal).then(result => ({ result, tunnel: undefined }))
+            : prepareAdmittedWorkspaceSyncTransfer({ sourceMachineId: request.sourceMachineId,
+              request: exportRequest, openTunnel: input.openMachineCarrierTunnel,
+              callExport: carrier => callLinkedMachine(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, exportRequest, exportSignal, carrier),
+              ...(exportSignal ? { signal: exportSignal } : {}) }))
         : { result: await factories.callMachineRpc({
             credentials, machineId: request.sourceMachineId,
             method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
             request: exportRequest, timeoutMs: null,
             ...(exportSignal ? { signal: exportSignal } : {}),
           }), tunnel: undefined };
-      if (!preparedRaw || typeof preparedRaw !== 'object' || (preparedRaw as { success?: unknown }).success !== true) {
-        const code = preparedRaw && typeof preparedRaw === 'object' && 'code' in preparedRaw ? (preparedRaw as { code?: unknown }).code : null;
-        throw compositionError(code === 'conflict_changed' || code === 'approval_stale' || code === 'approval_required'
-          ? code : 'peer_unavailable', 'Reviewed workspace conflict source is unavailable');
-      }
+      assertWorkspaceSyncResolutionExportSucceeded(preparedRaw);
       const prepared = parsePreparedDirectTransferExport({
         raw: preparedRaw, expectedTransferId: request.operationId,
         createInvalidError: message => compositionError('peer_unavailable', message),

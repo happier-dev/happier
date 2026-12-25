@@ -492,6 +492,8 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         let approvedCopyAttackForwarded = false;
         let approvedCopyAttackOutcome: Readonly<{ errorCode?: unknown; forwarded: number; bytesPreserved: boolean }> | undefined;
         const httpPosts: string[] = [];
+        const homeCarriers: unknown[] = [];
+        let targetOffline = false;
         const previewRowReaders: string[] = [];
         let recordPreviewRows = false;
         const homeVerifications: { path: string; status: number; method?: string; writerPhase?: string; errorCode?: string; code?: string;
@@ -572,7 +574,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                     forwarded.push(packet); return receive(packet);
                 } }) });
                 const io = createSocketRoomDiscoveryHarness(async room => room === daemon.id
-                    || room === `rpc:${destination.accountId}:${payload.method}` ? [daemon] : []);
+                    || room === `rpc:${destination.accountId}:${payload.method}` ? isTarget && targetOffline ? [] : [daemon] : []);
                 const actor = authenticatedToken ? authenticatedToken === custodianToken || targetHasOwnCustodian && authenticatedToken === installedToken
                     ? custodian : requester
                     : targetHasOwnCustodian && 'workspaceSyncSeedRouting' in payload ? targetCustodian
@@ -608,6 +610,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 try {
                     await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, payload, callback);
                     const result: unknown = callback.mock.calls[0]?.[0];
+                    if (result && typeof result === 'object' && 'workspaceSyncSeedCarrier' in result) homeCarriers.push(result.workspaceSyncSeedCarrier);
                     return result;
                 } finally {
                     disconnectContinuation?.();
@@ -828,9 +831,28 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 result: { endpoints: [{ workspaceRefId: setup.targetRef.id, status: 'applied' }] } });
             expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
             await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'the version to keep');
+            // The chosen version's computer goes offline after the person looked: nothing changes, and the answer says why.
+            expect(await settle(setup.targetRef.id, setup.sourceRef.id, { beforeAsking: async () => { targetOffline = true; } })).toMatchObject({ ok: true,
+                result: { endpoints: [{ workspaceRefId: setup.sourceRef.id, status: 'offline' }] } });
+            targetOffline = false;
+            expect(await filesystem.readFile(join(setup.sourceRef.rootPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+            // Home opens one way for these bytes, from the linking computer to the one that holds the chosen version.
+            const endpointIds = new Map([[source.id, 'a'.repeat(64)], [target.id, 'b'.repeat(64)]]);
+            for (const [id, endpointId] of endpointIds) {
+                const { operationProtocolCapabilities: advertised } = await db.machine.findUniqueOrThrow({ where: { id }, select: { operationProtocolCapabilities: true } });
+                await db.machine.update({ where: { id }, data: { operationProtocolCapabilities: {
+                    ...(advertised && typeof advertised === 'object' && !Array.isArray(advertised) ? advertised : {}),
+                    irohMachineEndpoint: { protocolVersions: [1], endpointId, directAddresses: ['127.0.0.1:7777'] } } } });
+            }
             expect(await settle(setup.targetRef.id, setup.sourceRef.id)).toMatchObject({ ok: true,
                 result: { endpoints: [{ workspaceRefId: setup.sourceRef.id, status: 'applied' }] } });
             expect(await filesystem.readFile(join(setup.sourceRef.rootPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
+            expect(homeCarriers).toEqual([expect.objectContaining({ endpoint: { endpointId: endpointIds.get(target.id), directAddresses: ['127.0.0.1:7777'] },
+                grant: expect.objectContaining({ payload: expect.objectContaining({ accountId: targetCustodian.id, scope: { kind: 'bounded_transfer', mode: 'carrier' },
+                    iroh: { operationKind: 'finite_transfer', initiator: { kind: 'machine', machineId: source.id, endpointId: endpointIds.get(source.id) },
+                        target: { machineId: target.id, endpointId: endpointIds.get(target.id) } } }) }) })]);
+            expect(forwarded.filter(packet => packet.method === `target-parent:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`)
+                .map(packet => Object.keys(packet.workspaceSyncSourceWriterTargetRouting ?? {}))).toEqual([['v', 'source', 'target', 'sourceWriter']]);
             // An MCP client only proposes; nothing changes on the other computer until the person approves.
             // "Ask" everywhere still means one question: what the person approved runs and isn't asked again.
             requesterActionSettings = { v: 1, actions: { 'workspace.sync.conflict.resolve': { enabled: true, disabledSurfaces: [], disabledPlacements: [], approvalRequiredSurfaces: ['mcp', 'ui'] } } };

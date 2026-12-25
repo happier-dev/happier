@@ -15,6 +15,7 @@ import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/register
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import {
+  assertWorkspaceSyncResolutionExportSucceeded,
   createWorkspaceSyncSeedExport,
   materializeLocalWorkspaceSyncSeed,
   materializeWorkspaceSyncSeedExport,
@@ -22,6 +23,18 @@ import {
 } from './workspaceSyncSeedTransfer';
 
 describe('workspace sync seed transfer', () => {
+  it.each([
+    { answer: { success: false, error: 'The file changed', code: 'conflict_changed' }, code: 'conflict_changed' },
+    // It did answer, so its own "peer unavailable" must not read as this computer being offline.
+    { answer: { success: false, error: 'The link has ended', code: 'peer_unavailable' }, code: undefined },
+    { answer: { success: false, error: 'Export failed' }, code: undefined },
+  ])('passes on why the computer with the chosen version refused it ($answer.code)', ({ answer, code }) => {
+    let refusal: unknown;
+    try { assertWorkspaceSyncResolutionExportSucceeded(answer); } catch (error) { refusal = error; }
+    expect(refusal).toMatchObject({ message: expect.stringContaining(answer.error) });
+    expect((refusal as { code?: unknown }).code).toBe(code);
+  });
+
   it('keeps the real Git ownership refusal in an isolated member home instead of exporting raw normal-repository admin', async () => {
     const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'seed-member-ownership-' });
     const memberHome = await mkdtemp(join(tmpdir(), 'seed-member-home-'));

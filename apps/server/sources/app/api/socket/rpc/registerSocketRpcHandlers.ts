@@ -89,6 +89,7 @@ import {
 
 import { observeRpcCall, recordRpcCallFailure, recordRpcRegistration, recordRpcUnregistration } from "@/app/monitoring/metrics/index";
 import { classifyMachineAvailabilityState, readMachineAvailabilityState } from "@/app/machines/machineStateGuards";
+import { mintAdmittedFiniteTransferCarrier } from '@/app/machines/peer/mediation/mintAdmittedFiniteTransferCarrier';
 import { mintWorkspaceSyncSeedCarrier } from '@/app/machines/peer/mediation/mintWorkspaceSyncSeedCarrier';
 import { resolveSessionAccessForOperation, type SessionAccessOperationDecision } from "@/app/session/access/sessionAccess";
 import type { HomeCloudRequester } from '@/app/session/cloud/homeCloudRequester';
@@ -2457,6 +2458,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     installationId: admitted.receiverInstallationId,
                     ...(admitted.receiverEncryptionMode !== undefined ? { encryptionMode: admitted.receiverEncryptionMode } : {}),
                 };
+                // The person chose the target's version: the writer fetches it from there, over a carrier for this transfer only.
+                const { carrierPublicKey } = routing;
+                if (carrierPublicKey && !workspaceSyncTargetRouting && method === `${admitted.receiverId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`) {
+                    mintSeedCarrier = () => mintAdmittedFiniteTransferCarrier({ exporter: admitted.context,
+                        receiver: { ...routing.sourceWriter, custodianAccountId: params.userId }, carrierPublicKey });
+                }
                 sessionWriteTargetUserId = admitted.accountId;
                 const matches = (target: SocketDataCarrier) => readMachineScopedSocketMachineId(target) === admitted.receiverId
                     && readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(target)) === admitted.receiverInstallationId;
@@ -2807,7 +2814,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ...(transferRouting ? { transferRouting } : {}),
                 ...(workspaceSyncSourceRouting ? { workspaceSyncSourceRouting } : {}),
                 ...(workspaceSyncTargetRouting ? { workspaceSyncTargetRouting } : {}),
-                ...(workspaceSyncSourceWriterTargetRouting ? { workspaceSyncSourceWriterTargetRouting } : {}),
+                ...(workspaceSyncSourceWriterTargetRouting ? { workspaceSyncSourceWriterTargetRouting: {
+                    v: workspaceSyncSourceWriterTargetRouting.v, source: workspaceSyncSourceWriterTargetRouting.source,
+                    target: workspaceSyncSourceWriterTargetRouting.target, sourceWriter: workspaceSyncSourceWriterTargetRouting.sourceWriter,
+                } } : {}),
                 ...(projectSourceExecution?.success ? { workspaceSyncSourceExecution: projectSourceExecution.data } : {}),
                 ...(retainedProjectSourceExecution ? { workspaceSyncSourceExecution: retainedProjectSourceExecution } : {}),
                 ...(moveChildExecution ? { workspaceSyncSourceExecution: moveChildExecution } : {}),

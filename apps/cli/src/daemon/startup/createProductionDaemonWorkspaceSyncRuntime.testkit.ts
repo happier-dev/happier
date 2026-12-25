@@ -595,12 +595,12 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   const transferLifecycles = new Map<string, import('@/machines/transfer/directTransferServerLifecycle').DirectTransferServerLifecycle>();
   const exporterAdmissionApps = new Map<string, ReturnType<typeof createPeerMediationLoopbackApp>>();
   /** The exporting Machine's own admission route in front of its own transfer lifecycle. */
-  const admitAtExporter = async (exporterMachineId: string, accountId: string, handshake: IrohMachineHandshakeV1) => {
+  const admitAtExporter = async (exporterMachineId: string, handshake: IrohMachineHandshakeV1) => {
     let admissionApp = exporterAdmissionApps.get(exporterMachineId);
     if (!admissionApp) {
       const app = createPeerMediationLoopbackApp({
         nowMs: Date.now, trustRoots: seedCarrierTrustRoots,
-        expected: { accountId: exporterMachineId === sourceRef.machineId ? readAccountIdFromToken(credentials.token)! : accountId, machineId: exporterMachineId,
+        expected: { accountId: exporterMachineId === sourceRef.machineId ? readAccountIdFromToken(credentials.token)! : targetCustodianAccountId, machineId: exporterMachineId,
           flowKind: 'bounded_transfer', routeKind: 'loopback_direct', endpointFingerprint: 'loopback-endpoint' },
         irohMachineAdmission: { localEndpointId: seedEndpointId(exporterMachineId), role: 'acceptor', allowedFlows: ['finite_transfer'],
           resolveApplicationTarget: async ({ handshake: admitted, signal }) => {
@@ -628,16 +628,18 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     return { payload, signature: { keyId: 'seed-carrier-key', alg: 'Ed25519',
       valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), seedCarrierKey.secretKey)).toString('base64url') } };
   };
-  /** Home answers an admitted seed export with the grant that opens its carrier; the receiver dials the exporter. */
-  const mintAdmittedSeedCarrier = (carrierPublicKey: string) => {
-    const endpointId = seedEndpointId(sourceRef.machineId);
+  /** Home answers an admitted export with the grant that opens its carrier; the receiver dials the exporter. */
+  const mintAdmittedSeedCarrier = (carrierPublicKey: string, exporter: 'source' | 'target' = 'source') => {
+    const [exporterId, receiverId, custodianToken] = exporter === 'source' ? [sourceRef.machineId, targetRef.machineId, credentials.token]
+      : [targetRef.machineId, sourceRef.machineId, targetCredentials.token];
+    const endpointId = seedEndpointId(exporterId);
     return WorkspaceSyncSeedCarrierV1Schema.parse({ endpoint: { endpointId, directAddresses: ['127.0.0.1:7777'] },
       grant: signSeedCarrierGrant({ v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: carrierPublicKey,
-        machineId: sourceRef.machineId, flowKind: 'bounded_transfer', routeKind: 'iroh_peer', endpointFingerprint: endpointId,
+        machineId: exporterId, flowKind: 'bounded_transfer', routeKind: 'iroh_peer', endpointFingerprint: endpointId,
         ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier, scope: { kind: 'bounded_transfer', mode: 'carrier' },
         iroh: { operationKind: 'finite_transfer',
-          initiator: { kind: 'machine', machineId: targetRef.machineId, endpointId: seedEndpointId(targetRef.machineId) },
-          target: { machineId: sourceRef.machineId, endpointId } } }, readAccountIdFromToken(credentials.token)!) });
+          initiator: { kind: 'machine', machineId: receiverId, endpointId: seedEndpointId(receiverId) },
+          target: { machineId: exporterId, endpointId } } }, readAccountIdFromToken(custodianToken)!) });
   };
   /** The real opener and the exporter's real admission. Only the native stream between them is replaced. */
   const createSeedCarrier = (machineId: string, accountId: string) => {
@@ -646,7 +648,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       // Like the native finite tunnel, every local connection asks the exporter for its own admission.
       // One object serves both overloads: a finite tunnel has no local capability.
       return { ...await startAdmittedTransferTcpProxy(() => admitAtExporter(
-        request.remoteEndpointId === seedEndpointId(sourceRef.machineId) ? sourceRef.machineId : targetRef.machineId, accountId, request.handshake)), remoteEndpointId: request.remoteEndpointId } as never;
+        request.remoteEndpointId === seedEndpointId(sourceRef.machineId) ? sourceRef.machineId : targetRef.machineId, request.handshake)), remoteEndpointId: request.remoteEndpointId } as never;
     }
     return createWorkspaceMachineCarrierTunnelOpen({ accountId, localMachineId: machineId,
       runtime: { ...unopenedNativeRuntime(seedEndpointId(machineId)), openTunnel },
@@ -654,7 +656,13 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       resolveVerifiedHomeId: async () => managedHomeId,
       readTargetMachine: async id => ({ id, operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
         irohMachineEndpoint: { protocolVersions: [1], endpointId: seedEndpointId(id), directAddresses: ['127.0.0.1:7777'] } } }),
-      mintGrant: async request => signSeedCarrierGrant(request, accountId),
+      // Like Home: only the exporting Machine's own custodian gets an ordinary route to its transfer listener.
+      mintGrant: async request => {
+        const custodianAccountId = request.machineId === sourceRef.machineId ? readAccountIdFromToken(credentials.token) : targetCustodianAccountId;
+        if (accountId !== custodianAccountId) throw Object.assign(new Error('Peer mediation route grant is unavailable: route_unavailable'),
+          { code: 'peer_unavailable', reasonCode: 'route_unavailable' });
+        return signSeedCarrierGrant(request, accountId);
+      },
     });
   };
   const workerAdmissions = new Map<string, ReturnType<typeof createProjectWorkerAdmission>>();
@@ -830,8 +838,8 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
         const ingress = await targetParent.acquireWorkspaceSyncMachineIngress(request);
         return { localPort: ingress.port, localCapability: ingress.localCapability, observedPath: 'direct', close: ingress.close };
       }
-      expect(request).toMatchObject({ sourceMachineId: targetRef.machineId,
-        targetMachineId: sourceRef.machineId, flow: 'file_transfer' });
+      const other = machineId === sourceRef.machineId ? targetRef.machineId : sourceRef.machineId;
+      expect(request).toMatchObject({ sourceMachineId: machineId, targetMachineId: other, flow: 'file_transfer' });
       return await openSeedCarrier(request);
     }
     const signingKeyPair = options.nativeCarrierDialFailure ? tweetnacl.sign.keyPair() : undefined;
