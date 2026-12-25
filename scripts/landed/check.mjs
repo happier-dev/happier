@@ -147,6 +147,12 @@ function tail(output) {
   const cause = told.find(line => /(?:^|\s)\[?\w*Error\]?: |Cannot find |ERR_/u.test(line));
   return [...new Set([...cause ? [cause.trim().slice(0, 250)] : [], ...told.slice(-3)])].join(' | ').slice(0, 400);
 }
+/** The first line of a failure. When a command failed, what it said last follows that line, and the page is read by everybody. */
+function cause(message) {
+  const [first = '', ...rest] = lines(message);
+  const said = first.startsWith('Command failed') || first.startsWith('Error: Command failed') ? rest.filter(line => !/^\s*at /u.test(line)).slice(-3) : [];
+  return [first, ...said].map(line => line.trim().replace(/\w+:\/\/\S+|\b\d+(?:\.\d+){3}(?::\d+)?\b/gu, '[address]').slice(0, 300)).join(' | ');
+}
 const WORKER = /\/[^\s"'()]*?\/(?:run\/runs\/[^/]+|installed-[^/]+)\//gu; // a run's own folder, or the packages it shares
 const DIAGNOSTIC = /^(?:(.+?)\((\d+),\d+\): )?error (TS\d+): (.*)$/u;
 
@@ -458,7 +464,7 @@ export async function tests({ entry, sha, tell }) {
         delete open[file];
         if (!red.length && suite.status === 'failed') red.push({ fullName: 'does not load', failureMessages: [suite.message] });
         for (const { fullName, failureMessages } of red) {
-          failures.set(`${file} ${fullName}`, { file, from: from(file), text: `${file}: ${fullName}: ${lines(failureMessages?.[0] ?? '')[0]?.slice(0, 300) ?? ''}` });
+          failures.set(`${file} ${fullName}`, { file, from: from(file), text: `${file}: ${fullName}: ${cause(failureMessages?.[0] ?? '')}` });
         }
       }
     }

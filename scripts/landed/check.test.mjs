@@ -437,6 +437,16 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   assert.match(green.page, /\*\*tests\*\*: green/u);
 });
 
+test('a test file whose own command fails is named with what that command said, without addresses', async t => {
+  const { commit, file, tests } = await repositoryWithTests(t);
+  const says = 'echo "reading $0"; echo "ERROR: the template is in use" >&2; echo "DETAIL: at postgres://me:secret@10.0.0.7:5432/x" >&2; exit 1';
+  file('one', `(await import('node:child_process')).execFileSync('sh', ['-c', ${JSON.stringify(says)}], { stdio: 'pipe' });\nit('is one', () => expect(value).toBe(1));`);
+  commit('test: add one', 'TWO');
+  const [{ text }] = Object.values((await tests()).failures);
+  assert.match(text, /does not load: Command failed: sh .* \| ERROR: the template is in use \| DETAIL: at \[address\]$/u);
+  assert.doesNotMatch(text, /secret|10\.0\.0\.7/u);
+});
+
 test('ordinary tests of several packages share one run', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(1));");
