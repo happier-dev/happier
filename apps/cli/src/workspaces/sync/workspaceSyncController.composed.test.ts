@@ -1990,6 +1990,8 @@ describe('WorkspaceSyncController', () => {
     await Promise.all([mkdir(root), mkdir(guestDisk)]);
     await Promise.all([writeFile(join(root, 'seed.txt'), 'controller bytes'), writeFile(join(guestDisk, 'seed.txt'), 'guest bytes')]);
     let seeded: string | undefined;
+    let saved = false;
+    const recovered: string[] = [];
     controller = new WorkspaceSyncController({
       adapter: { ...completeAdapter(), ensure: async () => {
         for (const role of ['alpha', 'beta'] as const) {
@@ -2011,6 +2013,14 @@ describe('WorkspaceSyncController', () => {
           seeded = await controller.withAuthorizedSourceSeedExport({ ...request, managedSource: { workspace: source, ownership } }, read);
         } finally { await ownership.release(); }
       },
+      // Like the guest's own authority: only a saved link may be asked for an unfinished conflict there.
+      recoverConflictResolutionAtTarget: async request => {
+        if (request.targetWorkspaceRefId === source.id && !saved) {
+          throw Object.assign(new Error('The guest holds nothing for this link yet'), { code: 'relationship_not_ready' });
+        }
+        recovered.push(request.targetWorkspaceRefId);
+        return { status: 'settled' };
+      },
       openManagedWorkspaceAgentStream: async (request, endpoint) => {
         expect(endpoint).toEqual(source);
         opened.push(`managed:${request.role}`);
@@ -2024,9 +2034,14 @@ describe('WorkspaceSyncController', () => {
       },
     });
     try {
-      await controller.ensure(link, undefined, { transient: true, targetBootstrap: 'materialize_from_source_workspace' });
+      await controller.ensure({ ...link, enabled: true }, undefined, { transient: true, targetBootstrap: 'materialize_from_source_workspace' });
+      await controller.flush(link.relationshipId);
       expect(seeded).toBe('guest bytes');
       expect(opened).toEqual(['managed:alpha', 'local:beta']);
+      expect(recovered).not.toContain(source.id);
+      saved = true;
+      await controller.ensure({ ...link, enabled: true });
+      expect(recovered).toContain(source.id);
       expect(await hostRoots.tryAcquire({ ownerId: 'contender', canonicalRoot: root, operation: 'sync' })).toMatchObject({ kind: 'overlap' });
     } finally {
       await controller.shutdown();

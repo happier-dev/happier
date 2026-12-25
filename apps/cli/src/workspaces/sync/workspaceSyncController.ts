@@ -1222,7 +1222,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       const runtimeDefinition = !valid.enabled && preparation?.transient ? { ...valid, enabled: true } : valid;
       if (needsOwnership) this.definitions.set(valid.relationshipId, runtimeDefinition);
       await this.assertRelationshipOwnershipCurrent(valid.relationshipId);
-      await this.recoverConflictResolutionForRelationship(valid, signal);
+      await this.recoverConflictResolutionForRelationship(valid, signal, undefined, !valid.enabled || preparation?.transient === true);
       await this.lifecycle.start();
       const status = await this.adapter.ensure(runtimeDefinition, signal);
       // A cold staged row may already occupy definitions. After successful
@@ -1281,16 +1281,25 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     definition: WorkspaceSyncRelationshipV1,
     signal?: AbortSignal,
     options?: Readonly<{ skipRemoteBeta?: boolean }>,
+    unsaved = this.transientDefinitions.has(definition.relationshipId),
   ): Promise<void> {
     return await timeWebLatencyPhase('workspaceSync.controller.recovery', async () => {
       if (!this.recoverConflictResolutionAtTarget) return;
       let skippedRemoteBeta = false;
-      for (const [role, workspaceRefId] of [
-        ['alpha', definition.alphaWorkspaceRefId],
-        ['beta', definition.betaWorkspaceRefId],
+      const [alpha, beta] = await Promise.all([
+        this.resolveWorkspaceRef(definition.alphaWorkspaceRefId, definition.relationshipId),
+        this.resolveWorkspaceRef(definition.betaWorkspaceRefId, definition.relationshipId),
+      ]);
+      if (!alpha || !beta) throw Object.assign(new Error('Workspace conflict recovery endpoint is unavailable'), { code: 'peer_unavailable' });
+      const unsavedSourceRole = !unsaved ? null
+        : resolveWorkspaceSyncRelationshipEndpointRoles({ mode: definition.mode, controllerMachineId: definition.controllerMachineId,
+          alphaMachineId: executionMachineId(alpha), betaMachineId: executionMachineId(beta) })?.sourceEndpointRole;
+      for (const [role, workspaceRefId, ref] of [
+        ['alpha', definition.alphaWorkspaceRefId, alpha],
+        ['beta', definition.betaWorkspaceRefId, beta],
       ] as const) {
-        const ref = await this.resolveWorkspaceRef(workspaceRefId, definition.relationshipId);
-        if (!ref) throw Object.assign(new Error('Workspace conflict recovery endpoint is unavailable'), { code: 'peer_unavailable' });
+        // A guest holds only a link's target while the link isn't saved yet; as its source it has no conflict to finish.
+        if (role === unsavedSourceRole && isManagedWorkspaceRefV2(ref)) continue;
         if (role === 'beta' && options?.skipRemoteBeta && executionMachineId(ref) !== this.localMachineId) {
           skippedRemoteBeta = true;
           continue;
