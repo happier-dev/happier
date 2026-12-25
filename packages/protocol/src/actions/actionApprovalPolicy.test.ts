@@ -3392,6 +3392,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
       'daemon.filesystem.readFile',
       'daemon.filesystem.listDirectory',
       'daemon.filesystem.getDirectoryTree',
+      'daemon.filesystem.listFiles',
     ]);
     for (const actionId of FILESYSTEM_ACTION_IDS.filter(
       (id) => !readActions.has(id),

@@ -5454,6 +5454,11 @@ restrictions, partial results and query budgets; their retained RPC methods are
 transport aliases. Opening or retrying a browser does not grant UI authority to
 the agent that opened it.
 
+Reading in a workspace (`readFile`, `listFiles`, `listDirectory`, `getDirectoryTree`,
+`workspace.files.search` and `workspace.files.replace.preview`) is `safe` and asks
+nothing by default; a person's saved Ask or Off still decides. Which folders can be
+reached is the filesystem access policy's decision, not the approval's.
+
 Filename queries capture the existing machine-RPC execution budget in their
 admitted input before approval. The native scan starts that allowance when its
 effect runs and can return partial results; a competing reply timer does not

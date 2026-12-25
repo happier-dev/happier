@@ -16,6 +16,16 @@ const mutations = [
 ] as const;
 
 describe('filesystem Action parity', () => {
+  it.each(['daemon.filesystem.readFile', 'daemon.filesystem.listFiles', 'daemon.filesystem.listDirectory',
+    'daemon.filesystem.getDirectoryTree', 'workspace.files.search', 'workspace.files.replace.preview'] as const)(
+    'lets an Agent use %s in its folder without a question, unless its person chose Ask', actionId => {
+      const asks = (settings?: unknown) => resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
+        input: { rootPath: '/workspace' }, settings: ActionsSettingsV1Schema.parse({ v: 1, ...(settings ?? {}) }),
+        context: { surface: 'agent', authority: 'account_automation' } }).required;
+      expect(asks()).toBe(false);
+      expect(asks({ actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } })).toBe(true);
+    });
+
   it('delivers the exact managed workspace address to the filesystem Action', async () => {
     const actionId = 'daemon.filesystem.listDirectory';
     const workspace = { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'project', managedId: 'resource',

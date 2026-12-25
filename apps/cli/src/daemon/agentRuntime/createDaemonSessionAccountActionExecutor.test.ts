@@ -260,6 +260,12 @@ describe('daemon Session Account authority', () => {
       requestRef: 'message', requester: { serverId: 'home', accountId: 'collaborator' },
       persona: { serverId: 'home', sessionId: 'bob-session' }, origin: null } } }, authority)).toMatchObject({ errorCode: 'not_authenticated' });
     expect(prepared[3]).toEqual(prepared[0]);
+    const list = { ...read, actionId: 'daemon.filesystem.listFiles' as const };
+    expect(await execute({ ...list, input: { rootPath: workspace.rootPath } }, authority)).toMatchObject({ errorCode: 'not_authenticated' });
+    expect(prepared[4]).toEqual({ rootPath: workspace.rootPath, workspace });
+    expect(await execute({ ...list, input: { rootPath: '/tmp/other' } }, authority))
+      .toMatchObject({ ok: false, errorCode: 'workspace_target_unavailable' });
+    expect(prepared).toHaveLength(5);
   });
 
   it.each([

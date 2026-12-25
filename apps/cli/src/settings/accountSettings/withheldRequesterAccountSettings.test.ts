@@ -30,6 +30,9 @@ describe('withheld requester Account Settings', () => {
       // The host's own calls in that Session stay enabled.
       expect(isActionEnabledByActionsSettings(id, actionsSettingsV1)).toBe(true);
     }
-    expect(readActionAudiencePolicy(actionsSettingsV1, 'session.list', 'agent').mode).toBe('default');
+    // It reads the Session's folder by name, by content and by listing alike.
+    for (const id of ['session.list', 'daemon.filesystem.readFile', 'daemon.filesystem.listFiles', 'workspace.files.search'] as const) {
+      expect(readActionAudiencePolicy(actionsSettingsV1, id, 'agent').mode, id).toBe('default');
+    }
   });
 });
