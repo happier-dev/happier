@@ -6,6 +6,8 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { readPluginActionFailureAuthorPayload, readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { ActionExecuteResultSchema, actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { readContributedActionReview } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/actions/v2';
@@ -64,6 +66,8 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
     confirmedInvocation?: Readonly<{ input: unknown; inputDigest: string }>;
     /** The serving Machine was chosen before Session admission. */
     useSelectedHost?: true;
+    /** This App's own reading of the Action, in the person's language, for a question the computer sends back. */
+    definition: ActionDefinitionSummaryV1;
     executeLocal(): unknown;
 }>): unknown {
     // The managed owner already selected this host for the whole operation.
@@ -135,7 +139,9 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                     (reviewedInput, reviewDigest) => sameStrictJsonValue(reviewedInput, input)
                         ? dispatch(bindPresentUserActionConfirmation(ACTION_INVOKE_ACTION_ID_V1, input,
                             reissueConfirmedActionRequest(context), reviewDigest))
-                        : Promise.resolve(result))
+                        : Promise.resolve(result),
+                    async ({ input: reviewed, defaultPreview }) => ({ ...defaultPreview,
+                        contributedAction: readContributedActionReview({ listContributedActionDefinitions: () => [params.definition] }, reviewed)?.presentation }))
                 : result;
             if (!settled.ok) {
                 const failure = settled;

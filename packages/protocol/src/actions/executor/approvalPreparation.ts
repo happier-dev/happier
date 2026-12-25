@@ -348,7 +348,7 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
 }
 
 /** The pressed contribution's own title, verb, description and field names, read once from the receiver's catalog. */
-function readContributedActionReview(deps: ActionExecutorDeps, input: unknown) {
+export function readContributedActionReview(deps: Pick<ActionExecutorDeps, 'listContributedActionDefinitions'>, input: unknown) {
   const invocation = ActionInvokeInputSchema.safeParse(input);
   if (!invocation.success) return null;
   const id = formatQualifiedPluginActionId(invocation.data.action);

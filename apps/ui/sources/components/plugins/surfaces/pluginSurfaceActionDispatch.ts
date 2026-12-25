@@ -2531,7 +2531,8 @@ async function executeClientContributedAction(
                 // The computer runs the whole Action, so the call itself carries the press for a Workflow it starts there.
                 const context = mountedHostActionContext(input, caller, clientCaller, 'action.invoke', undefined, pressedOnOwnPage);
                 return executeContributedActionAtRuntimeHost({ accountScope: accountLifetime.scope,
-                    action: identity, execution: current.action.execution, input: actionInput, signal,
+                    action: identity, definition: projectedActionToDefinition(current.action, input.pluginUiProjection ?? null),
+                    execution: current.action.execution, input: actionInput, signal,
                     activeOwnHostedUi: activeOwnMountedUi,
                     ...(confirmedInvocation ? { confirmedInvocation } : {}),
                     context: contributedRelayContext({ ...context, presentUserConfirmation: undefined }, invocationSurface, invocationAuthority),
@@ -3165,7 +3166,8 @@ async function executeContributedAction(
             const confirmedInvocation = confirmed && { input: confirmed,
                 inputDigest: fingerprintPluginAccountActionConfirmation({ input: confirmed, pluginId: identity.pluginId }) };
             const result = await executeContributedActionAtRuntimeHost({ accountScope, expectedContributorOccurrenceId,
-                action: identity, execution: declaredAction.execution, useSelectedHost: true,
+                action: identity, definition: projectedActionToDefinition(declaredAction, input.pluginUiProjection ?? null),
+                execution: declaredAction.execution, useSelectedHost: true,
                 input: confirmedInvocation ? confirmedInvocation.input.input : selected.input,
                 ...(confirmedInvocation ? { confirmedInvocation } : {}),
                 activeOwnHostedUi: isActivePressedAction(input, identity, input.hostAction?.context, declaredAction),
@@ -3266,6 +3268,7 @@ async function executeContributedAction(
             try {
                 input.onInvocationAdmitted?.();
                 const result = await executeContributedActionAtRuntimeHost({ accountScope, action: identity, execution,
+                    definition: projectedActionToDefinition(action, input.pluginUiProjection ?? null),
                     input: value, sourceMachineId, readOnly, preferredMachineId: input.contributedAction?.machineId,
                     activeOwnHostedUi: isActivePressedAction(input, identity, input.hostAction?.context, action),
                     // A portable Account custody id is outside the admitting Machine's occurrence namespace.

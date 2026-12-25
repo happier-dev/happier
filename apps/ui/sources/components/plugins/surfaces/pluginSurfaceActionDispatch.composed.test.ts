@@ -1791,7 +1791,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
             ...(mountedReview ? { confirmation: { title: 'Assign reviewer?', mountedReview: 'exact_input' as const } } : {}),
             ...(askStop ? { operation: { version: 1 as const, cancellation: 'supported' as const, visibility: 'activity' as const,
                     progress: 'indeterminate' as const, presentation: { onStart: 'activity' as const } } } : {}),
-            ...(change === 'addressed-default' ? { confirmation: { title: 'Assign reviewer?' } } : {}),
+            ...(change === 'addressed-default' || change === 'ask-cancel' ? { confirmation: { title: 'Assign reviewer?' } } : {}),
             ...((carriedReview && change !== 'addressed-default') || change === 'hosted-web' || hostedSession || change === 'react-native' || programmaticAsk
                 ? { confirmationWhen: { presentUserUi: false } } : {}),
             ...(sessionTarget ? { sessionTarget, inputSchema: { type: 'object', additionalProperties: false,
@@ -2259,6 +2259,8 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                 expect(carriedRequests).toEqual([expect.objectContaining({ reviewDigest: undefined,
                     result: expect.objectContaining({ errorCode: 'action_interactive_review_required', details: expect.objectContaining({ reviewDigest: expect.any(String) }) }) })]);
                 expect(controller.actionControls?.getSnapshot()[0]).toMatchObject({ busy: false });
+                // The computer's review doesn't carry the author's question; the App reads it from its own declaration.
+                expect(vi.mocked((await import('@/modal')).Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({ chrome: { title: 'Assign reviewer?' } });
                 expect({ confirmations, effects, secondArtifacts }).toEqual({ confirmations: 1, effects: 0, secondArtifacts: 0 });
                 return;
             }
