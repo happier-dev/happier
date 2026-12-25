@@ -1,6 +1,7 @@
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { buildSetupHelpPage } from './setupHelp';
+import type { StdioOptions } from 'node:child_process';
 import { hostname } from 'node:os';
 
 import type { CommandContext } from '@/cli/commandRegistry';
@@ -231,11 +232,11 @@ async function promptForExistingHomeTargetArgs(
 
 async function runHappyCliStep(
     args: readonly string[],
-    opts?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal }>,
+    opts?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal; stdio?: StdioOptions }>,
 ): Promise<number> {
     const { spawnHappyCLI } = await import('@/utils/spawnHappyCLI');
     const child = spawnHappyCLI([...args], {
-        stdio: 'inherit',
+        stdio: opts?.stdio ?? 'inherit',
         env: opts?.env,
         signal: opts?.signal,
         shell: false,
@@ -246,17 +247,6 @@ async function runHappyCliStep(
     });
 }
 
-async function runHappyCliStepQuiet(
-    args: readonly string[],
-    opts?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal }>,
-): Promise<number> {
-    const { spawnHappyCLI } = await import('@/utils/spawnHappyCLI');
-    const child = spawnHappyCLI([...args], { stdio: 'ignore', env: opts?.env, signal: opts?.signal, shell: false });
-    return await new Promise<number>((resolve) => {
-        child.once('exit', (code) => resolve(typeof code === 'number' ? code : 1));
-        child.once('error', () => resolve(1));
-    });
-}
 
 /**
  * Agent CLIs from the resolved contribution catalog that actually resolve on
@@ -379,7 +369,7 @@ function describeBackgroundServiceGuidanceCancellation(
         return 'The temporary relay process was left running. Re-run setup and approve the takeover, or pass --skip-daemon to leave background services unchanged.';
     }
     if (reason === 'declined_service_replacement') {
-        return 'Existing background services were left unchanged. Re-run setup and approve their replacement, or pass --skip-daemon to keep them as they are.';
+        return 'Existing background services were left unchanged. Re-run setup and approve their replacement or pass --replace-services, or pass --skip-daemon to keep them as they are.';
     }
     return 'Background-service setup was cancelled. Re-run setup, or pass --skip-daemon to leave background services unchanged.';
 }
@@ -392,6 +382,8 @@ async function continueSetupForSelectedHome(input: Readonly<{
     recoverAccountMaterial: boolean;
     execution: ReturnType<typeof parseSetupExecutionOptions>;
     quiet: boolean;
+    /** Prints the outcome as one JSON result instead of text. */
+    json: boolean;
     authenticatedHomeCreateContinuation: boolean;
     isInteractiveTerminalFn: typeof isInteractiveTerminal;
     promptInputFn: typeof promptInput;
@@ -433,7 +425,9 @@ async function continueSetupForSelectedHome(input: Readonly<{
             resolveBackgroundServiceSetupGuidance,
             resolveBackgroundServiceSetupReconciliationDisposition,
         } = await import('@happier-dev/cli-common/systemTasks');
-        const interactiveGuidance = input.isInteractiveTerminalFn();
+        // Creating a Home always passes --yes and still asks in a terminal before it replaces a service.
+        const interactiveGuidance = input.isInteractiveTerminalFn()
+            && (!input.execution.yes || input.authenticatedHomeCreateContinuation);
         const guidanceDecision = await resolveBackgroundServiceSetupGuidance({
             guidance,
             promptSwitchDefaultReleaseChannel: async () => interactiveGuidance
@@ -454,9 +448,13 @@ async function continueSetupForSelectedHome(input: Readonly<{
                     code: 'home_create_reconciliation_failed',
                 });
             }
-            const out = createOutputBuilder();
-            out.line(warn(cancellationMessage));
-            console.log(out.render());
+            if (input.json) {
+                await printJsonEnvelope({ ok: false, kind: 'setup', error: { code: 'service_reconciliation_declined', message: cancellationMessage } });
+            } else {
+                const out = createOutputBuilder();
+                out.line(warn(cancellationMessage));
+                console.log(out.render());
+            }
             process.exitCode = 1;
             return { kind: 'cancelled' };
         }
@@ -518,9 +516,13 @@ async function continueSetupForSelectedHome(input: Readonly<{
                     code: 'home_create_reconciliation_failed',
                 });
             }
-            // The step already said what went wrong or that it was cancelled.
-            console.error(warn('Setup is not finished. Run the same command again to continue.'));
             process.exitCode = exitCode;
+            // The step already said what went wrong or that it was cancelled.
+            if (input.json) {
+                await printJsonEnvelope({ ok: false, kind: 'setup', error: { code: 'setup_failed', message: `${display} failed (exit ${exitCode}).` } });
+            } else {
+                console.error(warn('Setup is not finished. Run the same command again to continue.'));
+            }
             return { kind: 'failed', exitCode };
         }
         if (step.id === 'auth_login') {
@@ -543,6 +545,10 @@ async function continueSetupForSelectedHome(input: Readonly<{
         if (outcome) return outcome;
     }
 
+    if (input.json) {
+        await printJsonEnvelope({ ok: true, kind: 'setup', data: { relayUrl: input.serverUrl } });
+        return { kind: 'continued' };
+    }
     const out = createOutputBuilder();
     out.line(ok('Setup complete.'));
     if (startsWithoutService) {
@@ -608,7 +614,6 @@ export async function handleSetupCommand(
     const promptInputFn = deps.promptInputFn ?? promptInput;
     const quiet = deps.quiet === true;
     const authenticatedHomeCreateContinuation = deps.invocation === 'authenticated-home-create-continuation';
-    const runHappyCliStepFn = deps.runHappyCliStepFn ?? (quiet ? runHappyCliStepQuiet : runHappyCliStep);
     const applyServerSelectionFromArgsFn = deps.applyServerSelectionFromArgs ?? applyServerSelectionFromArgs;
     const prepareServerSelectionFromArgsFn = deps.prepareServerSelectionFromArgsFn
         ?? (deps.applyServerSelectionFromArgs
@@ -646,6 +651,12 @@ export async function handleSetupCommand(
     const kind = planMode ? 'setup_plan' : 'setup';
     const argsForRun = planMode ? args.slice(1) : args;
     const assumeYesFlag = argsForRun.includes('--yes');
+    // Under --yes a step can't wait for an answer. With --json its output leaves stdout to the one JSON result.
+    const stepStdio: StdioOptions = quiet ? 'ignore'
+        : json ? ['ignore', 2, 2]
+            : assumeYesFlag && !authenticatedHomeCreateContinuation ? ['ignore', 'inherit', 'inherit'] : 'inherit';
+    const runHappyCliStepFn = deps.runHappyCliStepFn
+        ?? (async (stepArgs, opts) => await runHappyCliStep(stepArgs, { ...opts, stdio: stepStdio }));
     const nonInteractiveEnv = ['1', 'true', 'yes', 'on'].includes(
         String(process.env.HAPPIER_NONINTERACTIVE ?? '').trim().toLowerCase(),
     );
@@ -667,7 +678,7 @@ export async function handleSetupCommand(
 
     if (!planMode && !assumeYesFlag && !isInteractiveTerminalFn()) {
         const out = createOutputBuilder();
-        out.line(neutral('Setup needs an interactive terminal and changed nothing. Re-run `happier setup`, or name a Home and pass `--yes` for deterministic target setup only.'));
+        out.line(neutral('Setup needs an interactive terminal and changed nothing. Re-run `happier setup`, or name a Home and pass `--yes`.'));
         console.log(out.render());
         process.exitCode = 1;
         return;
@@ -861,30 +872,6 @@ export async function handleSetupCommand(
         }
     }
 
-    // Confirmation is deliberately before relay installation or profile writes.
-    // Choosing an answer previews intent; it is not itself consent to mutate.
-    if (!planMode && !assumeYesFlag && !createPersonalHome) {
-        if (!isInteractiveTerminalFn()) {
-            throw new Error('Non-interactive mode: pass --yes with an explicit Home to run deterministic target setup only.');
-        }
-        const confirmationPrompt = useDefaultAccountService
-            ? 'Sign in through your sign-in service (which may link or create its Account), find linked Homes, and continue now? [Y/n] '
-            : parsedHomeTargetArgs.target
-                ? `Connect this computer to ${parsedHomeTargetArgs.target.kind === 'https_url'
-                    ? parsedHomeTargetArgs.target.url
-                    : parsedHomeTargetArgs.target.kind === 'saved_profile'
-                        ? parsedHomeTargetArgs.target.profileRef : 'this Home'} now? [Y/n] `
-                : 'Finish setting up this computer now? [Y/n] ';
-        const confirm = (await promptInputFn(confirmationPrompt)).trim().toLowerCase();
-        if (confirm.startsWith('n')) {
-            const out = createOutputBuilder();
-            out.line('Aborted.');
-            console.log(out.render());
-            process.exitCode = 1;
-            return;
-        }
-    }
-
     if (createPersonalHome) {
         const exitCode = await runHappyCliStepFn(['home', 'create'], signal ? { signal } : undefined);
         if (exitCode !== 0) process.exitCode = exitCode;
@@ -905,6 +892,9 @@ export async function handleSetupCommand(
         const accountServiceExecution = parseSetupExecutionOptions(
             parsedHomeTargetArgs.rest.filter((argument) => argument !== '--persist' && argument !== '--no-persist'),
         );
+        if (useDefaultAccountService) {
+            console.log(neutral('Signing in through your sign-in service. This may link or create its Account.'));
+        }
         let result = await runAccountServiceHomeEntryFn({
             context: targetedAccountServiceContext ?? { kind: 'none' },
             ...(defaultAccountService
@@ -930,6 +920,7 @@ export async function handleSetupCommand(
                     recoverAccountMaterial: false,
                     execution: accountServiceExecution,
                     quiet,
+                    json,
                     authenticatedHomeCreateContinuation,
                     isInteractiveTerminalFn,
                     promptInputFn,
@@ -1252,34 +1243,6 @@ export async function handleSetupCommand(
         yes: yesFlag,
     } = execution;
 
-    // Public --yes can authorize only deterministic target adoption. Even when
-    // the named Home already has credentials, service/provider continuation is
-    // a separate interactive setup outcome. Home creation enters through an
-    // explicit trusted composition context after its atomic bootstrap has
-    // committed authenticated credentials; quiet controls presentation only.
-    if (yesFlag && !authenticatedHomeCreateContinuation) {
-        const continuation = argsForRun.filter((argument) => argument !== '--yes' && argument !== '--json').join(' ');
-        if (json) {
-            await printJsonEnvelope({
-                ok: false,
-                kind,
-                error: {
-                    code: 'interactive_approval_required',
-                    state: 'incomplete',
-                    targetApplied: true,
-                    continuation: `happier setup ${continuation}`.trim(),
-                },
-            });
-        } else {
-            const out = createOutputBuilder();
-            out.line(warn('Home target saved. Interactive setup is still required.'));
-            out.line(`  ${cmd(`happier setup ${continuation}`.trim())}`);
-            console.log(out.render());
-        }
-        process.exitCode = 1;
-        return;
-    }
-
     readiness = readiness && !relaySelectionChanged
         ? readiness
         : await resolveActiveServerAuthReadiness({
@@ -1298,6 +1261,10 @@ export async function handleSetupCommand(
             throw Object.assign(new Error(`Created Home at ${relayUrl} did not answer during service reconciliation.`), {
                 code: 'home_create_reconciliation_failed',
             });
+        }
+        if (json) {
+            await printJsonEnvelope({ ok: false, kind, error: { code: 'server_unreachable', message: `Home at ${relayUrl} did not answer.` } });
+            return;
         }
         const unavailable = createOutputBuilder();
         unavailable.line(warn(`Home at ${relayUrl} did not answer.`));
@@ -1354,12 +1321,22 @@ export async function handleSetupCommand(
         return;
     }
 
-    if (yesFlag && includeAuth && !authenticatedHomeCreateContinuation) {
-        const out = createOutputBuilder();
-        out.line(warn('Setup needs you for the last step — signing in has to be approved on a device.'));
-        out.blank();
-        out.line(`  ${cmd('happier auth login')}`);
-        console.log(out.render());
+    // Registering this computer needs no one; signing in does.
+    if (yesFlag && !authenticatedHomeCreateContinuation && readiness.credentialState !== 'valid') {
+        const continuation = `happier setup ${argsForRun.filter((argument) => argument !== '--yes' && argument !== '--json').join(' ')}`;
+        if (json) {
+            await printJsonEnvelope({
+                ok: false,
+                kind,
+                error: { code: 'interactive_approval_required', state: 'incomplete', targetApplied: true, continuation },
+            });
+        } else {
+            const out = createOutputBuilder();
+            out.line(warn('Setup needs you for the last step — signing in has to be approved on a device.'));
+            out.blank();
+            out.line(`  ${cmd(continuation)}`);
+            console.log(out.render());
+        }
         process.exitCode = 1;
         return;
     }
@@ -1383,6 +1360,7 @@ export async function handleSetupCommand(
         recoverAccountMaterial: accountServiceHomeAuthRecoveryRequired,
         execution,
         quiet,
+        json,
         authenticatedHomeCreateContinuation,
         isInteractiveTerminalFn,
         promptInputFn,

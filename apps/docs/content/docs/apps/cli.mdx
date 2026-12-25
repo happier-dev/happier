@@ -686,12 +686,12 @@ Useful flags:
 - `--skip-daemon` (skips daemon and user-service install/enable)
 - `--skip-providers` (historical flag name; skips agent setup)
 - `--provider <id>` (historical flag name; preselects agents to set up)
-- `--yes` (with an explicitly named Home, save deterministic target metadata and stop incomplete before interactive approval)
+- `--yes` (with an explicitly named Home, set up this computer without asking)
 - `--non-interactive` (change nothing)
 - `--replace-services` (explicitly allow replacement of conflicting Happier service registrations)
 - `--switch-channel` (explicitly allow the default managed release channel to change)
 
-`--yes` is not an unattended setup mode. With an explicit target it prints the interactive continuation and exits nonzero; without a target it writes nothing. `--non-interactive`, `HAPPIER_NONINTERACTIVE=1`, and a no-TTY invocation also write nothing. Run the printed continuation in a terminal to finish approval, registration, and service setup.
+`--yes` needs an explicitly named Home; without one it writes nothing. When this computer is already signed in to that Home, setup registers the computer, sets up the background service, and installs the agents without asking. When it isn't, setup saves the Home, prints the command that finishes in a terminal, and exits nonzero, because a person has to approve the sign-in. It never replaces another Happier service unless you add `--replace-services`. With `--json`, the outcome is one JSON result. `--non-interactive`, `HAPPIER_NONINTERACTIVE=1`, and a no-TTY invocation without `--yes` write nothing.
 
 Dry-run the plan only if you want to inspect the steps before running them:
 
@@ -715,7 +715,7 @@ happier home create --ssh user@host
 
 Both forms use the same managed Happier server runtime and atomic Personal Home bootstrap. The fixed preset creates or verifies the initial account, keeps its credential in the host's secure store, closes anonymous signup, verifies the result, waits for the server-published stable Home identity and descriptor, then adopts that identity. An SSH Home remains loopback-bound and can be reached over Iroh, so public ingress is optional. Personal Home data is plaintext at rest on its host; use a computer or provider you trust.
 
-Creation is interactive unless you explicitly pass `--yes`. That `home create --yes` consent is separate from `setup --yes`: a successful creation can complete deterministically, while setup still needs human enrollment approval.
+Creation says where the Home's data is readable, how your other devices find it, and what it installs, then goes on without a question. It also works without a terminal. `--yes` trusts an unknown SSH host on first use.
 
 `home create --yes` never authorizes replacing an existing service or changing the default managed release channel. If creation reports either conflict, review it first and rerun with the narrow flag that matches your decision: `--replace-services` allows replacement of conflicting Happier services, and `--switch-channel` allows the default managed channel to change. The flags work with local and `--ssh` creation. Among `happier home` subcommands only `create` accepts them; `happier setup` accepts the same two flags for the user service it installs.
 

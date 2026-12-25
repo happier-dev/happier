@@ -70,6 +70,12 @@ async function completeAccountServiceHomeEntry(
     : continuation;
 }
 
+/** A distributed CLI names Happier Cloud in its build profile; a source build has no default Home. */
+const DISTRIBUTED_CLOUD_PROFILE = JSON.stringify({
+  accountService: { url: 'https://api.happier.dev' },
+  home: { url: 'https://api.happier.dev', webappUrl: 'https://cloud.happier.dev' },
+});
+
 describe('happier setup', () => {
   let output = captureConsoleLogAndMuteStdout();
   let setupModule: typeof import('./setup');
@@ -82,6 +88,7 @@ describe('happier setup', () => {
     'HAPPIER_WEBAPP_URL',
     'HAPPIER_ACTIVE_SERVER_ID',
     'HAPPIER_NONINTERACTIVE',
+    'HAPPIER_BUILD_DEFAULT_PROFILE_JSON',
     'PATH',
     'HOME',
   ] as const;
@@ -269,12 +276,16 @@ function withoutAgentCliPathOverrides(): () => void {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
       const { handleSetupCommand } = await importHandleSetupCommand();
       const steps: string[][] = [];
+      const prompts: string[] = [];
 
       await handleSetupCommand(['--skip-providers'], {
         readCredentialsFn: async () => null,
         readMachineRegistrationFn: async () => ({}),
         isInteractiveTerminalFn: () => true,
-        promptInputFn: async (prompt) => prompt.includes('How would you like to set up this computer?') ? 'f' : '',
+        promptInputFn: async (prompt) => {
+          prompts.push(prompt);
+          return prompt.includes('How would you like to set up this computer?') ? 'f' : '';
+        },
         runAccountServiceHomeEntryFn: async (input) => await completeAccountServiceHomeEntry(input),
         isUserServiceManagerAvailableFn: () => false,
         readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
@@ -287,6 +298,8 @@ function withoutAgentCliPathOverrides(): () => void {
 
       expect(steps).toEqual([['daemon', 'start']]);
       const text = stripAnsi(output.logs.join('\n'));
+      expect(text).toContain('may link or create its Account');
+      expect(prompts.filter((prompt) => prompt.includes('[Y/n]'))).toEqual([]);
       expect(text).toContain('Setup complete');
       expect(text).toContain('daemon start');
     });
@@ -385,7 +398,9 @@ function withoutAgentCliPathOverrides(): () => void {
         );
 
         expect(calls).toEqual([]);
-        expect(stripAnsi(output.logs.join('\n'))).toContain('happier setup --relay-url https://relay.example.test');
+        const text = stripAnsi(output.logs.join('\n'));
+        expect(text).toContain('signing in has to be approved on a device');
+        expect(text).toContain('happier setup --relay-url https://relay.example.test');
         expect(process.exitCode).toBe(1);
       } finally {
         process.exitCode = previousExitCode;
@@ -393,11 +408,11 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
-  it('keeps public --yes incomplete even when the named Home already has valid credentials', async () => {
+  it.each([false, true])('finishes --yes without a question when the named Home is already signed in (terminal: %s)', async (terminal) => {
     await withTempDir('happier-setup-yes-valid-home-incomplete-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://home.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
       const { handleSetupCommand } = await importHandleSetupCommand();
-      const child = vi.fn(async () => 0);
+      const child = vi.fn(async (_argv: readonly string[]) => 0);
       const previousExitCode = process.exitCode;
       process.exitCode = undefined;
       try {
@@ -407,20 +422,87 @@ function withoutAgentCliPathOverrides(): () => void {
           ),
           readCredentialsFn: async () => ({ token: 'valid-token', encryption: null }),
           readMachineRegistrationFn: async () => ({ machineId: 'machine', confirmedByServer: true }),
-          isInteractiveTerminalFn: () => false,
+          isInteractiveTerminalFn: () => terminal,
+          promptInputFn: async () => { throw new Error('--yes must not ask'); },
+          isUserServiceManagerAvailableFn: () => true,
+          readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
           runHappyCliStepFn: child,
         });
 
-        expect(child).not.toHaveBeenCalled();
-        expect(stripAnsi(output.logs.join('\n'))).toContain('happier setup --home-url https://home.example.test');
-        expect(process.exitCode).toBe(1);
+        expect(child.mock.calls.map(([argv]) => argv)).toEqual([
+          ['service', 'install'],
+          ['service', 'start'],
+          ['agents', 'setup', '--yes'],
+        ]);
+        expect(stripAnsi(output.logs.join('\n'))).toContain('Setup complete.');
+        expect(process.exitCode).toBeUndefined();
       } finally {
         process.exitCode = previousExitCode;
       }
     });
   });
 
-  it('reports explicit --yes JSON as incomplete after target application', async () => {
+  it('keeps another service under --yes, without a question, and names the flag that replaces it', async () => {
+    await withTempDir('happier-setup-yes-conflict-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://home.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      const child = vi.fn(async () => 0);
+      const run = async (...flags: string[]) => await handleSetupCommand(['--home-url', 'https://home.example.test', '--yes', ...flags], {
+        readCredentialsFn: async () => ({ token: 'valid-token', encryption: null }),
+        readMachineRegistrationFn: async () => ({ machineId: 'machine', confirmedByServer: true }),
+        isInteractiveTerminalFn: () => true,
+        promptInputFn: async () => { throw new Error('--yes must not ask'); },
+        isUserServiceManagerAvailableFn: () => true,
+        readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({ shouldPromptForServiceReplacement: true }),
+        runHappyCliStepFn: child,
+      });
+
+      await run();
+      expect(child).not.toHaveBeenCalled();
+      expect(stripAnsi(output.logs.join('\n'))).toContain('--replace-services');
+      expect(process.exitCode).toBe(1);
+
+      output.restore();
+      const jsonOutput = captureStdoutJsonOutput();
+      try {
+        await run('--json');
+        expect(jsonOutput.json()).toMatchObject({ ok: false, kind: 'setup', error: { code: 'service_reconciliation_declined' } });
+      } finally {
+        jsonOutput.restore();
+        output = captureConsoleLogAndMuteStdout();
+      }
+      expect(child).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    [0, { ok: true, kind: 'setup', data: { relayUrl: 'https://home.example.test' } }],
+    [17, { ok: false, kind: 'setup', error: { code: 'setup_failed', message: expect.stringContaining('happier service install') } }],
+  ])('writes one JSON result when --yes --json runs its steps (step exit %s)', async (stepExit, expected) => {
+    await withTempDir('happier-setup-yes-json-complete-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://home.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      output.restore();
+      const jsonOutput = captureStdoutJsonOutput();
+      try {
+        await handleSetupCommand(['--home-url', 'https://home.example.test', '--yes', '--json'], {
+          readCredentialsFn: async () => ({ token: 'valid-token', encryption: null }),
+          readMachineRegistrationFn: async () => ({ machineId: 'machine', confirmedByServer: true }),
+          isInteractiveTerminalFn: () => false,
+          isUserServiceManagerAvailableFn: () => true,
+          readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
+          runHappyCliStepFn: async () => stepExit,
+        });
+        expect(jsonOutput.json()).toMatchObject(expected);
+        expect(process.exitCode ?? 0).toBe(stepExit);
+      } finally {
+        jsonOutput.restore();
+        output = captureConsoleLogAndMuteStdout();
+      }
+    });
+  });
+
+  it('reports a missing sign-in as JSON when --yes names a Home', async () => {
     await withTempDir('happier-setup-yes-json-incomplete-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
       const { handleSetupCommand } = await importHandleSetupCommand();
@@ -429,13 +511,17 @@ function withoutAgentCliPathOverrides(): () => void {
       try {
         await handleSetupCommand(['--home-url', 'https://home.example.test', '--yes', '--json'], {
           applyServerSelectionFromArgs: async () => ['--yes', '--json'],
+          readCredentialsFn: async () => null,
           isInteractiveTerminalFn: () => false,
         });
         expect(jsonOutput.json()).toMatchObject({
           v: 1,
           ok: false,
           kind: 'setup',
-          error: { code: 'interactive_approval_required', state: 'incomplete', targetApplied: true },
+          error: {
+            code: 'interactive_approval_required', state: 'incomplete', targetApplied: true,
+            continuation: 'happier setup --home-url https://home.example.test',
+          },
         });
         expect(process.exitCode).toBe(1);
       } finally {
@@ -947,57 +1033,6 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
-  it('leaves creation consent to the real Home owner, whose decline mutates nothing', async () => {
-    await withTempDir('happier-setup-create-consent-owner-', async (homeDir) => {
-      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
-      const { handleSetupCommand } = await importHandleSetupCommand();
-      const setupPrompts: string[] = [];
-      const homePrompts: string[] = [];
-      const createPersonalHome = vi.fn();
-      const reconcileCreatedHome = vi.fn();
-      const homeDeps: HomeCommandDeps = {
-        createRunner: () => { throw new Error('declined creation must not start a task'); },
-        resolvePath: (value) => value,
-        isInteractiveTerminal: () => true,
-        promptInput: async (prompt) => {
-          homePrompts.push(prompt);
-          return 'no';
-        },
-        sleep: async () => undefined,
-        resolveDefaultChannel: () => 'dev',
-        createPersonalHome,
-        reconcileCreatedHome,
-      };
-
-      await handleSetupCommand(['--skip-providers'], {
-        readCredentialsFn: async () => null,
-        readMachineRegistrationFn: async () => ({}),
-        isInteractiveTerminalFn: () => true,
-        promptInputFn: async (prompt) => {
-          setupPrompts.push(prompt);
-          return prompt.includes('How would you like to set up this computer?') ? 'c' : '';
-        },
-        runHappyCliStepFn: async (argv) => {
-          expect(argv).toEqual(['home', 'create']);
-          try {
-            await handleHomeCommand(argv.slice(1), homeDeps);
-            return 0;
-          } catch (error) {
-            expect(error).toMatchObject({ code: 'confirmation_declined' });
-            return 1;
-          }
-        },
-      });
-
-      expect(stripAnsi(setupPrompts.join('\n'))).not.toContain('Create a Personal Home on this computer now?');
-      expect(homePrompts).toHaveLength(1);
-      expect(homePrompts[0]).toContain('plaintext');
-      expect(createPersonalHome).not.toHaveBeenCalled();
-      expect(reconcileCreatedHome).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(1);
-    });
-  });
-
   it('offers a saved Home before discovery and routes it through the existing selection owner', async () => {
     await withTempDir('happier-setup-saved-home-choice-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
@@ -1034,7 +1069,7 @@ function withoutAgentCliPathOverrides(): () => void {
         },
       }));
       expect(stripAnsi(prompts.join('\n'))).toContain('How will you connect to the Home?');
-      expect(stripAnsi(prompts.join('\n'))).toContain('Connect this computer to studio now?');
+      expect(stripAnsi(prompts.join('\n'))).not.toMatch(/now\? \[Y\/n\]/u);
     });
   });
 
@@ -1164,7 +1199,12 @@ function withoutAgentCliPathOverrides(): () => void {
         },
         prepareServerSelectionFromArgsFn: async (selectionArgs) => {
           preparedSelections.push([...selectionArgs]);
-          return { rest: ['--skip-daemon', '--skip-providers'], profileId: 'cloud' };
+          // The real selection saves the Home it answers with.
+          const { addServerProfile } = await import('@/server/serverProfiles');
+          const saved = await addServerProfile({
+            name: 'Cloud Home', serverUrl: 'https://api.happier.dev', webappUrl: 'https://cloud.happier.dev', use: false,
+          });
+          return { rest: ['--skip-daemon', '--skip-providers'], profileId: saved.id };
         },
         runAccountServiceHomeEntryFn: entry,
         runHappyCliStepFn: async () => 0,
@@ -1396,7 +1436,7 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
-  it('stops --yes before auth when credentials exist but the machine is not registered', async () => {
+  it('registers this computer under --yes when the Home is already signed in', async () => {
     await withTempDir('happier-setup-auth-when-machine-missing-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
       const { handleSetupCommand } = await importHandleSetupCommand();
@@ -1419,8 +1459,10 @@ function withoutAgentCliPathOverrides(): () => void {
         },
       );
 
-      expect(calls).toEqual([]);
-      expect(stripAnsi(output.logs.join('\n'))).toContain('happier setup --relay-url https://relay.example.test');
+      expect(calls).toEqual([
+        ['auth', 'login', '--wait-timeout', '300', '--no-daemon-start'],
+        ['agents', 'setup', '--yes'],
+      ]);
     });
   });
 
@@ -1457,7 +1499,7 @@ function withoutAgentCliPathOverrides(): () => void {
         },
       );
 
-      expect(calls).toEqual([]);
+      expect(calls).toEqual([['agents', 'setup', '--yes']]);
     });
   });
 
@@ -1486,7 +1528,7 @@ function withoutAgentCliPathOverrides(): () => void {
         },
       );
 
-      expect(calls).toEqual([]);
+      expect(calls).toEqual([['agents', 'setup', '--yes']]);
     });
   });
 
@@ -1890,7 +1932,6 @@ function withoutAgentCliPathOverrides(): () => void {
       const { handleSetupCommand } = await importHandleSetupCommand();
       const calls: string[][] = [];
       const promptInputFn = vi.fn<(prompt: string) => Promise<string>>()
-        .mockResolvedValueOnce('y')
         .mockResolvedValueOnce('n');
 
       await handleSetupCommand(['--relay-url', 'https://relay.example.test'], {
@@ -2230,7 +2271,7 @@ function withoutAgentCliPathOverrides(): () => void {
   describe('where the relay lives', () => {
     it('runs the Account Service Home-entry coordinator for fresh default Cloud setup instead of generic Home auth', async () => {
       await withTempDir('happier-setup-account-service-default-', async (homeDir) => {
-        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
+        envScope.patch({ HAPPIER_BUILD_DEFAULT_PROFILE_JSON: DISTRIBUTED_CLOUD_PROFILE, HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
         const { handleSetupCommand } = await importHandleSetupCommand();
 
         const runAccountServiceHomeEntryFn = vi.fn(async (input: CliAccountServiceSetupEntryInput) =>
@@ -2360,36 +2401,6 @@ function withoutAgentCliPathOverrides(): () => void {
         expect(accountServiceEntry).toHaveBeenCalledOnce();
         expect(retry).toHaveBeenCalledOnce();
         expect(childCalls).toEqual([]);
-      });
-    });
-
-    it('does not connect the selected Home when the user declines the connection confirmation', async () => {
-      await withTempDir('happier-setup-relay-confirm-before-write-', async (homeDir) => {
-        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
-        const { handleSetupCommand } = await importHandleSetupCommand();
-
-        const calls: string[][] = [];
-        await handleSetupCommand(['--skip-daemon', '--skip-providers'], {
-          applyServerSelectionFromArgs: async (args) => args,
-          readCredentialsFn: async () => null,
-          readMachineRegistrationFn: async () => ({}),
-          isInteractiveTerminalFn: () => true,
-          promptInputFn: async (prompt: string) => {
-            if (prompt.includes('How would you like to set up this computer?')) return 'e';
-            if (prompt.includes('How will you connect to the Home?')) return 'h';
-            if (prompt.includes('Home HTTPS address')) return 'https://home.example.test';
-            if (prompt.includes('Connect this computer to https://home.example.test')) return 'n';
-            return '';
-          },
-          runHappyCliStepFn: async (argv) => {
-            calls.push([...argv]);
-            return 0;
-          },
-        });
-
-        expect(calls).toEqual([]);
-        expect(process.exitCode).toBe(1);
-        expect(stripAnsi(output.logs.join('\n'))).not.toContain('Setup complete.');
       });
     });
 

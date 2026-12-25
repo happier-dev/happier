@@ -288,37 +288,45 @@ afterEach(() => {
 });
 
 describe('handleHomeCommand', () => {
-  it('discloses the verified selected Account Service in the single create confirmation', async () => {
-    let prompt = '';
+  it.each([[true, []], [false, []], [true, ['--yes']]] as const)('says what it creates and creates it without a question (terminal: %s, %j)', async (terminal, flags) => {
+    const createPersonalHome = vi.fn(async () => ({
+      profileId: 'personal-home', homeServerIdentityId: 'srv_personal_home',
+      canonicalServerUrl: 'http://127.0.0.1:43123', accountCreated: true,
+    }));
+    const promptInput = vi.fn();
     const { deps } = createDeps([], {
-      isInteractiveTerminal: () => true,
-      promptInput: async (value) => {
-        prompt = value;
-        return 'no';
-      },
+      isInteractiveTerminal: () => terminal,
+      promptInput,
+      createPersonalHome,
+      reconcileCreatedHome: async () => undefined,
       resolveSelectedAccountServicePresentation: async () => selectedAccountServicePresentation,
     });
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-    await expect(handleHomeCommand(['create'], deps)).rejects.toMatchObject({ code: 'confirmation_declined' });
-    expect(prompt).toContain('Availability through Work Accounts: enabled (https://accounts.example.test).');
+    await handleHomeCommand(['create', ...flags], deps);
+
+    const text = output.mock.calls.flat().join('\n');
+    expect(text).toContain('readable on this computer');
+    expect(text).toContain('Work Accounts (https://accounts.example.test)');
+    expect(createPersonalHome).toHaveBeenCalledOnce();
+    expect(promptInput).not.toHaveBeenCalled();
   });
 
-  it('refuses an alpha CLI before it asks for confirmation or prepares a Home', async () => {
+  it('refuses an alpha CLI before it prepares a Home', async () => {
     const env = createEnvKeyScope(['HAPPIER_PUBLIC_RELEASE_CHANNEL']);
     env.patch({ HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha' });
     reloadConfiguration();
     try {
-      // `--json` keeps the real default deps non-interactive, so neither outcome can install anything.
+      // The refusal comes before the real default deps can install anything.
       await expect(handleHomeCommand(['create', '--json'])).rejects.toMatchObject({ code: 'unsupported' });
       await expect(handleHomeCommand(['create', '--json', '--channel', 'alpha'])).rejects.toMatchObject({ code: 'unsupported' });
-      await expect(handleHomeCommand(['create', '--json', '--channel', 'stable'])).rejects.toMatchObject({ code: 'interactive_required' });
     } finally {
       env.restore();
       reloadConfiguration();
     }
   });
 
-  it('creates the Home without automatic publication when no Account Service can be verified before confirmation', async () => {
+  it('leaves it to the linking step when no sign-in service answers before creation', async () => {
     const createPersonalHome = vi.fn(async () => ({
       profileId: 'personal-home',
       homeServerIdentityId: 'srv_personal_home',
@@ -340,7 +348,7 @@ describe('handleHomeCommand', () => {
 
     expect(createPersonalHome).toHaveBeenCalledOnce();
     expect(reconcileCreatedHome).toHaveBeenCalledOnce();
-    expect(linkAccount).not.toHaveBeenCalled();
+    expect(linkAccount).toHaveBeenCalledWith({ homeServerIdentityId: 'srv_personal_home', relink: false, signal: undefined });
   });
 
   it('runs forward direct QR only after trusted Home creation and keeps automatic Account Service linking optional', async () => {
@@ -601,22 +609,17 @@ describe('handleHomeCommand', () => {
     const reconcileCreatedHome = vi.fn(async (profileId: string) => {
       order.push(`reconcile:${profileId}`);
     });
-    const promptInput = vi.fn(async () => {
-      order.push('confirm');
-      return 'yes';
-    });
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { deps, start } = createDeps([], {
       createPersonalHome,
       reconcileCreatedHome,
       isInteractiveTerminal: () => true,
-      promptInput,
     });
 
     await handleHomeCommand(['create', '--channel', 'preview', '--mode', 'system'], deps);
 
-    expect(order).toEqual(['confirm', 'create', 'reconcile:personal-home']);
-    expect(promptInput).toHaveBeenCalledWith(expect.stringContaining('plaintext'));
-    expect(promptInput).toHaveBeenCalledWith(expect.stringContaining('Mode: system'));
+    expect(order).toEqual(['create', 'reconcile:personal-home']);
+    expect(output.mock.calls.flat().join('\n')).toContain('system mode, preview channel');
     expect(start).not.toHaveBeenCalled();
   });
 
@@ -643,47 +646,7 @@ describe('handleHomeCommand', () => {
     );
   });
 
-  it('declines before artifact, runtime, profile, or bootstrap mutation', async () => {
-    const createPersonalHome = vi.fn();
-    const reconcileCreatedHome = vi.fn();
-    const { deps, start } = createDeps([], {
-      createPersonalHome,
-      reconcileCreatedHome,
-      isInteractiveTerminal: () => true,
-      promptInput: async () => 'no',
-    });
-
-    await expect(handleHomeCommand(['create'], deps)).rejects.toMatchObject({
-      code: 'confirmation_declined',
-    });
-
-    expect(createPersonalHome).not.toHaveBeenCalled();
-    expect(reconcileCreatedHome).not.toHaveBeenCalled();
-    expect(start).not.toHaveBeenCalled();
-  });
-
-  it('allows explicit --yes creation without a TTY and never prompts', async () => {
-    const createPersonalHome = vi.fn(async () => ({
-      profileId: 'personal-home',
-      homeServerIdentityId: 'srv_personal_home',
-      canonicalServerUrl: 'http://127.0.0.1:43123',
-      accountCreated: true,
-    }));
-    const promptInput = vi.fn();
-    const { deps } = createDeps([], {
-      createPersonalHome,
-      reconcileCreatedHome: async () => undefined,
-      isInteractiveTerminal: () => false,
-      promptInput,
-    });
-
-    await handleHomeCommand(['create', '--yes'], deps);
-
-    expect(createPersonalHome).toHaveBeenCalledOnce();
-    expect(promptInput).not.toHaveBeenCalled();
-  });
-
-  it('creates a remote Personal Home through the one SSH coordinator after explicit plaintext confirmation', async () => {
+  it('creates a remote Personal Home through the one SSH coordinator and says where its storage is readable', async () => {
     const descriptor = {
       v: 1,
       homeServerIdentityId: 'srv_remote_home',
@@ -708,19 +671,17 @@ describe('handleHomeCommand', () => {
     const createPersonalHome = vi.fn();
     const reconcileCreatedHome = vi.fn();
     const pairDevice = vi.fn();
-    const promptInput = vi.fn(async (_prompt: string) => 'yes');
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { deps, start } = createDeps([remoteCreated], {
       createPersonalHome,
       reconcileCreatedHome,
       pairDevice,
-      promptInput,
       isInteractiveTerminal: () => true,
     });
 
     await handleHomeCommand(['create', '--ssh', 'dev@example.test'], deps);
 
-    expect(promptInput).toHaveBeenCalledWith(expect.stringContaining('dev@example.test'));
-    expect(promptInput).toHaveBeenCalledWith(expect.stringContaining('plaintext'));
+    expect(output.mock.calls.flat().join('\n')).toContain('readable on dev@example.test');
     expect(start).toHaveBeenCalledWith({ spec: {
       protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
       kind: 'remote.ssh.manageHost.v1',
@@ -1067,7 +1028,7 @@ describe('handleHomeCommand', () => {
       isInteractiveTerminal: () => true,
       promptInput: async (message: string) => {
         prompts.push(message);
-        return prompts.length === 1 ? 'yes' : '';
+        return '';
       },
     });
 
@@ -1135,12 +1096,7 @@ describe('handleHomeCommand', () => {
     expect(error).toMatchObject({ code, personalHomeTaskFailure: true, message: `${taskMessage} Or rerun with ${flag}.` });
   });
 
-  it('keeps remote create mutation-free without confirmation and makes JSON output secret-free', async () => {
-    const createPersonalHome = vi.fn();
-    const { deps, start } = createDeps([], { createPersonalHome, promptInput: async () => 'no', isInteractiveTerminal: () => true });
-    await expect(handleHomeCommand(['create', '--ssh', 'dev@example.test'], deps)).rejects.toMatchObject({ code: 'confirmation_declined' });
-    expect(start).not.toHaveBeenCalled();
-
+  it('makes remote create JSON output secret-free', async () => {
     const remoteCreated = success('remote-create-json', {
       action: 'personalHome.create',
       personalHome: {
@@ -1855,18 +1811,7 @@ describe('handleHomeCommand', () => {
     expect(respond).not.toHaveBeenCalled();
   });
 
-  it.each([[[]], [['--json']]])('keeps no-TTY creation without --yes mutation-free (%j)', async (flags: string[]) => {
-    const createPersonalHome = vi.fn();
-    const reconcileCreatedHome = vi.fn();
-    const { deps, start } = createDeps([], { createPersonalHome, reconcileCreatedHome });
-
-    await expect(handleHomeCommand(['create', ...flags], deps)).rejects.toMatchObject({ code: 'interactive_required' });
-    expect(createPersonalHome).not.toHaveBeenCalled();
-    expect(reconcileCreatedHome).not.toHaveBeenCalled();
-    expect(start).not.toHaveBeenCalled();
-  });
-
-  it('writes one strict non-secret JSON creation result with --json --yes', async () => {
+  it.each([[[]], [['--yes']]])('writes one strict non-secret JSON creation result with --json %j', async (flags: string[]) => {
     const descriptor = {
       v: 1 as const,
       homeServerIdentityId: 'srv_personal_home',
@@ -1885,7 +1830,7 @@ describe('handleHomeCommand', () => {
     const { deps } = createDeps([], { createPersonalHome, reconcileCreatedHome });
     const output = captureStdoutJsonOutput<Record<string, unknown>>();
     try {
-      await handleHomeCommand(['create', '--json', '--yes'], deps);
+      await handleHomeCommand(['create', '--json', ...flags], deps);
       const parsed = output.json() as Record<string, any>;
       expect(parsed).toEqual({
         v: 1,

@@ -37,7 +37,7 @@ export function buildSetupHelpPage(recommendedProviderIds: readonly string[]): H
             'Finding linked Homes is recommended and uses the independently selected sign-in service (Happier Cloud by default).',
             'Pass --home, --home-url, or --home-descriptor-file to connect directly and skip that choice.',
             'A strict descriptor can reach an Iroh-only Home without a public HTTPS address.',
-            '--yes adopts an explicitly named Home, then exits incomplete before interactive continuation. --non-interactive changes nothing.',
+            '--yes sets up this computer for an explicitly named Home without asking. If signing in is still missing, it says so and exits with an error. --non-interactive changes nothing.',
         ],
     };
 }

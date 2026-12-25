@@ -809,42 +809,21 @@ export async function handleHomeCommand(
       channel: readRelayRuntimeTaskChannel(runtime.channel) || 'stable',
       mode: runtime.mode,
     };
-    if (!yesFlag.present && !interactive) {
-      throw Object.assign(
-        new Error('Personal Home creation requires an interactive terminal or explicit --yes.'),
-        { code: 'interactive_required' },
-      );
-    }
-    const confirmedAccountService = !yesFlag.present && linkAccountMode === 'auto'
+    const selectedAccountService = !json && linkAccountMode === 'auto'
         ? await deps.resolveSelectedAccountServicePresentation?.({ signal, timeoutMs: 6_000 })
         : null;
-    if (!yesFlag.present) {
-      const confirmed = await confirmYesNo({
-        message: [
-          sshFlag.value
-            ? `Create a Personal Home on remote SSH host ${sshFlag.value} with the fixed managed preset?`
-            : 'Create a Personal Home on this computer with the fixed managed preset?',
-          `Mode: ${createTarget.mode}`,
-          `Channel: ${createTarget.channel}`,
-          sshFlag.value
-            ? `Storage: plaintext at rest on ${sshFlag.value}; continue only if you trust that remote host.`
-            : 'Storage: plaintext on this computer; use only a machine you trust.',
-          linkAccountMode === 'never'
-            ? 'Availability on your other devices: disabled.'
-            : confirmedAccountService
-              ? `Availability through ${confirmedAccountService.displayName}: enabled (${confirmedAccountService.endpoint}).`
-              : 'Availability on your other devices: automatic only when the selected service can be verified.',
-          'This installs or reuses the managed server, creates the initial account, closes signup, and configures the local service.',
-        ].join('\n'),
-        deps,
-        ...(signal ? { signal } : {}),
-      });
-      if (!confirmed) {
-        throw Object.assign(
-          new Error('Personal Home creation was cancelled before any changes were made.'),
-          { code: 'confirmation_declined' },
-        );
-      }
+    if (!json) {
+      const place = sshFlag.value ?? 'this computer';
+      console.log([
+        `Creating a Personal Home on ${place} (${createTarget.mode} mode, ${createTarget.channel} channel).`,
+        `What it stores is readable on ${place}.`,
+        linkAccountMode === 'never'
+          ? 'Your other devices will not find it by themselves.'
+          : selectedAccountService
+            ? `Your other devices find it through ${selectedAccountService.displayName} (${selectedAccountService.endpoint}).`
+            : 'Your other devices find it once your sign-in service answers.',
+        'This installs or reuses the managed server, creates its first account, closes signup, and sets up the background service.',
+      ].join('\n'));
     }
     if (sshFlag.value) {
       const remoteData = await runTask({
@@ -935,14 +914,14 @@ export async function handleHomeCommand(
       const { pairing, invokingClientEnrollment, ...createdFacts } = created;
       const accountServiceLink = await resolvePostCreateHomeLink({
         mode: linkAccountMode,
-        canAttempt: invokingClientEnrollment.kind === 'enrolled' && (yesFlag.present || confirmedAccountService !== null),
+        canAttempt: invokingClientEnrollment.kind === 'enrolled',
         homeServerIdentityId: created.homeServerIdentityId,
         linkAccount: deps.linkAccount,
         signal,
-        ...(confirmedAccountService
+        ...(selectedAccountService
           ? { expectedAccountServiceSelection: {
-              endpoint: confirmedAccountService.endpoint,
-              serverIdentityId: confirmedAccountService.serverIdentityId,
+              endpoint: selectedAccountService.endpoint,
+              serverIdentityId: selectedAccountService.serverIdentityId,
             } }
           : {}),
       });
@@ -972,7 +951,7 @@ export async function handleHomeCommand(
             invokingClientEnrollment.kind === 'enrolled'
               ? undefined
               : `happier home create --ssh ${sshFlag.value} --link-account auto`,
-            confirmedAccountService?.endpoint,
+            selectedAccountService?.endpoint,
           );
         }
       }
@@ -1001,14 +980,14 @@ export async function handleHomeCommand(
     }
     const accountServiceLink = await resolvePostCreateHomeLink({
       mode: linkAccountMode,
-      canAttempt: yesFlag.present || confirmedAccountService !== null,
+      canAttempt: true,
       homeServerIdentityId: created.homeServerIdentityId,
       linkAccount: deps.linkAccount,
       signal,
-      ...(confirmedAccountService
+      ...(selectedAccountService
         ? { expectedAccountServiceSelection: {
-            endpoint: confirmedAccountService.endpoint,
-            serverIdentityId: confirmedAccountService.serverIdentityId,
+            endpoint: selectedAccountService.endpoint,
+            serverIdentityId: selectedAccountService.serverIdentityId,
           } }
         : {}),
     });
@@ -1026,7 +1005,7 @@ export async function handleHomeCommand(
       await printJsonEnvelope({ ok: true, kind: 'personal_home_create', data: result }, { exitCode: 0 });
     } else {
       console.log(`Personal Home ready at ${created.canonicalServerUrl}`);
-      await renderPostCreateHomeLink(accountServiceLink, created.homeServerIdentityId, undefined, confirmedAccountService?.endpoint);
+      await renderPostCreateHomeLink(accountServiceLink, created.homeServerIdentityId, undefined, selectedAccountService?.endpoint);
     }
     return;
   }

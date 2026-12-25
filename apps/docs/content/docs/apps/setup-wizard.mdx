@@ -57,7 +57,7 @@ What it does (high level):
 - installs and enables the background service (unless skipped)
 - optionally guides provider setup
 
-`happier setup plan` only previews the steps. `happier setup` is the executor. Public `happier setup --yes` is not unattended sign-in: with an explicit deterministic target it saves that target, reports setup as incomplete, prints the continuation command, and exits nonzero. Without an explicit target it makes no selection change and exits nonzero.
+`happier setup plan` only previews the steps. `happier setup` is the executor. `happier setup --yes` with an explicitly named Home finishes without questions when this computer is already signed in to it. Otherwise it saves that Home, prints the command that finishes in a terminal, and exits nonzero, because a person has to approve the sign-in. Without an explicit target it makes no selection change and exits nonzero.
 
 A strict descriptor may contain only an Iroh endpoint; it does not require an HTTPS URL. Manual `--home-url` is the HTTPS compatibility path.
 
