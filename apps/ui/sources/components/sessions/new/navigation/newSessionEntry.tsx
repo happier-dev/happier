@@ -106,10 +106,12 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
         setLeaving(false);
         newSessionBackgroundLaunches.dismiss();
     }, []);
+    // A phone has no pill to fold to (its tab bar's New is the way back): there, folding closes.
     const collapse = React.useCallback(() => {
+        if (isMobileLayout) { close(); return; }
         setCollapsed(true);
         setLeaving(false);
-    }, []);
+    }, [close, isMobileLayout]);
     const open = React.useCallback((params?: Readonly<Record<string, unknown>>, forceFresh = false, opener?: unknown) => {
         const parsed = readNewSessionRouteParams(params ?? {});
         const seededParams = Object.keys(parsed).length > 0 ? parsed : undefined;

@@ -90,7 +90,11 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
                     : !startFailure && unsettledFirstTurn?.pendingLaunch?.state === 'unresolved'
                         ? theme.colors.state.attention.foreground : theme.colors.state.danger.foreground,
                 transitionKey: latest.href,
-                action: { label: t('common.open'), onPress: () => openSession(latest.href), testID: 'new-session-docked-open' },
+                action: {
+                    label: t('common.open'),
+                    onPress: () => { newSessionBackgroundLaunches.dismiss(); openSession(latest.href); },
+                    testID: 'new-session-docked-open',
+                },
             };
         }
         return undefined;

@@ -514,6 +514,30 @@ describe('web shell Docked composer', () => {
     expect(boundary.push.mock.calls.map((call) => call[0])).toContain('/session/s-created');
     expect(screen.findAllHostsByTestId('new-session-docked-retained')[0]?.props.pointerEvents).toBe('none');
     expect(state().visible).toBe(true);
+    // The Session was opened: the next New no longer announces it.
+    await screen.pressByTestIdAsync('new-session-docked-pill');
+    await vi.waitFor(() => expect(screen.findAllHostsByTestId('new-session-docked-pill')).toHaveLength(0));
+    expect(open()).toHaveLength(0);
+    await act(async () => screen.unmount());
+  });
+
+  it('closes on a phone when Open takes the person to the Session it started, where nothing folds to a pill', async () => {
+    boundary.width = 390;
+    const { screen, state } = await openDockedDraft('Start this in the dock');
+    boundary.push.mockClear();
+    await screen.pressByTestIdAsync('hand-off-created');
+    const open = () => screen.tree.root.findAll((node) => node.props.testID === 'new-session-docked-open' && typeof node.props.onPress === 'function');
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(open().length).toBeGreaterThan(0);
+    });
+    await act(async () => open()[0]!.props.onPress());
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(state().visible).toBe(false);
+    });
+    expect(boundary.push.mock.calls.map((call) => call[0])).toContain('/session/s-created');
+    expect(screen.findAllHostsByTestId('new-session-docked-pill')).toHaveLength(0);
     await act(async () => screen.unmount());
   });
 
