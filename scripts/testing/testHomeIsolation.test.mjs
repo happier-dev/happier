@@ -117,7 +117,13 @@ test('executable isolation keeps only the disposable bin and Windows system dire
   assert.equal(result.status, 0, result.stderr);
 });
 
-for (const [command, args] of [['go', ['env', '-json', 'GOVERSION']], ['setfacl', ['--version']]]) {
+for (const [command, args] of [
+  ['go', ['env', '-json', 'GOVERSION']],
+  ['setfacl', ['--version']],
+  // The terminal relay is started by python3; machine trust makes and reads keys with ssh-keygen.
+  ['python3', ['--version']],
+  ['ssh-keygen', ['-l']],
+]) {
   test(`executable isolation keeps ${command} available to native CLI tests`, { skip: process.platform === 'win32' }, () => {
     const tools = createTestTempDirectory('happier-native-cli-tools-');
     try {
