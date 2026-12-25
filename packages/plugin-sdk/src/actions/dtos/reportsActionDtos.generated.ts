@@ -17,6 +17,7 @@ export type ReportsActionInputById = {
             widgetId: string;
             excludeFields?: string[][] | undefined;
         }[];
+        attachPdf?: boolean | undefined;
         discloseSnapshotToHomeForRender?: boolean | undefined;
         admittedSources?: undefined | {
             slot: string;
