@@ -14,7 +14,7 @@ import {
     type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol';
 import { auth } from '@/app/auth/auth';
-import { db, initDbPostgres } from '@/storage/db';
+import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
 import { storeOpaquePresetLaunch } from './managedRows';
@@ -1566,8 +1566,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
             readManagedWakeTargets({ actorAccountId: test.account.id, request }));
         expect(pending.targets).toEqual([]);
         console.info('managed-wake-read-modes', { finiteTransactions, reconnectTransactions });
-        expect(finiteTransactions).toEqual({ readSnapshots: 2, writeTransactions: 0 });
-        expect(reconnectTransactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        // Only SQLite reads snapshots on clients of their own; the other databases mark the transaction itself.
+        const reads = (count: number) => getDbProviderFromEnv(process.env, 'sqlite') === 'sqlite'
+            ? { readSnapshots: count, writeTransactions: 0 } : { readSnapshots: 0, writeTransactions: count };
+        expect(finiteTransactions).toEqual(reads(2));
+        expect(reconnectTransactions).toEqual(reads(1));
     });
 
     it('admits one finite wake once and uses local cancellation at each transport step', async () => {
