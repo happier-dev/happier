@@ -24,6 +24,7 @@ import {
     type RecordedAudioArtifactCleanup,
     type RecordedAudioArtifactCleanupResult,
 } from '@/voice/runtime/input/recordedAudioArtifactCleanup';
+import { VoiceCaptureBusyError } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
 import type {
     VoiceMachineErrorKind,
 } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
@@ -770,6 +771,10 @@ export function createVoiceDictationController(deps: Readonly<{
                     return { kind: 'cancelled' };
                 }
                 return await start(sessionId, transcriptionSessionId);
+            }
+            // Another field's finished recording is still being written, or kept for its Retry: starting here would delete it.
+            if (attempt.sessionId !== sessionId && attempt.phase === 'transcribing') {
+                throw new VoiceCaptureBusyError('dictation');
             }
             if (attempt.failed) {
                 if (!attempt.retryableRecording) cleanupInBackground(attempt);

@@ -586,6 +586,34 @@ describe('createVoiceDictationController', () => {
         }
     });
 
+    it('keeps a finished recording when another field starts, while it is written and while it waits for Retry', async () => {
+        const captureOwner = createRealCaptureBoundary();
+        const deleteRecordedAudio = vi.fn(async () => {});
+        const firstReply = createDeferred<string>();
+        let requestCount = 0;
+        const transcribeRecordedAudio = createTranscriptionProbe(async () => ++requestCount === 1 ? await firstReply.promise : 'kept words');
+        const controller = createVoiceDictationController({
+            captureOwner, ...TEST_RECORDED_AUDIO_BOUNDARY, deleteRecordedAudio,
+            getSettings: () => ({ voice: { dictation: { sttBinding: 'explicit',
+                stt: { provider: 'happier.voice.openai-compat/stt' } } } }),
+            transcribeRecordedAudio,
+        });
+        await controller.toggle('first-field');
+        const completion = controller.toggle('first-field');
+        await transcribeRecordedAudio.entered;
+        await expect(controller.toggle('second-field')).rejects.toMatchObject({ code: 'voice_capture_busy_dictation' });
+        expect(controller.getSnapshot()).toMatchObject({ sessionId: 'first-field', status: 'transcribing' });
+
+        firstReply.reject(new Error('speech service unavailable'));
+        await expect(completion).resolves.toEqual({ kind: 'cancelled' });
+        await expect(controller.toggle('second-field')).rejects.toMatchObject({ code: 'voice_capture_busy_dictation' });
+        expect(deleteRecordedAudio).not.toHaveBeenCalled();
+        await expect(controller.retry('first-field')).resolves.toEqual({ kind: 'completed', text: 'kept words' });
+
+        await expect(controller.toggle('second-field')).resolves.toEqual({ kind: 'started' });
+        await controller.cancel('second-field');
+    });
+
     it.each(['retry', 'discard', 'account cleanup', 'native lifecycle'] as const)('retains failed dictation audio until %s without recording again or idle work', async (disposition) => {
         const captureOwner = createRealCaptureBoundary();
         const deletion = createDeferred<void>();

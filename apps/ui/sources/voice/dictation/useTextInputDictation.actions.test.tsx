@@ -250,6 +250,13 @@ describe('mounted field Dictation Actions', () => {
         await act(async () => { field.getCurrent().onDismissNotice(); });
         expect(field.getCurrent().notice).toBeNull();
         microphoneRefused = false;
+        // Some browsers never report a granted microphone, so the answer to this press is what counts.
+        await act(async () => { await field.getCurrent().onPress(); });
+        expect(field.getCurrent().notice).toBeNull();
+        expect(voiceDictationController.getSnapshot()).toMatchObject({ sessionId: 'mounted-field', status: 'listening' });
+        await act(async () => { await field.getCurrent().onDiscard(); });
+        expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
+        recording.starts = 0; recording.stops = 0;
         permission = 'granted';
         const approvalWait = new AbortController();
         const requested = executor.execute('ui.current_context.command.invoke', { commandId: start }, { ...agent, signal: approvalWait.signal });

@@ -937,6 +937,32 @@ describe('AgentInput mounts the Voice composer', () => {
         await screen.unmount();
     });
 
+    it('stops writing a plugin field\'s dictation from the same button', async () => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        seedComposerSettings();
+        await registerLocalConversationAdapter();
+        const { PluginDictationButton } = await import('@/components/plugins/surfaces/PluginDictationButton');
+        const onTranscription = vi.fn();
+        const screen = await renderScreen(<PluginDictationButton testID={DICTATION_TEST_ID} onTranscription={onTranscription} />);
+        await act(async () => { screen.pressByTestId(DICTATION_TEST_ID); });
+        await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().status).toBe('listening'));
+        let resolveTranscription: ((result: unknown) => void) | undefined;
+        const realRpcBoundary = machineRpc.getMockImplementation()!;
+        machineRpc.mockImplementation((request: { method: string }) => request.method.endsWith('stt.transcribe')
+            ? new Promise(resolve => { resolveTranscription = resolve; }) : realRpcBoundary(request));
+        await act(async () => { screen.pressByTestId(DICTATION_TEST_ID); });
+        await waitForHomeGovernance(() => expect(resolveTranscription).toBeDefined());
+
+        const button = screen.findByTestId(DICTATION_TEST_ID);
+        expect(button?.props.disabled).not.toBe(true);
+        expect(button?.props.accessibilityLabel).toBe(t('common.cancel'));
+        await act(async () => { screen.pressByTestId(DICTATION_TEST_ID); });
+        await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' }));
+        await act(async () => { resolveTranscription!({ ok: true, requestId: 'stopped', text: 'stopped words', language: 'en', modelPackId: null }); });
+        expect(onTranscription).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
     it('still inserts a completed transcript while the same composer remains editable', async () => {
         voiceSettingState.current = READY_VOICE_SETTING;
         const onChangeText = vi.fn();

@@ -78,6 +78,8 @@ export function useTextInputDictation(input: Readonly<{
     // Keep the mounted field's detailed capture feedback local; public Actions
     // return the existing structural failure codes.
     const captureErrorRef = React.useRef<unknown>(null);
+    // Set while a press starts after its own microphone request was granted: some browsers can't look that up.
+    const microphoneGrantedRef = React.useRef(false);
     const commands = useCurrentUiContextFocusedCommands(input.controlId);
     const reader = useOptionalCurrentUiContextReader();
     const execute = React.useMemo(() => createFrontDoorActionExecute(), []);
@@ -149,7 +151,7 @@ export function useTextInputDictation(input: Readonly<{
                     if (failure) controller.dismissFailure(failure.id);
                     return { status: 'completed', dictationStatus: controller.getSnapshot().status, inserted: false };
                 }
-                if (operation === 'start') {
+                if (operation === 'start' && !microphoneGrantedRef.current) {
                     const permission = await checkMicrophonePermission();
                     if (!current()) return unavailable('dictation_field_unavailable');
                     if (!permission.granted) return unavailable(permission.unavailable ? 'dictation_microphone_unavailable' : 'dictation_consent_required');
@@ -246,7 +248,8 @@ export function useTextInputDictation(input: Readonly<{
                     else showMicrophoneRefused();
                     return;
                 }
-                outcome = await invokeAction('start');
+                microphoneGrantedRef.current = true;
+                try { outcome = await invokeAction('start'); } finally { microphoneGrantedRef.current = false; }
                 if (!outcome.ok && presentActionTurnedOffNoticeIfOff(outcome, actionId)) return;
                 requireActionSuccess(outcome);
                 result = VoiceDictationActionResultSchema.parse(outcome.result);
