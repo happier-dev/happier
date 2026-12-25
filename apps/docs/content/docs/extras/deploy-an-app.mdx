@@ -466,7 +466,8 @@ will reach it.
 
 Review and save the share, then deploy the source Environment. On the database
 page, use **Connect to an app** to choose the destination Environment and save
-the reference variable. Deploy the destination to apply the variable. An
+the reference variable. By default, the destination starts with its database
+login in `DATABASE_URL`. A separate `DIRECT_URL` includes the login too. An
 automatic reference prefers an available shared network when the export offers
 one, then uses Iroh when the export offers it. The deployment receipt records the
 selected route.

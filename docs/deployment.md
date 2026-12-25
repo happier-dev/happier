@@ -1334,6 +1334,8 @@ permission and does not reuse a scheduled Workflow Run's consent.
 Deploy review compares its already-resolved reference addresses with those recorded
 on the serving receipt it already reads. Reference addresses are captured privately
 when launch resolves them; a changed address is shown in the deploy review.
+For **Connect to an app**, launch adds the app's own database login variables
+to its connection URL. The export, review and receipt use the bare address.
 There is no page-time cross-Environment binding read or separate read admission.
 Saved-secret revision comparison uses the receipt's existing approved binding revisions and
 current resource metadata, without revealing secret values or acquiring them

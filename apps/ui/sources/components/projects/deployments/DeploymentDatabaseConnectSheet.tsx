@@ -264,22 +264,29 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const destinationMachineLabel = useServerScopedMachineLabel(serverId, destinationMachineId);
 
   const referenceBindings = React.useMemo<readonly EnvironmentVariableBindingInputV1[]>(() => {
+    const copiedName = (name: string | undefined) => credentialBindings.some(binding => binding.name === name) ? name : undefined;
+    const username = copiedName(data.variables?.username);
+    const password = copiedName(data.variables?.password);
+    const database = copiedName(data.variables?.database);
+    const login = username || password || database ? {
+      login: { ...(username ? { username } : {}), ...(password ? { password } : {}), ...(database ? { database } : {}) },
+    } : {};
     const rows: EnvironmentVariableBindingInputV1[] = [{
       purpose: 'variable',
       name: variable,
       phase: 'runtime',
-      source: { kind: 'reference', environmentId: source.environment.id, export: effectiveExportKey, via: 'auto' },
+      source: { kind: 'reference', environmentId: source.environment.id, export: effectiveExportKey, via: 'auto', ...login },
     }];
     if (directExport && variable === 'DATABASE_URL') {
       rows.push({
         purpose: 'variable',
         name: 'DIRECT_URL',
         phase: 'runtime',
-        source: { kind: 'reference', environmentId: source.environment.id, export: directExport.key, via: 'auto' },
+        source: { kind: 'reference', environmentId: source.environment.id, export: directExport.key, via: 'auto', ...login },
       });
     }
     return rows;
-  }, [variable, source.environment.id, effectiveExportKey, directExport]);
+  }, [variable, source.environment.id, effectiveExportKey, directExport, credentialBindings, data.variables]);
 
   const consumerBindings = React.useMemo<readonly EnvironmentVariableBindingInputV1[]>(
     () => [...referenceBindings, ...credentialBindings],

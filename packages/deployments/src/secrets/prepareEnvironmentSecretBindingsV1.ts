@@ -3,6 +3,7 @@ import { EnvironmentSecretBindingV1Schema, environmentSecretBindingIdentityV1, t
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { machineSecretGrantSubjectKey, type MachineSecretGrantSubjectV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { CanonicalHttpOriginSchema } from '@happier-dev/protocol/http/canonicalHttpOrigin';
 import { isLiteralLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { environmentSecretBindingInstallationsV1, type EnvironmentSecretRequiredUseV1 } from './projectEnvironmentSecretBindingRequiredUsesV1.js';
@@ -26,8 +27,7 @@ function sameBinding(left: EnvironmentSecretBindingV1, right: EnvironmentSecretB
     switch (a.kind) {
         case 'secret': return b.kind === 'secret' && a.ref === b.ref && a.resourceRevision === b.resourceRevision;
         case 'value': return b.kind === 'value' && a.value === b.value;
-        case 'reference': return b.kind === 'reference' && a.environmentId === b.environmentId && a.export === b.export
-            && a.via === b.via && a.component === b.component;
+        case 'reference': return sameStrictJsonValue(a, b, { omitUndefinedObjectMembers: true });
         case 'deploymentFact': return b.kind === 'deploymentFact' && a.fact === b.fact
             && (a.fact !== 'domainUrl' || b.fact === 'domainUrl' && a.domainId === b.domainId);
     }

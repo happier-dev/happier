@@ -191,6 +191,7 @@ async function renderDatabase(
     setBindings?: React.ComponentProps<typeof DeploymentDatabasePage>['setBindings'];
     /** The Environment shares the database on a private network (its saved export). */
     shared?: boolean;
+    sharedDirectExport?: boolean;
     /** The Environment only has a public export (must not be offered as a Connect choice). */
     publicExportOnly?: boolean;
     /** Source database declares both DB_USER (value) and DB_PASSWORD (secret ref) bindings. */
@@ -334,6 +335,8 @@ async function renderDatabase(
       ...(input.shared ? { ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true, serviceExports: [
         { key: 'database', service: 'postgres', containerPort: 5432, scheme: 'postgres', exposure: 'privateNetwork' as const,
           privateNetwork: 'shop-net' },
+        ...(input.sharedDirectExport ? [{ key: 'database-direct', service: 'postgres', containerPort: 5433, scheme: 'postgres',
+          exposure: 'privateNetwork' as const, privateNetwork: 'shop-net' }] : []),
       ] } } : input.publicExportOnly ? { ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true, serviceExports: [
         { key: 'public-db', service: 'postgres', containerPort: 5432, scheme: 'postgres', exposure: 'public' as const },
       ] } } : {}),
@@ -3092,7 +3095,7 @@ describe('Environment → Data → Database page (P9)', () => {
   });
 
   it('copies both DB_USER (value) and DB_PASSWORD (secret ref) alongside DATABASE_URL when connecting (N2)', async () => {
-    const view = await renderDatabase({ shared: true, databaseCredentials: true, connectWorkflow: true });
+    const view = await renderDatabase({ shared: true, sharedDirectExport: true, databaseCredentials: true, databaseRuntimeName: 'shop', connectWorkflow: true });
     try {
       expect(await view.settle(`${page}.history.empty`)).not.toBeNull();
       await view.settle(`${page}.connect`);
@@ -3110,7 +3113,7 @@ describe('Environment → Data → Database page (P9)', () => {
         expect(credReviewText).toContain('DB_PASSWORD = Saved Secret “QA Connect PostgreSQL password”');
         expect(credReviewText).not.toContain('DB_PASSWORD = Saved secret “QA Connect PostgreSQL password”');
         expect(credReviewText).not.toContain('DB_PASSWORD = QA Connect PostgreSQL password');
-        expect(credReviewText).toContain('DATABASE_URL · shop-net · port 5432');
+        expect(credReviewText).toContain('DATABASE_URL, DIRECT_URL · shop-net · port 5432');
       });
       expect(view.requests().filter(request => request.serverId === view.clientServerId && request.method === 'GET'
         && request.path === '/v1/account/saved-secrets/resources')).toHaveLength(1);
@@ -3131,7 +3134,10 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(start?.confirmed).toBe(true);
       const started = start?.input as { inputs?: { connect?: { bindings?: { set?: unknown[] } } } };
       expect(started.inputs?.connect?.bindings?.set).toEqual(expect.arrayContaining([
-        expect.objectContaining({ name: 'DATABASE_URL', source: { kind: 'reference', environmentId: view.environmentId, export: 'database', via: 'auto' } }),
+        ...[['DATABASE_URL', 'database'], ['DIRECT_URL', 'database-direct']].map(([name, exportKey]) =>
+          expect.objectContaining({ name, source: { kind: 'reference', environmentId: view.environmentId, export: exportKey, via: 'auto',
+            login: { username: 'DB_USER', password: 'DB_PASSWORD', database: 'POSTGRES_DB' } } })),
+        expect.objectContaining({ name: 'POSTGRES_DB', source: { kind: 'value', value: 'shop' } }),
         expect.objectContaining({ name: 'DB_USER', source: { kind: 'value', value: 'happier' } }),
         expect.objectContaining({ name: 'DB_PASSWORD', source: expect.objectContaining({ kind: 'secret' }) }),
       ]));

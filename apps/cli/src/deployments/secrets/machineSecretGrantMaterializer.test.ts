@@ -42,7 +42,10 @@ function materializer(row: SavedSecretCatalogResourceInputV1) {
 
 async function prepare(row: SavedSecretCatalogResourceInputV1, bindings = [binding]) {
     return prepareEnvironmentSecretBindings({ issuer, environmentId: 'environment', bindings, previousBindings: [],
-        runtimeInstallations: [{ ...installation, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }], existingGrants: [], materializer: materializer(row), assertCurrent });
+        runtimeInstallations: [{ ...installation, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey }],
+        ...(bindings.some(binding => binding.purpose === 'variable' && binding.phase === 'build')
+            ? { buildInstallation: { ...installation, xWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey } } : {}),
+        existingGrants: [], materializer: materializer(row), assertCurrent });
 }
 
 describe('exact installation grant materialization through Saved Secrets', () => {
@@ -172,6 +175,72 @@ describe('exact installation grant materialization through Saved Secrets', () =>
             bindings, grants: prepared.grants, assertCurrent });
         expect(launch.env).toEqual({ PUBLIC_ENDPOINT: 'https://api.example.test', PUBLIC_REGION: 'eu-west-1' });
         launch.dispose();
+    });
+
+    type Variable = Extract<EnvironmentSecretBindingV1, { purpose: 'variable' }>;
+    const variable = (name: string, source: Variable['source'], index: number): Variable =>
+        ({ purpose: 'variable', phase: 'runtime', name, grantRef: `00000000-0000-4000-8000-0000000001${index}0`, source });
+    const launchWithLogin = async (input: Readonly<{ address: string; password: string; login: Readonly<{ username?: string; password?: string; database?: string }>;
+        without?: string }>) => {
+        const row = resource('plain');
+        if (row.storedContent?.t !== 'plain') throw new Error('Expected a plain Saved Secret fixture');
+        const stored = { ...row, storedContent: { t: 'plain' as const, v: { ...row.storedContent.v, value: input.password } } };
+        const source = { kind: 'reference' as const, environmentId: 'database', export: 'db', via: 'auto' as const, login: input.login };
+        const bindings = [variable('DATABASE_URL', source, 1), variable('DB_USER', { kind: 'value', value: 'app user' }, 2),
+            variable('DB_NAME', { kind: 'value', value: 'shop/eu' }, 3), { ...binding, name: 'DB_PASSWORD' }]
+            .filter(entry => entry.purpose === 'variable' && entry.name !== input.without);
+        const { grants } = await prepare(stored, bindings);
+        return prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment', machineId: installation.machineId,
+            installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase: 'runtime',
+            bindings, grants, assertCurrent, resolveNonSecret: async () => input.address });
+    };
+
+    it.each([
+        ['postgres', 'postgres://10.0.0.4:5432', { username: 'DB_USER', password: 'DB_PASSWORD', database: 'DB_NAME' },
+            'postgres://app%20user:p%40ss%3A%2F%23%3F@10.0.0.4:5432/shop%2Feu'],
+        ['mysql without a database name', 'mysql://10.0.0.4:3306', { username: 'DB_USER', password: 'DB_PASSWORD' },
+            'mysql://app%20user:p%40ss%3A%2F%23%3F@10.0.0.4:3306'],
+        ['mongodb, whose user belongs to the admin database', 'mongodb://10.0.0.4:27017', { username: 'DB_USER', password: 'DB_PASSWORD', database: 'DB_NAME' },
+            'mongodb://app%20user:p%40ss%3A%2F%23%3F@10.0.0.4:27017/shop%2Feu?authSource=admin'],
+        ['redis, which has a password alone', 'redis://10.0.0.4:6379', { password: 'DB_PASSWORD' },
+            'redis://:p%40ss%3A%2F%23%3F@10.0.0.4:6379'],
+    ])('gives the app one address with its login for %s and keeps the login out of the recorded address', async (_engine, address, login, joined) => {
+        const launch = await launchWithLogin({ address, password: 'p@ss:/#?', login });
+        try {
+            expect(launch.env.DATABASE_URL).toBe(joined);
+            expect(launch.env.DB_PASSWORD).toBe('p@ss:/#?');
+            expect(launch.referenceAddresses).toEqual([expect.objectContaining({ name: 'DATABASE_URL', address })]);
+            expect(JSON.stringify(launch.referenceAddresses)).not.toMatch(/p@ss|p%40ss/);
+            expect(launch.secretValues).toEqual(expect.arrayContaining([joined, 'p@ss:/#?', 'p%40ss%3A%2F%23%3F']));
+            // A plain word such as a user name is not hidden from the app's log on its own.
+            expect(launch.secretValues).not.toContain('app user');
+        } finally { launch.dispose(); }
+    });
+
+    it('delivers just the selected alias with login from its own build phase', async () => {
+        const row = resource('plain');
+        const build = (...args: Parameters<typeof variable>): EnvironmentSecretBindingV1 => ({ ...variable(...args), phase: 'build' });
+        const bindings = [
+            build('DIRECT_URL', { kind: 'reference', environmentId: 'database', export: 'direct', via: 'auto',
+                login: { username: 'DB_USER', database: 'DB_NAME' } }, 1),
+            build('DB_USER', { kind: 'value', value: 'build-user' }, 2),
+            build('DB_NAME', { kind: 'value', value: 'build-db' }, 3),
+            variable('DB_USER', { kind: 'value', value: 'runtime-user' }, 4),
+        ];
+        const { grants } = await prepare(row, bindings);
+        const launch = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: 'environment', machineId: installation.machineId,
+            installationId: installation.installationId, installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
+            phase: 'build', railpack: true, buildVariableAliases: new Map([['DIRECT_URL', 'BUILD_DATABASE_URL']]),
+            bindings, grants, assertCurrent, resolveNonSecret: async () => 'postgres://10.0.0.4:5432' });
+        try {
+            expect(launch.env).toEqual({ BUILD_DATABASE_URL: 'postgres://build-user@10.0.0.4:5432/build-db' });
+        } finally { launch.dispose(); }
+    });
+
+    it('names the login variable the Environment no longer has instead of starting the app without a login', async () => {
+        await expect(launchWithLogin({ address: 'postgres://10.0.0.4:5432', password: 'p@ss', login: { username: 'DB_USER', password: 'DB_PASSWORD' },
+            without: 'DB_PASSWORD' })).rejects.toMatchObject({ data: { code: 'secret_missing',
+                details: { missingRequiredSecretNames: ['DB_PASSWORD'], deployable: false } } });
     });
 
     it('rejects replaced installation, withdrawn grants and tampered ciphertext before returning an overlay', async () => {

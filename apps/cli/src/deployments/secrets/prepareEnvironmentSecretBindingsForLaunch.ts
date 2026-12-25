@@ -104,6 +104,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     };
     const registryConfigRequested = input.use?.purpose === 'registry' || input.registryUses !== undefined;
     const backupConfigRequested = input.backupDestinationUses !== undefined;
+    const phaseBindings = input.phase ? selectEnvironmentVariableBindingsForPhaseV1(bindings, input.phase, input) : [];
     if (input.backupDatabaseBindings !== undefined && !backupConfigRequested) return missing();
     let selected: readonly EnvironmentSecretBindingV1[];
     if (backupConfigRequested) {
@@ -136,7 +137,6 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             const use = admitUse(value);
             return use.purpose === 'registry' ? use : missing();
         });
-        const phaseBindings = input.phase ? selectEnvironmentVariableBindingsForPhaseV1(bindings, input.phase, input) : [];
         const variables = aliases ? phaseBindings.filter(binding => aliases.has(binding.name)) : phaseBindings;
         if (aliases && variables.length !== aliases.size) return missing();
         selected = [...variables, ...registryUses];
@@ -181,7 +181,24 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         }
     };
     const materialize = async (selectedBindings: readonly EnvironmentSecretBindingV1[]) => {
+    const uses = new Set(selectedBindings);
+    const logins = new Map<EnvironmentSecretBindingV1, NonNullable<DeploymentReferenceAddressV1['source']['login']>>();
+    let phaseVariablesByName: ReadonlyMap<string, (typeof phaseBindings)[number]> | undefined;
     for (const binding of selectedBindings) {
+        if (backupConfigRequested || binding.purpose !== 'variable' || binding.source.kind !== 'reference' || binding.source.component) continue;
+        const login = binding.source.login;
+        if (!login || !(login.username || login.password || login.database)) continue;
+        logins.set(binding, login);
+        phaseVariablesByName ??= new Map(phaseBindings.map(variable => [variable.name, variable]));
+        for (const name of Object.values(login)) {
+            if (name === undefined) continue;
+            const variable = phaseVariablesByName.get(name);
+            if (variable?.source.kind === 'value' || variable?.source.kind === 'secret') uses.add(variable);
+            else missingRequiredSecretNames.add(name);
+        }
+    }
+    const values = new Map<EnvironmentSecretBindingV1, string>();
+    for (const binding of uses) {
         const base = { v: 1 as const, machineId: input.machineId, installationId: input.installationId,
             environmentId: input.environmentId };
         if (binding.source.kind === 'secret') {
@@ -203,7 +220,10 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             if (!opened || opened.kind !== 'secret' || binding.purpose === 'variable' && opened.value.length === 0) {
                 if (binding.purpose !== 'variable') return missing();
                 missingRequiredSecretNames.add(binding.name);
-            } else if (binding.purpose === 'variable') availableSecretNames.add(binding.name);
+            } else {
+                values.set(binding, opened.value);
+                if (binding.purpose === 'variable') availableSecretNames.add(binding.name);
+            }
         } else {
             if (binding.purpose !== 'variable') return missing();
             const subjectBase = { ...base, kind: 'environmentValues' as const };
@@ -220,7 +240,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             const resolved = opened.definition.kind === 'value' ? opened.definition.value
                 : input.resolveNonSecret ? await input.resolveNonSecret(opened.definition) : missing();
             const value = typeof resolved === 'string' ? resolved : resolved.value;
-            definitions.set(environmentSecretBindingIdentityV1(binding), { name: opened.binding.name, value });
+            values.set(binding, value);
+            if (backupConfigRequested) definitions.set(environmentSecretBindingIdentityV1(binding), { name: opened.binding.name, value });
             if (opened.definition.kind === 'reference') referenceAddresses.push({
                 machineId: input.machineId, installationId: input.installationId, phase: opened.binding.phase,
                 name: opened.binding.name, source: opened.definition, address: value,
@@ -239,15 +260,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         throw new PluginError({ code: 'secret_missing', message: 'Required Environment secrets are unavailable', details });
     }
     for (const binding of selectedBindings) {
+        const value = values.get(binding) ?? missing();
         if (binding.source.kind === 'secret') {
-            const ref = parseSavedSecretRefV1(binding.source.ref);
-            if (ref.kind !== 'shared_resource') return missing();
-            const grant = grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'secret',
-                environmentId: input.environmentId, machineId: input.machineId, installationId: input.installationId,
-                resourceId: ref.resourceId, resourceRevision: binding.source.resourceRevision }));
-            const opened = grant && await custody.open(grant);
-            if (!opened || opened.kind !== 'secret') return missing();
-            const value = opened.value;
             if (binding.purpose === 'variable') {
                 const delivered = binding.valueFormat === 'otelAuthorizationHeader' ? encodeTelemetryAuthorizationHeaderV1(value) : value;
                 env[binding.name] = delivered;
@@ -259,14 +273,37 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             else operationalValues.set(environmentSecretBindingIdentityV1(binding), value);
             redact(value);
         } else if (binding.purpose === 'variable') {
-            const definition = definitions.get(environmentSecretBindingIdentityV1(binding)) ?? missing();
-            // A database operand never occupies the destination credential env,
-            // including when its binding key happens to be an AWS/restic name.
-            if (!backupConfigRequested) {
-                const name = aliases ? aliases.get(definition.name) ?? missing() : definition.name;
-                env[name] = definition.value;
-                if (aliases && definition.value.length > 0) redact(definition.value);
+            // Backup database operands stay out of the destination credential env.
+            if (backupConfigRequested) continue;
+            const name = aliases ? aliases.get(binding.name) ?? missing() : binding.name;
+            const login = logins.get(binding);
+            if (!login) {
+                env[name] = value;
+                if (aliases && value.length > 0) redact(value);
+                continue;
             }
+            const encodeLoginVariable = (variableName: string | undefined) => {
+                if (variableName === undefined) return undefined;
+                const variable = phaseVariablesByName?.get(variableName) ?? missing();
+                const raw = values.get(variable) ?? missing();
+                const encoded = encodeURIComponent(raw);
+                if (variable.source.kind === 'secret') {
+                    redact(raw);
+                    redact(encoded);
+                }
+                return encoded;
+            };
+            const username = encodeLoginVariable(login.username);
+            const password = encodeLoginVariable(login.password);
+            const database = encodeLoginVariable(login.database);
+            const userInfo = username === undefined && password === undefined ? ''
+                : `${username ?? ''}${password === undefined ? '' : `:${password}`}@`;
+            const authorityStart = value.indexOf('://') + 3;
+            const mongoAuth = value.slice(0, authorityStart).toLowerCase() === 'mongodb://';
+            const path = database !== undefined ? `/${database}` : mongoAuth ? '/' : '';
+            const address = `${value.slice(0, authorityStart)}${userInfo}${value.slice(authorityStart)}${path}${mongoAuth ? '?authSource=admin' : ''}`;
+            redact(address);
+            env[name] = address;
         }
         else return missing();
     }

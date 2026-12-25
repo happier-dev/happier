@@ -63,6 +63,14 @@ it('selects only services containing the native-resolved Iroh reference when unr
     }));
 });
 
+it('finds the service that reads an address with its login', () => {
+    expect(readNativeComposeReferenceNetwork({ services: ['app', 'worker'], referenceAddresses: ['postgres://127.0.0.1:44111'], model: {
+        services: { app: { environment: { DATABASE_URL: 'postgres://app:p%40ss@127.0.0.1:44111/shop' }, networks: { first: {} } },
+            worker: { environment: { MODE: 'background' }, networks: { second: {} } } },
+        networks: { first: { name: 'first-network' }, second: { name: 'second-network' } },
+    } })?.name).toBe('first-network');
+});
+
 it('uses the native telemetry demand to select its consumer network without a reference address', () => {
     expect(readNativeComposeReferenceNetwork({ services: ['app', 'worker'], referenceAddresses: [], consumerServices: ['app'],
         model: { services: { app: { networks: { telemetry: {} } }, worker: { networks: { separate: {} } } },

@@ -50,6 +50,21 @@ describe('Machine reinstall re-seals every grant from sources the person still h
             machineId: 'machine', installationId: 'current' }]);
     });
 
+    it('seals a reference again when only the names of its login variables changed', async () => {
+        const address = (password: string): EnvironmentSecretBindingV1 => ({ ...value, name: 'DATABASE_URL', source: { kind: 'reference',
+            environmentId: 'database', export: 'postgres', via: 'auto', login: { username: 'DB_USER', password } } });
+        const save = (next: EnvironmentSecretBindingV1, previous: readonly EnvironmentSecretBindingV1[],
+            existingGrants: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['existingGrants']) => prepareEnvironmentSecretBindingsV1({
+            environmentId: 'environment', bindings: [next], previousBindings: previous, runtimeInstallations: installation('current'),
+            existingGrants, sealGrant, async resolveSecret() { return missing(); }, async assertCurrent() {} });
+        const missing = (): never => { throw new Error('A reference opens no Saved Secret'); };
+        const first = await save(address('DB_PASSWORD'), [], []);
+        const same = await save(address('DB_PASSWORD'), [address('DB_PASSWORD')], first.grants);
+        const renamed = await save(address('APP_PASSWORD'), [address('DB_PASSWORD')], first.grants);
+        expect(same.grants[0]?.sealedContent).toEqual(first.grants[0]?.sealedContent);
+        expect(renamed.grants[0]?.sealedContent).not.toEqual(first.grants[0]?.sealedContent);
+    });
+
     it('refuses instead of dropping a secret the person can no longer open', async () => {
         const retired = await prepare('retired', [], async () => 'token-v2');
         await expect(prepare('current', retired.grants, async () => {

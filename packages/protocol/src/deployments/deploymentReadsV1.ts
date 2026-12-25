@@ -17,7 +17,7 @@ const logTarget = { environmentId: id, deploymentId: id, targetLinkId: z.optiona
 const service = { service: MachineDeploymentServiceIdentityV1Schema };
 const referenceBinding = () => ({ name: EnvironmentVariableBindingV1Schema.shape.name,
   phase: EnvironmentVariableBindingV1Schema.shape.phase, source: DeploymentReferenceSourceV1Schema });
-/** Nonsecret address actually supplied to the exact installed build/runtime phase. */
+/** Nonsecret address resolved for the exact installed build/runtime phase. */
 export const DeploymentReferenceAddressV1Schema = lazyZodSchema(() => z.strictObject({
   ...referenceBinding(), machineId: id, installationId: id, address: z.string(),
   route: z.optional(z.discriminatedUnion('kind', [

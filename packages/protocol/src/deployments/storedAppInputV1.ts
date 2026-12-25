@@ -261,9 +261,15 @@ export const DeploymentSecretBindingSourceV1Schema = lazyZodSchema(() => z.stric
 }));
 export type DeploymentSecretBindingSourceV1 = z.infer<typeof DeploymentSecretBindingSourceV1Schema>;
 export const DeploymentPlainVariableBindingSourceV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('value'), value: z.string() }));
+const environmentVariableName = () => z.string().check(z.regex(/^[A-Za-z_][A-Za-z0-9_]*$/u));
 export const DeploymentReferenceSourceV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('reference'), environmentId: id, export: DeploymentTextV1Schema, via: z.enum(['auto', 'privateNetwork', 'public']),
     component: z.optional(z.enum(['host', 'port'])),
+    login: z.optional(z.strictObject({
+        username: z.optional(environmentVariableName()),
+        password: z.optional(environmentVariableName()),
+        database: z.optional(environmentVariableName()),
+    })),
 }));
 const deploymentVariableFact = z.enum(['primaryUrl', 'commitSha', 'deploymentId', 'environmentName', 'telemetryEndpoint']);
 const deploymentVariableDomainFact = z.enum(['domainUrl']);
@@ -282,7 +288,7 @@ export const DeploymentVariableBindingSourceV1Schema = lazyZodSchema(() => z.dis
     DeploymentSecretBindingSourceV1Schema, ...DeploymentNonSecretVariableBindingSourceV1Schema.def.options,
 ]));
 const variableIdentity = () => ({
-    purpose: z.literal('variable'), name: z.string().check(z.regex(/^[A-Za-z_][A-Za-z0-9_]*$/u)), phase: z.enum(['build', 'runtime']),
+    purpose: z.literal('variable'), name: environmentVariableName(), phase: z.enum(['build', 'runtime']),
 });
 /** Opaque per-binding address used outside Account-encrypted Environment content. */
 export const EnvironmentVariableBindingGrantReferenceV1Schema = lazyZodSchema(() => z.string().check(z.uuid()));

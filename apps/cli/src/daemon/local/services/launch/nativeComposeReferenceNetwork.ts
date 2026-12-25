@@ -32,15 +32,21 @@ export type NativeComposeReferenceNetworkPreparation = Readonly<{
 /** Consume native interpolation rather than maintaining an expression parser. */
 export function readNativeComposeReferenceConsumers(input: ReferenceNetworkInput): readonly string[] {
     if (!record(input.model.services)) return unavailable('consumer_network_unavailable');
-    const consumesReference = (value: unknown): boolean => typeof value === 'string'
-        ? input.referenceAddresses.some(address => value.includes(address))
-        : Array.isArray(value) ? value.some(consumesReference)
-        : record(value) && Object.values(value).some(consumesReference);
+    const consumesReference = (value: unknown): boolean => {
+        if (typeof value === 'string') {
+            if (input.referenceAddresses.some(address => value.includes(address))) return true;
+            // The native model can carry login in the URL while the recorded address stays bare.
+            const withoutLogin = value.replace(/:\/\/[^/\s@]+@/gu, '://');
+            return withoutLogin !== value && input.referenceAddresses.some(address => withoutLogin.includes(address));
+        }
+        return Array.isArray(value) ? value.some(consumesReference)
+            : record(value) && Object.values(value).some(consumesReference);
+    };
     const consumers: string[] = [];
     for (const name of input.services) {
         const service = input.model.services[name];
         if (!record(service)) return unavailable('consumer_network_unavailable');
-        if (!input.consumerServices?.includes(name) && !consumesReference(service)) continue;
+        if (!input.consumerServices?.includes(name) && (!input.referenceAddresses.length || !consumesReference(service))) continue;
         // A host-network process can use the original host loopback listener.
         if (service.network_mode === 'host') continue;
         if (service.network_mode !== undefined) return unavailable('consumer_network_mode_unsupported');
