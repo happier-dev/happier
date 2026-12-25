@@ -233,6 +233,10 @@ export type UsageActionResultById = {
                     value?: undefined | ActionDtoShape_089973c9c2955a4c | ActionDtoShape_38af519ce6005678;
                 };
                 borrowedMemberAccountIds?: string[] | undefined;
+                quotaRefusals?: undefined | {
+                    accountId: string;
+                    untilMs: number;
+                }[];
             }[];
             pooledHeadline?: undefined | {
                 kind: 'available';
