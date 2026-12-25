@@ -18,7 +18,13 @@ import { listDaemonAssignments } from '@/app/automations/automationAssignmentSer
 import { createAutomation, listAutomationDefinitionsPage } from '@/app/automations/automationCrudService';
 import { loadAutomationEventStatusProjections } from '@/app/automations/automationEventStatusProjection';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { readAutomationRunClaimExclusionsInTx } from '@/app/automations/automationRunClaimEligibility';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
+import { eventRouter } from '@/app/events/eventRouter';
+import { admitWorkflowRun, cancelWorkflowRun, settleStoppedWorkflowRunsOnMachineOffline, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
@@ -1067,6 +1073,130 @@ describe('a computer that is on while its Happier has crashed', () => {
             expect(await used.read()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
         } finally { await used.worker.stop(); }
     }, 120_000);
+
+    describe('when the person stopped the Run it was working on', () => {
+        /** Its lease is still running, as it is seconds after a crash, and one of its steps is under way. */
+        async function leaveStepRunning(used: Awaited<ReturnType<typeof createUsedComputer>>, runId: string) {
+            const root = await db.workflowRunInvocation.create({ data: { runId, sequence: 1n, memberOrdinal: 0n, lifecycle: 'running', contentEnvelope: '{}' } });
+            const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'checkpoint', accountId: used.account.id, runId },
+                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: root.id, nextSequence: '2', frontier: { nextBlockOrdinal: 2, paused: false } } }));
+            await db.automationRun.update({ where: { id: runId }, data: { workflowCustodyState: 'pending', leaseExpiresAt: new Date(Date.now() + 30_000),
+                workflowCheckpointEnvelope: checkpointEnvelope } });
+            return {
+                stopRun: async () => { await cancelWorkflowRun({ accountId: used.account.id, runId, expectedRevision: 0 }); },
+                /** What its computer reports once it is back and has ended the step. */
+                settle: async () => {
+                    const { revision } = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+                    const accountCurrentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
+                        where: { id: used.account.id }, select: automationAccountCurrentnessSelect }))!;
+                    await db.workflowRunInvocation.update({ where: { id: root.id }, data: { lifecycle: 'cancelled' } });
+                    await transitionWorkflowRun({ accountId: used.account.id, runId, machineId: used.machineId, parentAttempt: 1, expectedRevision: revision,
+                        accountCurrentness, state: 'cancelled', checkpointEnvelope, custodyState: 'settled' });
+                },
+            };
+        }
+        const hearNoMore = async (used: Awaited<ReturnType<typeof createUsedComputer>>) => {
+            await db.machine.update({ where: { id: used.machineId }, data: { active: false } });
+            await settleStoppedWorkflowRunsOnMachineOffline(used.machineId);
+        };
+        const waiting = async (used: Awaited<ReturnType<typeof createUsedComputer>>) => (await inTx(tx => readAutomationRunClaimExclusionsInTx(tx, { accountId: used.account.id }))).waitingRunIds;
+
+        it.each(['after', 'before'] as const)('%s the Home noticed the crash, the next Run wakes the suspended computer and begins when the old one is settled there', async when => {
+            const used = await createUsedComputer();
+            try {
+                const first = await crashDuringRun(used);
+                const { stopRun, settle } = await leaveStepRunning(used, first);
+                if (when === 'after') { await hearNoMore(used); await stopRun(); } else { await stopRun(); await hearNoMore(used); }
+                expect(await readRun(first)).toMatchObject({ state: 'cancelled', errorCode: null, workflowCustodyState: 'pending' });
+                await used.stop();
+                const connected = connects(used);
+                const second = await used.admitRun();
+                await used.look();
+                await passTime(used);
+                await used.look();
+                expect(connects(used) - connected).toBe(1);
+                expect(used.e2b.state.created).toBe(1);
+                // The App reads this code as "Waits for a free place".
+                expect(await readRun(second)).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached', assignments: [{ machineId: used.machineId }] });
+                // What the old Run left in the folder may still be at work until that computer has ended it.
+                expect(await waiting(used)).toEqual([second]);
+                const told = vi.spyOn(eventRouter, 'emitUpdate');
+                await settle();
+                expect(await waiting(used)).toEqual([]);
+                // Its computer hears now that it may begin.
+                expect(told.mock.calls.map(([{ payload }]) => payload.body)).toContainEqual(expect.objectContaining({
+                    t: 'automation-run-updated', runId: second, state: 'queued', targetMachineId: used.machineId }));
+                told.mockRestore();
+            } finally { await used.worker.stop(); }
+        }, 120_000);
+
+        it('a Run started by hand on that computer waits for the same end', async () => {
+            const used = await createUsedComputer();
+            try {
+                const first = await crashDuringRun(used);
+                const { stopRun, settle } = await leaveStepRunning(used, first);
+                await hearNoMore(used);
+                await stopRun();
+                // The press starts the computer, which reports before the Run is made there.
+                await used.stop();
+                await used.setPower('resume');
+                await db.machine.update({ where: { id: used.machineId }, data: { active: true, lastActiveAt: new Date() } });
+                const runId = randomUUID();
+                const accountCurrentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
+                    where: { id: used.account.id }, select: automationAccountCurrentnessSelect }))!;
+                const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                    definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
+                        document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] },
+                    context: { source: { kind: 'inline' }, inputs: {}, machineId: used.machineId, executionTarget: { kind: 'session' },
+                        workspaceTarget: { project: { machineId: used.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
+                const { run } = await admitWorkflowRun({ accountId: used.account.id, machineId: used.machineId, runId, accountCurrentness, origin: { kind: 'direct' },
+                    acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                        binding: { v: 1, purpose: 'accepted_snapshot', accountId: used.account.id, runId }, acceptedSnapshot })) });
+                expect(run).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached' });
+                expect(await waiting(used)).toEqual([runId]);
+                const told = vi.spyOn(eventRouter, 'emitUpdate');
+                await settle();
+                expect(await waiting(used)).toEqual([]);
+                expect(told.mock.calls.map(([{ payload }]) => payload.body)).toContainEqual(expect.objectContaining({
+                    t: 'automation-run-updated', runId, state: 'queued', targetMachineId: used.machineId }));
+                told.mockRestore();
+            } finally { await used.worker.stop(); }
+        }, 120_000);
+
+        it("on a person's own computer the Stop waits for that computer", async () => {
+            const used = await createUsedComputer();
+            try {
+                const first = await crashDuringRun(used);
+                const { stopRun } = await leaveStepRunning(used, first);
+                await db.automationRun.update({ where: { id: first }, data: { managedCreationId: null } });
+                await db.machine.update({ where: { id: used.machineId }, data: { active: false } });
+                await stopRun();
+                await settleStoppedWorkflowRunsOnMachineOffline(used.machineId);
+                expect(await readRun(first)).toMatchObject({ state: 'running', workflowCustodyState: 'pending' });
+                expect(await db.workflowRunInvocation.findFirstOrThrow({ where: { runId: first, parentRecordId: null } })).toMatchObject({ lifecycle: 'cancel_requested' });
+            } finally { await used.worker.stop(); }
+        }, 120_000);
+
+        it('a computer that never answers again holds no place', async () => {
+            const used = await createUsedComputer();
+            try {
+                const first = await crashDuringRun(used);
+                const { stopRun } = await leaveStepRunning(used, first);
+                await hearNoMore(used);
+                await stopRun();
+                await used.setKeep();
+                used.e2b.sandboxes.clear();
+                await passTime(used);
+                await used.look();
+                const second = await used.admitRun();
+                await used.look();
+                const next = await db.managedMachine.findFirstOrThrow({ where: { presetId: used.presetId, allocation: 'bound' } });
+                expect(await readRun(second)).toMatchObject({ errorCode: null, assignments: [{ machineId: next.enrolledMachineId }] });
+            } finally { await used.worker.stop(); }
+        }, 120_000);
+    });
 
     it('leaves a computer its owner put to sleep alone while a Run there waits for an answer', async () => {
         const used = await createUsedComputer();

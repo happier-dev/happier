@@ -6971,6 +6971,15 @@ definition does not revoke its accepted Runs, and a failed authorization read
 remains unknown rather than revocation. Recovery and settlement stay with the
 existing Workflow coordinator.
 
+A Run an Automation started on a Machine its Preset made ends at once as `cancelled` when it is stopped while that
+Machine is offline; so does one whose Machine goes offline after the Stop (`settleStoppedWorkflowRunsOnMachineOffline`). Of every other Run,
+only one with authored cleanup does; the rest keep showing the requested Stop until the Machine is back, or
+until they are stopped again after their lease has run out. The custody of an ended Run stays `pending` until that Machine
+is back and has ended what it left there. The Run holds no place meanwhile, so the next Run of a Preset can wake
+that computer. `automationRunClaimExclusionsCte` keeps the next Run, also one a person started there, from being claimed until the custody has
+settled, so two Runs of a Preset never work in one folder. The waiting Run says so (`preset_limit_reached`). When that Machine
+is back and has no record of a detached Run any more, that Run has ended.
+
 The V3 assignment response optionally carries `directRunClaimDeadlines`, a list of
 closed `{ runId, nextClaimAt }` facts projected by the server claim service for
 retained direct Runs this Machine may reclaim. `nextClaimAt` is the later of the

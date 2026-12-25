@@ -2,6 +2,7 @@ import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-d
 import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { observeWorkflowDetachedExecutionRunInput, resolveWorkflowDetachedExecutionRunInputTurn, stopWorkflowPendingExecutionRunInput } from './stepExecution';
 
@@ -12,6 +13,18 @@ type RunActionExecutor = Readonly<{
     context: Readonly<{ surface: 'agent'; authority: 'account_automation'; executionRunTargetMachineId: string; signal?: AbortSignal }>,
   ) => Promise<Readonly<{ ok: true; result: unknown }> | Pick<ActionExecuteFailure, 'ok' | 'errorCode' | 'requestId' | 'failureCause'>>;
 }>;
+
+/**
+ * How a stopped step ends when this computer has no record of its Run any more, or null while that isn't known. A Run's record is written before
+ * its start is confirmed and removed only some time after its end, so without one nothing of it can still work. "Not
+ * found" alone doesn't say that: a Run of another process, and a record that can't be opened, are answered the same.
+ */
+export async function readForgottenRunEnd(runId: string, errorCode: string | undefined,
+  input: Readonly<{ terminalParent: boolean; cancellationRequested: boolean; observationOnly?: boolean }>): Promise<Extract<WorkflowInvocationRecoveryObservation, { kind: 'stopped' | 'cancelled' }> | null> {
+  if (input.observationOnly || (!input.terminalParent && !input.cancellationRequested) || errorCode !== 'execution_run_not_found'
+    || await readRetainedExecutionRunRecord(runId).catch(() => undefined) !== null) return null;
+  return { kind: input.terminalParent ? 'stopped' : 'cancelled', code: 'execution_run_input_not_observed' };
+}
 
 /** Observe and retire exact detached-input custody through its existing Run owner. */
 export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
@@ -64,6 +77,8 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
     executionRunTargetMachineId: params.machineId,
     ...(input.signal ? { signal: input.signal } : {}),
   };
+  const refused = async (errorCode: string): Promise<WorkflowInvocationRecoveryObservation> =>
+    await readForgottenRunEnd(execution.runId, errorCode, input) ?? { kind: 'unresolved', code: errorCode };
   let observed: Awaited<ReturnType<typeof observeRun>>;
   try {
     observed = await observeRun({
@@ -81,9 +96,9 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
       },
     });
   } catch {
-    return { kind: 'unresolved', code: actionFailure ?? 'execution_run_result_read_failed' };
+    return await refused(actionFailure ?? 'execution_run_result_read_failed');
   }
-  if (actionFailure) return { kind: 'unresolved', code: actionFailure };
+  if (actionFailure) return await refused(actionFailure);
   if (observed.kind === 'outcome_uncertain' && observed.code === 'execution_run_input_not_observed') {
     return stoppedCustody() ?? observed;
   }

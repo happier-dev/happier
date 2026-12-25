@@ -23,6 +23,7 @@ import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredConten
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveWorkflowSessionConversation } from './daemonRuntime';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 
 const progress: WorkflowProgressEnvelopeV1 = {
   kind: 'happier.workflow-progress.v1', blockKind: 'step',
@@ -692,6 +693,47 @@ describe('exact Workflow recovery observation', () => {
     });
     expect(await observe({ progress, terminalParent: false, cancellationRequested: false }))
       .toEqual({ kind: 'outcome_uncertain', code: 'execution_run_correspondence_mismatch' });
+  });
+  it('ends the Action of a stopped Run once none of the Runs it started works any more', async () => {
+    const contract = freezeActionCompletionContractV1(getActionSpec('review.start').completion!);
+    const execution = { kind: 'action' as const, actionId: 'review.start', actionRequestId: 'request', localInputId: 'request', input: {},
+      output: { intent: 'review', sessionId: null, results: ['codex', 'claude'].map(key => ({ key, ok: true, result: { runId: `${key}-run` } })) },
+      awaitedRuns: ['codex', 'claude'].map(key => ({ key, runId: `${key}-run` })) };
+    let other: 'running' | null = 'running';
+    const stopped: string[] = [];
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId: 'machine-1',
+      actionExecutor: { execute: async () => { throw new Error('Action observation bypass'); } },
+      nativeActionRuns: { get: async runId => runId === 'codex-run' || other === null
+        ? { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' }
+        : { run: { runId, callId: 'call', sidechainId: 'side', intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: other, startedAtMs: 1 } },
+      stop: async runId => { stopped.push(runId); }, wait: async () => { throw new Error('Not waited for'); } },
+    });
+    const recover = () => observe({ progress: { ...progress, blockKind: 'action', execution }, frozenActionContract: {
+      inputSchema: {}, outputSchema: contract.terminalOutputSchema, completion: contract }, terminalParent: true, cancellationRequested: true });
+    expect(await recover()).toMatchObject({ kind: 'unresolved', code: 'execution_run_input_pending' });
+    expect(stopped).toEqual(['claude-run']);
+    other = null;
+    expect(await recover()).toEqual({ kind: 'stopped', code: 'execution_run_input_not_observed' });
+  });
+  it('ends the step of a stopped Run whose computer has no record of its Run any more, and only then', async () => {
+    const observe = createWorkflowInvocationRecoveryObserver({
+      credentials: { token: 'token', encryption: null }, machineId: 'machine-1',
+      actionExecutor: { execute: async () => ({ ok: false as const, errorCode: 'execution_run_not_found', error: 'Not found' }) } as unknown as
+        Parameters<typeof createWorkflowInvocationRecoveryObserver>[0]['actionExecutor'],
+    });
+    const recover = (runId: string, terminalParent: boolean, cancellationRequested = terminalParent) => observe({ progress: { ...progress, execution: { kind: 'detached_run', runId,
+      localInputId: 'input-1', runtimeSelection: {} } }, terminalParent, cancellationRequested });
+    expect(await recover('forgotten-run', true)).toEqual({ kind: 'stopped', code: 'execution_run_input_not_observed' });
+    // Its Stop is still under way.
+    expect(await recover('forgotten-run', false, true)).toEqual({ kind: 'cancelled', code: 'execution_run_input_not_observed' });
+    // Nobody stopped this one.
+    expect(await recover('forgotten-run', false)).toEqual({ kind: 'unresolved', code: 'execution_run_not_found' });
+    // The same answer comes for a Run another process of this computer still works on.
+    await retainExecutionRunState({ runId: 'live-run', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'delegate',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Work',
+      permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1 });
+    expect(await recover('live-run', true)).toEqual({ kind: 'unresolved', code: 'execution_run_not_found' });
   });
   it('reattaches a stop-pending input by observation without requesting another effect', async () => {
     // The native transport is the boundary; exact-turn classification remains real.

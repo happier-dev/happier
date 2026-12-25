@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { Tx } from '@/storage/inTx';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { AutomationRunState as StoredAutomationRunState, getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
@@ -68,13 +69,17 @@ export function leasedAutomationRunClaimWhere(machineId: string): Prisma.Automat
 
 type ClaimExclusion = Readonly<{ kind: 'trigger' | 'rule' | 'run'; id: string }>;
 
+/** A stopped Run whose computer has not yet ended what it left there. */
+const stoppedButNotEnded = (id: typeof workflowRunSqlIdentifier) => prismaRuntime.sql`(o.${id('state')} = ${workflowRunSqlEnumValue('AutomationRunState', 'cancelled')}
+    AND o.${id('workflowCustodyState')} = ${workflowRunSqlEnumValue('WorkflowRunCustodyState', 'pending')})`;
 const excludedClaimRunStates = new Set<string>(['queued', ...AUTOMATION_RUN_RELEASED_STATES]);
 const activeClaimExclusionStates = Object.values(StoredAutomationRunState).filter(
     state => !excludedClaimRunStates.has(state),
 );
 
 /** Read scoped-trigger, rule and preset computer occupancy together. A Run that goes on where it stopped waits while the
- * computer its preset gave it works for another Run. The claim transaction re-reads
+ * computer its preset gave it works for another Run, or still has to end one that was stopped while it was away. A Run a
+ * person started on that computer isn't bound to it, and waits only for the latter. The claim transaction re-reads
  * after taking its existing Account publication lock, before changing a Run. */
 export function automationRunClaimExclusionsCte(accountId: string, automationId?: string): Prisma.Sql {
     const id = workflowRunSqlIdentifier;
@@ -105,10 +110,18 @@ export function automationRunClaimExclusionsCte(accountId: string, automationId?
                     AND r.${id('state')} = ${workflowRunSqlEnumValue('AutomationRunState', 'queued')}
                     AND (EXISTS (SELECT 1 FROM ${id('AutomationRun')} o WHERE o.${id('id')} = c.${id('admittedActionRequestId')}
                             AND o.${id('id')} <> r.${id('id')}
-                            AND o.${id('state')} IN (${workflowRunSqlEnumList('AutomationRunState', ['queued', ...activeClaimExclusionStates])}))
+                            AND (o.${id('state')} IN (${workflowRunSqlEnumList('AutomationRunState', ['queued', ...activeClaimExclusionStates])}) OR ${stoppedButNotEnded(id)}))
                         OR EXISTS (SELECT 1 FROM ${id('AutomationRun')} o WHERE o.${id('accountId')} = r.${id('accountId')}
                             AND o.${id('managedCreationId')} = r.${id('managedCreationId')} AND o.${id('id')} <> r.${id('id')}
-                            AND o.${id('state')} IN (${workflowRunSqlEnumList('AutomationRunState', activeClaimExclusionStates)})))
+                            AND (o.${id('state')} IN (${workflowRunSqlEnumList('AutomationRunState', activeClaimExclusionStates)}) OR ${stoppedButNotEnded(id)})))
+            UNION ALL
+            SELECT 'run' AS kind, r.${id('id')} AS id
+                FROM ${id('AutomationRun')} r JOIN ${id('AutomationRunAssignment')} a ON a.${id('runId')} = r.${id('id')}
+                    JOIN ${id('ManagedMachine')} c ON c.${id('enrolledMachineId')} = a.${id('machineId')}
+                WHERE r.${id('accountId')} = ${accountId} AND r.${id('managedCreationId')} IS NULL
+                    AND r.${id('state')} = ${workflowRunSqlEnumValue('AutomationRunState', 'queued')}
+                    AND EXISTS (SELECT 1 FROM ${id('AutomationRun')} o WHERE o.${id('accountId')} = r.${id('accountId')}
+                        AND o.${id('managedCreationId')} = c.${id('id')} AND ${stoppedButNotEnded(id)})
         )`;
 }
 
@@ -279,6 +292,16 @@ export async function readAutomationRunClaimExclusionsInTx(
         WITH ${automationRunClaimExclusionsCte(params.accountId, params.automationId)} SELECT kind, id FROM claim_exclusions`);
     const idsOf = (kind: ClaimExclusion['kind']) => exclusions.filter(row => row.kind === kind).map(row => row.id);
     return { activeTriggerIds: idsOf('trigger'), cappedRuleIds: idsOf('rule'), waitingRunIds: idsOf('run') };
+}
+
+/** Says on a waiting Run on a preset's computer that this computer works for another Run, or still has to end one. Its claim takes that back. */
+export async function setRunWaitForPresetComputerInTx(
+    tx: Tx,
+    run: Readonly<{ id: string; accountId: string }>,
+): Promise<typeof WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 | null> {
+    if (!(await readAutomationRunClaimExclusionsInTx(tx, { accountId: run.accountId })).waitingRunIds.includes(run.id)) return null;
+    await tx.automationRun.updateMany({ where: { id: run.id, state: 'queued' }, data: { errorCode: WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } });
+    return WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1;
 }
 
 /** One candidate owner serves immediate claims and their future deadline projection. */

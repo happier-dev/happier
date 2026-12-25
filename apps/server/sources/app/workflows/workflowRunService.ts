@@ -77,7 +77,7 @@ import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/acco
 import { automationRunCustodyTerminalWhere, readAutomationLiveCauseRunIdsTx } from "@/app/automations/automationCrudService";
 import { AUTOMATION_RUN_TERMINAL_STATES, isReleasedAutomationRunState } from "@/app/automations/automationTypes";
 import { readAutomationRunsWithoutMachineInTx } from "@/app/automations/automationRunMachineLoss";
-import { readAutomationRunClaimExclusionsInTx } from "@/app/automations/automationRunClaimEligibility";
+import { setRunWaitForPresetComputerInTx } from "@/app/automations/automationRunClaimEligibility";
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
 import { automationRunCauseSelect, automationRunWithoutExecutionWhere } from "@/app/automations/automationPersistenceSelect";
 import { decodeAutomationRunCause, isAutomationCauseRow } from "@/app/automations/automationRunCauseCodec";
@@ -527,8 +527,9 @@ async function markWorkflowRunChangedTx(
             source: { kind: 'run', source: { kind: 'workflow_run', runId } }, endedAt: (run.finishedAt ?? new Date()).getTime() });
         await invalidateRunFollowDestinationsInTx(tx, { kind: 'workflow_run', runId });
     }
-    // The end of an Automation's Run does this for every kind of Run.
-    if (run?.managedCreationId && isReleasedAutomationRunState(run.state) && (run.state === 'interrupted' || run.originKind !== 'automation')) {
+    // The end of an Automation's Run does this for every kind of Run. A stopped one keeps the next waiting until its computer has ended it.
+    if (run?.managedCreationId && isReleasedAutomationRunState(run.state) && (run.state === 'interrupted' || run.originKind !== 'automation'
+        || run.state === 'cancelled' && run.workflowCustodyState === 'settled')) {
         await publishNextRunOfPresetComputerWakesInTx(tx, { accountId, runIds: [runId], cursor: ownerCursor });
     }
     return ownerCursor;
@@ -544,14 +545,6 @@ async function tellPersonForRestrictedMachineInTx(tx: Tx, params: Readonly<{ acc
     const machine = await tx.machine.findUnique({ where: { id: params.machineId }, select: { accessClass: true } });
     if (machine?.accessClass !== 'restricted') return;
     afterTx(tx, () => { void submitRunAlert({ accountId: params.accountId, runId: params.runId, updateKind: params.updateKind }); });
-}
-
-/** Says on a Run that goes on why it waits: its preset gave the computer to another Run meanwhile. */
-async function setRequeuedRunWaitInTx(tx: Tx, run: Readonly<{ id: string; accountId: string; managedCreationId: string | null }>): Promise<string | null> {
-    if (run.managedCreationId === null
-        || !(await readAutomationRunClaimExclusionsInTx(tx, { accountId: run.accountId })).waitingRunIds.includes(run.id)) return null;
-    await tx.automationRun.updateMany({ where: { id: run.id, state: 'queued' }, data: { errorCode: WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } });
-    return WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1;
 }
 
 /** Says on a waiting Run why no computer was made for it, or takes that back. A Run that moved on keeps its own state. */
@@ -780,6 +773,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
             skipLifecycleAdmission: true,
         });
         if (machine?.managedResource) {
+            row.errorCode = await setRunWaitForPresetComputerInTx(tx, row);
             await publishManagedRunWakeInTx(tx, { accountId: params.accountId, runId: params.runId, cursor, prefetchedRun: row });
         }
         await publishWorkflowRunMachineWakeInTx(tx, { accountId: params.accountId,
@@ -4393,7 +4387,7 @@ async function controlWorkflowRun(params: Readonly<{
             ...current,
             state: matched.state,
             ...(current.state === "interrupted" ? { errorCode: null } : {}),
-            ...(matched.state === "queued" ? { errorCode: await setRequeuedRunWaitInTx(tx, current) } : {}),
+            ...(matched.state === "queued" ? { errorCode: current.managedCreationId === null ? null : await setRunWaitForPresetComputerInTx(tx, current) } : {}),
             revision: current.revision + 1,
             updatedAt: now,
             ...(matched.clearClaim ? { claimedByMachineId: null } : {}),
@@ -4462,14 +4456,14 @@ export async function cancelWorkflowRunTx(
         machineId?: string;
         lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
         /** Ignore a delayed offline publication after this Machine reconnected. */
-        whenCleanupOffline?: true;
+        whenOffline?: true;
     }>,
 ) {
     const current = await tx.automationRun.findFirst({
         where: {
             id: params.runId,
             accountId: params.accountId,
-            ...(params.machineId ? params.whenCleanupOffline
+            ...(params.machineId ? params.whenOffline
                 ? { assignments: { some: { machineId: params.machineId } } }
                 : workflowRunPlacementWhere(params.machineId) : {}),
             // Stop targets the same Run across claim/progress writes. Unlike
@@ -4525,12 +4519,17 @@ export async function cancelWorkflowRunTx(
     const needsAnotherClaim = immediate || expiredClaim || current.state === "interrupted";
     // The Home deletes the computer it had made for only this Run, whether that computer hears of the Stop or not.
     const hasOwnComputer = !permanentTargetLoss && await hasOwnBrokerComputerInTx(tx, current);
-    const machine = mayHaveCleanup && machineId ? await tx.machine.findUnique({ where: { id: machineId },
+    const onPresetComputer = root !== undefined && !permanentTargetLoss && current.managedCreationId !== null;
+    const machine = (mayHaveCleanup || onPresetComputer) && machineId ? await tx.machine.findUnique({ where: { id: machineId },
         select: { active: true, lastActiveAt: true, installationId: true, revokedAt: true, replacedByMachineId: true } }) : null;
-    const cleanupOnline = mayHaveCleanup && machine !== null && classifyMachineAvailabilityState(machine) === "available"
+    const machineOnline = machine !== null && classifyMachineAvailabilityState(machine) === "available"
         && isMachineReachableV1({ machine: serializeMachinePresence(machine), nowMs: now.getTime() });
-    const cleanupOffline = mayHaveCleanup && !cleanupOnline;
-    if (params.whenCleanupOffline && (machineId !== params.machineId || !cleanupOffline || root?.lifecycle !== "cancel_requested")) {
+    const cleanupOnline = mayHaveCleanup && machineOnline;
+    const cleanupOffline = mayHaveCleanup && !machineOnline;
+    // Nobody there can hear the Stop. On a computer a Preset made, a Run that waited for that would hold the Preset's place
+    // as long as that computer stays away.
+    const machineOffline = cleanupOffline || onPresetComputer && machine !== null && !machineOnline;
+    if (params.whenOffline && (machineId !== params.machineId || !machineOffline || root?.lifecycle !== "cancel_requested")) {
         return { row: current, intent: "cancel_requested" as const };
     }
     if (cleanupOnline && root.lifecycle === "cancel_requested") {
@@ -4540,7 +4539,7 @@ export async function cancelWorkflowRunTx(
     // Offline Stop ends authored work immediately. Preserve any active physical
     // input custody for the same recovery path as ordinary expired Stop.
     const settlesCustody = !cleanupOnline && (immediate || permanentTargetLoss);
-    const settlesNow = settlesCustody || cleanupOffline || (!cleanupOnline && (expiredClaim || hasOwnComputer));
+    const settlesNow = settlesCustody || machineOffline || (!cleanupOnline && (expiredClaim || hasOwnComputer));
     const terminalState = permanentTargetLoss && !immediate ? "outcome_uncertain" as const : "cancelled" as const;
     const changed = await tx.automationRun.updateMany({
         where: {
@@ -4651,13 +4650,13 @@ const workflowRunCancellationTransaction = {
     transactionClass: "workflow-cancel-run",
 } as const;
 
-/** A disconnected Machine has no executor for outstanding authored cleanup. */
-export async function settleWorkflowCleanupOnMachineOffline(machineId: string, presence?: MachineDaemonPresenceSource): Promise<void> {
+/** A disconnected Machine has nobody who could do a stopped Run's authored cleanup, or end it on a computer a Preset made. */
+export async function settleStoppedWorkflowRunsOnMachineOffline(machineId: string, presence?: MachineDaemonPresenceSource): Promise<void> {
     const runs = await db.automationRun.findMany({
         where: {
             assignments: { some: { machineId } },
             state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-            workflowHasCleanup: true,
+            OR: [{ workflowHasCleanup: true }, { managedCreationId: { not: null } }],
             workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" } },
         },
         select: { id: true, accountId: true, revision: true },
@@ -4669,7 +4668,7 @@ export async function settleWorkflowCleanupOnMachineOffline(machineId: string, p
             await inTx(async tx => {
                 const accountEncryptionMode = await loadAccountModeTx(tx, run.accountId, run.id);
                 await cancelWorkflowRunTx(tx, { accountId: run.accountId, runId: run.id, expectedRevision: run.revision,
-                    accountEncryptionMode, machineId, whenCleanupOffline: true, lifecyclePoolSelections });
+                    accountEncryptionMode, machineId, whenOffline: true, lifecyclePoolSelections });
             }, workflowRunCancellationTransaction);
         } catch (error) {
             if (!(error instanceof WorkflowRunServiceError && error.code === "currentness_conflict")) throw error;
@@ -4970,7 +4969,7 @@ export async function recoverWorkflowInvocations(params: Readonly<{
             }
         }
         const requeued = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-        const updatedParent = { ...requeued, errorCode: await setRequeuedRunWaitInTx(tx, requeued) };
+        const updatedParent = { ...requeued, errorCode: requeued.managedCreationId === null ? null : await setRunWaitForPresetComputerInTx(tx, requeued) };
         const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore, false, undefined,
             { lifecyclePoolSelections: params.lifecyclePoolSelections });
         await publishWorkflowRunMachineWakeInTx(tx, { accountId: ownerAccountId,

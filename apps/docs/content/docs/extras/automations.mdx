@@ -710,6 +710,8 @@ MCP and Agent callers all use `workflow.run.cancel`. Cancelling keeps the Run's
 record, and you can start another Run from the recipe. It asks for approval
 only when the Action policy says **Ask first**; there is no additional destructive
 confirmation. A started Run may show cancellation requested while its work stops.
+In 0.3 development, a Run that an automation started on its preset's computer ends at once when
+that computer is offline. The next Run there begins when the computer is back and has stopped what was left.
 In 0.3 development, if the Run stops before its offline Machine can carry out
 cleanup, the Run outcome says that cleanup did not run.
 

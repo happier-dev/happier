@@ -45,7 +45,8 @@ import { isHeldWorkflowStepSession, readSessionOwnerMetadata } from './heldWorkf
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { classifyWorkflowSessionInputResult, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind } from './stepExecution';
-import { observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readForgottenRunEnd, observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import { isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
 import { parseQualifiedPluginActionId, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -829,11 +830,18 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       }
       if (!params.nativeActionRuns) return { kind: 'unresolved', code: 'execution_run_observation_unavailable' };
       try {
-        const snapshots = await Promise.all(execution.awaitedRuns.map(async (run) => {
-          const parsed = ExecutionRunGetResponseSchema.safeParse(await params.nativeActionRuns!.get(run.runId, input.signal));
+        const ends: NonNullable<Awaited<ReturnType<typeof readForgottenRunEnd>>>[] = [];
+        const snapshots = (await Promise.all(execution.awaitedRuns.map(async (run) => {
+          const read = await params.nativeActionRuns!.get(run.runId, input.signal);
+          const end = await readForgottenRunEnd(run.runId, parseActionExecuteFailure(read)?.errorCode, input);
+          if (end) {
+            ends.push(end);
+            return [];
+          }
+          const parsed = ExecutionRunGetResponseSchema.safeParse(read);
           if (!parsed.success || parsed.data.run.runId !== run.runId) throw new Error('execution_run_correspondence_mismatch');
-          return { ...run, native: parsed.data };
-        }));
+          return [{ ...run, native: parsed.data }];
+        }))).flat();
         const active = snapshots.filter(({ native, observation }) => native.run.status === 'running'
           && (!observation || isActionCompletionRunObservationPendingV1(readActionCompletionRunObservationV1(native, observation))));
         if (active.length) {
@@ -857,6 +865,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             } } : {}),
           };
         }
+        if (ends[0]) return ends[0];
         const completion = await resumeActionCompletionV1({ actionId: execution.actionId, completion: input.frozenActionContract.completion,
           context: { input: execution.input },
           state: { output: execution.output, awaitedRuns: execution.awaitedRuns },

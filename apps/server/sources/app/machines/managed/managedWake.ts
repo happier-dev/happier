@@ -7,6 +7,7 @@ import {
     type ManagedWakeTargetsReadRequestV1,
     ManagedIntentResultSchema,
 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { setRunWaitForPresetComputerInTx } from '@/app/automations/automationRunClaimEligibility';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { verifyHostedRestrictedWorkflowRunGrantInTx } from '@/app/automations/automationArmingGrant';
 import { HostedRestrictedRunDeliveryV2Schema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -621,7 +622,7 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
         },
         data: {
             managedCreationId: input.managedId,
-            // It waits no longer.
+            // It waits no longer for a computer.
             errorCode: null,
             revision: { increment: 1 },
         },
@@ -637,6 +638,7 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
             ...(hostedRunGrant?.success ? { restrictedRunGrant: hostedRunGrant.data } : {}),
         },
     });
+    await setRunWaitForPresetComputerInTx(tx, run);
     const runCursor = await markAccountChanged(tx, {
         accountId: run.accountId,
         kind: 'automation',

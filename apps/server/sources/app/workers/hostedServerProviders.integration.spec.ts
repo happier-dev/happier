@@ -1,4 +1,8 @@
-import { cancelWorkflowRun } from '@/app/workflows/workflowRunService';
+import { admitWorkflowRun, cancelWorkflowRun } from '@/app/workflows/workflowRunService';
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { readAutomationRunClaimExclusionsInTx } from '@/app/automations/automationRunClaimEligibility';
 import { Prisma } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -1061,6 +1065,36 @@ describe('a Run started by hand while the preset\'s own computer sleeps', () => 
             worker.wake();
             expect(await placed(next.id)).toBe(machineId);
             expect(await computers()).toHaveLength(1);
+        } finally { await worker.stop(); await ssh.close(); }
+    }, 90_000);
+
+    it('lets the Run wait there while a stopped one is still ending', async () => {
+        const { ssh, worker, machineId, id, run, power, byHand, joined, preset } = await openAsleep();
+        try {
+            const accountId = preset.account.id;
+            // It was stopped while this computer was away.
+            const { count } = await db.automationRun.updateMany({ where: { accountId, managedCreationId: id }, data: { state: 'cancelled', workflowCustodyState: 'pending' } });
+            expect(count).toBe(1);
+            expect(await byHand()).toMatchObject({ status: 200, body: { machine: { id, homeCreation: { pending: true } } } });
+            await vi.waitFor(() => { expect(power()).toEqual(['on']); }, { timeout: 10_000 });
+            await worker.settled();
+            const { agentStart } = (await (await joined(id)).ask()).body.creation;
+            expect(agentStart.workflowRun.runId).toBe(run);
+            const accountCurrentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: automationAccountCurrentnessSelect }))!;
+            const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
+                    document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] },
+                context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+                    workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                    origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
+            const admitted = await admitWorkflowRun({ accountId, machineId, runId: run, accountCurrentness, origin: { kind: 'direct' },
+                acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: run }, acceptedSnapshot })) });
+            const waiting = async () => (await inTx(tx => readAutomationRunClaimExclusionsInTx(tx, { accountId }))).waitingRunIds;
+            expect(admitted.run).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached' });
+            expect(await waiting()).toEqual([run]);
+            await db.automationRun.updateMany({ where: { accountId, managedCreationId: id }, data: { workflowCustodyState: 'settled' } });
+            expect(await waiting()).toEqual([]);
         } finally { await worker.stop(); await ssh.close(); }
     }, 90_000);
 

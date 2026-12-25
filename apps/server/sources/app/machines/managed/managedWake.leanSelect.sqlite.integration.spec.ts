@@ -324,9 +324,10 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         expect(runQueries[0]!.select, 'AutomationRun.findUnique must use explicit minimal select').toBeDefined();
         expect(runQueries[0]!.select!.workflowAcceptedSnapshotEnvelope).toBeUndefined();
         expect(runQueries[0]!.select!.resultEnvelope).toBeUndefined();
+        // The second one asks whether that computer still has to end another Run.
         const runSelectSqls = bound.sqlStatements.filter((sql) => isTableSelectSql(sql, 'AutomationRun'));
-        expect(runSelectSqls).toHaveLength(1);
-        assertSqlOmitsColumns(runSelectSqls[0]!, UNUSED_AUTOMATION_RUN_TOAST_COLUMNS, 'AutomationRun');
+        expect(runSelectSqls).toHaveLength(2);
+        for (const sql of runSelectSqls) assertSqlOmitsColumns(sql, UNUSED_AUTOMATION_RUN_TOAST_COLUMNS, 'AutomationRun');
 
         // 2) ManagedMachine.findUnique uses explicit minimal select and omits all 10 unused JSON columns in SQL.
         const managedQueries = bound.queries.filter((q) => q.model === 'ManagedMachine' && q.action === 'findUnique');

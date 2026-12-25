@@ -2,6 +2,7 @@ import { buildAutomationRunMachineWakeUpdate, emitAutomationRunUpdatedToMachineO
 import { automationRunClaimExclusionsCte } from '@/app/automations/automationRunClaimEligibility';
 import { RETAINED_AUTOMATION_RUN_EXECUTION_INPUT_V2_JSON_PREFIX } from '@/app/automations/automationStoredContentRead';
 import { db } from '@/storage/db';
+import type { Prisma } from '@prisma/client';
 import { prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlIdentifier } from './workflowRunAttention';
 import { approvedWorkflowTriggerAdmissionWhere } from './workflowTriggerAdmission';
@@ -135,16 +136,18 @@ export async function publishQueuedRunWakesInTx(tx: Tx, params: Readonly<{ accou
 /** Runs that no longer work leave the computers their preset gave them, or kept for them, to the oldest Run that waits to go on there. */
 export async function publishNextRunOfPresetComputerWakesInTx(tx: Tx, params: Readonly<{ accountId: string; runIds: readonly string[]; cursor: AccountChangePublication }>): Promise<void> {
     const runIds = [...params.runIds];
+    const oldest = { orderBy: [{ dueAt: 'asc' }, { id: 'asc' }], take: 1,
+        select: { id: true, automationId: true, triggerId: true, causeKind: true, scheduledAt: true, startedAt: true,
+            finishedAt: true, updatedAt: true, claimedByMachineId: true, attempt: true } } satisfies Prisma.AutomationRunFindManyArgs;
     const computers = await tx.managedMachine.findMany({
         where: { OR: [{ admittedActionRequestId: { in: runIds } }, { birthRuns: { some: { id: { in: runIds } } } }] },
-        select: { birthRuns: {
-            where: { accountId: params.accountId, state: 'queued' },
-            orderBy: [{ dueAt: 'asc' }, { id: 'asc' }], take: 1,
-            select: { id: true, automationId: true, triggerId: true, causeKind: true, scheduledAt: true, startedAt: true,
-                finishedAt: true, updatedAt: true, claimedByMachineId: true, attempt: true },
-        } },
+        select: { enrolledMachineId: true, birthRuns: { where: { accountId: params.accountId, state: 'queued' }, ...oldest } },
     });
-    for (const run of computers.flatMap(computer => computer.birthRuns)) {
+    const machineIds = computers.flatMap(({ enrolledMachineId }) => enrolledMachineId ?? []);
+    // One a person started there isn't bound to the computer.
+    const byHand = machineIds.length === 0 ? [] : await tx.automationRun.findMany({ ...oldest, where: { accountId: params.accountId, state: 'queued',
+        managedCreationId: null, assignments: { some: { machineId: { in: machineIds } } } } });
+    for (const run of [...computers.flatMap(computer => computer.birthRuns), ...byHand]) {
         await publishQueuedRunWakesInTx(tx, { accountId: params.accountId, run: { ...run, state: 'queued' }, cursor: params.cursor });
     }
 }
