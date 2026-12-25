@@ -319,7 +319,7 @@ describe('accepted Project list grouping', () => {
         const after = project([anchor, { ...checkout, projectKey: 'anchor' }]);
         expect(after.filter(item => item.type === 'session').map(item => item.projectKey?.projectKey)).toEqual(['anchor', 'anchor']);
         if (layoutV1 === 'projects') expect(after.filter(item => item.type === 'header' && item.headerKind === 'project')).toHaveLength(1);
-        else expect(after.filter(item => item.type === 'session' && source.includes(item)).map(item => item.sessionId)).toEqual(['lead']);
+        else expect(after.filter(item => item.type === 'session').filter(item => source.includes(item)).map(item => item.sessionId)).toEqual(['lead']);
     });
 
     it('groups the Sessions of a Project kept on a remote computer, which is no Machine of this Home', () => {

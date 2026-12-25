@@ -35,7 +35,7 @@ it('keeps a repository-less Source in its catalog but excludes it from repositor
     expect(rail.getTextContent()).toContain('Production');
     expect(rail.findByTestId('projects.sources.row.stored')).not.toBeNull();
     const chooser = await renderScreen(<ProjectOpenSourceChooser groups={groups} empty={false} query="" onChangeQuery={() => {}}
-        selectedSourceId={null} folderSelected={false} folderDisabled={false} onSelectSource={() => {}} onPickFolder={() => {}} />);
+        selectedSourceId={null} chosen={null} folderSelected={false} folderDisabled={false} onSelectSource={() => {}} onPickFolder={() => {}} />);
     expect(chooser.findByTestId('projects.open.source.stored')).toBeNull();
     expect(chooser.findByTestId('projects.open.folder')).not.toBeNull();
 });

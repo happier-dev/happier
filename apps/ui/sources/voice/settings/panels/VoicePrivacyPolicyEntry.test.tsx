@@ -45,7 +45,7 @@ const { OVERVIEW_SETTINGS } = await import('@/components/settings/overview/overv
 function About() {
   const router = useRouter();
   return <SettingsAboutSection appVersion="test" handleGitHub={vi.fn()} handleVersionClick={vi.fn()}
-    automationsNeedLocalEnablement={false} router={router} showChangelog={false} />;
+    router={router} showChangelog={false} />;
 }
 
 describe('Voice settings privacy policy entry', () => {

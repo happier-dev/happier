@@ -145,7 +145,6 @@ describe('Scene 2 path browser fidelity', () => {
         const onOpenExistingProject = vi.fn();
         const onActivatePath = vi.fn();
         const node: FilesystemBrowserNode = {
-            id: 'dir:/home/coder/apps/api',
             path: '/home/coder/apps/api',
             name: 'api',
             type: 'directory',

@@ -15,7 +15,7 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
     return createDesktopHostModuleMock({ importOriginal, overrides: {
         isDesktopHost: () => host.desktop,
         getDesktopHostWindowLabel: () => (host.desktop ? 'main' : null),
-        invokeDesktopHost: async <T,>(command: string, args?: unknown): Promise<T> => {
+        invokeDesktopHost: async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
             host.invokes.push({ command, args });
             if (command === 'plugin:window|is_focused') return host.nativeFocused as T;
             throw new Error(`unexpected command ${command}`);

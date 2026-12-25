@@ -64,7 +64,7 @@ const machineCatalog = [
 ];
 const optionId = (modelId: string, connectionId: string | null = null) =>
   `model-picker-overlay-option:${sessionModelSelectionKey({ agentTargetKey: AGENT,
-    providerConnectionId: connectionId && ProviderConnectionIdSchema.parse(connectionId), modelId })}`;
+    providerConnectionId: connectionId === null ? null : ProviderConnectionIdSchema.parse(connectionId), modelId })}`;
 const flash = optionId('deepseek-v4.1-flash', 'pc_deepseek');
 
 function picker(

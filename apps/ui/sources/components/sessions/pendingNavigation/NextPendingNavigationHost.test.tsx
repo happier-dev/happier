@@ -225,7 +225,7 @@ describe('mounted app-shell Next navigation', () => {
         await act(async () => { markSessionPendingAnswer(address, 'question', 'needs_you'); });
         await waitForHomeGovernance(() => expect(navigation.routes).toHaveLength(3));
         expect(navigation.routes.at(-1)).toBe(`/session/needs-answer?serverId=${encodeURIComponent(serverId)}`);
-        expect(landing?.requestId).toBe('sibling');
+        expect(landing).toMatchObject({ requestId: 'sibling' });
         await act(async () => { markSessionPendingAnswer(address, 'sibling', 'needs_you'); });
         await waitForHomeGovernance(() => expect(navigation.routes.at(-1)).toBe(`/session/also-waiting?serverId=${encodeURIComponent(serverId)}`));
 

@@ -402,7 +402,7 @@ describe('the shared Action approval presentation owner', () => {
         }
     });
     it('names the person’s native confirmation by its Action while retaining the agent approval label', () => {
-        const input = { actionId: 'session.spawn_new', subject: 'NLDW6-3-11-20' };
+        const input = { actionId: 'session.spawn_new', subject: 'NLDW6-3-11-20' } as const;
         expect(presentActionApproval({ ...input, kind: 'confirmation' }).confirmLabel).toBe(getActionSpec(input.actionId).title);
         expect(presentActionApproval(input).confirmLabel).toBe(t('approvals.approve'));
         expect(presentActionApproval({ actionId: 'providers.connections.delete', kind: 'confirmation' }).confirmLabel)
