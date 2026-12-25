@@ -147,7 +147,8 @@ const DETAIL_SHAPES = {
   'github_app.installation.remove': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(GitHubAppSummarySchema, { organization: z.string().check(z.minLength(1)) }))),
   'github_app.installation.token_issue': z.strictObject({
     name: z.string().check(z.minLength(1)),
-    teamId: z.string().check(z.minLength(1)),
+    /** Absent for the Home's own App. */
+    teamId: z.optional(z.string().check(z.minLength(1))),
     installationId: z.string().check(z.minLength(1)),
     repositoryId: z.string().check(z.regex(/^[1-9][0-9]*$/u)),
     machineId: z.string().check(z.minLength(1)),

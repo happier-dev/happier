@@ -446,6 +446,10 @@ it('allows an active Home requester to clone with its Home App and denies an ina
     await expect(issue(requester)).resolves.toMatchObject({ ok: true, credential: { token: 'covers:99' } });
     const [, minted] = githubMocks.appRequest.mock.lastCall!;
     expect(minted).toMatchObject({ repository_ids: [99], permissions: { contents: 'read' } });
+    // A key from the Home's own App belongs to no Team and still shows in the Home's activity.
+    const audit = await inTx(tx => listHomeAdministrationEventsInTx(tx, { targetId: registrationId }));
+    expect(audit).toMatchObject({ result: { items: [{ action: 'github_app.installation.token_issue',
+        summary: { installationId: installation.id, repositoryId: '99', machineId: 'controller' } }] } });
 });
 
 it('lists a verified Home installation from public metadata without opening its private key', async () => {
