@@ -60,6 +60,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let deleting: string | null = null;
     let reacting: string | null = null;
     let busy = false;
+    let refreshing = false;
     let notice: string | null = null;
     const pinListeners = new Set<(pins: readonly ArtifactReviewPinV1[]) => void>();
     let listRenderAbort: AbortController | null = null;
@@ -188,13 +189,13 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         notice = FAILURE_COPY[failure];
         if (failure === 'comments_disabled') review = { ...review, commentMode: 'view_only' };
     }
-    async function act(work: () => Promise<boolean>) {
-        if (busy) return;
+    async function act(work: () => Promise<boolean>): Promise<boolean> {
+        if (busy) return false;
         busy = true;
         notice = null;
         render();
         try {
-            await work();
+            return await work();
         } finally {
             busy = false;
             if (!signal.aborted) render();
@@ -203,7 +204,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     async function submit() {
         if (!canPost() || !text.value.trim() || !guestName()) return;
         rememberName();
-        await act(async () => {
+        const posted = await act(async () => {
             const result = await client.post({ text: text.value.trim(), name: guestName(), email: emailInput.value, pin: picked?.pin ?? null });
             if (!result.ok) { fail(result.failure); return false; }
             comments = [...comments, result.value];
@@ -212,6 +213,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             picked = null;
             return true;
         });
+        if (posted) await refresh();
     }
     function toggleReaction(comment: PublicShareGuestComment, reaction: MessageReactionV1, existing?: PublicShareGuestCommentReaction) {
         if (!canPost()) return;
@@ -416,7 +418,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                             comments = [...comments, result.value];
                             replying = null;
                             return true;
-                        });
+                        }).then(posted => posted ? refresh() : undefined);
                     }, { 'data-primary': '' }));
                     row.append(listButton('Cancel', () => { replying = null; render(); }));
                     item.append(area, row);
@@ -463,8 +465,37 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         loaded = true;
         render();
     }
+    /** No signal reaches a guest's page, so it reads the newest comments again when they come back and after their own comment. */
+    async function refresh() {
+        // An open edit keeps the text and cursor that a redraw would take away.
+        if (!loaded || refreshing || busy || editing) return;
+        refreshing = true;
+        const result = await client.list();
+        refreshing = false;
+        if (signal.aborted || busy || editing) return;
+        if (!result.ok) {
+            if (result.failure !== 'unavailable') return;
+            fail(result.failure);
+        } else {
+            const newest = result.value;
+            const ids = new Set(newest.comments.map(comment => comment.id));
+            // Earlier pages stay while they still join up with the newest one; without that, "Load earlier" starts from it.
+            // The guest's own new comment doesn't show that: others may have come between.
+            if (newest.nextBeforeSeq !== null && comments.some(comment => !comment.mine && ids.has(comment.id))) {
+                const oldest = Math.min(...newest.comments.map(comment => comment.createdAt));
+                comments = [...comments.filter(comment => !ids.has(comment.id) && comment.createdAt < oldest), ...newest.comments];
+            } else {
+                comments = [...newest.comments];
+                nextBeforeSeq = newest.nextBeforeSeq;
+            }
+            review = newest.review;
+            if (notice === FAILURE_COPY.network_error) notice = null;
+        }
+        render();
+    }
     render();
     void load();
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') void refresh(); }, { signal });
 
     const pick = (pin: PublicShareReviewPin, label: string) => {
         if (!canPost()) return;

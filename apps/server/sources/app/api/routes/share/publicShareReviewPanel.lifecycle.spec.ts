@@ -137,6 +137,54 @@ it("marks replies from another guest as unverified while preserving owner attrib
   }
 });
 
+it("shows new answers when the guest comes back to the page and after their own comment", async () => {
+  const review = { commentMode: "open" as const, commentVisibility: "everyone" as const, sealedDiscussionKey: null, email: { mode: "hidden" as const } };
+  const comment = (id: string, createdAt: number, text = id) => ({
+    id, author: "guest", mine: false, createdAt, content: { t: "plain", v: { v: 1, parts: [{ t: "text", text }], publicReview: { name: "Ada" } } },
+  });
+  // The newest page holds two; "Oldest" is only on the earlier page.
+  let newest = [comment("Second", 2), comment("Third", 3)];
+  const client = createPublicShareReviewClient({
+    origin: "https://viewer.example.test", lookupId: "link", guestSecret: "unused-by-fixture", fragmentSecret: "",
+    consent: false, encrypted: false, review, randomBytes: length => new Uint8Array(length),
+    fetch: async (url, options) => {
+      if (options?.method === "POST") {
+        newest = [{ ...comment("Mine", 6), mine: true }, comment("Seventh", 7)];
+        const { author: _author, ...posted } = comment("Mine", 6);
+        return Response.json({ comment: { ...posted, mine: true } });
+      }
+      return Response.json(new URL(String(url)).searchParams.has("beforeSeq")
+        ? { ...review, nextBeforeSeq: null, comments: [comment("Oldest", 1)] }
+        : { ...review, nextBeforeSeq: 2, comments: newest });
+    },
+  });
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const texts = () => [...panel.querySelectorAll("[data-comment-thread] [data-comment] > p:not([data-comment-where])")].map(node => node.textContent);
+  const comeBack = () => document.dispatchEvent(new Event("visibilitychange"));
+  try {
+    mountPublicShareReviewPanel(panel, { client, review, encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(texts()).toEqual(["Second", "Third"]));
+    panel.querySelector<HTMLElement>("[data-comments-more]")!.click();
+    await vi.waitFor(() => expect(texts()).toEqual(["Oldest", "Second", "Third"]));
+
+    // "Second" was edited, "Third" deleted, and a fourth arrived. The earlier page stays.
+    newest = [comment("Second", 2, "Second, edited"), comment("Fourth", 4)];
+    comeBack();
+    await vi.waitFor(() => expect(texts()).toEqual(["Oldest", "Second, edited", "Fourth"]));
+
+    const [text, name] = [panel.querySelector("textarea")!, panel.querySelector<HTMLInputElement>("input[type=text]")!];
+    text.value = "Mine";
+    name.value = "Ben";
+    panel.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    // A fifth may lie between: the newest page says where "Load earlier" goes on.
+    await vi.waitFor(() => expect(texts()).toEqual(["Mine", "Seventh"]));
+    expect(panel.querySelector("[data-comments-more]")).not.toBeNull();
+  } finally {
+    controller.abort();
+  }
+});
+
 it.each(["everyone", "own_and_replies"] as const)("renders every admitted descendant and absent-parent thread across %s pages", async commentVisibility => {
   const review = { commentMode: "view_only" as const, commentVisibility, sealedDiscussionKey: null, email: { mode: "hidden" as const } };
   const comment = (id: string, createdAt: number, replyTo: string | null, author: "guest" | "owner" = "guest") => ({
