@@ -219,4 +219,42 @@ describe('SessionModelPicker when the Machine catalog answers after the list is 
       await screen.unmount();
     }
   });
+
+  it("keeps the Agent's own models drawn while a chosen source makes its catalog answer again", async () => {
+    // Live 12-25: pressing a source's first model emptied Built-in for a second; the list jumped to its top and
+    // Built-in came back below the source.
+    const browsing = (
+      nativeModels: readonly { value: string; label: string }[],
+      namesPending: boolean,
+      machineId = 'machine-a',
+    ) => (
+      <SessionModelPicker
+        multiColumn
+        agentTargetKey={AGENT}
+        nativeModels={nativeModels}
+        providerGroups={[deepSeek]}
+        providerProjectionAuthoritative
+        selected={null}
+        sourceBrowse={{ machineId, serverId: null }}
+        probe={{ phase: 'idle', namesPending }}
+        onSelect={() => {}}
+      />
+    );
+    const screen = await renderScreen(browsing(machineCatalog, false));
+    try {
+      const before = drawnLayout(screen);
+      await screen.update(browsing(cliSettings, true));
+      expect(drawnLayout(screen)).toEqual(before);
+      await screen.update(browsing(machineCatalog, false));
+      expect(drawnLayout(screen)).toEqual(before);
+      // Another Machine's models are not this one's, and an answer without models is an answer.
+      await screen.update(browsing(cliSettings, true, 'machine-b'));
+      expect(drawnOptions(screen)).not.toContain(optionId('opencode/model-9'));
+      await screen.update(browsing(machineCatalog, false));
+      await screen.update(browsing(cliSettings, false));
+      expect(drawnOptions(screen)).not.toContain(optionId('opencode/model-9'));
+    } finally {
+      await screen.unmount();
+    }
+  });
 });

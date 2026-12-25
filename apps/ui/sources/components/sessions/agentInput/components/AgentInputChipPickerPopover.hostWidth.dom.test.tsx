@@ -19,7 +19,7 @@ vi.mock('react-native-unistyles', async () =>
 // react-dom mounts the picker's Animated hosts: give them the platform's own, which flatten styles as a browser does.
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 
-const { View } = await import('react-native');
+const { TextInput, View } = await import('react-native');
 const { AgentInputChipPickerPopover } = await import('./AgentInputChipPickerPopover');
 const { AgentInputPopoverColumnContext } = await import('../selection/useAgentInputPopoverLayout');
 
@@ -76,4 +76,37 @@ async function openPickerInColumn(columnWidth: number): Promise<'rail' | 'strip'
 it('sets Agents in the strip inside a narrow composer column and in the rail inside a wide one, in the same window', async () => {
     expect(await openPickerInColumn(360)).toBe('strip');
     expect(await openPickerInColumn(900)).toBe('rail');
+});
+
+it("takes what a person types on the rail or a model into the shown Agent's search", async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const searchable = ['claude', 'codex'].map((id) => ({ id, label: id, detailTitle: id,
+        detailContent: <TextInput testID={`search-${id}`} /> }));
+    function Composer() {
+        const chip = React.useRef<React.ComponentRef<typeof View>>(null);
+        return <View><View ref={chip} testID="agent-chip" />
+            <AgentInputChipPickerPopover open anchorRef={chip} title="" options={searchable} selectedOptionId="codex"
+                onSelect={() => {}} onRequestClose={() => {}} detailContentOwnsScroll maxWidthCap={720} maxHeightCap={640} /></View>;
+    }
+    const press = (init: KeyboardEventInit) => act(async () => {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+    });
+    try {
+        await act(async () => root.render(<Composer />));
+        const rail = document.querySelector<HTMLElement>('[data-testid="agent-input-chip-picker.option:claude"]')!;
+        const search = document.querySelector<HTMLElement>('[data-testid="search-codex"]')!;
+        rail.focus();
+        for (const shortcut of [{ key: 'k', metaKey: true }, { key: ' ' }, { key: 'Tab' }]) {
+            await press(shortcut);
+            expect(document.activeElement).not.toBe(search);
+        }
+        rail.focus();
+        await press({ key: 's' });
+        expect(document.activeElement).toBe(search);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
 });

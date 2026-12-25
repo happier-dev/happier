@@ -137,3 +137,19 @@ export function useKeepShownModelPickerRows(
   setKept(next);
   return next.sections;
 }
+
+/**
+ * The Agent's own models, while its catalog answers again: choosing a source can change what the catalog is asked
+ * with, and until the new answer comes the models it last listed for this Agent and Machine stay.
+ */
+export function useNativeModelsWhileCatalogAnswers<TModel>(
+  nativeModels: readonly TModel[],
+  input: Readonly<{ catalogKey: string; pending: boolean }>,
+): readonly TModel[] {
+  const [answered, setAnswered] = React.useState({ catalogKey: input.catalogKey, nativeModels });
+  if (input.pending) return answered.catalogKey === input.catalogKey ? answered.nativeModels : nativeModels;
+  if (answered.catalogKey !== input.catalogKey || answered.nativeModels !== nativeModels) {
+    setAnswered({ catalogKey: input.catalogKey, nativeModels });
+  }
+  return nativeModels;
+}

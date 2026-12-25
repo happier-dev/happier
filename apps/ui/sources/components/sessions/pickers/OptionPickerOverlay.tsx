@@ -159,6 +159,8 @@ export type OptionPickerSection<TValue = string> = Readonly<{
 
 export type OptionPickerProbeState = Readonly<{
     phase: 'idle' | 'loading' | 'refreshing';
+    /** The catalog has not answered yet: what it lists now is not its answer. */
+    namesPending?: boolean;
     failed?: boolean;
     refreshErrorMessage?: string;
     failureCause?: CapabilityInvokeFailure['failureCause'];

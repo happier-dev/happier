@@ -71,7 +71,7 @@ import {
     type SessionNativeModelOption,
 } from './buildSessionModelPickerSections';
 import { useGatewaySlotTitle } from './useGatewaySlotTitle';
-import { useKeepShownModelPickerRows } from './keepShownModelPickerRows';
+import { useKeepShownModelPickerRows, useNativeModelsWhileCatalogAnswers } from './keepShownModelPickerRows';
 import { SessionModelSourceUsage } from './SessionModelSourceUsage';
 import { selectSessionModelPickerSourceGroups } from './selectSessionModelPickerSourceGroups';
 import { SessionModelFavoriteEffortNote, SessionModelRunsThrough, type SessionModelPickerSource } from './SessionModelRunsThrough';
@@ -611,11 +611,15 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             ...(props.favoriteEntries ?? []).map(entry => sessionModelSelectionKey(sessionModelPickerValueFromRef(entry.ref))),
         ]),
     }), [props.favoriteEntries, props.providerGroups, props.providerProtocols, props.reportedModel, props.selected]);
+    const nativeModels = useNativeModelsWhileCatalogAnswers(props.nativeModels, {
+        catalogKey: JSON.stringify([props.agentTargetKey, props.sourceBrowse?.serverId ?? null, props.sourceBrowse?.machineId ?? null]),
+        pending: props.probe?.namesPending === true,
+    });
     const baseSections = React.useMemo(() => buildSessionModelPickerSections({
         purpose: props.purpose,
         agentTargetKey: props.agentTargetKey,
         declarationContext,
-        nativeModels: props.nativeModels,
+        nativeModels,
         providerGroups: listedGroups,
         providerProtocols: props.providerProtocols,
         hiddenNativeModelKeys: props.hiddenNativeModelKeys ?? new Set<string>(),
@@ -650,7 +654,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         props.gatewaySlotTitle,
         props.currentSelectionRecovery,
         props.hiddenNativeModelKeys,
-        props.nativeModels,
+        nativeModels,
         listedGroups,
         props.providerProtocols,
         props.providerProjectionAuthoritative,

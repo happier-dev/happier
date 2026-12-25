@@ -34,6 +34,7 @@ export function mergeOptionPickerProbes(
 
     const merged: OptionPickerProbeState = {
         phase,
+        ...(candidates.some((candidate) => candidate.namesPending === true) ? { namesPending: true } : {}),
         failed: candidates.some((candidate) => candidate.failed === true),
         ...(failureMessage === undefined ? {} : { refreshErrorMessage: failureMessage }),
         ...(failureCause === undefined ? {} : { failureCause }),

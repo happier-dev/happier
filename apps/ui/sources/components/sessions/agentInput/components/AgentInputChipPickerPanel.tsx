@@ -146,6 +146,19 @@ export function AgentInputChipPickerPanel(
 
   const showCloseButton = props.showCloseButton !== false;
   const shouldRenderTitle = typeof props.title === "string" && props.title.trim().length > 0;
+  // Focus rests on an Agent or a model, never on both lists: what a person types there is a search in the shown
+  // Agent's list. Moving focus in the key press lets the browser type that same key into the field.
+  const typeIntoSearch = React.useCallback((event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key.length !== 1 || event.key === " ") return;
+    const { currentTarget, target } = event;
+    // React also delivers the keys of a menu opened from the picker; those belong to the menu.
+    if (!(target instanceof HTMLElement) || !currentTarget.contains(target)) return;
+    if (target.isContentEditable || target.matches("input, textarea, select")) return;
+    currentTarget.querySelector<HTMLInputElement>('input:not([type="checkbox"]):not([type="radio"])')?.focus();
+  }, []);
+  const searchKeyHandler: Record<string, unknown> = Platform.OS === "web" && detailed ? { onKeyDown: typeIntoSearch } : {};
+
   const headerRow = shouldRenderTitle || showCloseButton ? (
     <View style={styles.headerRow}>
       <View style={styles.headerTitleWrap}>
@@ -164,6 +177,7 @@ export function AgentInputChipPickerPanel(
   return (
     <View
       testID="agent-input-chip-picker"
+      {...searchKeyHandler}
       style={[styles.container, boundedDetailStyle]}
       onLayout={hugsContent && boundedDetailStyle ? holdLaidOutHeight : undefined}
     >
