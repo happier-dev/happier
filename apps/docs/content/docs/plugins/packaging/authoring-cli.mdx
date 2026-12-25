@@ -119,7 +119,8 @@ CLI, owns runtime admission, the current process-local occurrence, and its
 in-process fallback. Use `--dev` only for an intentional watcher-free
 package-root development source. Naming a local path explicitly is its
 code-trust action. `--dry-run` shows the result at once, without an approval,
-and installs nothing. A plugin written in code describes itself by running, so
+and installs nothing: what the plugin adds, what it asks Happier for and which
+programs it may install, as text or as JSON with `--json`. A plugin written in code describes itself by running, so
 `--dev --dry-run` asks the running daemon to evaluate it, and prepares the
 project's own dependencies and UI build as `--dev` does; an Agent can't request
 that preview.

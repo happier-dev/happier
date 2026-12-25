@@ -2,6 +2,7 @@ import { copyFile, mkdir, mkdtemp, realpath, stat, rm } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 
 import type { PluginSourceSpecV1 } from '@happier-dev/protocol';
+import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import type { StagedNpmCompatiblePluginArchive } from '@/plugins/distribution/archive';
 import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/pathLayout';
 import { canonicalizeRemotePluginArchiveUrl, isRemotePluginArchiveLocator } from './archiveUrl';
@@ -18,6 +19,8 @@ export type InspectPluginSourceResult =
       manifestVersion: string;
       manifestPath: string;
       installedPath: string | null;
+      /** The manifest just read, for a plugin that is not installed yet. */
+      manifest?: CanonicalPluginManifest;
     }>
   | Readonly<{
       ok: false;
@@ -148,6 +151,7 @@ export async function inspectPluginSource(params: Readonly<{
         manifestVersion: resolvedSource.manifest.version,
         manifestPath: resolvedSource.manifestPath,
         installedPath: null,
+        manifest: resolvedSource.manifest,
       };
     }
 
@@ -256,6 +260,7 @@ export async function inspectPluginSource(params: Readonly<{
         manifestVersion: staged.manifest.version,
         manifestPath,
         installedPath: null,
+        manifest: staged.manifest,
       };
     } finally {
       if (stagedCandidate) {

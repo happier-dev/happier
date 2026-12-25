@@ -215,8 +215,10 @@ describe('executePluginDevLoopAction', () => {
       expect(install).toMatchObject({
         ok: true,
         kind: 'plugins_install',
+        summary: { contributions: [], requiredHostAccess: [], optionalHostAccess: [], managedDependencies: [] },
         plugin: {
           pluginId: 'acme.dev-loop',
+          title: 'Acme Dev Loop',
           source: {
             kind: 'path',
           },

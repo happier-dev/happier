@@ -64,7 +64,7 @@ import type {
 } from './changeContract';
 import { DaemonPluginChangePreparationError, projectPluginChangeFailure, type DaemonPluginChangePreparationOptions } from './changeService';
 import { derivePluginInstallReviewPrincipal } from './installReviewPrincipal';
-import { projectPluginInstallationReview } from './installationReview';
+import { projectManagedDependencyTitles, projectPluginInstallationReview } from './installationReview';
 import { projectPluginTransactionChangeResult } from './transactionChangeResult';
 import {
   preparePluginDevelopmentRoot,
@@ -445,6 +445,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
           authorityExpansion,
           requiresReview,
           review,
+          managedDependencies: projectManagedDependencyTitles(projected.manifest),
           cleanup: preparedRoot.cleanup,
         });
         return candidate;
@@ -792,7 +793,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
     const candidate: PreparedDaemonPluginChangeCandidate = Object.freeze({
       pluginId: manifest.id,
       alreadyInstalled: existingAtPreparation?.install.trust !== undefined,
-      ...(review ? { review } : {}),
+      ...(review ? { review, managedDependencies: projectManagedDependencyTitles(manifest) } : {}),
       reviewReason: context?.installedUpdate ? 'authorityExpansion' : 'firstInstall',
       ...(context?.installedUpdate && existingAtPreparation
         ? { currentVersion: existingAtPreparation.install.manifestVersion }

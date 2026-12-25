@@ -31,6 +31,7 @@ import { runTracedExternalActionStage } from '@/daemon/externalActions/externalA
 import type { createMarketplaceIndexService } from '@/plugins/store/marketplace/service';
 import { resolveArchiveExpectedIntegrity } from '@/plugins/distribution/archive/integrity';
 import type { PluginChangeRequest } from '@/plugins/daemon/changeContract';
+import { projectPluginInstallSummary } from '@/plugins/daemon/installationReview';
 import { ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { PluginUpdatePolicyV1Schema } from '@happier-dev/protocol/marketplace/pluginUpdatePolicyV1';
 import { setCurrentAccountPluginEnabled } from '@/plugins/runtime/accountPluginActivationSource';
@@ -627,14 +628,15 @@ export async function executePluginDevLoopAction(
       };
     }
     if ('preview' in result) {
-      const { pluginId, displayName, version } = result.preview;
+      const { pluginId, displayName, version, contributions, requiredHostAccess, optionalHostAccess } = result.preview;
       return { ok: true, kind: 'plugins_install', dryRun: true, alreadyInstalled: result.alreadyInstalled,
-        plugin: { pluginId, title: displayName, version }, preview: result.preview };
+        plugin: { pluginId, title: displayName, version }, preview: result.preview,
+        summary: { contributions, requiredHostAccess, optionalHostAccess, managedDependencies: result.managedDependencies } };
     }
     return {
       ok: true,
       kind: 'plugins_install',
-      ...(readBoolean(input, 'dryRun') ? { dryRun: true } : { outcome: 'applied' }),
+      ...(readBoolean(input, 'dryRun') ? { dryRun: true, ...(result.entry.manifest ? { summary: projectPluginInstallSummary(result.entry.manifest) } : {}) } : { outcome: 'applied' }),
       alreadyInstalled: result.alreadyInstalled,
       plugin: summarizeCatalogEntry(result.entry),
       change: result.change,

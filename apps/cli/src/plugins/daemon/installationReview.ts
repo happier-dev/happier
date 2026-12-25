@@ -154,6 +154,23 @@ function projectContributions(
   }));
 }
 
+/** What a person reads before installing: what the plugin adds, may use and may install. */
+export function projectPluginInstallSummary(manifest: CanonicalPluginManifest) {
+  return {
+    contributions: projectContributions(manifest),
+    requiredHostAccess: projectPluginInstallationReviewHostAccess({ pluginId: manifest.id, requests: manifest.hostAccess.required }),
+    optionalHostAccess: projectOptionalHostAccess(manifest.id, manifest.hostAccess.optional),
+    managedDependencies: projectManagedDependencyTitles(manifest),
+  };
+}
+
+export function projectManagedDependencyTitles(manifest: CanonicalPluginManifest): readonly string[] {
+  // A program the person installs themselves is not one Happier installs.
+  return manifest.contributes.managedDependencies
+    .filter(({ sources }) => sources.some(({ kind }) => kind !== 'system' && kind !== 'manual'))
+    .map(({ title }) => localizedText(title));
+}
+
 function projectRequestInterceptors(
   manifest: CanonicalPluginManifest,
 ): PluginInstallationReview['requestInterceptors'] {

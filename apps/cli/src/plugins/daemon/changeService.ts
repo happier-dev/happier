@@ -594,7 +594,7 @@ export function createDaemonPluginChangeService(params: Readonly<{
         await cleanupPrepared(prepared);
         if (options?.signal?.aborted) return { kind: 'cancelled' };
         return prepared.review
-          ? { kind: 'preview', alreadyInstalled: prepared.alreadyInstalled === true, review: prepared.review }
+          ? { kind: 'preview', alreadyInstalled: prepared.alreadyInstalled === true, review: prepared.review, managedDependencies: prepared.managedDependencies }
           : { kind: 'failed', code: 'plugin_change_review_missing' };
       } finally {
         finishActiveRequest();

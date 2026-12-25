@@ -71,7 +71,7 @@ export type InstallPluginFromLocatorResult =
       change?: UserPluginChangeResult;
     }>
   /** The daemon evaluated a code-defined source and dropped it again. */
-  | Readonly<{ ok: true; alreadyInstalled: boolean; preview: PluginInstallationReview }>
+  | Readonly<{ ok: true; alreadyInstalled: boolean; preview: PluginInstallationReview; managedDependencies?: readonly string[] }>
   | Readonly<{
       ok: false;
       diagnostics: readonly PluginCatalogChangeDiagnostic[];
@@ -316,15 +316,20 @@ async function resolvePluginCatalogEntryFromRecord(
   rollbackAvailability: 'available' | 'unavailable' = 'unavailable',
   admittedIntegrity: string | null = null,
   approvedAuthorityManifest?: CanonicalPluginManifest,
+  /** What a preview just read; an unpacked archive is already gone again. */
+  previewManifest?: CanonicalPluginManifest,
 ): Promise<PluginCatalogEntry> {
-  const sourceResolution = await resolveInstalledPluginSource({ record, approvedAuthorityManifest });
+  const sourceResolution: ResolvedPluginSource = previewManifest
+    ? { ok: true, manifestAuthority: 'external', manifest: previewManifest, manifestPath: record.source.manifestPath,
+      pluginRootPath: record.source.resolvedPath, sourceSpec: record.source }
+    : await resolveInstalledPluginSource({ record, approvedAuthorityManifest });
 
   const resolvedManifest = readResolvedManifest(pluginId, sourceResolution);
   const daemonEntryDiagnostics = await (async (): Promise<readonly PluginCompatibilityDiagnostic[]> => {
     if (!sourceResolution.ok) {
       return [];
     }
-    if (!resolvedManifest.manifest) {
+    if (!resolvedManifest.manifest || previewManifest && record.source.kind === 'archive') {
       return [];
     }
 
@@ -478,7 +483,7 @@ async function previewCodeDefinedPluginInstall(
   const path = resolveAbsolutePathFromWorkingDirectory(locator) ?? locator;
   const result = await previewDaemonPluginInstall(dev
     ? { kind: 'development', sourceRootPath: path, ...(sdkRegistryOrigin ? { sdkRegistryOrigin } : {}) } : { kind: 'installPath', locator: path });
-  if (result.kind === 'preview') return { ok: true, alreadyInstalled: result.alreadyInstalled, preview: result.review };
+  if (result.kind === 'preview') return { ok: true, alreadyInstalled: result.alreadyInstalled, preview: result.review, managedDependencies: result.managedDependencies };
   return result.kind === 'daemonNotRunning'
     ? unavailable("This plugin is written in code, so only Happier's background service can preview it, and it isn't running. Start it with `happier daemon start`, then run this command again.")
     : { ok: false, diagnostics: [describeUserPluginChangeFailure(result)] };
@@ -579,7 +584,7 @@ export async function installPluginFromLocator(params: Readonly<{
       state: {
         enabled: true,
       },
-    });
+    }, null, 'unavailable', null, undefined, installResult.manifest);
 
     return {
       ok: true,

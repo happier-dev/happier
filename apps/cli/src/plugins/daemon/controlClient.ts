@@ -85,7 +85,8 @@ export async function previewDaemonPluginInstall(
   const { PluginInstallationReviewSchema } = await import('@happier-dev/protocol/marketplace/internal');
   const review = PluginInstallationReviewSchema.safeParse(result.review);
   return review.success
-    ? { kind: 'preview', alreadyInstalled: result.alreadyInstalled === true, review: review.data }
+    ? { kind: 'preview', alreadyInstalled: result.alreadyInstalled === true, review: review.data,
+      ...(Array.isArray(result.managedDependencies) ? { managedDependencies: result.managedDependencies.map(String) } : {}) }
     : { kind: 'unavailable', code: 'daemon_invalid_response' };
 }
 

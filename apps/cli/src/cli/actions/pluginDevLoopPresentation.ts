@@ -1,7 +1,80 @@
+import { createOutputBuilder } from '@happier-dev/cli-common/output';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+
+import type { projectPluginInstallSummary } from '@/plugins/daemon/installationReview';
+
 import type { ActionCliPresentation } from './commandPresentation';
+import { terminalText } from './createCliActionApprovalPresenter';
+
+type InstallPreviewPayload = Readonly<{
+  alreadyInstalled?: boolean;
+  plugin: Readonly<{ pluginId: string; title: string; version: string }>;
+  summary: Omit<ReturnType<typeof projectPluginInstallSummary>, 'managedDependencies'> & Readonly<{ managedDependencies?: readonly string[] }>;
+}>;
+
+function renderInstallPreview({ alreadyInstalled, plugin, summary }: InstallPreviewPayload): string {
+  const output = createOutputBuilder();
+  // `managedDependencies` has its own lines, by name.
+  const adds = summary.contributions.filter(({ family }) => family !== 'managedDependencies')
+    .map(({ family, count }) => `${family.replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('.', ' ').toLowerCase()} (${count})`);
+  const section = (title: string, items: readonly string[]) => {
+    output.blank();
+    output.section(title, body => body.bullets(items.map(terminalText)));
+  };
+  output.line(terminalText(`${plugin.title} ${plugin.version} (${plugin.pluginId})`));
+  output.line(`Preview only: nothing was installed.${alreadyInstalled ? ' This plugin is already on this computer.' : ''}`);
+  section('Adds', [adds.join(', ') || 'Nothing']);
+  const access = [...summary.requiredHostAccess, ...summary.optionalHostAccess.map(entry => ({ ...entry, optional: true }))];
+  section('Asks Happier for', access.length === 0 ? ['Nothing']
+    : access.map(entry => `${entry.capability}: ${entry.reason}${'optional' in entry ? ' (optional, off at first)' : ''}`));
+  if (summary.managedDependencies) section('Programs it may install', summary.managedDependencies.length > 0 ? summary.managedDependencies : ['None']);
+  output.blank();
+  output.line('A plugin runs code with your own rights on this computer.');
+  return output.render();
+}
+
+/** Undefined for a result this version doesn't know; it then keeps the canonical output. */
+function describeAppliedChange(actionId: string, payload: Readonly<Record<string, unknown>>, input: Readonly<Record<string, unknown>>): string | undefined {
+  const change = readRecord(payload.change);
+  if (change.kind !== 'committed' && payload.scope !== 'account') return undefined;
+  const pluginId = String(change.pluginId ?? payload.pluginId);
+  const where = payload.scope === 'account' ? ' for your Account' : '';
+  switch (actionId) {
+    case 'plugins.install': return readRecord(input.source).kind === 'installed' ? `${pluginId} is up to date` : `Installed ${pluginId}`;
+    case 'plugins.uninstall': return `Uninstalled ${pluginId}${change.dataRemoval ? ' and deleted its data' : ''}`;
+    case 'plugins.enable': return `Turned on ${pluginId}${where}`;
+    case 'plugins.disable': return `Turned off ${pluginId}${where}`;
+    case 'plugins.rollback': return `${pluginId} is back on its previous version`;
+    case 'plugins.trust.forget': return `${pluginId} is no longer trusted`;
+    case 'plugins.update_policy.set': return input.policy === 'pinned' ? `${pluginId} stays on its current version` : `${pluginId} may be updated`;
+    default: return undefined;
+  }
+}
 
 /** Pending daemon reviews and refused changes must never print as completed installs. */
 export const PLUGIN_DEV_LOOP_CLI_PRESENTATION: ActionCliPresentation = {
+  presentSuccess(payload, { json, command, input }) {
+    const result = readRecord(payload);
+    if (json) return false;
+    if (result.dryRun === true) {
+      // An npm or archive install is only fetched for the approval, which shows what it adds.
+      const request = readRecord(result.request);
+      if (request.kind) {
+        console.log(terminalText(`Preview only: nothing was installed. This would download ${String(request.packageName ?? request.locator)}`
+          + `${request.selector ? ` (${String(request.selector)})` : ''} and show what it adds before you approve it.`));
+        return true;
+      }
+      if (!result.plugin || !result.summary) return false;
+      console.log(renderInstallPreview(result as unknown as InstallPreviewPayload));
+      return true;
+    }
+    const applied = describeAppliedChange(command.actionId, result, input);
+    if (!applied) return false;
+    console.log(terminalText(`${applied}.`));
+    const pending = readRecord(result.change).pendingSurfaces;
+    if (Array.isArray(pending) && pending.length > 0) console.log('Happier finishes the rest in the background.');
+    return true;
+  },
   classifyResult(payload) {
     if (!payload || typeof payload !== 'object' || !('ok' in payload) || payload.ok !== false) return null;
     if ('pendingReview' in payload && payload.pendingReview && typeof payload.pendingReview === 'object'
