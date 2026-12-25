@@ -152,7 +152,10 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
       const runsEnded: Promise<boolean> = options.happyHomeDir
         ? retireWorkflowTriggerRequesterCredentials({ happyHomeDir: options.happyHomeDir, serverId: options.serverId,
           machineId: input.machineId, installationId: input.installationId, accountId: input.requesterAccountId, signal: input.signal })
-          .then(() => true, error => recordFailureCause(error, 'machine_access_loss.triggers', false)) : Promise.resolve(true);
+          .then(() => true, error => {
+          recordFailureCause(error, 'machine_access_loss.triggers');
+          return false;
+        }) : Promise.resolve(true);
       const resources = restricted ? settled : await cleanupOwnedWork();
       // Sessions end before member retirement, which waits for their exit.
       const sessions = options.endRequesterSessions

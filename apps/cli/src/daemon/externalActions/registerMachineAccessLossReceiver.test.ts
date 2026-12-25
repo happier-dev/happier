@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -24,6 +24,7 @@ import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automatio
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { listWorkflowRequesterCredentialScopes, retainWorkflowRequesterCredentials, settleWorkflowRequesterCredentialRetirement } from '../workflows/requesterCustody';
+import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
 import { createWorkflowRunStorageTestkit } from '../workflows/workflowRunStorage.testkit';
 import {
   authorizeResolvedProjectExecLaunchForHost,
@@ -399,7 +400,7 @@ describe('Machine access-loss installation custody receiver', () => {
         if (scopes.status !== 'ready') throw new Error(scopes.reason);
         return scopes.bindings.map(scope => scope.sessionId).sort();
       };
-      return { kept, finishRun: async () => {
+      return { directory, kept, finishRun: async () => {
         running = false;
         for (const scopeId of [triggerId, 'bob-direct-run']) {
           await settleWorkflowRequesterCredentialRetirement({ ...machine, happyHomeDir: directory, scopeId, serverHttpBaseUrl: origin });
@@ -419,6 +420,19 @@ describe('Machine access-loss installation custody receiver', () => {
         expect(await saved.atHome(() => rpc.handleRequest(request))).toEqual({ kind: 'settled' });
         expect(await saved.kept()).toEqual(['cara-trigger']);
       } finally { await saved.close(); }
+    });
+
+    it('does not say it is gone when this computer could not remove it', async () => {
+      const saved = await savedTriggers();
+      const stored = dirname(requesterSessionCredentialPath({ happyHomeDir: saved.directory, sessionId: triggerId,
+        attribution: { serverId: machine.serverId }, scope: 'workflow_trigger' }));
+      try {
+        const { rpc, request } = saved.receiver();
+        await chmod(stored, 0o000);
+        expect(await saved.atHome(() => rpc.handleRequest(request))).toEqual({ kind: 'incomplete' });
+        await chmod(stored, 0o700);
+        expect(await saved.kept()).toEqual(['bob-direct-run', 'bob-trigger', 'cara-trigger']);
+      } finally { await chmod(stored, 0o700); await saved.close(); }
     });
 
     it('is deleted when their access becomes Restricted', async () => {
