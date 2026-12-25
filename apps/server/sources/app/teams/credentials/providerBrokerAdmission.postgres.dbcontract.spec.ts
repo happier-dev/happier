@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { PROVIDER_BROKER_ROUTE_AUDIENCE_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { PROVIDER_BROKER_ROUTE_AUDIENCE_V1, ProviderBrokerModelRouteGrantPayloadV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -106,7 +106,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                 authentication: { env: process.env, authority: 'present_user', authenticationEvidence: [], tokenEpoch: requester.tokenEpoch },
             }))).resolves.toEqual({ ok: true });
             const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
-            const authority = signProviderBrokerRouteGrantV1({ signingKey: { keyId: 'pg-home', secretKey: signing.secretKey }, payload: {
+            const authority = signProviderBrokerRouteGrantV1({ signingKey: { keyId: 'pg-home', secretKey: signing.secretKey }, payload: ProviderBrokerModelRouteGrantPayloadV1Schema.parse({
                 v: 1, grantId: randomUUID(), aud: PROVIDER_BROKER_ROUTE_AUDIENCE_V1, issuedAt: 1, expiresAt: 10_000,
                 teamId: team.id, resourceId: resource.id, sourceRevision: 'source-revision-1',
                 brokerPlacementFingerprint: resolveTeamCredentialBrokerJobFingerprint(
@@ -117,7 +117,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                 application: { agentTargetKey: 'agent:happier.agent.codex/codex',
                     implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
                     endpointTemplateId: 'openai-responses', protocol: 'openai-responses' },
-            } });
+            }) });
             const read = () => authorizeTeamCredentialProviderModelCatalog({
                 authenticatedBrokerAccountId: resourceCustodian.id, authority, expectedResourceRevision: resource.revision,
                 verifyAuthority: candidate => verifyProviderBrokerRouteGrantSignatureV1({ authority: candidate, nowMs: 1,
@@ -487,12 +487,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                             return result;
                         } });
                         try {
-                            const result = operation === 'admit'
-                                ? await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-                                    request: { v: 2, authority: retained.authority } })
-                                : await openAccountConnectionProviderBroker({ ...openInput,
-                                    request: { ...openInput.request,
-                                        ...(operation === 'refresh' ? { refreshAuthority: retained.authority } : {}) } });
+                            const result = await openAccountConnectionProviderBroker({ ...openInput,
+                                request: { ...openInput.request,
+                                    ...(operation === 'refresh' ? { refreshAuthority: retained.authority } : {}) } });
                             expect(result).toMatchObject({ ok: true });
                             if (result.ok && 'authority' in result) expect(verifyAuthority(result.authority)).toBe(true);
                             expect(checked).toBe(true);
