@@ -349,7 +349,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
             wakeResult: { status: 'terminal' },
           };
         }
-        if (runWaiter || intent.continuation?.recoveryKind === 'capacity') {
+        if (runWaiter || intent.continuation?.recoveryKind === 'capacity' || intent.continuation?.recoveryKind === 'temporary_throttle') {
           return { status: 'pending', intent: { ...intent, status: 'awaiting_outcome', nextRetryAtMs: null }, wakeResult: { status: 'resumed' } };
         }
         return { status: 'success', wakeResult: { status: 'resumed' } };
@@ -409,8 +409,8 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       intent,
       merge: (previous, next) => {
         if (next.continuation?.recoveryKind !== 'capacity') {
-          // The Run's last retry was refused again and the provider named no time: each wait is longer than the last.
-          if (previous?.scope && previous.status === 'awaiting_outcome' && previous.issueFingerprint !== next.issueFingerprint
+          // The last retry was refused again and the provider named no time: each wait is longer than the last.
+          if (previous?.status === 'awaiting_outcome' && previous.issueFingerprint !== next.issueFingerprint
             && previous.serviceId === next.serviceId && previous.profileId === next.profileId && previous.groupId === next.groupId
             && next.resetAtMs === null && next.retryAfterMs === null) {
             return { ...next, attemptCount: previous.attemptCount,
@@ -540,7 +540,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     if (input.event !== 'assistant_message_end' || input.terminalStatus !== 'completed') return;
     await this.#scheduler.transact({ sessionId: input.sessionId, transaction: (current) => {
       const recoveryKind = current?.continuation?.recoveryKind;
-      const ended = current && (current.scope || recoveryKind === 'capacity' || recoveryKind === 'usage_limit') && input.observedAtMs >= current.armedAtMs;
+      const ended = current && (current.scope || recoveryKind === 'capacity' || recoveryKind === 'temporary_throttle' || recoveryKind === 'usage_limit') && input.observedAtMs >= current.armedAtMs;
       return { intent: ended ? null : current, result: undefined };
     } });
   }

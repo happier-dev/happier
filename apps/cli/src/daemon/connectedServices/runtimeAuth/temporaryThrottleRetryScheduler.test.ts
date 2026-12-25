@@ -128,6 +128,32 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       expect(await refused({ profileId: 'other-member' })).toBe(1_000);
     } finally { scheduler.dispose(); vi.useRealTimers(); }
   });
+  it('waits longer each time a Session is refused again until a turn completes or the person ends the wait', async () => {
+    let nowMs = 1_000;
+    const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => nowMs,
+      store: createMemoryStore().store, jitterMs: () => 0, resume: async () => ({ status: 'continued' }) });
+    let turn = 0;
+    const refused = async () => {
+      const { nextRetryAtMs } = await scheduler.enable({ sessionId: 'sess-1', serviceId: 'service', profileId: 'member', groupId: null,
+        issueFingerprint: 'temporary-throttle',
+        continuation: { interruptedOriginId: `turn-${turn += 1}`, resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'temporary_throttle' } });
+      const waitedMs = nextRetryAtMs! - nowMs;
+      nowMs = nextRetryAtMs!;
+      return waitedMs;
+    };
+    const retry = () => scheduler.wake({ sessionId: 'sess-1', reason: 'timer' });
+    try {
+      const waits: number[] = [];
+      for (let attempt = 0; attempt < 4; attempt += 1) { waits.push(await refused()); await retry(); }
+      expect(waits).toEqual([1_000, 2_000, 4_000, 8_000]);
+      await scheduler.recordTurnLifecycle({ sessionId: 'sess-1', event: 'assistant_message_end', terminalStatus: 'completed', observedAtMs: nowMs });
+      expect(await refused()).toBe(1_000);
+      await retry();
+      expect(await refused()).toBe(2_000);
+      await scheduler.cancel({ sessionId: 'sess-1' });
+      expect(await refused()).toBe(1_000);
+    } finally { scheduler.dispose(); }
+  });
   it('publishes a Run continuation only after the shared scheduler settles its awaiting-outcome state', async () => {
     vi.useFakeTimers();
     const memory = createMemoryStore();
