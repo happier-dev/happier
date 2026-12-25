@@ -45,7 +45,7 @@ describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () =
                         v: {
                             v: 1,
                             name: 'Hosted Sandbox',
-                            launch: {
+                            hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 }, launch: {
                                 provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
                                 schemaVersion: 1,
                                 name: 'Hosted Sandbox',

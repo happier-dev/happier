@@ -132,7 +132,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
                 homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
                 contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
                 wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Hosted Sandbox',
-                    launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                    hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 }, launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
                         schemaVersion: 1, name: 'Hosted Sandbox', choices: {} } } }, recipients: [],
             } });
         expect(saved.statusCode, saved.body).toBe(200);
@@ -253,7 +253,7 @@ it('binds a later Account Run while another Account is waiting on its provider',
                 homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
                 contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
                 wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Hosted Sandbox',
-                    launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                    hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 }, launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
                         schemaVersion: 1, name: 'Hosted Sandbox', choices: {} } } }, recipients: [],
             } });
         expect(saved.statusCode, saved.body).toBe(200);
@@ -316,7 +316,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
                     homeId, id, owner: { kind: 'account', accountId: account.id },
                     contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
                     wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Hosted',
-                        launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                        hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 }, launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
                             schemaVersion: 1, name: 'Hosted', choices: {} } } }, recipients: [],
                 } });
             expect(saved.statusCode, saved.body).toBe(200);
@@ -958,11 +958,12 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
                     code: scenario === 'home-without-providers' ? 'acquisition_disabled'
+                        : scenario === 'missing-ref' ? 'cloud_runs_required'
                         : scenario === 'unconsented' ? 'automation_resource_consent_required' : 'provider_unavailable',
                 }));
                 expect(calls).toHaveLength(0);
                 expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
-                if (scenario === 'home-without-providers') expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+                if (scenario === 'home-without-providers' || scenario === 'missing-ref') expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
                 return;
             }
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
@@ -1536,7 +1537,7 @@ it('settles deterministic ManagedMachineError invalid_request refusals once with
                 homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
                 contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
                 wakeOnAcceptedMessage: false, content: { t: 'plain', v: { v: 1, name: 'Hosted Sandbox',
-                    launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                    hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 }, launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
                         schemaVersion: 1, name: 'Hosted Sandbox', choices: {} } } }, recipients: [],
             } });
         expect(saved.statusCode, saved.body).toBe(200);
@@ -1591,7 +1592,7 @@ it('admits and binds a hosted preset saved without wakeOnAcceptedMessage', async
                 homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
                 contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
                 content: { t: 'plain', v: { v: 1, name: 'Hosted Sandbox No Wake Flag',
-                    launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                    hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 }, launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
                         schemaVersion: 1, name: 'Hosted Sandbox No Wake Flag', choices: {} } } }, recipients: [],
             } });
         expect(saved.statusCode, saved.body).toBe(200);

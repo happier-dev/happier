@@ -439,7 +439,7 @@ async function runDueSchedule(used: Awaited<ReturnType<typeof createUsedComputer
 }
 
 describe.each(['is as it was', 'got a new name', 'got a new key'] as const)('with "Allow cloud runs" off and a key that %s', key => {
-    it.each(['an off computer', 'no computer'] as const)('a due schedule starts and makes nothing: %s', async has => {
+    it.each(['an off computer', 'no computer'] as const)('a due schedule makes nothing, says why and comes again: %s', async has => {
         const used = await createUsedComputer();
         try {
             await used.stop();
@@ -447,7 +447,13 @@ describe.each(['is as it was', 'got a new name', 'got a new key'] as const)('wit
             if (key !== 'is as it was') await editSecret(key === 'got a new name' ? 'new name' : 'new key', used);
             await used.turnCloudRunsOff();
             const before = used.e2b.calls.length;
-            expect(await runDueSchedule(used)).toMatchObject({ assignments: [] });
+            const computers = await db.managedMachine.count();
+            const run = await runDueSchedule(used);
+            expect(run).toMatchObject({ state: 'failed', errorCode: 'cloud_runs_required', assignments: [] });
+            // No empty computer stays behind.
+            expect(await db.managedMachine.count()).toBe(computers);
+            expect((await db.automationTrigger.findFirstOrThrow({ where: { automationId: run.automationId! } })).nextRunAt!.getTime())
+                .toBe(run.causeScheduledFor!.getTime() + 24 * 60 * 60_000);
             // Nothing reached the provider, so nothing costs money.
             expect(used.e2b.calls.slice(before)).toEqual([]);
         } finally { await used.worker.stop(); }

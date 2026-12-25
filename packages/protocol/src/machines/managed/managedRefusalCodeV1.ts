@@ -17,6 +17,8 @@ export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   'controller_unavailable', 'controller_retired', 'automation_rearm_required', 'automation_resource_consent_required',
   'no_trusted_machine_online', 'full_access_required', 'credential_unavailable', 'provider_unavailable',
   'request_conflict', 'intent_changed', 'managed_not_found', 'enrollment_retired', 'resource_mismatch',
+  // Only the Home could make this computer, and the preset's owner hasn't allowed cloud runs.
+  'cloud_runs_required',
   'preset_not_found', 'preset_archived', 'preset_limit_reached', 'pool_no_available_machine', HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET,
   'enrollment_identity_review_required', 'enrollment_attendance_required', 'terms_acceptance_required', 'plan_lapsed',
   'insufficient_credits', 'spend_limit_reached', 'lease_unavailable',

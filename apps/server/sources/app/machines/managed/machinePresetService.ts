@@ -13,7 +13,7 @@ import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protoco
 import { qualifyPluginContributionReferenceV1 } from "@happier-dev/protocol/plugins/contribution-identity";
 import { isMachineProvisionerCredentialPurposeRequiredV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1, type ManagedMachinePresetOwedRecipientCensusesV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetStoredContentV1Schema, projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -52,7 +52,7 @@ import {
 import { isHomeProvidedMachine, readAdmittedOpaquePresetLaunch, readManagedController, readStoredPresetLaunch } from './managedMachineProjection';
 import { readOwedMachinePresetIdsInTx } from './machinePresetOwedQuery';
 import { readOwedPresetCustodyInTx, readPresetRecipientCustodianAccountIdInTx } from './machinePresetRecipientRepair';
-import { isManagedMachineGoneForGood } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { canHomeCreateFromPresetContentV1, isHomeManagedPreset, isManagedMachineGoneForGood } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { selectMachinePoolCandidate } from '@happier-dev/protocol/machines/pools';
 import { createValidatedLaunchSnapshotV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -1485,6 +1485,11 @@ export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetC
     if (row.archivedAt) return { kind: "refused", code: "preset_archived" };
     const preset = projectPreset(row);
     const presetContent = { content: preset.content, recipients: preset.recipients } as const;
+    // Nobody else makes a new one for a Run, so without its owner's word the Run would wait for good, also below the preset's limit.
+    if (params.hosted && params.checkCapacity !== false && isHomeManagedPreset(preset)) {
+        const content = ManagedMachinePresetStoredContentV1Schema.parse(preset.content);
+        if (content.t === 'plain' && !canHomeCreateFromPresetContentV1(content.v)) return { kind: 'refused', code: 'cloud_runs_required' };
+    }
     // Admission's controller Account fence serializes this preset's count/create.
     if (params.checkCapacity !== false && !await hasMachinePresetAcquireCapacityInTx(tx, {
         homeId: row.homeId, id: row.id, maximum: row.simultaneousMaximum,

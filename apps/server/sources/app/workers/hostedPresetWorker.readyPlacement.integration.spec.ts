@@ -184,7 +184,7 @@ async function createHostedPreset(
                         v: 1,
                         name: 'Hosted Ready Sandbox',
                         // Kept until deleted: at a provider that can turn a computer off.
-                        launch: effect === 'keep' ? { ...hostedSandboxLaunch, provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' } } : hostedSandboxLaunch,
+                        hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 }, launch: effect === 'keep' ? { ...hostedSandboxLaunch, provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' } } : hostedSandboxLaunch,
                     },
                 },
                 recipients: [],

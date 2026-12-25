@@ -17,6 +17,7 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'broker_operation_unavailable':
         case 'provider_unavailable': return t('session.startFailure.cause.provider_unavailable');
         case 'acquisition_disabled': return t('session.startFailure.cause.acquisition_disabled');
+        case 'cloud_runs_required': return t('workflows.triggers.composerSentence.needsCloudRuns');
         case 'preset_not_found':
         case 'preset_archived': return t('session.startFailure.cause.preset_unavailable');
         case 'account_mode_mismatch': return t('session.startFailure.cause.account_mode_mismatch');

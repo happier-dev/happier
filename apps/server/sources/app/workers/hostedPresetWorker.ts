@@ -127,6 +127,7 @@ const DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES = new Set<ManagedMachine
     'team_seat_required',
     'account_mode_mismatch',
     'acquisition_disabled',
+    'cloud_runs_required',
     'preset_not_found',
     'preset_archived',
     HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET,

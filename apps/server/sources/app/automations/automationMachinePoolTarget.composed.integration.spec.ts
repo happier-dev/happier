@@ -65,7 +65,7 @@ describe('a schedule that runs on a Machine Pool', () => {
         const id = randomUUID();
         await post('/v1/machines/presets/create', { homeId, id, owner: { kind: 'account', accountId }, contentEncryptionMode: 'plain',
             retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true, recipients: [],
-            content: { t: 'plain', v: { v: 1, name: 'Cloud', launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+            content: { t: 'plain', v: { v: 1, name: 'Cloud', hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 }, launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
                 schemaVersion: 1, name: 'Cloud', choices: {} } } } }, accountId);
         return id;
     };
