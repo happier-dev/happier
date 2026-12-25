@@ -3226,6 +3226,7 @@ function Canvas(props: CanvasProps) {
     });
 
     // The browser focuses the canvas on the mousedown that follows a press; a text just placed or a comment just opened keeps the keyboard.
+    // On the document: a phone sheet has already slid under the pointer by then.
     let openedField = false;
     const keepOpenedFieldFocus = (event: MouseEvent) => {
       if (openedField) event.preventDefault();
@@ -3335,7 +3336,7 @@ function Canvas(props: CanvasProps) {
       if (!active || !viewport.contains(active)) viewport.focus({ preventScroll: true });
     };
     viewport.addEventListener('pointerdown', takeFocus);
-    viewport.addEventListener('mousedown', keepOpenedFieldFocus);
+    viewport.ownerDocument.addEventListener('mousedown', keepOpenedFieldFocus, true);
     viewport.addEventListener('dblclick', onDoubleClick);
     paint();
     return () => {
@@ -3344,7 +3345,7 @@ function Canvas(props: CanvasProps) {
       pinLayer.removeEventListener('click', openPin);
       viewport.removeEventListener('dblclick', onDoubleClick);
       viewport.removeEventListener('pointerdown', takeFocus);
-      viewport.removeEventListener('mousedown', keepOpenedFieldFocus);
+      viewport.ownerDocument.removeEventListener('mousedown', keepOpenedFieldFocus, true);
       beginPendingEdit.current = () => undefined;
       if (latest.current.commandsRef.current === commands) latest.current.commandsRef.current = NO_COMMANDS;
       detachGestures();

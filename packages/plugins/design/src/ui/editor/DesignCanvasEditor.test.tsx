@@ -738,6 +738,21 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('Phone: leaves the keyboard in the comment sheet that slides under the press which opened it', async () => {
+    const editor = await mount({ work: createPricingWork(), chrome: 'touch' });
+    const press = (target: Element, type: string) => target.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, button: 0, buttons: 1, clientX: 300, clientY: 300 }));
+    try {
+      await act(async () => key({ key: 'c' }));
+      await act(async () => { press(editor.container.querySelector('[aria-label="Design canvas"]')!, 'pointerdown'); });
+      const sheet = editor.container.querySelector('.dce-sheet')!;
+      expect(sheet.contains(document.activeElement)).toBe(true);
+      expect(press(sheet, 'mousedown')).toBe(false);
+      // Only the press that opened it. The next one is an ordinary press.
+      expect(press(sheet, 'mousedown')).toBe(true);
+    } finally { await editor.unmount(); }
+  });
+
   it('releases the active panel drag when the editor closes', async () => {
     const add = vi.spyOn(window, 'addEventListener');
     const remove = vi.spyOn(window, 'removeEventListener');
