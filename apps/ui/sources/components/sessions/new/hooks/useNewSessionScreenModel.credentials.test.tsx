@@ -1435,6 +1435,8 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         externalActionRequest?: (request: URL, init?: RequestInit) => Promise<Response | null>;
         /** The chosen computer is a cloud computer without the bundled Agent. */
         cloudComputerWithoutAgent?: Machine['managedMachineRef'];
+        /** A second computer of the Home, whose Agents nothing has read yet. */
+        unreadMachine?: Machine;
     }>) {
         await prepareSessionDraftPersistenceStorage();
         mountedBridge = await loadSyncSingletonForTests();
@@ -1444,7 +1446,8 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         const machine: Machine = input.isolated ? { ...baseMachine, isShared: false, metadata: { ...baseMachine.metadata!,
             platform: 'linux', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } } : baseMachine;
         const http = createHomeHubArtifactHttpBoundary(accountId, undefined, {
-            machines: [createPlainMachineRowFixture({ id: machine.id, accountId, machine })],
+            machines: [machine, ...(input.unreadMachine ? [input.unreadMachine] : [])]
+                .map(entry => createPlainMachineRowFixture({ id: entry.id, accountId, machine: entry })),
         });
         const authoringMemory = createAuthoringMemoryHttpBoundary();
         let accountSettingsWrites = 0;
@@ -1536,7 +1539,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             settings: { ...settingsDefaults, useEnhancedSessionWizard: false,
                 lastUsedAgent: 'claude', lastUsedBackendTarget: input.target,
                 ...(input.actionsSettings ? { actionsSettingsV1: input.actionsSettings } : {}) } });
-        storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId });
+        storage.getState().applyMachines([machine, ...(input.unreadMachine ? [input.unreadMachine] : [])], false, { sourceServerId: scope.serverId });
         const agentCapabilities = { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } };
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {
             claude: { id: 'claude', identity: { pluginId: 'happier.agent.claude', localId: 'claude' }, isBuiltIn: true,
@@ -1669,13 +1672,16 @@ describe('New Session ACP catalog authority and retained authoring', () => {
     it.each([
         { answer: 'only Codex can run there', installed: ['codex'] },
         { answer: 'nothing can run there', installed: [] },
-    ])('names no Agent on a device without a last choice, and holds an early Send until the Machine answered: $answer', async ({ installed }) => {
-        const fixture = await restoreCatalogAuthoringFixture({ name: `first-agent-${installed.length}`, target: bundledTarget, seedDraft: false, includeCodex: true });
+        { answer: 'the Machine went offline', installed: ['codex'], ends: 'offline' },
+        { answer: 'the reading failed', installed: ['codex'], ends: 'failed' },
+        { answer: 'the box was closed before', installed: ['codex'], ends: 'closed' },
+    ] as readonly { answer: string; installed: string[]; ends?: 'offline' | 'failed' | 'closed' }[])('names no Agent on a device without a last choice, and holds an early Send until the Machine answered: $answer', async ({ installed, ends }) => {
+        const machineId = 'first-agent-devbox';
+        const machine = createMachineFixture({ id: machineId, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        const fixture = await restoreCatalogAuthoringFixture({ unreadMachine: machine, name: `first-agent-${ends ?? installed.length}`, target: bundledTarget, seedDraft: false, includeCodex: true });
         const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
         const { t } = await import('@/text');
-        const machineId = 'first-agent-devbox';
         rememberLastUsedBackendSelection(fixture.scope, { lastUsedAgent: null, lastUsedBackendTarget: null });
-        storage.getState().applyMachines([createMachineFixture({ id: machineId, activeAt: Date.now() })], false, { sourceServerId: fixture.scope.serverId });
         const original = rpc.getMockImplementation();
         if (!original) throw new Error('Expected Machine RPC fixture');
         const asked = createDeferred<void>();
@@ -1706,12 +1712,43 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         expect(chip()?.props.accessibilityLabel).toContain(t('common.loading'));
         expect(screen.getTextContent()).not.toContain('Claude');
         await screen.pressByTestIdAsync(send);
+        // The press shows as taken: Send is busy and the text can't change underneath it.
+        await vi.waitFor(() => expect(screen.tree.findHostByTestId(send)?.props.accessibilityState).toEqual({ busy: true, disabled: true }));
+        expect(input()?.props.editable).toBe(false);
+        expect(input()?.props.value).toBe('Start where I work');
+        await screen.pressByTestIdAsync(send);
         await flushHookEffects();
         expect(spawn).not.toHaveBeenCalled();
-        expect(input()?.props.value).toBe('Start where I work');
+        if (ends === 'offline') {
+            await act(async () => storage.getState().applyMachines([{ ...machine, active: false, activeAt: Date.now() }],
+                false, { sourceServerId: fixture.scope.serverId }));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('offline'));
+            expect(screen.tree.findHostByTestId(send)?.props.accessibilityState).toEqual({ busy: false, disabled: true });
+            expect(input()?.props.value).toBe('Start where I work');
+            expect(spawn).not.toHaveBeenCalled();
+            return;
+        }
+        if (ends === 'failed') {
+            // Nothing says which Agent runs there: the Machine itself judges the default one, and its refusal shows above the text.
+            await act(async () => { asked.reject(new Error('timed out')); });
+            await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.busy).toBe(false));
+            expect(input()?.props.value).toBe('Start where I work');
+            return;
+        }
+        if (ends === 'closed') {
+            await screen.unmount();
+            await act(async () => { asked.resolve(); });
+            await vi.waitFor(() => expect(machineAgentInventoryStore.read(serverAccountScopedResourceKey(fixture.scope, 'machine-agents', machineId)).status).not.toBe('idle'));
+            await flushHookEffects();
+            expect(spawn).not.toHaveBeenCalled();
+            return;
+        }
         await act(async () => { asked.resolve(); });
         if (installed.length > 0) {
-            await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
+            await flushHookEffects();
+            expect(spawn).toHaveBeenCalledOnce();
             expect(JSON.stringify(spawn.mock.calls[0])).toContain('happier.agent.codex');
             expect(JSON.stringify(spawn.mock.calls[0])).not.toContain('happier.agent.claude');
         } else {
