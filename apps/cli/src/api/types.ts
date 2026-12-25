@@ -842,6 +842,8 @@ export type InFlightSteerUnavailableReason = 'backend_unsupported' | 'unsafe_win
 
 export type AgentState = {
   workStatus?: import('@happier-dev/protocol/sessions/awareness/projectionV1').SessionRuntimeWorkStatusV1 | null
+  /** What the Agent says about its work, where its computer has no key to the person's private part. */
+  sessionAgentStatusV1?: import('@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1').SessionAgentStatusV1
   currentSessionPresentationV1?: import('@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1').CurrentSessionPresentationStateV1
   controlledByUser?: boolean | null | undefined
   localControl?: {

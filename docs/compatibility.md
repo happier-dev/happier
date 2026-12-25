@@ -51,6 +51,17 @@ writes. Earlier strict development validators can reject the added field. The
 Session metadata layout and Account key custody are unchanged. Existing rows
 require no migration.
 
+## Status note kept by the Session's own process (unreleased 0.3)
+
+A Session's private part gets an optional `work.statusProgressSetAt`, and a clear
+keeps the time of the cleared value. Agent state gets an optional
+`sessionAgentStatusV1`. Older readers of Agent state drop it and show no note.
+An older Home refuses the new time in a plain private part, and an older App can't
+read a list display that has it. Load the matching Home and App before the computers.
+An older computer still reads the private part without that time, but for a plain
+Account the Home then refuses what it saves there. Update and restart it.
+No stored data changes and no migration is needed.
+
 ## Broker-funded Workflow Machines (unreleased 0.3)
 
 Load matching Home, Broker, app and CLI builds. The signed arm covers the size,

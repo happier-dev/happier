@@ -103,12 +103,17 @@ describe('readSessionStateFieldFromMetadata', () => {
     expect(updated).toEqual({ ...metadata, work: { memoryEnabled: true, statusReason: 'Waiting for build', statusReasonSetAt: expect.any(Number) } });
     expect(readSessionStateFieldFromMetadata(updated, 'display.statusReason')).toBe('Waiting for build');
     expect(writeSessionStateFieldToMetadata(updated, 'display.statusReason', 'Waiting for build')).toBe(updated);
-    expect(clearSessionStateFieldFromMetadata(updated, 'display.statusReason')).toEqual(metadata);
+    const cleared = { ...metadata, work: { memoryEnabled: true, statusReasonSetAt: expect.any(Number) } };
+    expect(clearSessionStateFieldFromMetadata(updated, 'display.statusReason')).toEqual(cleared);
+    // What the Agent wrote beside it may be older than this clear, so the time stays even when nothing else was there.
+    expect(clearSessionStateFieldFromMetadata(metadata, 'display.statusReason')).toEqual(cleared);
     const progress = { done: 2, total: 4, label: 'Build' };
     const counted = writeSessionStateFieldToMetadata(updated, 'display.statusProgress', progress);
     expect(readSessionStateFieldFromMetadata(counted, 'display.statusProgress')).toEqual(progress);
     expect(writeSessionStateFieldToMetadata(counted, 'display.statusProgress', { ...progress })).toBe(counted);
-    expect(writeSessionStateFieldToMetadata(counted, 'display.statusProgress', 'clear')).toEqual(metadata);
+    expect(counted.work).toMatchObject({ statusProgressSetAt: expect.any(Number) });
+    expect(writeSessionStateFieldToMetadata(counted, 'display.statusProgress', 'clear'))
+      .toEqual({ ...cleared, work: { ...cleared.work, statusProgressSetAt: expect.any(Number) } });
   });
   it('reads a bound field through the canonical binding', () => {
     expect(readSessionStateFieldFromMetadata({

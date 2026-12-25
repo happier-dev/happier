@@ -65,7 +65,7 @@ describe('writeUiSessionStateField', () => {
         expect(writes).toEqual(['worker']);
         expect(await executor.execute('session.status.set_reason', { reason: null },
             { surface: 'ui', authority: 'present_user', defaultSessionId: 'worker' })).toMatchObject({ ok: true });
-        expect(metadata.work).toEqual({ memoryEnabled: true });
+        expect(metadata.work).toEqual({ memoryEnabled: true, statusReasonSetAt: expect.any(Number) });
     });
     it('applies registered Bot and view Actions through real bindings to Account persistence', async () => {
         let metadata = buildMetadata({ summary: { text: 'Keep', updatedAt: 1 },

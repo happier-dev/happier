@@ -14,7 +14,7 @@ import { LinkedExternalSessionQualifiedIdentityV1Schema } from '../external/link
 import { SessionUsageLimitRecoveryDisplayV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
 import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
 export { SessionUsageLimitRecoveryDisplayV1Schema, type SessionUsageLimitRecoveryDisplayV1 } from '../state/valueSchemas/usageLimitRecovery.js';
-import { SessionStatusProgressV1Schema, SessionWorkDisplayV1Schema } from '../work/state/sessionWorkStatePrimary.js';
+import { SessionStatusProgressV1Schema, SessionWorkDisplayV1Schema, type SessionStatusProgressV1 } from '../work/state/sessionWorkStatePrimary.js';
 import { SessionAgentActivityEntryV1Schema } from '../work/agentActivity/agentActivityEntryV1.js';
 import { SessionAgentActivityHeadlineV1Schema } from '../work/agentActivity/agentActivityHeadlineV1.js';
 import { SessionWorkflowActivityHeadlineV1Schema, SessionWorkflowRunHeadlineV1Schema } from '../work/workflow/sessionWorkflowActivityHeadlineV1.js';
@@ -29,19 +29,61 @@ export const SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND = 'session_owner_display'
 export const SESSION_SHARED_DISPLAY_PURPOSE_V1 = 'session_shared_display' as const;
 export const SESSION_OWNER_DISPLAY_PURPOSE_V1 = 'session_owner_display' as const;
 
+// A time without its value says when that value was cleared.
 const sessionAuthoredDisplayShape = () => ({
   statusReason: z.optional(z.nullable(z.string())),
   statusReasonSetAt: z.optional(z.number().check(z.int(), z.positive())),
   statusProgress: z.optional(SessionStatusProgressV1Schema),
+  statusProgressSetAt: z.optional(z.number().check(z.int(), z.positive())),
 });
 const SessionAuthoredDisplayReadSchema = lazyZodSchema(() => z.object(sessionAuthoredDisplayShape()));
 
-/** Read authored status from either retained owner work metadata or its compact display leaf. */
-export function readSessionAuthoredDisplayV1(work: unknown) {
-  const parsed = SessionAuthoredDisplayReadSchema.safeParse(work);
-  if (!parsed.success) return undefined;
-  const value = parsed.data;
-  return value.statusReason !== undefined || value.statusProgress !== undefined ? value : undefined;
+const agentSaidAt = () => z.number().check(z.int(), z.positive());
+/**
+ * The status an Agent writes into its Session's Agent state, where its computer has no key to the
+ * person's private part. A null value says the Agent cleared it.
+ */
+const SessionAgentStatusV1Schema = lazyZodSchema(() => z.object({
+  statusReason: z.catch(z.optional(z.object({ value: z.nullable(z.string()), setAt: agentSaidAt() })), undefined),
+  statusProgress: z.catch(z.optional(z.object({ value: z.nullable(SessionStatusProgressV1Schema), setAt: agentSaidAt() })), undefined),
+}));
+export type SessionAgentStatusV1 = z.infer<typeof SessionAgentStatusV1Schema>;
+
+function readSessionAgentStatusV1(agentState: unknown): SessionAgentStatusV1 {
+  const stored = agentState && typeof agentState === 'object' && 'sessionAgentStatusV1' in agentState ? agentState.sessionAgentStatusV1 : undefined;
+  return SessionAgentStatusV1Schema.safeParse(stored).data ?? {};
+}
+
+export function writeSessionAgentStatusV1<State extends Readonly<{ sessionAgentStatusV1?: SessionAgentStatusV1 }>>(agentState: State, write: Readonly<
+  | { fieldId: 'display.statusReason'; value: string | null }
+  | { fieldId: 'display.statusProgress'; value: SessionStatusProgressV1 | null | 'clear' }
+>, setAt: number): State & Readonly<{ sessionAgentStatusV1: SessionAgentStatusV1 }> {
+  const next: SessionAgentStatusV1 = write.fieldId === 'display.statusReason' ? { statusReason: { value: write.value, setAt } }
+    : write.value === 'clear' ? { statusReason: { value: null, setAt }, statusProgress: { value: null, setAt } }
+    : { statusProgress: { value: write.value, setAt } };
+  return { ...agentState, sessionAgentStatusV1: { ...readSessionAgentStatusV1(agentState), ...next } };
+}
+
+/**
+ * The status note and progress to show. `work` is the person's private part, or its compact display
+ * leaf; what the Agent keeps in Agent state counts as well. For each value the newer one wins.
+ */
+export function readSessionAuthoredDisplayV1(work: unknown, agentState?: unknown) {
+  const own = SessionAuthoredDisplayReadSchema.safeParse(work).data ?? {};
+  const agent = readSessionAgentStatusV1(agentState);
+  const reason = agent.statusReason && agent.statusReason.setAt > (own.statusReasonSetAt ?? 0)
+    ? { statusReason: agent.statusReason.value ?? undefined, statusReasonSetAt: agent.statusReason.setAt }
+    : { statusReason: own.statusReason, statusReasonSetAt: own.statusReasonSetAt };
+  const progress = agent.statusProgress && agent.statusProgress.setAt > (own.statusProgressSetAt ?? 0)
+    ? { statusProgress: agent.statusProgress.value ?? undefined, statusProgressSetAt: agent.statusProgress.setAt }
+    : { statusProgress: own.statusProgress, statusProgressSetAt: own.statusProgressSetAt };
+  const value = {
+    ...(reason.statusReason !== undefined ? { statusReason: reason.statusReason } : {}),
+    ...(reason.statusReasonSetAt !== undefined ? { statusReasonSetAt: reason.statusReasonSetAt } : {}),
+    ...(progress.statusProgress !== undefined ? { statusProgress: progress.statusProgress } : {}),
+    ...(progress.statusProgressSetAt !== undefined ? { statusProgressSetAt: progress.statusProgressSetAt } : {}),
+  };
+  return Object.keys(value).length > 0 ? value : undefined;
 }
 
 /** Content-free explanation attached to the existing Session lifecycle. */

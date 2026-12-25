@@ -7,6 +7,7 @@ import {
   SessionSharedDisplayV1Schema,
   validateSessionDisplayProjectionV1,
 } from './sessionDisplayProjectionV1.js';
+import { readSessionAuthoredDisplayV1, writeSessionAgentStatusV1 } from './sessionDisplaySchemasV1.js';
 
 describe('Session semantic display', () => {
   it.each([
@@ -68,6 +69,35 @@ describe('Session semantic display', () => {
     expect(SessionSharedDisplayV1Schema.safeParse({ ...projected.shared, path: '/private' }).success).toBe(false);
     const mixedShared = { ...sharedMetadata, path: '/private' };
     expect(() => projectSessionDisplayV1({ sharedMetadata: mixedShared })).toThrow();
+  });
+
+  it('shows the newer of what the person and the Agent said last', () => {
+    const agentSays = (at: number, value: string | null) => writeSessionAgentStatusV1({ requests: {} }, { fieldId: 'display.statusReason', value }, at);
+    const note = { statusReason: 'By hand', statusReasonSetAt: 20 };
+    expect(agentSays(10, 'Older')).toMatchObject({ requests: {} });
+    expect(readSessionAuthoredDisplayV1(undefined, agentSays(10, 'Waiting'))).toEqual({ statusReason: 'Waiting', statusReasonSetAt: 10 });
+    expect(readSessionAuthoredDisplayV1(note, agentSays(10, 'Older'))).toEqual(note);
+    expect(readSessionAuthoredDisplayV1(note, agentSays(30, 'Newer'))).toEqual({ statusReason: 'Newer', statusReasonSetAt: 30 });
+    expect(readSessionAuthoredDisplayV1(note, agentSays(30, null))).toEqual({ statusReasonSetAt: 30 });
+    // The person cleared after the Agent wrote.
+    expect(readSessionAuthoredDisplayV1({ statusReasonSetAt: 20 }, agentSays(10, 'Older'))).toEqual({ statusReasonSetAt: 20 });
+
+    // Each value has its own time: a newer note leaves the count alone.
+    const counted = writeSessionAgentStatusV1(agentSays(10, 'Older'), { fieldId: 'display.statusProgress', value: { done: 1, total: 3 } }, 12);
+    expect(readSessionAuthoredDisplayV1(note, counted)).toEqual({ ...note, statusProgress: { done: 1, total: 3 }, statusProgressSetAt: 12 });
+    const moved = { statusProgress: { done: 2, total: 3 }, statusProgressSetAt: 15 };
+    expect(readSessionAuthoredDisplayV1(moved, counted)).toMatchObject(moved);
+    const cleared = writeSessionAgentStatusV1(counted, { fieldId: 'display.statusProgress', value: 'clear' }, 40);
+    expect(readSessionAuthoredDisplayV1({ ...note, ...moved }, cleared)).toEqual({ statusReasonSetAt: 40, statusProgressSetAt: 40 });
+
+    // A damaged entry of the Agent never hides the person's own.
+    expect(readSessionAuthoredDisplayV1(note, { sessionAgentStatusV1: { statusReason: 'x' } })).toEqual(note);
+    expect(readSessionAuthoredDisplayV1(undefined, { requests: {} })).toBeUndefined();
+  });
+
+  it('keeps the time of a clear in the row, where the note itself is gone', () => {
+    const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, work: { statusReasonSetAt: 20, statusProgressSetAt: 21 } });
+    expect(projectSessionDisplayV1({ sharedMetadata: { v: 1 }, ownerMetadata }).owner?.work).toEqual({ statusReasonSetAt: 20, statusProgressSetAt: 21 });
   });
 
   it('validates independent content modes and current outer linkage without changing leaf payloads', () => {

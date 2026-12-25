@@ -79,7 +79,7 @@ export function createSessionActionTarget(params: Readonly<{
         && terminalControlServiceability.state === 'recoverable_unservable'
     );
     const deleteOwnerMetadata = ownerSession ? ownerMetadata : readSessionListRenderableOwnerMetadataView(session);
-    const authoredStatus = readSessionAuthoredDisplayV1(deleteOwnerMetadata?.work);
+    const authoredStatus = readSessionAuthoredDisplayV1(deleteOwnerMetadata?.work, ownerSession?.agentState);
     const hasReadableOwnerMetadataWithoutTerminalLifecycle = deleteOwnerMetadata !== null
         && terminalControlServiceability == null;
     const contentAvailability = readSessionContentAvailability(session);

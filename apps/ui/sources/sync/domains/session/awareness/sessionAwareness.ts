@@ -121,6 +121,7 @@ export function createUiSessionAwarenessInput(
             : pendingSource ? readSessionListPresentationPendingObservedAt(pendingSource)
                 : deriveLatestPendingRequestObservedAtFromSession(session as Session, []),
     });
+    const agentState = source ? source.pending.agentState : hydrated ? session.agentState : null;
     const lifecycle = { ...components.lifecycle,
         latestReadyEventAtMs: source?.lifecycle.latestReadyEventAt ?? session.latestReadyEventAt,
         processTerminalState: (source ? source.lifecycle.lifecycleStateReason : session.lifecycleStateReason)
@@ -133,12 +134,12 @@ export function createUiSessionAwarenessInput(
         nowMs,
         title: options.includeTitle === false ? undefined : readSessionDisplayTitleField({ metadata }).value ?? metadata?.name,
         ...components,
-        runtime: { ...components.runtime, workStatus: readSessionRuntimeWorkStatusV1(source ? source.pending.agentState : hydrated ? session.agentState : null) },
+        runtime: { ...components.runtime, workStatus: readSessionRuntimeWorkStatusV1(agentState) },
         lifecycle,
         runtimeIssue: session.lastRuntimeIssue,
         content: toAwarenessContentAvailability(contentAvailability, contentSubject.encryptionMode),
         ...(contentAvailability === 'update_required' ? { contentReadFailure: contentAvailability } : {}),
-        ...readSessionAuthoredDisplayV1(ownerWork),
+        ...readSessionAuthoredDisplayV1(ownerWork, options.includeWork === false ? null : agentState),
         turnRetry: source ? source.metadata?.sessionTurnProgressV1 ?? source.metadataFallback?.sessionTurnProgressV1
             : session.metadata?.sessionTurnProgressV1,
         viewerUnread: session.viewer?.attention.reasons.includes('unread'),

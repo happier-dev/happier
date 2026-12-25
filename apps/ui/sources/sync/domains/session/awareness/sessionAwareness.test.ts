@@ -5,6 +5,8 @@ import { buildSessionListRenderableFromSession } from '../listing/sessionListRen
 import { createSessionListPresentationSource } from '../listing/sessionListRenderableSessionProjection';
 import { projectUiSessionAwareness } from './sessionAwareness';
 import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { writeSessionAgentStatusV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { resolveSessionPersonalAttentionForViewer } from '../readState/sessionViewerAttention';
 
@@ -69,6 +71,28 @@ describe('UI Session awareness acquisition adapter', () => {
         expect(projectUiSessionAwareness(newerRow, 1_001, { presentationSource: newerSource }))
             .not.toHaveProperty('workStatus');
     });
+    it.each(['opened', 'row'] as const)("shows the status note a Session's own process keeps for its person (%s)", shape => {
+        const opened = (work: object, agentState: object | null) => createSessionFixture({ encryptionMode: 'plain', active: true, activeAt: 1_000,
+            agentStateVersion: 4, agentState, metadata: { path: '/work', host: 'host', work } });
+        const shown = (session: ReturnType<typeof opened>) => {
+            const row = buildSessionListRenderableFromSession(session, undefined, []);
+            const subject = shape === 'opened' ? session : row;
+            const { nowLine, nowLineKind, progress } = projectUiSessionAwareness(subject, 1_001,
+                shape === 'opened' ? undefined : { presentationSource: createSessionListPresentationSource(row, { baseSession: session }) });
+            const { canClearStatus } = createSessionActionTarget({ session: subject,
+                ownerSession: session, serverId: 'home' });
+            return { nowLine, nowLineKind, progress: progress && [progress.done, progress.total], canClearStatus };
+        };
+        const agentState = writeSessionAgentStatusV1(writeSessionAgentStatusV1({ requests: {} },
+            { fieldId: 'display.statusReason', value: 'Waiting for the build' }, 20),
+            { fieldId: 'display.statusProgress', value: { done: 1, total: 3 } }, 20);
+        expect(shown(opened({}, agentState))).toEqual({ nowLine: 'Waiting for the build', nowLineKind: 'note', progress: [1, 3], canClearStatus: true });
+        expect(shown(opened({ statusReason: 'By hand', statusReasonSetAt: 30 }, agentState)))
+            .toEqual({ nowLine: 'By hand', nowLineKind: 'note', progress: [1, 3], canClearStatus: true });
+        expect(shown(opened({ statusReasonSetAt: 30, statusProgressSetAt: 30 }, agentState))).toMatchObject({ canClearStatus: false });
+        expect(shown(opened({ statusReasonSetAt: 30, statusProgressSetAt: 30 }, agentState)).nowLine).toBeUndefined();
+    });
+
     it('keeps canonical current work in the compact row without retaining work history', () => {
         const task = { id: 'task', kind: 'task' as const, origin: 'happier' as const,
             status: 'blocked' as const, statusReason: 'blocked' as const, title: 'Current task', updatedAt: 100 };

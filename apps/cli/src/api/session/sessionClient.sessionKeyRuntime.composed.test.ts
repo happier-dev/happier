@@ -3,6 +3,7 @@ import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
+import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -310,16 +311,35 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(readStoredCredentialsMock).not.toHaveBeenCalled();
     });
 
-    it.each(cases)("tells its Agent that its person's private values weren't saved, for $name", async guest => {
-        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
-        const { client, tuplePatches } = createGuestClient(guest, []);
+    it.each(cases)("keeps its Agent's status note and progress where the Session key reaches, for $name", async guest => {
+        let version = 2;
+        let stored = guest.raw({ metadataVersion: 4, agentStateVersion: 2 });
+        fetchSessionByIdCompatMock.mockImplementation(async () => ({ ...stored, agentStateVersion: version }));
+        const { client, tuplePatches } = createGuestClient(guest, Array.from({ length: 4 }, () => () => {
+            version += 1;
+            stored = { ...stored, agentState: tuplePatches().at(-1)!.agentState.ciphertext };
+            return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 4 }, agentState: { version } };
+        }));
         const run = await openAgentTools(client, savedByOwnProcess);
-        for (const [actionId, input] of [['session.status.set_reason', { reason: 'Waiting' }], ['session.status.set_reason', { reason: null }],
-            ['session.status.set_progress', { progress: { done: 1, total: 2 } }], ['session.status.clear', {}]] as const) {
-            expect(await run(actionId, input), actionId).toMatchObject({ ok: false, errorCode: 'session_field_not_saved', effectAttempted: false,
-                error: expect.stringContaining('App') });
+        const shown = () => {
+            const state = guest.openAgentState(String(stored.agentState));
+            expect(state).toMatchObject({ requests: {} });
+            const { statusReason, statusProgress } = readSessionAuthoredDisplayV1(undefined, state) ?? {};
+            return { statusReason, statusProgress };
+        };
+        const progress = { done: 1, total: 2 };
+        expect(await run('session.status.set_reason', { reason: 'Waiting' })).toMatchObject({ ok: true, result: { reason: 'Waiting' } });
+        expect(shown()).toEqual({ statusReason: 'Waiting', statusProgress: undefined });
+        expect(await run('session.status.set_progress', { progress })).toMatchObject({ ok: true, result: { progress } });
+        expect(shown()).toEqual({ statusReason: 'Waiting', statusProgress: progress });
+        expect(await run('session.status.set_reason', { reason: null })).toMatchObject({ ok: true, result: { reason: null } });
+        expect(shown()).toEqual({ statusReason: undefined, statusProgress: progress });
+        expect(await run('session.status.clear', {})).toMatchObject({ ok: true, result: { progress: null } });
+        expect(shown()).toEqual({ statusReason: undefined, statusProgress: undefined });
+        for (const patch of tuplePatches()) {
+            expect(patch.ownerMetadata).toEqual(guest.ownerEnvelope);
+            expect(guest.openAgentState(patch.sharedMetadata.ciphertext ?? '')).toEqual(SHARED);
         }
-        expect(tuplePatches()).toEqual([]);
     });
 
     it("keeps the daemon's no, and never writes for another Session", async () => {

@@ -1573,6 +1573,7 @@ const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
   statusReason: z.optional(z.string()),
   statusReasonSetAt: z.optional(TimestampSchema),
   statusProgress: z.optional(SessionStatusProgressV1Schema),
+  statusProgressSetAt: z.optional(TimestampSchema),
   bot: z.optional(SessionBotV1Schema),
   createdAsBot: z.optional(z.literal(true)),
   memoryEnabled: z.optional(z.boolean()),

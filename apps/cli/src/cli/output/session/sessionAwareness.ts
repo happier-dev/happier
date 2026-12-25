@@ -161,7 +161,7 @@ function buildCliSessionAwarenessInputFromPresentationV1(
     ...(row.managedSessions !== undefined ? { managedSessions: row.managedSessions } : {}),
     ...(row.pendingReviewRuns !== undefined ? { pendingReviewRuns: row.pendingReviewRuns } : {}),
     title: readText(summary?.text) ?? readText(metadata?.name),
-    ...readSessionAuthoredDisplayV1(metadata?.work),
+    ...readSessionAuthoredDisplayV1(metadata?.work, params.agentState?.value),
     turnRetry: metadata?.sessionTurnProgressV1,
     viewerUnread: row.viewer?.attention.reasons.includes('unread'),
     runtimeIssue: row.lastRuntimeIssue,

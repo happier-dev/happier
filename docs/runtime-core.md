@@ -1047,9 +1047,10 @@ that Session, it admits the Action and answers `session_field_saved_by_own_proce
 the Session's process then saves the field with the Session key. Without the person's
 sign-in the daemon only applies the Off and Ask choices their start brought, which it
 forgets when it restarts. The process then applies its own Action rules to its own
-Session. Only the title and the Bot face are in the part this key can write. Every
-other field gets `session_field_not_saved`, also the Bot mark, which keeps the person's
-private memory choice.
+Session. The title and the Bot face are in the shared part, which this key can write.
+The status note and progress go into Agent state (`sessionAgentStatusV1`), which the
+Home gives only to the Session's owner. Every other field gets `session_field_not_saved`,
+also the Bot mark, which keeps the person's private memory choice.
 
 In 0.3 development, an Agent can declare `sessions.forkWorkspace: 'source'`
 when its native fork retains the source workspace. Auto selects Replay for
@@ -3414,12 +3415,21 @@ its running work items.
 In 0.3 development source, `session.status.set_reason {reason}` edits the current
 Session's explanatory annotation through the registered `display.statusReason`
 field. Its binding writes `work.statusReason` and records when the note changes
-through the metadata CAS. Passing `null` clears the note and its timestamp.
+through the metadata CAS. Passing `null` clears the note and keeps the time of the
+clear in `work.statusReasonSetAt`. Progress has its own time, `work.statusProgressSetAt`.
 Host-stamped Session caller context fixes the source Session for this Action.
 `session.status.set_progress` writes an authored `{done,total,label?}` count to
 the same owner. `session.status.clear` clears both the note and authored count
 in one metadata update. Both Actions take an exact `sessionId` from a user or
 plugin, or use the host's current Session for an Agent.
+
+Where the Agent's computer has no key to the private part, these values are in Agent
+state instead, each with its time. `readSessionAuthoredDisplayV1` reads both places and
+shows the newer value; the App and the CLI use only that reader. The compact list answer
+has no Agent state. In a browser and on the desktop the visible rows load their Sessions
+anyway and show the Agent's note. A phone's row shows it once the Session was opened, and
+leaves it out again when Agent state changes afterwards.
+The times come from two computers, so a clock that is far off can pick the older value.
 
 Readable awareness chooses the now line from the note, active task, or current
 goal, in that order. Progress comes from the authored count, task list, or

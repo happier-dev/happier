@@ -7,6 +7,7 @@ import {
   SessionAwarenessProjectionV1Schema,
   type AccountRecipientEnvelopeReadiness,
 } from '@happier-dev/protocol';
+import { writeSessionAgentStatusV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { encodeBase64 } from '@/api/encryption';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
@@ -41,6 +42,15 @@ describe('projectCliSessionAwarenessV1', () => {
     expect(whilePending.operational.reasons).not.toContain('ready');
     expect(whilePending.runningWorkCount).toBeUndefined();
     expect(project(row, NOW_MS + 1_000).operational.primary).toBe('ready');
+  });
+
+  it("shows the status note a Session's own process keeps in Agent state", () => {
+    const show = (metadata: object) => projectCliSessionAwarenessV1({ credentials: tokenOnlyCredentials, nowMs: NOW_MS,
+      accountEncryption: createAccountEncryptionCurrentnessFixture(),
+      row: createSessionRecordFixture({ id: 'guest', encryptionMode: 'plain', metadata: JSON.stringify(metadata), active: true, activeAt: NOW_MS }),
+      agentState: { observedAtMs: NOW_MS, value: writeSessionAgentStatusV1({}, { fieldId: 'display.statusReason', value: 'Waiting' }, 20) } }).nowLine;
+    expect(show({})).toBe('Waiting');
+    expect(show({ work: { statusReason: 'By hand', statusReasonSetAt: 30 } })).toBe('By hand');
   });
 
   it('shows the current blocking usage issue specifically with recovery disabled', () => {

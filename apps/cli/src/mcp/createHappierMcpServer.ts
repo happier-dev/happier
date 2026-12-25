@@ -97,6 +97,7 @@ import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/run
 import { readCurrentRunnerAgentStartPolicyV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+import { writeSessionAgentStatusV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { ConnectedAccountAuthenticationActionPorts, CredentialedConnectedAccountAuthenticationHost } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 
@@ -382,7 +383,7 @@ function createHappierMcpToolRuntime(
     readSessionWakeAvailable: () => isSessionWakeControlAvailable(client),
     readServerFeaturesSnapshot: () => client.getServerFeaturesSnapshot?.(),
   });
-  /** The Session's own process writes its shared record with the Session key. */
+  /** The Session's own process writes its shared record and Agent state with the Session key. */
   const sessionStateFieldSet: NonNullable<ActionExecutorDeps['sessionStateFieldSet']> = async (write) => {
     const { sessionId, value, fieldId } = write;
     const normalizedSessionId = String(sessionId ?? '').trim();
@@ -397,6 +398,14 @@ function createHappierMcpToolRuntime(
     }
 
     try {
+      if ((write.fieldId === 'display.statusReason' || write.fieldId === 'display.statusProgress')
+        && client.updateAgentState && client.hasOwnerMetadataAuthority?.() === false) {
+        // The person's private part, where these are kept otherwise, can't be opened here.
+        const setAt = Date.now();
+        await client.updateAgentState(state => writeSessionAgentStatusV1(state, write, setAt));
+        return { ok: true as const, sessionId: normalizedSessionId,
+          ...(write.fieldId === 'display.statusReason' ? { reason: write.value } : { progress: write.value === 'clear' ? null : write.value }) };
+      }
       const result = await writeMcpSessionStateFieldMetadata({
         client,
         write,
