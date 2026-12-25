@@ -286,7 +286,7 @@ describe('machineFileBrowser across an Account change on one Home', () => {
     async function signIn(accountId: string) {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-        const credentials = { token: createAccountTokenForTests(accountId) };
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true, signInId: accountId }) };
         expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.serverId }, credentials)).toBe(true);
         return credentials;
     }
@@ -357,12 +357,15 @@ describe('machineFileBrowser across an Account change on one Home', () => {
         vi.resetModules();
         const browser = await import('./machineFileBrowser');
         const { entries } = await readOpsMocks();
-        const original = await signIn('browser-account-refresh');
+        await signIn('browser-account-refresh');
         entries.mockResolvedValueOnce(listing('kept.txt'));
         await browser.listMachineFileBrowserDirectoryEntries(directory);
 
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const refreshed = { token: original.token.replace(/\.[^.]*$/, '.refreshed-signature') };
+        const { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        // A Home renews a sign-in by issuing the same claims with a new lifetime.
+        const refreshed = { token: createAccountTokenForTests('browser-account-refresh', { currentAccount: true,
+            signInId: 'browser-account-refresh', expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }) };
         expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.serverId }, refreshed)).toBe(true);
 
         expect(browser.getCachedMachineFileBrowserEntries(directory)?.[0]?.name).toBe('kept.txt');

@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { setImmediate } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { AccountEncryptionMaterialUnavailableError } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { bindSocketErrorToRealtimeStore } from '@/sync/runtime/connectivity/bindSocketErrorToRealtimeStore';
@@ -41,7 +42,7 @@ afterAll(async () => {
 async function boot() {
     const boundary = createSocketIoBoundaryStub();
     io.mockReturnValue(boundary.socket);
-    const credentials = { token: 'handler-test-token' };
+    const credentials = { token: createAccountTokenForTests('handler-account') };
     apiSocket.initialize({ endpoint, token: credentials.token,
         request: createServerFetchAtEndpoint({ endpointUrl: endpoint, credentials }) }, null);
     await vi.waitFor(() => expect(boundary.socket.connected).toBe(true));

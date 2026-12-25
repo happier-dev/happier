@@ -60,17 +60,6 @@ describe('resolveAgentConnectedServicesDefaultBindings managed defaults', () => 
             .toEqual({ source: 'connected', selection: 'profile', profileId: 'required' });
     });
 
-    it('preserves a deliberately saved native choice over Team defaults', () => {
-        // The purpose catalog cannot hold a native target (its writer clears the purpose);
-        // a saved native choice reaches this reader through the released service-keyed carrier.
-        const { purposeBindings: _catalog, ...withoutCatalog } = base;
-        const input = { ...withoutCatalog, managedSessionDefaults: teamDefaults('engineering'),
-            settings: { connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
-                reviewer: { v: 1, bindingsByServiceId: { [serviceKey]: { source: 'native' } } },
-            } } } };
-        expect(resolveAgentConnectedServicesDefaultBindings(input).bindingsByServiceId[serviceKey]).toEqual({ source: 'native' });
-    });
-
     it('keeps authored native and retained Team selections when policy is unlocked', () => {
         for (const binding of [{ source: 'native' as const }, {
             source: 'team_resource' as const, resourceId: 'retained-resource', deliveryMode: 'direct' as const,

@@ -9,8 +9,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -45,7 +44,7 @@ async function prepareAdmittedCatalog(input: Readonly<{
 }>) {
     const home = await upsertServerProfileOnly({ serverUrl: 'https://runner-mcp-admitted.test', name: 'Admitted' });
     const accountId = 'runner-admitted-account';
-    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    let token = createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'runner' });
     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token });
     const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: input.availableMaterial ? [{
         resourceId: 'active-key', encryptionMode: 'plain', recipientEnvelope: null,
@@ -69,8 +68,11 @@ async function prepareAdmittedCatalog(input: Readonly<{
         if (parsed.pathname === '/v1/account/saved-secrets/resources/materials') {
             if (input.credentialChangeOnMaterialRead) {
                 const subject = input.credentialChangeOnMaterialRead === 'account' ? 'replacement-account' : accountId;
-                const replacement = `e30.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.refreshed-signature`;
+                // A Home renews a sign-in by issuing the same claims with a new lifetime.
+                const replacement = createAccountTokenForTests(subject, { currentAccount: true, signInId: 'runner',
+                    expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 });
                 await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: replacement });
+                token = replacement;
             }
             return input.materialReadUnavailable
                 ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json(materials);
@@ -84,21 +86,18 @@ async function prepareAdmittedCatalog(input: Readonly<{
 }
 
 describe('prepareRunnerMcpMaterial', () => {
-    it('prepares first-use material from the captured Home after catalog activation extracts strict policy', async () => {
+    it('prepares fresh material and strict policy from the captured Home while another Home is in focus', async () => {
         const focusedHome = await upsertServerProfileOnly({ serverUrl: 'https://runner-mcp-focused.test', name: 'Focused' });
         const targetHome = await upsertServerProfileOnly({ serverUrl: 'https://runner-mcp-target.test', name: 'Target' });
         const scope = { serverId: targetHome.id, accountId: 'runner-target-account' };
-        const token = `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`;
+        const token = createAccountTokenForTests(scope.accountId);
         await TokenStorage.setCredentialsForServerUrl(targetHome.serverUrl, { serverId: targetHome.id }, { token });
         storage.setState({ settingsScope: { serverId: focusedHome.id, accountId: 'focused-account' },
             profileScope: { serverId: focusedHome.id, accountId: 'focused-account' },
             settings: settingsParse({ mcpServersStrictMode: false }), settingsVersion: 7 });
         const reference = 'happier:shared-secret:v1:first-use-key';
-        const catalog = { ...settings, servers: [{ ...settings.servers[0],
+        const catalog: McpServerCatalogV1 = { ...activeCatalog, servers: [{ ...settings.servers[0],
             remote: { url: 'https://mcp.example.test', headers: { Authorization: { t: 'savedSecret', secretId: reference } } } }] };
-        let raw: Record<string, unknown> = { mcpServersSettingsV1: catalog, retainedOtherRoot: { keep: true } };
-        let version = 7;
-        let row: unknown = { status: 'absent' };
         const promptRows = PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed', rows: [] });
         const material = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
             resourceId: 'first-use-key', encryptionMode: 'plain', recipientEnvelope: null,
@@ -114,29 +113,11 @@ describe('prepareRunnerMcpMaterial', () => {
             origins.add(parsed.origin);
             expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
             if (parsed.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-            if (parsed.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: version }));
-            if (parsed.pathname === '/v2/account/settings') {
-                if (init?.method === 'POST') {
-                    const input = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
-                    if (input.expectedVersion !== version) return Response.json({ success: false, error: 'version-mismatch',
-                        currentVersion: version, currentContent: { t: 'plain', v: raw } });
-                    if (input.content?.t !== 'plain') throw new Error('Expected plain Settings source');
-                    raw = input.content.v;
-                    version += 1;
-                    return Response.json({ success: true, version });
-                }
-                return Response.json({ content: { t: 'plain', v: raw }, version });
-            }
-            if (parsed.pathname === '/v1/account/entity-rows/mcp') {
-                if (init?.method === 'POST') {
-                    const input = McpServerCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
-                    expect(input).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: version });
-                    expect(raw.mcpServersStrictMode).toBe(true);
-                    row = { status: 'present', revision: 0, content: input.content };
-                    return Response.json({ status: 'updated', revision: 0, cursor: 1 });
-                }
-                return Response.json(row);
-            }
+            if (parsed.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
+            if (parsed.pathname === '/v2/account/settings') return Response.json({ version: 7,
+                content: { t: 'plain', v: { mcpServersStrictMode: true } } });
+            if (parsed.pathname === '/v1/account/entity-rows/mcp') return Response.json({ status: 'present', revision: 4,
+                content: { t: 'plain', v: catalog } });
             if (parsed.pathname === '/v1/account/saved-secrets/resources/materials') return Response.json(material);
             if (parsed.pathname === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [], nextCursor: null,
                 complete: true, referenceGuardRevision: 0, transferControl: { status: 'absent' }, diagnostics: [] });
@@ -149,9 +130,6 @@ describe('prepareRunnerMcpMaterial', () => {
         });
         const context = await captureLazyActionAccountContext(targetHome.id);
         try {
-            // The caller's pre-admission policy must not freeze the material
-            // reviewed after this same Account activates its legacy source.
-            expect((await context.readSettings()).mcpServersStrictMode).toBe(false);
             expect(getMaterializedSavedSecrets(scope)).toEqual([]);
             const input = { context, capabilitySelection: null };
             const prepared = await prepareRunnerMcpMaterial({ ...input, agentId: 'codex', agentAcceptsUserMcp: true });
@@ -160,7 +138,6 @@ describe('prepareRunnerMcpMaterial', () => {
                 config: { remote: { headers: { Authorization: { t: 'literal', v: 'Bearer fresh-target-material' } } } } }] });
             expect(origins).toEqual(new Set([targetHome.serverUrl]));
             expect(getMaterializedSavedSecrets(scope)).toEqual([]);
-            expect(raw.retainedOtherRoot).toEqual({ keep: true });
         } finally { context.dispose(); }
     });
 

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import type { MessageReactionV1, ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
@@ -13,7 +13,9 @@ import {
 
 describe('sessionMessageReactions (E-R-02)', () => {
     const scope = { serverId: 'session-reaction-test-home', accountId: 'acct-1' };
-    const accountLifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+    // Every case starts with a fresh sign-in; the one before it ended with its case.
+    let accountLifetime: ReturnType<typeof captureServerCredentialAccountScopeLifetime>;
+    beforeEach(() => { accountLifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope }); });
     afterEach(() => {
         clearSessionMessageReactions();
     });

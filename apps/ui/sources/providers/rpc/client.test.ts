@@ -95,6 +95,8 @@ describe('provider settings RPC client', () => {
         await expect(describeProviderConnections({ machineId: 'machine-a', serverId: 'server-a' }))
             .rejects.toEqual(createProviderErrorV1('agent_error', {
                 machineId: 'machine-a',
+                // The cause names what failed, never the transport's own words.
+                failureCause: { phase: 'dispatch', errorCode: null, httpStatus: null, errorClass: 'Error' },
             }));
 
         const endpointFailure = createProviderErrorV1('provider_endpoint_unavailable', {
