@@ -130,6 +130,23 @@ describe('Memory daemon/indexer boundary', () => {
     expect(worker.getWorkerStatus()).toMatchObject({ lastTickAtMs: 200, lastInventoryAtMs: 90 });
   });
 
+  it.each([['ready', 'ready'], ['downloading', 'unavailable']] as const)('still answers a status request after the indexer rested with its local model %s', async (runtimeState, reported) => {
+    await seedSession('known', 'chunk');
+    const { worker, enable, publish, settled } = await setup();
+    await enable({ indexMode: 'deep' });
+    publish('idle', true, [], { embeddings: { mode: 'preset', presetId: 'balanced', providerKind: 'local_transformers',
+      modelId: 'Xenova/all-MiniLM-L6-v2', runtimeState, usingFallback: false, lastError: null } });
+    settled();
+    const { registerMachineMemoryRpcHandlers } = await import('@/api/machine/rpcHandlers.memory');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    const handlers = new Map<string, (raw: unknown) => Promise<unknown>>();
+    registerMachineMemoryRpcHandlers({ memoryWorker: worker,
+      // Only the registration seam of the RPC transport.
+      rpcHandlerManager: { registerHandler: (method: string, handler: (raw: unknown) => Promise<unknown>) => { handlers.set(method, handler); } } as never });
+    await expect(handlers.get(RPC_METHODS.DAEMON_MEMORY_STATUS)!({})).resolves.toMatchObject({
+      activeIndexSearchable: true, embeddingsRuntimeState: reported });
+  });
+
   it('re-indexes transcript revisions of an admitted Session without re-reading its Session or Account currentness', async () => {
     const { createMemoryIndexer } = await import('./memoryIndexer');
     const { normalizeMemorySettings } = await import('@happier-dev/protocol/memory/memorySettings');

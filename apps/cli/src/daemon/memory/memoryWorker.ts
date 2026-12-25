@@ -225,8 +225,9 @@ export async function prepareMemoryWorker(params: Readonly<{
       });
       snapshot = { ...snapshot, worker: { ...snapshot.worker, state: desired.enabled ? 'idle' : 'disabled',
         currentSessionId: null, currentPhase: null, idleGraceUntilMs: null, activeOperations: [] },
-        embeddings: snapshot.embeddings.runtimeState === 'ready' || snapshot.embeddings.runtimeState === 'downloading'
-          ? { ...snapshot.embeddings, runtimeState: 'idle' } : snapshot.embeddings };
+        // The installed model stays usable: the next search loads it again. Only an unfinished download ends here.
+        embeddings: snapshot.embeddings.runtimeState === 'downloading'
+          ? { ...snapshot.embeddings, runtimeState: 'unavailable' } : snapshot.embeddings };
     },
     observeSessions: async ids => {
       const unseen = ids.filter(id => !observedSessionIds.has(id));
