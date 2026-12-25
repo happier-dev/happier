@@ -7394,6 +7394,7 @@ const filesPaneTranslations = { it: {
         noChangedFilesTitle: 'Non è cambiato nulla',
         noChangedFilesReason: 'La copia di lavoro corrisponde all’ultimo commit.',
         rootErrorTitle: ({ machine }) => `Impossibile elencare i file su ${machine}`,
+        rootMissingTitle: ({ machine }) => `Questa cartella non esiste più su ${machine}`,
         rootErrorTitleUnnamed: 'Impossibile elencare i file',
         workspaceUnavailableReason: 'Happier non riesce a raggiungere questi file da qui.',
         managedStoppedTitle: ({ workspace }) => `${workspace} è fermo`,

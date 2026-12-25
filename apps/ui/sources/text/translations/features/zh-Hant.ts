@@ -7303,6 +7303,7 @@ const filesPaneTranslations = { 'zh-Hant': {
         noChangedFilesTitle: '沒有任何變更',
         noChangedFilesReason: '工作副本與最近一次提交一致。',
         rootErrorTitle: ({ machine }) => `無法列出 ${machine} 上的檔案`,
+        rootMissingTitle: ({ machine }) => `此資料夾已不在 ${machine} 上`,
         rootErrorTitleUnnamed: '無法列出檔案',
         workspaceUnavailableReason: 'Happier 無法從這裡存取這些檔案。',
         managedStoppedTitle: ({ workspace }) => `${workspace} 已停止`,

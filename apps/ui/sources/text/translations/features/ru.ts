@@ -7418,6 +7418,7 @@ const filesPaneTranslations = { ru: {
         noChangedFilesTitle: 'Ничего не изменилось',
         noChangedFilesReason: 'Рабочая копия совпадает с последним коммитом.',
         rootErrorTitle: ({ machine }) => `Не удалось получить список файлов на ${machine}`,
+        rootMissingTitle: ({ machine }) => `Этой папки больше нет на ${machine}`,
         rootErrorTitleUnnamed: 'Не удалось получить список файлов',
         workspaceUnavailableReason: 'Happier не может получить доступ к этим файлам отсюда.',
         managedStoppedTitle: ({ workspace }) => `${workspace} остановлен`,

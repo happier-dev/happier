@@ -7410,6 +7410,7 @@ const filesPaneTranslations = { pl: {
         noChangedFilesTitle: 'Nic się nie zmieniło',
         noChangedFilesReason: 'Kopia robocza odpowiada ostatniemu commitowi.',
         rootErrorTitle: ({ machine }) => `Nie udało się wyświetlić plików na ${machine}`,
+        rootMissingTitle: ({ machine }) => `Ten folder już nie istnieje na ${machine}`,
         rootErrorTitleUnnamed: 'Nie udało się wyświetlić plików',
         workspaceUnavailableReason: 'Happier nie może stąd uzyskać dostępu do tych plików.',
         managedStoppedTitle: ({ workspace }) => `${workspace} jest zatrzymany`,

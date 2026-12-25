@@ -7343,6 +7343,7 @@ const filesPaneTranslations = { ja: {
         noChangedFilesTitle: '変更はありません',
         noChangedFilesReason: '作業コピーは最新のコミットと一致しています。',
         rootErrorTitle: ({ machine }) => `${machine} のファイルを一覧できませんでした`,
+        rootMissingTitle: ({ machine }) => `このフォルダは ${machine} 上に存在しません`,
         rootErrorTitleUnnamed: 'ファイルを一覧できませんでした',
         workspaceUnavailableReason: 'Happier はここからこれらのファイルにアクセスできません。',
         managedStoppedTitle: ({ workspace }) => `${workspace} は停止しています`,

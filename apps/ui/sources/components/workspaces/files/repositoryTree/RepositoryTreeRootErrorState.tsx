@@ -3,6 +3,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { CheckoutUnreachableState, resolveCheckoutReadPresence, useAnnouncedCheckoutMachine, useCheckoutReachability, type CheckoutMachineScope } from '@/components/workspaces/reachability/checkoutReachability';
 import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { ManagedWorkspaceStoppedState } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
+import { useCheckoutFolderMissingSaidAbove } from '@/components/workspaces/reachability/checkoutFolderMissing';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { t } from '@/text';
 
@@ -20,6 +21,7 @@ export function RepositoryTreeRootErrorState(props: Readonly<{
     const announcedMachine = useAnnouncedCheckoutMachine();
     const machineScope = props.machineScope ?? announcedMachine;
     const reachability = useCheckoutReachability(machineScope);
+    const folderMissingSaidAbove = useCheckoutFolderMissingSaidAbove();
     // A cold controller has not answered presence yet, so no listing was attempted.
     const presence = props.kind === 'unavailable' ? resolveCheckoutReadPresence(reachability, machineScope != null) : null;
     if (presence === 'unreachable') {
@@ -33,7 +35,10 @@ export function RepositoryTreeRootErrorState(props: Readonly<{
         return <ManagedWorkspaceStoppedState testID="repository-tree-root-error" workspaceName={props.machineName ?? null}
             reason={t('files.pane.managedStoppedReason')} workspaceScope={props.workspaceScope ?? null} onStarted={props.onRetry} />;
     }
-    const reason = props.kind === 'unavailable'
+    const folderMissing = props.kind !== 'unavailable' && props.error === 'root_not_found';
+    const missingOn = folderMissing && !folderMissingSaidAbove ? props.machineName : null;
+    // The sentence is said once: in this title, or by the page above.
+    const reason = missingOn || (folderMissing && folderMissingSaidAbove) ? undefined : props.kind === 'unavailable'
         ? t('files.pane.workspaceUnavailableReason')
         : resolveFilesystemErrorReason(props.error);
 
@@ -41,7 +46,10 @@ export function RepositoryTreeRootErrorState(props: Readonly<{
         testID="repository-tree-root-error"
         kind={props.kind ?? 'error'}
         iconName="folder"
-        title={props.machineName
+        size={folderMissing && folderMissingSaidAbove ? 'line' : undefined}
+        title={missingOn
+            ? t('files.pane.rootMissingTitle', { machine: missingOn })
+            : props.machineName
             ? t('files.pane.rootErrorTitle', { machine: props.machineName })
             : t('files.pane.rootErrorTitleUnnamed')}
         reason={reason}

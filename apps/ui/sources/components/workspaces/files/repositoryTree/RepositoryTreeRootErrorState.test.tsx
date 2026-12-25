@@ -51,6 +51,15 @@ describe('RepositoryTreeRootErrorState recovery', () => {
         expect(screen.findAllByTestId('repository-tree-root-error-action')).toHaveLength(0);
     });
 
+    it('says the folder is gone and where, and never says so for a computer that is out of reach', async () => {
+        const missing = await renderScreen(<RepositoryTreeRootErrorState error="root_not_found" machineName="devbox" onRetry={vi.fn()} />);
+        expect(missing.getTextContent()).toContain(t('files.pane.rootMissingTitle', { machine: 'devbox' }));
+        expect(missing.getTextContent()).not.toContain(t('files.pane.rootErrorTitle', { machine: 'devbox' }));
+        const unreachable = await renderScreen(<RepositoryTreeRootErrorState error="MACHINE_RPC_UNREACHABLE" machineName="devbox" onRetry={vi.fn()} />);
+        expect(unreachable.getTextContent()).toContain(t('errors.networkError'));
+        expect(unreachable.getTextContent()).not.toContain(t('files.pane.rootMissingTitle', { machine: 'devbox' }));
+    });
+
     it('keeps retry available for a transient timeout', async () => {
         const retry = vi.fn();
         const screen = await renderScreen(<RepositoryTreeRootErrorState error="MACHINE_RPC_TIMEOUT" onRetry={retry} />);

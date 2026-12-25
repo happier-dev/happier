@@ -17,6 +17,8 @@ import {
 installSessionFilesViewBoundaries();
 await prepareSessionFilesViewTestkit();
 const { WorkspaceLocalChangesBody } = await import('./WorkspaceLocalChangesBody');
+const { CheckoutFolderMissingScope } = await import('@/components/workspaces/reachability/checkoutFolderMissing');
+const { RepositoryTreeRootErrorState } = await import('@/components/workspaces/files/repositoryTree/RepositoryTreeRootErrorState');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
@@ -127,6 +129,32 @@ describe('WorkspaceLocalChangesBody', () => {
         expect(screen.findHostByTestId(retainedAnswer)).toBeNull();
         expect(screen.findHostByTestId('workspace-local-changes-files')).not.toBeNull();
         expect(currentFixture.storage.getState().getWorkspaceScmSnapshotError(currentFixture.scope)).toBeNull();
+    });
+
+    it.each([
+        ['ROOT_NOT_FOUND', true],
+        ['BACKEND_UNAVAILABLE', false],
+    ] as const)('after the computer answers %s, says the folder is gone: %s, once with a page above it', async (errorCode, missing) => {
+        const rootPath = `/repo/${errorCode}`;
+        const currentFixture = await createSessionFilesViewFixture({ rootPath, rpc: request =>
+            request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { success: false, errorCode, error: 'refused' } : undefined });
+        fixture = currentFixture;
+        const { scope } = currentFixture;
+        const sentence = t('files.pane.rootMissingTitle', { machine: '' }).trim();
+        const times = (text: string) => text.split(sentence).length - 1;
+        const alone = await currentFixture.render(<WorkspaceLocalChangesBody scope={scope} />);
+        await vi.waitFor(() => expect(alone.findHostByTestId('workspace-local-changes-error')).not.toBeNull());
+        expect(times(alone.getTextContent())).toBe(missing ? 1 : 0);
+        expect(alone.getTextContent().includes(t('projects.localChanges.unavailable'))).toBe(!missing);
+        await act(async () => alone.unmount());
+
+        const page = await currentFixture.render(<CheckoutFolderMissingScope scope={scope}>
+            <WorkspaceLocalChangesBody scope={scope} />
+            <RepositoryTreeRootErrorState error={missing ? 'root_not_found' : 'EACCES'} machineName="devbox" onRetry={() => {}} />
+        </CheckoutFolderMissingScope>);
+        await vi.waitFor(() => expect(page.findHostByTestId('workspace-local-changes-error')).not.toBeNull());
+        expect(times(page.getTextContent())).toBe(missing ? 1 : 0);
+        expect(page.findHostByTestId('project-checkout-folder-missing') !== null).toBe(missing);
     });
 
     it('says a stopped workspace is stopped instead of reporting unreadable changes', async () => {

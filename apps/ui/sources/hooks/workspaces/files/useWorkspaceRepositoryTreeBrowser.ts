@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 
 import { workspaceGetDirectoryTree } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
@@ -50,8 +49,10 @@ function toLazyEntries(directoryPath: string, entries: readonly RepositoryDirect
 
 function toLazyLoadResult(directoryPath: string, result: ListRepositoryDirectoryEntriesResult): LazyDirectoryTreeLoadResult {
     if (!result.ok) {
-        // A stopped attached workspace keeps its typed refusal so the root state can name it and offer Start (remote workspaces F7).
-        return result.errorCode === MANAGED_POWER_REQUIRED ? { ...result, error: result.errorCode } : result;
+        // The computer's typed cause names the state (a stopped workspace with Start, no access); its message carries raw paths.
+        // The checkout's own folder missing is not the same as a folder inside it.
+        const rootMissing = directoryPath === '' && (result.errorCode === 'ENOENT' || result.errorCode === 'ENOTDIR');
+        return { ...result, error: rootMissing ? 'root_not_found' : result.errorCode ?? result.error };
     }
     return {
         ok: true,

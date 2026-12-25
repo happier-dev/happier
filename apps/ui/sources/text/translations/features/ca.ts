@@ -7386,6 +7386,7 @@ const filesPaneTranslations = { ca: {
         noChangedFilesTitle: 'No ha canviat res',
         noChangedFilesReason: 'La còpia de treball coincideix amb l’últim commit.',
         rootErrorTitle: ({ machine }) => `No s’han pogut llistar els fitxers a ${machine}`,
+        rootMissingTitle: ({ machine }) => `Aquesta carpeta ja no existeix a ${machine}`,
         rootErrorTitleUnnamed: 'No s’han pogut llistar els fitxers',
         workspaceUnavailableReason: 'Happier no pot accedir a aquests fitxers des d’aquí.',
         managedStoppedTitle: ({ workspace }) => `${workspace} està aturat`,

@@ -7380,6 +7380,7 @@ const filesPaneTranslations = { pt: {
         noChangedFilesTitle: 'Nada mudou',
         noChangedFilesReason: 'A cópia de trabalho corresponde ao último commit.',
         rootErrorTitle: ({ machine }) => `Não foi possível listar os arquivos em ${machine}`,
+        rootMissingTitle: ({ machine }) => `Esta pasta não existe mais em ${machine}`,
         rootErrorTitleUnnamed: 'Não foi possível listar os arquivos',
         workspaceUnavailableReason: 'O Happier não consegue acessar estes arquivos daqui.',
         managedStoppedTitle: ({ workspace }) => `${workspace} está parado`,

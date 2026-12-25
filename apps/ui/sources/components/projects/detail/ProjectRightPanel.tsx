@@ -68,6 +68,7 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { ProjectPageV1 } from './projectRouteState';
 import { useActiveServerAccountScope, useProjectAccountRows } from '@/sync/domains/state/storage';
 import { resolveProjectTerminalScope } from './projectTerminalScope';
+import { CheckoutFolderMissingScope } from '@/components/workspaces/reachability/checkoutFolderMissing';
 import { CheckoutReachabilityLine, CheckoutReachabilityScope, useCheckoutReachabilityAnnouncement } from '@/components/workspaces/reachability/checkoutReachability';
 import { ManagedWorkspaceStartOfferedBeside } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
 import { CodeIntelligencePaneTab } from '@/components/workspaces/files/intelligence/CodeIntelligencePaneTab';
@@ -374,7 +375,9 @@ export function ProjectRightSidebarProvider(props: React.PropsWithChildren<Proje
         <View style={stylesheet.body}>
             {props.announceCheckout ? <CheckoutReachabilityLine scope={model.workspaceScope} testID="project-checkout-reachability" /> : null}
             <CheckoutReachabilityScope scope={props.announceCheckout ? model.workspaceScope : undefined}>
-                {props.children}
+                <CheckoutFolderMissingScope scope={props.announceCheckout ? model.workspaceScope : null}>
+                    {props.children}
+                </CheckoutFolderMissingScope>
             </CheckoutReachabilityScope>
         </View>
     </ProjectRightSidebarContext.Provider>;

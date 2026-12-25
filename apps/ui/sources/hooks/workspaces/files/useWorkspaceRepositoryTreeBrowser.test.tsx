@@ -55,6 +55,19 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey });
     });
 
+    it.each([
+        ['a deleted Project folder', '', 'ENOENT', 'root_not_found'],
+        ['a Project folder replaced by a file', '', 'ENOTDIR', 'root_not_found'],
+        ['a deleted folder inside the Project', 'src', 'ENOENT', 'ENOENT'],
+        ['a folder without access', '', 'EACCES', 'EACCES'],
+    ])('keeps the typed cause the computer gave for %s', async (_name, rootDirectoryPath, errorCode, expected) => {
+        const scope = { serverId: 'srv_reload_home', machineId: 'listing-machine', rootPath: `/cause-${errorCode}-${rootDirectoryPath}` };
+        directoryRpc.mockImplementation(async () => ({ success: false, errorCode, error: `${errorCode}: refused, scandir '${scope.rootPath}'` }));
+        const hook = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true, rootDirectoryPath }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().rootError).toBe(expected));
+        await hook.unmount();
+    });
+
     it('reconciles real Write settlements through the transcript reducer and queues edits without guessing shell paths', async () => {
         const scope = { serverId: 'srv_reload_home', machineId: 'write-machine', rootPath: '/write-repo' };
         const sessionId = 'tree-write-stream';

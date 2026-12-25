@@ -92,6 +92,8 @@ export type FilesPaneTranslations = Readonly<{
     noChangedFilesTitle: string;
     noChangedFilesReason: string;
     rootErrorTitle: (params: Readonly<{ machine: string }>) => string;
+    /** The folder itself was renamed or deleted on its computer. */
+    rootMissingTitle: (params: Readonly<{ machine: string }>) => string;
     rootErrorTitleUnnamed: string;
     workspaceUnavailableReason: string;
     managedStoppedTitle: (params: Readonly<{ workspace: string }>) => string;
@@ -324,6 +326,7 @@ export const filesPaneTranslationsEnglish = { en: {
         noChangedFilesTitle: 'Nothing has changed',
         noChangedFilesReason: 'The working copy matches the last commit.',
         rootErrorTitle: ({ machine }) => `Couldn’t list files on ${machine}`,
+        rootMissingTitle: ({ machine }) => `This folder no longer exists on ${machine}`,
         rootErrorTitleUnnamed: 'Couldn’t list files',
         workspaceUnavailableReason: 'Happier can’t reach these files from here.',
         managedStoppedTitle: ({ workspace }) => `${workspace} is stopped`,

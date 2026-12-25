@@ -22,6 +22,7 @@ export function resolveFilesystemErrorReason(error: string | null | undefined): 
     if (error === 'agent_isolation_unavailable') return t('errors.agentIsolationUnavailable');
     if (error === 'MACHINE_RPC_INVALID_RESPONSE') return t('errors.invalidFormat');
     if (error === 'ENOENT') return t('errors.fileNotFound');
+    if (error === 'root_not_found') return t('errors.workspaceFolderMissing');
     // The Machine's Happier does not serve this Action yet (an older daemon): updating it is the recovery.
     if (error === 'unsupported_action') return t('errors.machineActionUnsupported');
     return undefined;

@@ -83,6 +83,7 @@ vi.mock('@/components/sessions/localServices/useServicesOpenInBrowser', () => ({
 }));
 vi.mock('@/components/workspaces/reachability/checkoutReachability', () => ({
     CheckoutReachabilityLine: () => null,
+    useCheckoutReachability: () => ({ unreachable: false, machineName: 'devbox' }),
     CheckoutReachabilityScope: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
 }));
 vi.mock('@/components/workspaces/reachability/ManagedWorkspaceStoppedState', () => ({
@@ -161,6 +162,7 @@ vi.mock('@/sync/domains/state/storage', () => ({
     useWorkspaceRefs: () => [],
     useProjectAccountRows: () => null,
     useActiveServerAccountScope: () => null,
+    useWorkspaceScmSnapshotError: () => null,
 }));
 vi.mock('@/sync/domains/workspaces/projectAccountRows', () => ({
     useProjectAccountWorkspaceRef: () => null,

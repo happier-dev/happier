@@ -7283,6 +7283,7 @@ const filesPaneTranslations = { 'zh-Hans': {
         noChangedFilesTitle: '没有任何更改',
         noChangedFilesReason: '工作副本与最近一次提交一致。',
         rootErrorTitle: ({ machine }) => `无法列出 ${machine} 上的文件`,
+        rootMissingTitle: ({ machine }) => `此文件夹已不在 ${machine} 上`,
         rootErrorTitleUnnamed: '无法列出文件',
         workspaceUnavailableReason: 'Happier 无法从这里访问这些文件。',
         managedStoppedTitle: ({ workspace }) => `${workspace} 已停止`,

@@ -7419,6 +7419,7 @@ const filesPaneTranslations = { fr: {
         noChangedFilesTitle: 'Rien n’a changé',
         noChangedFilesReason: 'La copie de travail correspond au dernier commit.',
         rootErrorTitle: ({ machine }) => `Impossible de lister les fichiers sur ${machine}`,
+        rootMissingTitle: ({ machine }) => `Ce dossier n’existe plus sur ${machine}`,
         rootErrorTitleUnnamed: 'Impossible de lister les fichiers',
         workspaceUnavailableReason: 'Happier ne peut pas accéder à ces fichiers d’ici.',
         managedStoppedTitle: ({ workspace }) => `${workspace} est arrêté`,

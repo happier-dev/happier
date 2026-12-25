@@ -7395,6 +7395,7 @@ const filesPaneTranslations = { de: {
         noChangedFilesTitle: 'Nichts geändert',
         noChangedFilesReason: 'Die Arbeitskopie entspricht dem letzten Commit.',
         rootErrorTitle: ({ machine }) => `Dateien auf ${machine} konnten nicht aufgelistet werden`,
+        rootMissingTitle: ({ machine }) => `Dieser Ordner existiert auf ${machine} nicht mehr`,
         rootErrorTitleUnnamed: 'Dateien konnten nicht aufgelistet werden',
         workspaceUnavailableReason: 'Happier kann diese Dateien von hier aus nicht erreichen.',
         managedStoppedTitle: ({ workspace }) => `${workspace} ist gestoppt`,

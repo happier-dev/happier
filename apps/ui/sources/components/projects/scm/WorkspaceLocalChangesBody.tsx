@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -16,6 +17,7 @@ import { SourceControlUnavailableState } from '@/components/workspaces/scm/state
 import { activeReviewFileKeyForWorkspace } from '@/components/workspaces/scm/review/activeReviewFile';
 import { buildSessionScmSummary, sumChangedLines } from '@/components/sessions/sourceControl/status/statusSummary';
 import { CheckoutUnreachableState, describeCheckoutUnreachable, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
+import { useCheckoutFolderMissingSaidAbove } from '@/components/workspaces/reachability/checkoutFolderMissing';
 import { resolveChangesGlanceFiles } from '@/components/sessions/companion/glances/glanceModels';
 import { WidgetGlanceRow } from '@/components/widgets/glance/WidgetGlanceRow';
 import { DiffStat } from '@/components/workspaces/scm/DiffStat';
@@ -56,6 +58,7 @@ export const WorkspaceLocalChangesBody = React.memo(function WorkspaceLocalChang
     // without one, this body says it with when the state was true.
     const reachability = useCheckoutReachability(props.scope);
     const offline = reachability.unreachable;
+    const folderMissingSaidAbove = useCheckoutFolderMissingSaidAbove();
     // A summary first (lab p-overview HOME): what is not committed and what is not pushed, then one commit
     // box. The files themselves, and choosing among them, belong to Changes, one tap away; only a widget
     // its owner sized tall has the room to list them here.
@@ -94,7 +97,9 @@ export const WorkspaceLocalChangesBody = React.memo(function WorkspaceLocalChang
                 testID={`${testID}-error`}
                 replacesContent
                 kind="error"
-                title={t('projects.localChanges.unavailable')}
+                title={controls.error.errorCode === SCM_OPERATION_ERROR_CODES.ROOT_NOT_FOUND && !folderMissingSaidAbove
+                    ? t('files.pane.rootMissingTitle', { machine: reachability.machineName })
+                    : t('projects.localChanges.unavailable')}
                 diagnosticCode={controls.error.errorCode ?? controls.error.message}
                 action={{ label: t('common.retry'), onPress: () => { void controls.refresh(); } }}
             />
