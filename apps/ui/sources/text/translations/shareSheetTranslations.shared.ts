@@ -117,6 +117,8 @@ export type ShareSheetTranslations = Readonly<{
         guestPreview: Readonly<{ emptyTitle: string; emptyBody: string; publish: string }>;
         /** Who can open it, counting the owner among the people. */
         audience: (params: Readonly<{ people: number; teams: number }>) => string;
+        /** Who can open it while its public link is on. */
+        anyoneWithPublicLink: string;
         shareMenu: string;
         levels: Readonly<{ canUse: string; canComment: string; canEdit: string; admin: string }>;
         help: Readonly<{
@@ -274,6 +276,7 @@ export const shareSheetTranslationsEnglish = { en: {
             summary: { live: 'The live copy. Changes sync for everyone with access.', sealed: 'Sealed to each person’s key. Your Home never sees the content.' },
             guestPreview: { emptyTitle: 'No public link yet', emptyBody: 'Anyone with the link can open a frozen preview of this Work, without an account.', publish: 'Publish a frozen preview' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'person' : 'people'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Only you can open it.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} and ${tl} can open it.` : `${only} can open it.`; },
+            anyoneWithPublicLink: 'Anyone with the public link can open it, without an account.',
             shareMenu: 'Share…',
             levels: { canUse: 'Can use', canComment: 'Can comment', canEdit: 'Can edit', admin: 'Admin' },
             help: {

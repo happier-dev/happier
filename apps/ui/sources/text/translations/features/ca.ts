@@ -19726,6 +19726,7 @@ const shareSheetTranslations = { ca: {
             summary: { live: 'La còpia en directe. Els canvis se sincronitzen per a tothom amb accés.', sealed: 'Segellat amb la clau de cada persona. La teva llar mai no en veu el contingut.' },
             guestPreview: { emptyTitle: 'Encara no hi ha cap enllaç públic', emptyBody: 'Qualsevol amb l’enllaç pot obrir una previsualització congelada d’aquest treball, sense compte.', publish: 'Publica una previsualització congelada' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'persona' : 'persones'}`; const tl = `${teams} ${teams === 1 ? 'equip' : 'equips'}`; if (teams === 0 && people <= 1) return 'Només tu ho pots obrir.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} i ${tl} ho poden obrir.` : `${only} ho poden obrir.`; },
+            anyoneWithPublicLink: 'Qualsevol amb l’enllaç públic ho pot obrir, sense compte.',
             shareMenu: "Comparteix…",
             levels: { canUse: 'Pot fer servir', canComment: 'Pot comentar', canEdit: 'Pot editar', admin: 'Administrar' },
             help: {

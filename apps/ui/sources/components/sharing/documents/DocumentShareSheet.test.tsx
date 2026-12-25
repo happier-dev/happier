@@ -1712,12 +1712,8 @@ describe('DocumentShareSheet', () => {
             expect(screen.findByTestId('document-share-pane:link')).toBeNull();
             const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link'
                 && typeof node.props.onValueChange === 'function');
-            const audience = t('shareSheet.documents.audience', { people: 2, teams: 1 });
-            expect(screen.getTextContent()).toContain(audience);
             await act(async () => { await toggle.props.onValueChange(true); });
             await settle();
-            // Whoever holds the link can open it now, so the sheet stops counting who can.
-            expect(screen.getTextContent()).not.toContain(audience);
             expect(host.signedInRequests.filter(request => request.method === 'POST')).toMatchObject([
                 { body: { artifactId: 'wf-1', lookupId: expect.any(String) } },
             ]);
@@ -1727,6 +1723,40 @@ describe('DocumentShareSheet', () => {
             expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
             expect(host.signedInRequests.filter(request => request.method === 'POST')).toHaveLength(1);
         } finally { await screen.unmount(); }
+    });
+
+    it('says who a public link lets in instead of counting people', async () => {
+        const kind = 'design_preview.v1';
+        host.document = { header: { kind, title: 'Garden' }, body: '{}' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
+        const audience = t('shareSheet.documents.audience', { people: 2, teams: 1 });
+        try {
+            await settle();
+            expect(screen.getTextContent()).toContain(audience);
+            const signedIn = screen.find(node => node.props.testID === 'document-share-signed-in-link'
+                && typeof node.props.onValueChange === 'function');
+            await act(async () => { await signedIn.props.onValueChange(true); });
+            await settle();
+            // Whoever holds the signed-in link can open it now, so the sheet stops counting who can.
+            expect(screen.getTextContent()).not.toContain(audience);
+        } finally { await screen.unmount(); }
+        host.signedInShare = null;
+        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const open = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
+        try {
+            await settle();
+            expect(open.getTextContent()).toContain(t('shareSheet.documents.anyoneWithPublicLink'));
+            expect(open.getTextContent()).not.toContain(audience);
+        } finally { await open.unmount(); }
+        // A link that could not be read leaves open who can open it, so the sheet claims nothing.
+        host.publicListError = 'public_share_forbidden';
+        const unread = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
+        try {
+            await settle();
+            expect(unread.getTextContent()).not.toContain(audience);
+        } finally { await unread.unmount(); }
     });
 
     it('offers the connected Cloud Account only when its source Home enables Cloud links and leaves Home selected without publishing', async () => {
@@ -2398,7 +2428,8 @@ describe('DocumentShareSheet', () => {
         expect(host.signedInShare).toBeNull();
         expect(host.publicRequests.filter(request => request.method === 'DELETE')).toEqual([]);
         expect(host.publicShare).toEqual(guestLink);
-        expect(screen.getTextContent()).toContain(t('shareSheet.documents.signedInLink.off'));
+        // The guest link still opens it, so the row is off without saying that only the people above can.
+        expect(screen.getTextContent()).not.toContain(t('shareSheet.documents.signedInLink.off'));
     });
 
     it('offers the owner link creation in the existing share sheet', async () => {
@@ -2597,8 +2628,9 @@ describe('DocumentShareSheet', () => {
         let cloudScreen = await renderScreen(<CloudLink />);
         try {
             await settle();
-            expect(text(cloudScreen, 'document-share-public-link-served'))
-                .toContain(t('shareSheet.publicLink.servedBy', { name: t('setupOnboarding.relayCloudTitle') }));
+            // Opening Cloud's sealed copy takes as long as its real decryption does.
+            await waitForHomeGovernance(() => expect(text(cloudScreen, 'document-share-public-link-served'))
+                .toContain(t('shareSheet.publicLink.servedBy', { name: t('setupOnboarding.relayCloudTitle') })));
             expect(text(cloudScreen, 'document-share-public-link-frozen')).toBe(t('shareSheet.publicLink.frozenAt', { version: 1, when: '' }));
 
             // The first successful refresh stamps Cloud's copy, and the open sheet shows it without reopening.

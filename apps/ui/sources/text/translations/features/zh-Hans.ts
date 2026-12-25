@@ -19589,6 +19589,7 @@ const shareSheetTranslations = { 'zh-Hans': {
             summary: { live: '实时副本。更改会为所有有权访问的人同步。', sealed: '以每个人的密钥封存。你的 Home 永远看不到内容。' },
             guestPreview: { emptyTitle: '还没有公开链接', emptyBody: '任何拥有链接的人都可以在没有帐户的情况下打开此作品的冻结预览。', publish: '发布冻结预览' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? '个团队' : '个团队'}`; if (teams === 0 && people <= 1) return '只有你能打开。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}和${tl}可以打开。` : `${only}可以打开。`; },
+            anyoneWithPublicLink: '任何拥有公开链接的人都可以打开，无需帐户。',
             shareMenu: "共享…",
             levels: { canUse: '可使用', canComment: '可评论', canEdit: '可编辑', admin: '管理' },
             help: {

@@ -19648,6 +19648,7 @@ const shareSheetTranslations = { es: {
             summary: { live: 'La copia en vivo. Los cambios se sincronizan para todos con acceso.', sealed: 'Sellado con la clave de cada persona. Tu Home nunca ve el contenido.' },
             guestPreview: { emptyTitle: 'Aún no hay enlace público', emptyBody: 'Cualquiera con el enlace puede abrir una vista previa congelada de este trabajo, sin cuenta.', publish: 'Publicar una vista previa congelada' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'persona' : 'personas'}`; const tl = `${teams} ${teams === 1 ? 'equipo' : 'equipos'}`; if (teams === 0 && people <= 1) return 'Solo tú puedes abrirlo.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} y ${tl} pueden abrirlo.` : `${only} pueden abrirlo.`; },
+            anyoneWithPublicLink: 'Cualquiera con el enlace público puede abrirlo, sin cuenta.',
             shareMenu: "Compartir…",
             levels: { canUse: 'Puede usar', canComment: 'Puede comentar', canEdit: 'Puede editar', admin: 'Administrar' },
             help: {

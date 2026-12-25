@@ -19649,6 +19649,7 @@ const shareSheetTranslations = { ja: {
             summary: { live: 'ライブのコピーです。変更はアクセス権を持つ全員に同期されます。', sealed: '各ユーザーの鍵で封印されています。Homeが内容を見ることはありません。' },
             guestPreview: { emptyTitle: '公開リンクはまだありません', emptyBody: 'リンクを持つ人は誰でも、アカウントなしでこの作品の固定プレビューを開けます。', publish: '固定プレビューを公開' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? 'チーム' : 'チーム'}`; if (teams === 0 && people <= 1) return 'あなただけが開けます。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}と${tl}が開けます。` : `${only}が開けます。`; },
+            anyoneWithPublicLink: '公開リンクを知っている人は誰でも、アカウントなしで開けます。',
             shareMenu: "共有…",
             levels: { canUse: '使用可', canComment: 'コメント可', canEdit: '編集可', admin: '管理' },
             help: {

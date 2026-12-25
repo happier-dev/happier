@@ -177,6 +177,11 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const audienceFact = t('shareSheet.documents.audience', {
         people: (controller.model.owner ? 1 : 0) + controller.model.grants.length - teamGrants, teams: teamGrants });
     const settled = !controller.loading && !controller.issue;
+    // The public link adds everyone who holds it, which no count of people covers. Until it is read, nothing is claimed.
+    const publicLinkOn = canManagePublicLink && publicLink.publication !== null;
+    const publicLinkUnknown = canManagePublicLink && (!publicLink.loaded || Boolean(publicLink.error));
+    const accessFact = publicLinkOn ? t(workPreview ? 'shareSheet.documents.guestPreview.emptyBody' : 'shareSheet.documents.anyoneWithPublicLink')
+        : linkOpensIt || publicLinkUnknown ? null : audienceFact;
     const shownFolderSections = settled ? folderSections : NO_SECTIONS;
     const adapter = {
         ...baseAdapter,
@@ -191,7 +196,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                     // A link that could not be read says why, with its details, under the row.
                     subtitle: signedInLink.error ? undefined
                         : signedInLink.pendingApproval ? t('approvals.title')
-                        : t(publication ? 'shareSheet.documents.signedInLink.on' : 'shareSheet.documents.signedInLink.off'),
+                        : t(publication ? 'shareSheet.documents.signedInLink.on' : publicLinkOn ? 'common.off' : 'shareSheet.documents.signedInLink.off'),
                     loading: signedInOperation.pending, rightAccessoryOutsidePressable: true,
                     rightAccessory: () => signedInLink.error
                         ? <ShareRowAction useHost={useShareGrantRowPresentation} label={t('common.retry')} endsRow
@@ -222,7 +227,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             summary: [
                 { icon: props.description ? 'info' as const : 'live' as const, text: props.description ?? t('shareSheet.documents.summary.live') },
                 ...(props.sealed ? [{ icon: 'lock' as const, text: t('shareSheet.documents.summary.sealed') }] : []),
-                ...(settled && !linkOpensIt ? [{ icon: 'users' as const, text: audienceFact }] : []),
+                ...(settled && accessFact ? [{ icon: 'users' as const, text: accessFact }] : []),
             ],
         } : {}),
         ...(canManagePublicLink ? { publicLink: {

@@ -19609,6 +19609,7 @@ const shareSheetTranslations = { 'zh-Hant': {
             summary: { live: '即時副本。變更會為所有有權存取的人同步。', sealed: '以每個人的金鑰封存。你的 Home 永遠看不到內容。' },
             guestPreview: { emptyTitle: '還沒有公開連結', emptyBody: '任何擁有連結的人都可以在沒有帳戶的情況下開啟此作品的凍結預覽。', publish: '發布凍結預覽' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? '個團隊' : '個團隊'}`; if (teams === 0 && people <= 1) return '只有你能開啟。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}和${tl}可以開啟。` : `${only}可以開啟。`; },
+            anyoneWithPublicLink: '任何擁有公開連結的人都可以開啟，無需帳戶。',
             shareMenu: "共享…",
             levels: { canUse: '可使用', canComment: '可留言', canEdit: '可編輯', admin: '管理' },
             help: {
