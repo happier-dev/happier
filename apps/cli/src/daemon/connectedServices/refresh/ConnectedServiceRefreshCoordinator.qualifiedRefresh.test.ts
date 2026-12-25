@@ -52,6 +52,7 @@ import {
 import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { createBuiltInQualifiedRefreshHarness } from './ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { persistConnectedServiceCredentialHealthForMaterializationFailure } from './failureHealth';
+import { createConnectedServiceSessionAuthSwitchCore } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 
 const service = Object.freeze({
   pluginId: 'happier.agent.codex',
@@ -219,6 +220,71 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       expect(fetch).toHaveBeenCalledOnce();
     },
   );
+
+  describe('a start whose sign-in is renewed first', () => {
+    // Every Session on the account takes the renewed sign-in over under its own switch lock, as in the daemon.
+    const startFixture = async (sessionIds: readonly string[]) => {
+      const switches = createConnectedServiceSessionAuthSwitchCore();
+      const applied: string[] = [];
+      const handOut = vi.fn(async () => {
+        const results = await Promise.allSettled(sessionIds.map(sessionId => switches.run({
+          sessionId, reason: 'automatic_runtime_failure', execute: async () => { applied.push(sessionId); },
+        })));
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      });
+      const harness = await createBuiltInQualifiedRefreshHarness({ onQualifiedConnectedAccountCredentialUpdated: handOut });
+      createdRegistries.push(harness);
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+        access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
+      }), { status: 200, headers: { 'content-type': 'application/json' } })));
+      const start = () => harness.coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({
+        profile: { ref: harness.account, status: 'connected', authenticationModeId: 'oauth',
+          revisionSemantics: 'revisioned', credentialRevision: harness.firstRevision,
+          configurationRevision: null, configurationReady: true, kind: 'oauth',
+          expiresAt: harness.now - 1, displayName: 'work', scopes: ['openid'] },
+      });
+      const ready = { status: 'ready', profile: expect.objectContaining({ credentialRevision: harness.secondRevision }) };
+      return { switches, applied, handOut, start, ready };
+    };
+
+    it('goes on while another Session on the account is still busy', async () => {
+      const { switches, applied, handOut, start, ready } = await startFixture(['busy', 'idle']);
+      let finishBusy!: () => void;
+      const busy = switches.run({ sessionId: 'busy', reason: 'manual',
+        execute: () => new Promise<void>(resolve => { finishBusy = resolve; }) });
+      const started = vi.fn();
+      const starting = start().then(started);
+      await vi.waitFor(() => expect(started).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(ready)))
+        .finally(() => finishBusy());
+      await Promise.all([busy, starting]);
+      await vi.waitFor(() => expect([...applied].sort()).toEqual(['busy', 'idle']));
+      expect(handOut).toHaveBeenCalledOnce();
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it('lets two Sessions that switch at the same moment both go on', async () => {
+      const { switches, applied, start, ready } = await startFixture(['first', 'second']);
+      const switched = vi.fn();
+      const switching = ['first', 'second'].map(sessionId => switches.run({
+        sessionId, reason: 'automatic_runtime_failure', execute: async () => switched(await start()),
+      }));
+      await vi.waitFor(() => expect(switched).toHaveBeenCalledTimes(2));
+      await Promise.all(switching);
+      expect(switched.mock.calls).toEqual([[expect.objectContaining(ready)], [expect.objectContaining(ready)]]);
+      await vi.waitFor(() => expect(new Set(applied)).toEqual(new Set(['first', 'second'])));
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it('reports a Session that could not take the renewed sign-in over, and still goes on', async () => {
+      const { handOut, start, ready } = await startFixture([]);
+      const warn = vi.spyOn(logger, 'warn');
+      handOut.mockRejectedValueOnce(new Error('take-over refused'));
+      await expect(start()).resolves.toMatchObject(ready);
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
+        '[DAEMON RUN] Qualified Connected Account credential update application failed', expect.anything()));
+    });
+  });
 
   it('writes V4 credential bytes with the switched Account policy after refresh', async () => {
     const harness = await createBuiltInQualifiedRefreshHarness({ accountMode: 'e2ee' });

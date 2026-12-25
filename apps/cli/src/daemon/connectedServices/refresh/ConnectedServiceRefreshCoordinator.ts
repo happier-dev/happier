@@ -1950,7 +1950,9 @@ export class ConnectedServiceRefreshCoordinator {
       }
       if (settlement.status === 'refreshed') {
         this.resetQualifiedConnectedAccountHealthBackoff(input.account);
-        await this.notifyQualifiedConnectedAccountCredentialUpdated(input.account);
+        // The sign-in is stored, so the caller goes on with it. Other Sessions take it over under their own
+        // switch locks, which can take minutes; two callers holding such locks would wait for each other.
+        void runOutsideConnectedServiceAuthSwitch(() => this.notifyQualifiedConnectedAccountCredentialUpdated(input.account));
         return { status: 'refreshed', credentialRevision: settlement.credentialRevision, metadata: settlement.metadata };
       }
       if (settlement.status === 'unchanged') {

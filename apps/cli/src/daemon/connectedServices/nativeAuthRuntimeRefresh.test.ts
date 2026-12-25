@@ -254,6 +254,64 @@ describe('registered Session native auth refresh through the canonical coordinat
             await h.dispose();
         }
     });
+    it('starts again on the renewed sign-in, not on the one its folder still holds, while other Sessions take it over', async () => {
+        let finishHandOut!: () => void;
+        const handOut = vi.fn(() => new Promise<void>(resolve => { finishHandOut = resolve; }));
+        const h = await createBuiltInQualifiedNativeRefreshHarness({ controller: pluginReloadController,
+            onQualifiedConnectedAccountCredentialUpdated: handOut });
+        const bindings = ConnectedServiceBindingsV2IngressSchema.parse({ v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
+        } });
+        const expiredAccounts = async () => {
+            const current = await h.qualifiedApi.listAccounts();
+            return { ...current, accounts: current.accounts.map(profile => ({ ...profile, status: 'refresh_failed_retryable' as const })) };
+        };
+        const started: Array<NonNullable<Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>>>> = [];
+        const start = async (listAccounts: typeof h.qualifiedApi.listAccounts) => {
+            const materialized = await resolveConnectedServiceAuthForSpawn({ agentId: 'codex', materializationKey: 'same-session',
+                connectedServicesBindingsRaw: bindings, credentials: h.credentials, api: h.api,
+                baseDir: join(h.happyHomeDir, 'materialized'), activeServerDir: join(h.happyHomeDir, 'active'),
+                qualifiedConnectedAccountApi: { ...h.qualifiedApi, listAccounts }, credentialRefreshService: h.coordinator,
+                resolveQualifiedPurposeBindingSnapshot: currentBindings => resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+                    agentId: 'codex', bindings: currentBindings, contributions: h.registry.contributes,
+                }),
+                activateQualifiedPurposeBindings: snapshot => h.purposeRuntime.activatePurposeBindings({
+                    subject: { kind: 'operation', operationId: `start-${started.length}`, consumer: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                        isCurrent: () => h.controller.isRuntimeRegistryCurrent(h.registry) },
+                    purposes: snapshot.purposes, bindings: snapshot.bindings,
+                }), nowMs: () => h.now, processEnv: {},
+            });
+            if (!materialized?.env.CODEX_HOME) throw new Error('Native home unavailable');
+            started.push(materialized);
+            const home = materialized.env.CODEX_HOME;
+            return { home, accessToken: JSON.parse(await readFile(join(home, 'auth.json'), 'utf8')).tokens.access_token };
+        };
+        try {
+            const first = await start(h.qualifiedApi.listAccounts);
+            expect(first.accessToken).toBe('access-old');
+            await h.mutateCredential({ token: h.credentials.token, mutation: {
+                ref: h.account, authenticationModeId: 'oauth', expectedCredentialRevision: h.firstRevision,
+                expectedConfigurationRevision: null, metadata: (await h.readCredential()).metadata,
+                content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
+                    payload: { v: 1, values: { accessToken: 'access-old', refreshToken: 'refresh-old',
+                        idToken: 'id-old', providerAccountId: 'work', expiresAtMs: String(h.now - 1) } },
+                    randomBytes: length => new Uint8Array(length) }),
+            } });
+            stubUndiciFetch(async () => oauthResponse('access-new'));
+            const again = vi.fn();
+            const starting = start(expiredAccounts).then(again);
+            await vi.waitFor(() => expect(again).toHaveBeenCalledExactlyOnceWith({ home: first.home, accessToken: 'access-new' }))
+                .finally(() => finishHandOut());
+            await starting;
+            expect(handOut).toHaveBeenCalledOnce();
+        } finally {
+            for (const materialized of started) {
+                await materialized.materializationPurposeLease?.dispose();
+                await materialized.cleanupOnExit?.();
+            }
+            await h.dispose();
+        }
+    });
     it('settles two refreshes and retained replay after replacing the exact native home, without disclosing refresh tokens', async () => {
         const registry = new ConnectedServiceRuntimeRegistry();
         const registerSessionTranscriptSecrets = vi.fn(async () => {});
