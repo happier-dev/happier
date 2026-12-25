@@ -155,7 +155,7 @@ describe('local history inventory', () => {
             rows: [{ remoteSessionId: 'first', title: 'Title for first' }], totalCount: 1 });
         expect(hydrated.slice(0, ids.length)).toEqual(ids);
         hydrated.length = 0;
-        await expect(inventory.list({ project: '/work/second' })).resolves.toMatchObject({
+        await expect(inventory.list({ project: 'SECOND' })).resolves.toMatchObject({
             rows: [{ remoteSessionId: 'second', project: '/work/second' }], totalCount: 1 });
         // Only the row the page shows is read afresh.
         expect(hydrated).toEqual(['second']);

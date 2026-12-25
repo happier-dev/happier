@@ -8,6 +8,7 @@ import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead'
 import { Icon } from '@/components/ui/icons/Icon';
 import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -19,7 +20,7 @@ import { t } from '@/text';
 export function StoragePageHead(props: Readonly<{ title: string; onBack: () => void; children?: React.ReactNode }>) {
     return (
         <MachineTabSubHead title={props.title} back={{ label: t('machineStorage.page.back'), onPress: props.onBack, testID: 'machine-storage-page-back' }}>
-            {props.children}
+            {props.children ? <View style={styles.sentence}>{props.children}</View> : null}
         </MachineTabSubHead>
     );
 }
@@ -41,6 +42,8 @@ export function StorageHint(props: Readonly<{ icon: IconName; text: string }>) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+    // The sentence stands with the title, a step in from the sheets.
+    sentence: { paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx },
     hint: {
         flexDirection: 'row',
         alignItems: 'center',

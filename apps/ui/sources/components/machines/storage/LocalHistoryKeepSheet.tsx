@@ -179,8 +179,8 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-    retentionFooter: { alignItems: 'flex-end', gap: 4 },
-    retentionNote: { ...Typography.variant('meta'), color: theme.colors.text.secondary, textAlign: 'right' },
+    retentionFooter: { gap: 4 },
+    retentionNote: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
 }));
 
 function LocalHistoryKeepTail(props: Readonly<{ id: string; read: (id: string) => Promise<string | null> | null }>) {

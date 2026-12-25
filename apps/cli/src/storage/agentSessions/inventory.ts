@@ -364,6 +364,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         const records = keptIndex(kept);
         const selected = input.source ? localHistorySourceKey(input.source) : null;
         const search = input.search?.trim().toLowerCase();
+        const project = input.project?.trim().toLowerCase();
         const failures = new Map<LocalHistorySource, UnavailableSource>();
         const noteFailure = ({ source, failure }: SourceFailure) => failures.set(source, {
             source: source.key, label: source.label, code: failure.code, retryable: failure.retryable,
@@ -390,12 +391,12 @@ export function createAgentSessionsInventory(deps: Readonly<{
         const now = (deps.now ?? Date.now)();
         const matches = ({ candidate }: InventoryEntry) => {
             const { title = candidate.title, cwd = candidate.cwd } = searchDetails.get(candidate) ?? {};
-            return (!input.project || cwd === input.project)
+            return (!project || cwd?.toLowerCase().includes(project) === true)
                 && (!search || [candidate.remoteSessionId, cwd, title, candidate.logFacts?.primaryPath]
                     .some(value => value?.toLowerCase().includes(search)));
         };
         const inventoried = prepared.flat();
-        if (search || input.project) await readSearchDetails(inventoried.filter(entry => !matches(entry)), noteFailure, signal);
+        if (search || project) await readSearchDetails(inventoried.filter(entry => !matches(entry)), noteFailure, signal);
         const rows = inventoried.filter(matches).flatMap(entry => {
             const { soon, ...facts } = readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)),
                 dates.get(entry.source), now + (deps.noticeMs ?? 0));

@@ -95,7 +95,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
         <View testID="machine-storage-agent-sessions" onLayout={layout.onLayout}>
             <StoragePageHead title={t('machineStorage.localHistory.title')} onBack={props.onBack}>
                 {headline ? <StorageSayLine lead={headline}
-                    text={totals.value?.leavingSoonCount ? t('machineStorage.localHistory.leavingSoonCount', { count: totals.value.leavingSoonCount }) : ''} /> : null}
+                    text={totals.value?.leavingSoonCount ? `· ${t('machineStorage.localHistory.leavingSoonCount', { count: totals.value.leavingSoonCount })}` : ''} /> : null}
             </StoragePageHead>
             {target.offline ? (
                 <>
@@ -248,7 +248,7 @@ function AgentSessionRow(props: Readonly<{
     const links = (
         <View style={[styles.links, props.compact ? null : styles.leaves]}>
             <Text style={styles.meta} numberOfLines={1}>{leaves}</Text>
-            {props.onKeep ? <TextLinkButton size="meta" label={t('machineStorage.localHistory.keep')} onPress={props.onKeep} disabled={props.disabled} /> : null}
+            {props.onKeep ? <View><TextLinkButton size="meta" label={t('machineStorage.localHistory.keep')} onPress={props.onKeep} disabled={props.disabled} /></View> : null}
         </View>
     );
     const linked = onOpenLinked ? <TextLinkButton label={t('machineStorage.localHistory.linked')} onPress={onOpenLinked} size="meta" /> : null;
@@ -278,7 +278,7 @@ function AgentSessionRow(props: Readonly<{
 const styles = StyleSheet.create((theme) => ({
     toolbar: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     search: { minWidth: 145, flex: 1 },
-    tableHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8,
+    tableHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8,
         borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.subtle },
     figures: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     title: { flex: 1 },
