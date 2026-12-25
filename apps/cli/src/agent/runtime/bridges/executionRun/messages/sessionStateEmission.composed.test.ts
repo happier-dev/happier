@@ -12,6 +12,8 @@ import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import type { CommittedTranscriptMessageOptions } from '@/api/session/transcriptPort';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
+import { DelegateProfile } from '@/agent/executionRuns/profiles/delegate/DelegateProfile';
+import { ReviewProfile } from '@/agent/executionRuns/profiles/review/ReviewProfile';
 import { projectWalkthroughStopExchanges } from '../../../../../../../ui/sources/components/sessions/files/walkthrough/walkthroughStopExchangesModel';
 
 // One runtime, one lifetime: the signal must stay stable across calls so
@@ -276,7 +278,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
     handler({ type: 'model-output', textDelta: 'Same ' });
     handler({ type: 'model-output', textDelta: 'answer.' });
     handler({ type: 'model-output', messageId: 'second', fullText: 'Same answer.' });
-    expect(ctrl.buffer).toBe('Same answer.Same answer.');
+    expect(ctrl.buffer).toBe('Same answer.\n\nSame answer.');
     await ctrl.streamWriter?.flushAll({ reason: 'turn-end' });
     if (ioMode === 'streaming') expect([...rows.values()]).toEqual(['Same answer.', 'Same answer.']);
     ctrl.turnEpoch += 1;
@@ -322,7 +324,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
     handler(removedDraft);
     handler(emptyFinal);
     await ctrl.streamWriter.flushAll({ reason: 'turn-end' });
-    expect(ctrl.buffer).toBe('Retained artifact. Corrected Artifact delivered.');
+    expect(ctrl.buffer).toBe('Retained artifact. \n\nCorrected\n\n Artifact delivered.');
     expect([...rows.values()]).toEqual(['Retained artifact. ', 'Corrected', ' Artifact delivered.', '']);
     ctrl.turnEpoch += 1;
     ctrl.buffer = '';
@@ -330,6 +332,63 @@ describe('createExecutionRunControllerMessageHandler', () => {
     handler(nextTurn);
     expect(ctrl.buffer).toBe('Next turn');
     ctrl.streamWriter.discard();
+  });
+
+  it('separates the messages of one result by a blank line, never the pieces of one message, and keeps each row as the Agent wrote it', async () => {
+    const ctrl = createController();
+    const rows = new Map<string, string>();
+    ctrl.streamWriter = createStreamedTranscriptWriter({
+      provider: 'codex', makeLocalId: () => `row-${rows.size + 1}`,
+      session: { async enqueueAgentMessageCommitted(_provider, body, options) {
+        if (body.type === 'message') rows.set(options.localId, body.message);
+        return { persisted: true, delivered: false };
+      } },
+    });
+    const handler = createExecutionRunControllerMessageHandler({
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', computeSidechainStreamText: text => text, sendAcp: async () => {},
+      parentProvider: 'codex', runs: new Map([['run_1', createRunningRun()]]), backendSupportsResume: true,
+      writeActivityMarker: async () => {}, getNowMs: () => 123,
+    });
+    handler({ type: 'model-output', messageId: 'first', textDelta: 'I read ' });
+    handler({ type: 'model-output', messageId: 'first', textDelta: 'the notes.' });
+    handler({ type: 'model-output', messageId: 'first', fullText: 'I read the notes.' });
+    handler({ type: 'tool-call', toolName: 'Read', callId: 'read', args: {} });
+    handler({ type: 'model-output', messageId: 'second', textDelta: 'They are' });
+    await ctrl.streamWriter.flushAll({ reason: 'tool-call-boundary' });
+    handler({ type: 'model-output', messageId: 'second', textDelta: ' fine.' });
+    expect(ctrl.buffer).toBe('I read the notes.\n\nThey are fine.');
+    // The host compares what it streamed with the whole answer before it writes that answer again.
+    expect(ctrl.sidechainStreamBuffer).toBe(ctrl.buffer);
+    handler({ type: 'model-output', messageId: 'second', fullText: 'They are fine.' });
+    await ctrl.streamWriter.flushAll({ reason: 'turn-end' });
+    expect(ctrl.buffer).toBe('I read the notes.\n\nThey are fine.');
+    expect(rows.get('row-1')).toBe('I read the notes.');
+    for (const text of rows.values()) expect(text).not.toMatch(/^\n/);
+    ctrl.streamWriter.discard();
+  });
+
+  it.each([
+    { profile: ReviewProfile, result: { reviewOutcome: 'complete', summary: 'One finding.', overviewMarkdown: 'Read it all.', questions: [], assumptions: [],
+      findings: [{ id: 'f1', title: 'Wrong order', severity: 'high', category: 'correctness', summary: 'Runs before it is stored.', filePath: 'a.ts', startLine: 3 }] } },
+    { profile: DelegateProfile, result: { summary: 'Tidied.', deliverables: [{ id: 'd1', title: 'Notes' }] } },
+  ])('reads the same structured $profile.intent result after an earlier message', ({ profile, result }) => {
+    const start = { sessionId: 'parent_session_1', runId: 'run_1', callId: 'call_1', sidechainId: 'sidechain_1', intent: profile.intent, backendId: 'codex',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Go', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+      runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 } as const;
+    const read = (messages: readonly string[]) => {
+      const ctrl = createController();
+      const handler = createExecutionRunControllerMessageHandler({
+        ctrl, runId: 'run_1', sidechainId: 'sidechain_1', computeSidechainStreamText: text => text, sendAcp: async () => {},
+        parentProvider: 'codex', runs: new Map([['run_1', createRunningRun()]]), backendSupportsResume: true,
+        writeActivityMarker: async () => {}, getNowMs: () => 123,
+      });
+      messages.forEach((fullText, index) => handler({ type: 'model-output', messageId: `message-${index}`, fullText }));
+      const { status, summary, toolResultOutput, structuredMeta } = profile.onBoundedComplete({ start, rawText: ctrl.buffer, finishedAtMs: 2 });
+      return { status, summary, toolResultOutput, structuredMeta };
+    };
+    const alone = read([JSON.stringify(result)]);
+    expect(alone).toMatchObject({ status: 'succeeded', summary: result.summary });
+    expect(read(['I will look at the changes.', JSON.stringify(result)])).toEqual(alone);
   });
 
   it.each(['request_response', 'streaming'] as const)('decodes only the final JSON message after commentary (%s)', async ioMode => {
@@ -369,7 +428,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
     handler({ type: 'model-output', messageId: 'commentary', fullText: 'Earlier artifact. ' });
     handler({ type: 'model-output', messageId: 'final', fullText: 'Final answer.' });
     expect(decodeExecutionRunProfileResult(ctrl.buffer, { kind: 'text' })).toEqual({
-      ok: true, value: 'Earlier artifact. Final answer.',
+      ok: true, value: 'Earlier artifact. \n\nFinal answer.',
     });
     ctrl.streamWriter?.discard();
   });

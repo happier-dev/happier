@@ -155,6 +155,13 @@ type FailClosedPermissionReason =
   | 'unknown_request'
   | 'transport_error';
 
+const ASSISTANT_MESSAGE_GAP = '\n\n';
+
+/** One result made of several messages keeps them apart as paragraphs. */
+function joinAssistantMessages(earlier: string, next: string): string {
+  return earlier && next ? earlier + ASSISTANT_MESSAGE_GAP + next : earlier + next;
+}
+
 export function createExecutionRunControllerMessageHandler(args: Readonly<{
   ctrl: ExecutionRunBackendController;
   runId: string;
@@ -206,6 +213,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   let completedAssistantPrefix = '';
   let currentAssistantText = '';
   let completedStreamPrefix = '';
+  let messageGapUnstreamed = false;
   let streamedSourceLength: number | undefined;
 
   function createFailClosedPermissionRequestError(
@@ -467,22 +475,24 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       completedAssistantPrefix = '';
       currentAssistantText = '';
       completedStreamPrefix = '';
+      messageGapUnstreamed = false;
       streamedSourceLength = undefined;
     }
     // Some native codecs learn the stable message id only at commit. That
     // commit replaces the current anonymous draft; it does not start a row.
     const startsMessage = Boolean(msg.messageId && msg.messageId !== currentMessageId && !hasAnonymousDraft)
       || (!msg.messageId && typeof msg.fullText !== 'string' && currentMessageId !== null);
-    const prefix = startsMessage ? completedAssistantPrefix + currentAssistantText : completedAssistantPrefix;
+    const prefix = startsMessage ? joinAssistantMessages(completedAssistantPrefix, currentAssistantText) : completedAssistantPrefix;
     const nextFullText = typeof msg.fullText === 'string'
       ? msg.fullText
       : (startsMessage ? '' : currentAssistantText) + (msg.textDelta ?? '');
     const transcriptText = typeof msg.fullText === 'string' && !msg.messageId
-      ? nextFullText : prefix + nextFullText;
+      ? nextFullText : joinAssistantMessages(prefix, nextFullText);
     forwarder.forward(msg);
     if (startsMessage) {
       args.ctrl.streamWriter?.flushAll({ reason: 'tool-call-boundary' });
       completedStreamPrefix = args.ctrl.sidechainStreamBuffer;
+      messageGapUnstreamed = true;
       completedAssistantPrefix = prefix;
     }
     if (msg.messageId) {
@@ -510,12 +520,19 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
         args.ctrl.sidechainStreamKey = streamKey;
         args.ctrl.sidechainStreamBuffer = '';
         completedStreamPrefix = '';
+        messageGapUnstreamed = false;
         streamedSourceLength = undefined;
       }
 
       const nextStreamText = args.computeSidechainStreamText(transcriptText,
         typeof msg.fullText === 'string' ? undefined : streamedSourceLength, contract);
       streamedSourceLength = transcriptText.length;
+      // The gap belongs to the whole result, not to the row the new message is written in.
+      if (messageGapUnstreamed && completedStreamPrefix && nextStreamText?.startsWith(completedStreamPrefix + ASSISTANT_MESSAGE_GAP)) {
+        completedStreamPrefix += ASSISTANT_MESSAGE_GAP;
+        args.ctrl.sidechainStreamBuffer = completedStreamPrefix;
+        messageGapUnstreamed = false;
+      }
       const messageHasGrown = args.ctrl.sidechainStreamBuffer.length > completedStreamPrefix.length;
       const finishedMessageId = typeof msg.fullText === 'string' ? msg.messageId : undefined;
       if (typeof nextStreamText === 'string' && nextStreamText !== args.ctrl.sidechainStreamBuffer
