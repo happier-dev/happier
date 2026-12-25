@@ -1795,6 +1795,8 @@ export function createAccountServerActionDeps(input: Readonly<{
                 ...execution, body: ManagedMachineActionInputSchemasV1['machines.managed.power.set'].parse(body),
                 readMachine: async managedId => {
                     const read = await requestManagedMachineAction(MANAGED_GET_ACTION_ID_V1, { homeId, managedId });
+                    const refusal = parseActionExecuteFailure(read);
+                    if (refusal) throw ManagedMachineControllerError.fromActionFailure(refusal, actionId);
                     const parsed = ManagedMachineActionOutputSchemasV1[MANAGED_GET_ACTION_ID_V1].safeParse(read);
                     if (!parsed.success) return null;
                     const machine = unwrapManagedMachineReadV1(parsed.data);

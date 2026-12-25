@@ -24,7 +24,7 @@ vi.mock('undici', async importOriginal => ({ ...await importOriginal<typeof impo
 
 // Original CLI preparation, portable public author/runtime, credential owner,
 // power engine and report stay real. Only Home/vendor HTTP and temp OS custody vary.
-it.each(['custodian', 'noncustodian'] as const)(
+it.each(['custodian', 'viewer', 'stranger'] as const)(
     'uses canonical Home power authority through the default CLI Action without a Machine or supplied child port (%s)', async actor => {
     await withTempDir('cli-account-power-composed-', async happyHomeDir => {
         const app = fastify();
@@ -104,13 +104,13 @@ it.each(['custodian', 'noncustodian'] as const)(
         });
         app.post('/v1/machines/managed/actions/get', async (_request, reply) => {
             machineReads++;
-            return actor === 'noncustodian' ? reply.code(403).send({ code: 'permission_denied' }) : machine;
+            return actor === 'stranger' ? reply.code(403).send({ code: 'permission_denied' }) : machine;
         });
         app.post('/v1/machines/managed/controller/admit-control', async (request, reply) => {
             expect(request.body).toMatchObject({ action: 'machines.managed.power.set', requestId: 'original-default-power',
                 input: { homeId, managedId: machine.id, expectedRevision: 2, intent: 'start', when: 'now' } });
             admissions++;
-            if (actor === 'noncustodian') return reply.code(403).send({ code: 'managed_power_required' });
+            if (actor !== 'custodian') return reply.code(403).send({ code: 'managed_power_required' });
             machine = { ...machine, desired: 'start', intentRevision: 3 };
             return { machine, replayed: false };
         });
@@ -169,10 +169,10 @@ it.each(['custodian', 'noncustodian'] as const)(
             const result = await cli.execute('machines.managed.power.set', { homeId, managedId: machine.id, expectedRevision: 2,
                 intent: 'start', when: 'now' }, { surface: 'cli', authority: 'present_user', actionsSettings: policy,
                 actionRequestId: 'original-default-power' });
-            if (actor === 'noncustodian') {
-                expect(result).toMatchObject({ ok: false, errorCode: 'managed_power_required' });
-                expect(machineReads).toBe(1);
-                expect(admissions).toBe(1);
+            if (actor !== 'custodian') {
+                // The person reads the Home's own reason: they may not see this computer, or may see but not switch it.
+                expect(result).toMatchObject({ ok: false, errorCode: actor === 'viewer' ? 'managed_power_required' : 'permission_denied' });
+                expect(admissions).toBe(actor === 'viewer' ? 1 : 0);
                 expect([submissions, reports, resumes]).toEqual([0, 0, 0]);
                 expect(readAccounts).toEqual([]);
                 expect(vendorHeaders).toEqual([]);
