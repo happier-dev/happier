@@ -10,6 +10,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, computeDeploymentTransitionRequestDiges
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { db } from '@/storage/db';
 import { recordMachineDisconnect } from '@/app/presence/timeout';
@@ -370,8 +371,17 @@ describe('storage-only cancellation through the sole receipt transition route', 
             const denied = await app.inject({ method: 'POST', url: path,
                 headers: { authorization: `Bearer ${outsiderToken}` }, payload: body });
             expect(denied.statusCode).toBe(404);
+            const beforeCancel = (await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq;
             const cancelled = await app.inject({ method: 'POST', url: path, headers, payload: body });
             expect(cancelled.statusCode, cancelled.body).toBe(200);
+            if (initialState === 'running') {
+                // The computer that still builds hears only Environment changes; a Receipt change alone never reaches it.
+                const changes = await db.accountChange.findMany({ where: { accountId: owner.id, kind: 'account',
+                    cursor: { gt: beforeCancel } } });
+                expect(changes.map(change => readDeploymentAccountChangeV1(change))
+                    .filter(change => change && change.deploymentId === undefined))
+                    .toMatchObject([{ environmentId: environment.id }]);
+            }
             expect(cancelled.json()).toMatchObject({ ok: true, deploymentId: receipt.id,
                 deploymentRevision: receipt.revision + 1, ...(initialState === 'queued' ? { state: 'cancelled' }
                     : { state: 'outcome_unknown', cancellation: 'pending_controller' }) });

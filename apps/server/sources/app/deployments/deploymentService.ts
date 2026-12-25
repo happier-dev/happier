@@ -212,8 +212,11 @@ export async function requestCancelDeploymentInTx(tx: Tx, actorAccountId: string
         // A pending deploy waits on the Environment until the active receipt yields its slot.
         await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision, undefined, false, accountIds);
     }
-    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, current.revision, current.id,
-        !isDeepStrictEqual(projectDeploymentReceiptActivityV1(previousState), projectDeploymentReceiptActivityV1(state)), accountIds,
+    // The controller of a started native Deploy listens to Environment changes, not Receipt progress.
+    // Its Stop is one, also when presence loss already moved the Receipt to outcome_unknown.
+    const activityChanged = nativeDeploy && !queuedNative
+        || !isDeepStrictEqual(projectDeploymentReceiptActivityV1(previousState), projectDeploymentReceiptActivityV1(state));
+    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, current.revision, current.id, activityChanged, accountIds,
         projectDeploymentReceiptCompletionV1(previousState,
             { state, settledAt: current.settledAt, cancelRequestedAt: current.cancelRequestedAt }, current.revision, now.getTime()),
         current.requestedByAccountId);
