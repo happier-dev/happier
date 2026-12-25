@@ -30,7 +30,7 @@ import type {
   ExecutionRunPermissionResponseBridgeResult,
   ExecutionRunPermissionCompletionInput,
 } from './executionRunBridgeContract';
-import { resolveNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
+import { resolveNativePermissionChoice, resolvePlainNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
 import type { ACPMessageData, ACPProvider } from '../../../../api/session/sessionMessageTypes';
 import type { StreamedTranscriptWriterSession } from '../../../../api/session/streamedTranscriptWriter';
 import type { ExecutionBudgetRegistry } from '../../../../daemon/executionBudget/ExecutionBudgetRegistry';
@@ -5065,6 +5065,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       : 'answers' in params
         ? { decision: 'approved' as const, answers,
           ...(answerDetails === undefined ? {} : { answerDetails }) }
+        : outstanding?.nativeChoices
+          // As in a Session, a plain yes or no stands for the one choice the Agent offers for it.
+          ? resolveNativePermissionChoice(outstanding.nativeChoices, resolvePlainNativePermissionChoice(outstanding.nativeChoices, params))?.result
         : { decision: params.approved ? 'approved' as const : 'denied' as const };
     if (!response) return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid native permission choice' };
     const completed = await store.completeRequest({

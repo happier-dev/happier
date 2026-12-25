@@ -894,6 +894,39 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     } finally { finishTurn?.(); await manager.dispose(); }
   });
 
+  it.each([[true, 'once'], [false, 'deny']] as const)('answers the choices an Agent offers with a plain approved: %s', async (approved, choiceId) => {
+    let state: AgentState = {};
+    const store = new AgentStateRequestStore({ logPrefix: '[test]', target: { scopeId: 'native-plain', readState: () => state,
+      updateState: async update => { state = update(state); } } });
+    let requestId = ''; let finishTurn: (() => void) | undefined;
+    const answers: unknown[] = [];
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation((options: { getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
+      controllerOccurrenceId: string; runId: string; callId: string; sidechainId: string; backendId: string }) => createTestExecutionRunHostRuntime({
+      onSendPrompt: async () => {
+        const envelope = buildExecutionRunPermissionRequestEnvelope({ sessionId: null, runId: options.runId, callId: options.callId,
+          sidechainId: options.sidechainId, backendId: options.backendId, runtimeKind: 'native_agent_session', controllerOccurrenceId: options.controllerOccurrenceId,
+          providerRequestId: 'native-request', permissionMode: 'default', providerPayload: {}, toolName: 'write', reason: 'Write a file' });
+        requestId = buildRunScopedExecutionPermissionRequestId({ runId: options.runId, controllerOccurrenceId: options.controllerOccurrenceId, providerRequestId: 'native-request' });
+        await options.getPermissionRequestStore!()!.publishRequestAndWait!({ requestId, toolName: 'write', toolInput: {}, createdAt: 1, responseTarget: envelope.responseTarget,
+          nativeChoices: { requirementId: 'occurrence', source: 'test-agent', choices: [
+            { id: 'once', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true } },
+            { id: 'session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session', response: { approved: true } },
+            { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } }] } });
+      },
+      onRespondToPermission: async (...answer) => { answers.push(answer); return { delivered: true }; },
+      onWaitForTurnCompletion: async () => await new Promise<void>(resolve => { finishTurn = resolve; }) }));
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {} });
+    try {
+      const started = await manager.start({ sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+        instructions: 'Wait for native consent', localInputId: 'native-input', permissionMode: 'default',
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', getPermissionRequestStore: () => store });
+      await vi.waitFor(() => expect(finishTurn).toBeTypeOf('function'));
+      await expect(manager.completePermissionRequest(started.runId, { requestId, approved })).resolves.toEqual({ ok: true });
+      // The Agent only takes an answer that names one of its own choices.
+      expect(JSON.stringify(answers)).toContain(JSON.stringify({ requirementId: 'occurrence', choiceId }));
+    } finally { finishTurn?.(); await manager.dispose(); }
+  });
+
   it('rebinds a reconstructed detached run permission target to the exact active continuation turn', async () => {
     const secondTurnControl: { release: (() => void) | null } = { release: null };
     let completionCount = 0;
