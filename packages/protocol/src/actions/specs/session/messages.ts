@@ -295,7 +295,7 @@ function createSessionMessageActionSpecs(): readonly [
     approvalPresentation: { technicalInputPaths: ['reply', 'timeoutSeconds'] },
     title: 'Send a message to a Session',
     sideEffectClass: 'external', changesAccount: false,
-    description: 'Send or ask a Session. "Show me" is never a message: open the Session at that Run or message instead. Voice can omit sessionId for a follow-up and use settings Actions for preferences. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.',
+    description: 'Send or ask a Session. "Show me" is never a message: open the Session at that Run or message instead. Voice sends only what the person wants a Session to hear or do, and can omit sessionId for a follow-up. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.',
     safety: 'safe',
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },

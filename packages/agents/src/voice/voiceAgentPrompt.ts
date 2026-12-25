@@ -140,7 +140,7 @@ function buildVoiceAgentBaseText(params?: Readonly<{
     '- For codebase questions or actions, use tools first before answering when inspection is needed.',
     '- Ask one clarifying question if the user request is ambiguous.',
     ...(hasTool('sendSessionMessage')
-      ? ['- Use sendSessionMessage when the user asks the coding assistant to inspect, edit, run, review, or answer something in that coding session. Use the available Happier Actions directly for app settings and approval requests.']
+      ? ['- The person is talking to you. Use sendSessionMessage only when they want a coding Session to be told, asked or given something to do; otherwise answer yourself, or ask once if it is unclear. Use the available Happier Actions directly for app settings and approval requests.']
       : ['- Use only the available tools for codebase questions or actions; if none can perform the requested mutation, explain that limitation plainly.']),
     `- ${VOICE_AGENT_IRREVERSIBLE_ACTION_RULE}`,
     '- Do not describe yourself as a coordinator, wrapper, messenger, or separate voice layer.',
@@ -172,7 +172,6 @@ function buildVoiceAgentBaseText(params?: Readonly<{
       ? ['- To say what a Session is about or what happened in it, read its latest messages with getSessionTranscript (limit 10) and answer from its messages, not from its title or status.'] : []),
     ...VOICE_AGENT_SESSION_CREATION_RULES.map(rule => `- ${rule}`),
     '- You can talk with the user freely.',
-    '- Only write into the active coding session when the user clearly wants you to send something to the coding assistant.',
     '- If the active coding session asks a follow-up question or presents options, answer that question first before sending more coding work to that same Session.',
     '',
     'Permissions:',

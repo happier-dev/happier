@@ -495,7 +495,7 @@ describe('voiceAgentPrompt', () => {
       sessionIdPlaceholder: '{{sessionId}}',
     });
 
-    expect(localPrompt).toContain('Use sendSessionMessage when the user asks the coding assistant');
+    expect(localPrompt).toContain('Use sendSessionMessage only when');
     expect(localPrompt).toContain('give one short acknowledgement and end your reply');
     expect(localPrompt).toContain('If the coding Session reports a terminal failure, use that failure as the outcome');
     expect(localPrompt).toContain('Do not add greeting filler like "Hi there"');
