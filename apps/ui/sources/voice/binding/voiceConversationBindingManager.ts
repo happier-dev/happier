@@ -306,8 +306,10 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             targetSessionAddress,
             updatedAt: nowMs(),
         };
-        await persistInOrder(nextBinding);
         store.getState().bind(nextBinding);
+        // The call acts on the new target at once. A Home that is slow or away only delays the saved copy;
+        // when saving fails, a later Start writes it again.
+        fireAndForget(persistInOrder(nextBinding), { tag: 'VoiceConversation.persistBinding', logError: false });
         appendTargetSwitchNote({
             conversationSessionId: nextBinding.conversationSessionId,
             previousTargetSessionAddress: previous.targetSessionAddress,

@@ -224,18 +224,17 @@ describe('binding publication through actual resolver and HTTP persistence', () 
         }
     });
 
-    it('retains prior target and emits no switch note on failed persistence, then retries safely', async () => {
+    it('keeps the chosen target when saving it fails, and the next Start saves it', async () => {
         await voiceSessionBindingManager.ensureBound(input());
         rejectNextBindingFor = 'carrier-s1';
-        await expect(voiceSessionBindingManager.syncTargetSession({ controlSessionId: '__voice_agent__', targetSessionAddress: address('s2') }))
-            .rejects.toMatchObject({ status: 500 });
-        expect(rejectNextBindingFor).toBeNull();
-        expect(voiceSessionBindingStore.getState().getByControlSessionId('__voice_agent__')?.targetSessionAddress).toEqual(address('s1'));
+        const switched = await voiceSessionBindingManager.syncTargetSession({ controlSessionId: '__voice_agent__', targetSessionAddress: address('s2') });
+        expect(switched?.targetSessionAddress).toEqual(address('s2'));
+        await vi.waitFor(() => expect(rejectNextBindingFor).toBeNull());
+        expect(voiceSessionBindingStore.getState().getByControlSessionId('__voice_agent__')?.targetSessionAddress).toEqual(address('s2'));
         expect(await persistedBinding('carrier-s1')).toMatchObject({ targetSessionAddress: address('s1') });
-        expect(notes()).toEqual([]);
+        expect(notes()).toHaveLength(1);
 
-        const rebound = await voiceSessionBindingManager.syncTargetSession({ controlSessionId: '__voice_agent__', targetSessionAddress: address('s2') });
-        expect(rebound?.targetSessionAddress).toEqual(address('s2'));
+        await voiceSessionBindingManager.ensureBound({ ...input(), requestedTargetSessionId: 's2' });
         expect(await persistedBinding('carrier-s1')).toMatchObject({ targetSessionAddress: address('s2') });
         expect(notes()).toHaveLength(1);
     });

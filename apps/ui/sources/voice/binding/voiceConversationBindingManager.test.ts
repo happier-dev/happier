@@ -162,7 +162,7 @@ describe('binding manager with real binding and persistence owners', () => {
         now = 456;
         const next = await manager.syncTargetSession({ controlSessionId: 'voice-global', targetSessionAddress: address('s2') });
         expect(next).toMatchObject({ conversationSessionId: 'carrier-s1', targetSessionAddress: address('s2'), updatedAt: 456 });
-        expect(await persistedBinding()).toMatchObject(next!);
+        await vi.waitFor(async () => expect(await persistedBinding()).toMatchObject(next!));
         expect(notes()).toHaveLength(1);
     });
 

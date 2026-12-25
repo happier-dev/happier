@@ -38,7 +38,7 @@ afterEach(async () => {
 });
 
 describe('applyVoiceSessionTargetSelection', () => {
-    it('persists the normalized bound target before publishing primary and last-focused selection', async () => {
+    it('selects the normalized target without waiting for the Home to save it', async () => {
         const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
         const { settingsParse } = await import('@/sync/domains/settings/settings');
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({}));
@@ -83,15 +83,9 @@ describe('applyVoiceSessionTargetSelection', () => {
                 targetSessionAddress: { serverId: ` ${serverId} `, sessionId: ' next-target ' },
                 updateLastFocused: true,
             });
-            await Promise.race([
-                patchObserved.promise,
-                selecting.then(() => { throw new Error('Selection completed without reaching the metadata persistence boundary'); }),
-            ]);
-            expect(useVoiceTargetStore.getState().primaryActionSessionAddress).toEqual(previous);
-            expect(useVoiceTargetStore.getState().lastFocusedSessionAddress).toEqual(previous);
-            releasePatch.resolve();
+            await patchObserved.promise;
+            // A Home that doesn't answer, for example while it restarts, must not hold the answer to an open Session.
             await selecting;
-
             expect(useVoiceTargetStore.getState().primaryActionSessionAddress).toEqual(target);
             expect(useVoiceTargetStore.getState().lastFocusedSessionAddress).toEqual(target);
             expect(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID)?.targetSessionAddress).toEqual(target);
@@ -106,8 +100,9 @@ describe('applyVoiceSessionTargetSelection', () => {
                 if (record.ownerMetadata?.t !== 'plain') throw new Error('Expected actual Plain Account owner metadata');
                 return readVoiceConversationBindingMetadata(seed.id, record.ownerMetadata.v.system, { sourceServerId: serverId });
             };
-            expect(await readPersistedBinding())
-                .toMatchObject({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, targetSessionAddress: target });
+            releasePatch.resolve();
+            await vi.waitFor(async () => expect(await readPersistedBinding())
+                .toMatchObject({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, targetSessionAddress: target }));
 
             // The tool caller must consume this owner, not publish a parallel
             // target-store update that leaves its bound conversation behind.
@@ -120,9 +115,9 @@ describe('applyVoiceSessionTargetSelection', () => {
                 .toMatchObject({ ok: true, address: toolTarget });
             expect(useVoiceTargetStore.getState().primaryActionSessionAddress).toEqual(toolTarget);
             expect(useVoiceTargetStore.getState().lastFocusedSessionAddress).toEqual(toolTarget);
-            expect(await readPersistedBinding()).toMatchObject({
+            await vi.waitFor(async () => expect(await readPersistedBinding()).toMatchObject({
                 controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, targetSessionAddress: toolTarget,
-            });
+            }));
         } finally {
             releasePatch.resolve();
             await account.dispose();
