@@ -944,6 +944,8 @@ export type AgentState = {
         arguments: any,
         createdAt: number,
         completedAt: number,
+        /** The Agent's own option the person chose. */
+        nativeChoice?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoiceAnswerV1,
         turnId?: string,
         answeringClientCategory?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionPermissionAnsweringClientCategoryV1,
         questionV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionContextV1,

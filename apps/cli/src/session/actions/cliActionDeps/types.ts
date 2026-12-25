@@ -344,7 +344,7 @@ export type CliActionDepsParams = Readonly<{
   getCurrentSessionProjectKey?: () => string | null | undefined;
   /** Current delivered plan of this runner; absent on a remote Account client. */
   getCurrentSessionSkillItems?: () => readonly SessionSkillReadItemV1[] | null;
-  getCurrentAppliedChildSelection?: () => Promise<import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection> | import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection;
+  getCurrentAppliedChildSelection?: import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelectionReader;
   /** Host-only Workflow birth default; does not establish a live origin baseline. */
   workflowStepRoleDefaultEngine?: RoleEngineV1;
   getCurrentSessionWorkDepth?: () => number | undefined;
