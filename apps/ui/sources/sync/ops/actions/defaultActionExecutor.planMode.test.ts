@@ -2277,7 +2277,7 @@ describe('default Action executor mode and catalog contracts', () => {
       } });
     }
     daemonAnswer = request => {
-      expect(request).toEqual({ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } });
+      expect(request).toEqual({ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId, stopIntent: 'explicit_stop' } });
       effects.push(`stop:${sessionId}`);
       if (outcome === 'lost-ack') throw new Error('socket has been disconnected');
       if (outcome === 'refused') return { status: 'incomplete', reason: 'destroy_failed' };
@@ -2451,7 +2451,7 @@ describe('default Action executor mode and catalog contracts', () => {
       expect(streamedUpdates).toBeGreaterThan(1);
       expect(row.active).toBe(true);
       expect(row.thinking).toBe(true);
-      expect(outgoing).toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } }]);
+      expect(outgoing).toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId, stopIntent: 'explicit_stop' } }]);
     } finally {
       clearInterval(stream);
       vi.useRealTimers();
@@ -2503,13 +2503,13 @@ describe('default Action executor mode and catalog contracts', () => {
           details: { stopped: true, holdRecorded: false, holdFailure } });
         expect(homes.requestsFor(`/v2/sessions/${sessionId}`).filter(request => request.input !== null)).toHaveLength(0);
         expect(outgoing.filter(request => request.method.endsWith(`:${RPC_METHODS.STOP_SESSION}`)))
-          .toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } }]);
+          .toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId, stopIntent: 'explicit_stop' } }]);
         return;
       }
       expect(result).toEqual({ success: true, stopped: true });
       expect(homes.requestsFor('/v1/account/encryption/currentness').length).toBeGreaterThan(before);
       expect(outgoing.filter(request => request.method.endsWith(`:${RPC_METHODS.STOP_SESSION}`)))
-        .toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } }]);
+        .toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId, stopIntent: 'explicit_stop' } }]);
     } finally {
       body.release();
       await stopping;
@@ -2542,7 +2542,7 @@ describe('default Action executor mode and catalog contracts', () => {
       daemonAnswer = () => ({ status: 'stopped' });
       expect(await executeSessionLifecycleAction('session.stop', sessionId, { serverId })).toEqual({ success: true, stopped: true });
       expect(outgoing.filter(request => request.method.endsWith(`:${RPC_METHODS.STOP_SESSION}`)))
-        .toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } }]);
+        .toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId, stopIntent: 'explicit_stop' } }]);
     } finally {
       body.release();
       await stopping;
@@ -2592,7 +2592,7 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(await executeSessionLifecycleAction('session.stop', sessionId, { serverId })).toMatchObject({
       success: false, code: 'session_stop_requested', recovery: 'wait_for_inactive',
     });
-    expect(outgoing).toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } }]);
+    expect(outgoing).toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId, stopIntent: 'explicit_stop' } }]);
     expect(storage.getState().sessions[sessionId]?.active).toBe(true);
   });
   it('preserves current daemon stop confirmation and failure detail through the real Action adapter', async () => {
@@ -2617,7 +2617,7 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(SessionStopResultSchema.parse(publicStop.result)).toMatchObject({ sessionId: 'stop-session', stopped: true });
     expect(outgoing).toContainEqual(expect.objectContaining({
       method: `machine-a:${RPC_METHODS.STOP_SESSION}`,
-      params: { sessionId: 'stop-session' },
+      params: { sessionId: 'stop-session', stopIntent: 'explicit_stop' },
     }));
 
     outgoing.length = 0;
