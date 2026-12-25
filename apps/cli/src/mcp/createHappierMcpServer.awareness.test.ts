@@ -4,7 +4,7 @@ import {
   SessionAwarenessProjectionV1Schema,
   accountSettingsParse,
 } from '@happier-dev/protocol';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
@@ -18,10 +18,8 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createSessionDaemonAuthorityFixture } from './runtime/sessionDaemonAuthority.testkit';
 
-vi.mock('axios', () => ({ default: { get: vi.fn(), isAxiosError: () => false } }));
-
 describe('built-in Agent/MCP awareness Action', () => {
-  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.restoreAllMocks());
 
   it('executes session.activity.get through the real MCP Action bridge against the captured Home', async () => {
     const sessionId = 'c123456789012345678901234';
@@ -39,7 +37,8 @@ describe('built-in Agent/MCP awareness Action', () => {
       latestTurnStatusObservedAt: now,
     });
 
-    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    // Only the Home's answers are substituted; the client itself stays real.
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       requests.push({
         url: String(url),
         authorization: config?.headers?.Authorization,
@@ -114,7 +113,10 @@ describe('built-in Agent/MCP awareness Action', () => {
     });
     expect(result.result).not.toHaveProperty('ok');
     expect(result.result).not.toHaveProperty('messageCounts');
+    // The first two decide whether the Agent's call needs an approval; the last two are the read itself.
     expect(requests).toEqual([
+      { url: `${homeUrl}/v1/account/encryption/currentness`, authorization: `Bearer ${token}` },
+      { url: `${homeUrl}/v2/sessions/${sessionId}`, authorization: `Bearer ${token}` },
       { url: `${homeUrl}/v2/sessions/${sessionId}`, authorization: `Bearer ${token}` },
       { url: `${homeUrl}/v1/account/encryption/currentness`, authorization: `Bearer ${token}` },
     ]);

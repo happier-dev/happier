@@ -1,12 +1,14 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FeaturesResponseSchema, getActionSpec, ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol';
+import { accountSettingsParse, FeaturesResponseSchema, getActionSpec, ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createHappierMcpServer } from './createHappierMcpServer';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
@@ -67,7 +69,7 @@ describe('MCP worker Action composition', () => {
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } } };
     });
     vi.spyOn(axios, 'request').mockImplementation(async config => {
-      if (config.url === `${serverHttpBaseUrl}/v1/account/encryption`) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (config.url === `${serverHttpBaseUrl}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (config.url === `${serverHttpBaseUrl}${PluginAvailabilityActionHttpPathsV1[PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID]}`) {
         expect(config.data).toEqual({ pluginId, omitDeclarations: true });
         return { status: 200, data: availability };
@@ -83,7 +85,7 @@ describe('MCP worker Action composition', () => {
       accountServerActionDeps: createAccountServerActionDeps({ token: credentials.token, credentials, serverId, serverHttpBaseUrl }) });
     const accountActions: string[] = [];
     let witnessCurrent = true;
-    const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettingsParse({}),
       retainedAgent: createAgentSessionRunnerFactoryBinding({
         v: 1, pluginId: 'acme.plugin', pluginVersion: '1.2.3', agentId: 'acme-agent', localAgentId: 'acme-agent',
         sourceCustody: { kind: 'managed', immutableGenerationId: `sha256:${'1'.repeat(64)}`, installSource: 'localPath' },

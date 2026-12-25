@@ -241,7 +241,7 @@ it.each([
     if (actionId === 'session.fork') expect(machineRequests).toMatchObject([{ parentSessionId: sessionId, forkPoint: { type: 'latest' } }]);
     if (actionId === 'session.stop') expect(metadataPatches).toEqual(targets.map(target => `/v2/sessions/${target}`));
     if (actionId === 'session.stop') {
-      expect(stopRequests).toEqual(targets.map(target => ({ sessionId: target })));
+      expect(stopRequests).toEqual(targets.map(target => ({ sessionId: target, stopIntent: 'explicit_stop' })));
       expect(stop).not.toHaveBeenCalled();
     }
     if (actionId === 'session.messages.recent.get') {

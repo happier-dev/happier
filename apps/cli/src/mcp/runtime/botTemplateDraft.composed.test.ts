@@ -33,6 +33,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture,
   createSessionRecordFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { configuration } from '@/configuration';
+import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createSessionDaemonAuthorityFixture } from './sessionDaemonAuthority.testkit';
 
 afterEach(() => vi.restoreAllMocks());
@@ -53,6 +54,8 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const encryption = host === 'requester_e2ee' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } : null;
   const mode = encryption ? 'e2ee' : 'plain';
+  // An encrypted Account's Home also names the Account's own signed key.
+  const ownRecipient = encryption ? await createArtifactOwnerRecipientFixture({ homeId: 'srv_template_home', accountId, accountSecret: encryption.secret }) : undefined;
   const settings = AccountSettingsSchema.parse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1 }) });
   const policy = { getAccountSettings: () => settings, getActionsSettings: () => settings.actionsSettingsV1 };
   const metadata = { host: 'author', path: '/workspace' };
@@ -78,6 +81,10 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
   const credentials: StoredCredentials = { token, encryption };
   if (host === 'installed_daemon' || host === 'signed_daemon') vi.spyOn(credentialStorage, 'readStoredCredentialsForServerId')
     .mockImplementation(async requestedServerId => { expect(requestedServerId).toBe(serverId); return credentials; });
+  const nativeFetch = globalThis.fetch;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => String(url) === `${origin}/v1/features/authenticated`
+    ? Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_template_home' } } }))
+    : nativeFetch(url, init));
   const artifacts = new Map<string, Record<string, unknown>>();
   const homeObservation: { mintStatus?: number; verifyStatus?: number; patchStatus?: number; requestError?: string } = {};
   // Only Home HTTP and OS process identity are substituted; the Session tool,
@@ -98,7 +105,8 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
       ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: encryption, payload: settings,
         randomBytes: length => new Uint8Array(length).fill(29) }) } : { t: 'plain', v: settings }, version: 1 } };
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+      ...createAccountEncryptionCurrentnessFixture({ mode }), ...ownRecipient } };
     if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
     if (path.endsWith('/access/grants')) return { status: 200,
       data: ArtifactAccessGrantsListResponseV1Schema.parse({ artifactId: path.split('/')[3], ownerAccountId: accountId,

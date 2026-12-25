@@ -20,6 +20,8 @@ import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } fro
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
@@ -28,6 +30,7 @@ import * as controlServer from '@/daemon/controlServer';
 import * as daemonControlHttp from '@/daemon/controlHttp';
 import { deriveConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { writeDaemonState } from '@/persistence';
 import { executeSpawnSessionRequest } from '@/daemon/startup/executeSpawnSessionRequest';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -58,6 +61,12 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     return { port: 43129, stop: async () => {} };
   });
   const realFetch = globalThis.fetch;
+  // A guest's Run starts only an Agent that can keep a home of its own, away from the computer owner's sign-in.
+  const ownHomeLaunch = { stateSharingDescriptor: { providerSupportStatus: 'supported',
+    config: { supported: true, modes: ['isolated'], entries: [] },
+    state: { supported: true, modes: ['isolated'], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity' },
+    authIsolation: { mode: 'materialized_home', secretEntries: [] },
+    nativeHome: { environmentKey: 'RUN_DISPATCH_AGENT_HOME', defaultRelativePath: '.run-dispatch-agent' } } };
   const identity = { pluginId: 'acme.project-launch', localId: 'agent' };
   const accountRuntime = scenario === 'review_start_inventory_account_runtime';
   const reviewStartScenario = scenario === 'review_start_inventory' || accountRuntime;
@@ -66,7 +75,9 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const reviewerIdentity = { pluginId: 'happier.review.deepsec', localId: 'deepsec' };
   const reviewerKey = buildBackendTargetKeyV2({ kind: 'agent', identity: reviewerIdentity });
   const h = await createInstalledProjectAgentDaemonFixture(() => installed, undefined, true, {
-    manifest: createPluginManifestV2Fixture({ id: identity.pluginId, contributes: { agents: [{ id: identity.localId,
+    manifest: createPluginManifestV2Fixture({ id: identity.pluginId,
+      hostAccess: { required: [{ id: 'native-home', capability: 'environment', reason: 'Select the Agent native home',
+        scope: { keys: ['RUN_DISPATCH_AGENT_HOME'] } }], optional: [] }, contributes: { agents: [{ id: identity.localId,
       title: 'Run dispatch Agent', runtime: { kind: 'custom' }, primary: 'sessions', capabilities: { sessions: {
         open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny',
       } },
@@ -91,7 +102,8 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       } } }; }`,
       'daemon.mjs': `import { createRuntime } from './runtime.mjs'; export function activate(api) {
         api.agents.register('agent', createRuntime, { sessionRunnerFactory: {
-          module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 } }); }`,
+          module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+          connectedAccountLaunch: ${JSON.stringify(ownHomeLaunch)} }); }`,
     },
   }, undefined, {
     ...(reviewScenario ? { additionalPluginIds: [reviewerIdentity.pluginId] } : {}),
@@ -109,6 +121,8 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   if (!installed) throw new Error('Missing production daemon routes');
   const control = controlServer.createDaemonControlApp(installed);
   const controlToken = z.object({ controlToken: z.string() }).parse(installed).controlToken;
+  // The Session's process finds the daemon through this file, for example to ask for a guest's Agent home.
+  writeDaemonState({ pid: process.pid, httpPort: 43129, startedAt: Date.now(), startedWithCliVersion: 'test', controlToken });
   vi.spyOn(daemonControlHttp, 'daemonPost').mockImplementation(async (path, body, options) => {
     const reply = await control.inject({ method: 'POST', url: path, payload: body ?? {},
       headers: { 'x-happier-daemon-token': options?.authScope === 'connected-service-run-materialize'
@@ -119,6 +133,27 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const homeFetch = globalThis.fetch;
   vi.stubGlobal('fetch', ((input, init) => new URL(String(input)).hostname === '127.0.0.1'
     ? realFetch(input, init) : homeFetch(input, init)) satisfies typeof fetch);
+  if (reviewScenario) {
+    // The Home relays the daemon's Machine reads back to this Machine. Its Agent list is the
+    // daemon's own; whether the reviewer's program is installed is the operating system's answer.
+    h.f.channel.server.on('connection', peer => peer.on(SOCKET_RPC_EVENTS.CALL,
+      (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+        expect(peer.handshake.auth.token).toBe(h.f.bootstrap.credentials.token);
+        if (packet.method === `machine:${RPC_METHODS.CAPABILITIES_DETECT}`) {
+          acknowledge({ ok: true, result: { protocolVersion: 1, results: { 'cli.deepsec': { ok: true, checkedAt: 1, data: {
+            installed: true, version: null, latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'unknown', required: false, loginSupport: 'unsupported' }, platform: { supported: true },
+            install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+          } } } } });
+          return;
+        }
+        expect(packet.method).toBe(`machine:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`);
+        void h.machine.getMachineRoleRpcHandlerManager().handleRequest({ ...packet, callerAuthority: 'present_user',
+          machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
+            installationId: h.f.installation.installationId, role: 'manage', encryptionMode: 'plain' },
+        }, result => acknowledge({ ok: true, result }), 'authenticated_home_socket');
+      }));
+  }
   const homeRead = vi.mocked(axios.get).getMockImplementation()!;
   const homeWrite = vi.mocked(axios.post).getMockImplementation()!;
   const daemonOutcomes: unknown[] = [];
@@ -129,7 +164,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const priceReads: z.infer<typeof UsageModelPriceReadInputSchema>[] = [];
   vi.mocked(axios.post).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
-    if (reviewStartScenario && path === '/v1/machines/read-batch') {
+    if (path === '/v1/machines/read-batch') {
       expect(args[2]?.headers?.Authorization).toBe(`Bearer ${h.f.bootstrap.credentials.token}`);
       expect(MachineReadBatchRequestV1Schema.parse(args[1]).machineIds).toEqual(['machine']);
       const machineUrl = new URL('/v1/machines/machine', String(args[0]));
@@ -169,7 +204,10 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       const path = new URL(String(config.url)).pathname;
       if (path !== EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + USAGE_PRICE_ACTION_IDS.get) return await requestHome(config);
       expect(config.method).toBe('POST');
-      expect(config.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('fixture-home-authorization');
+      // A guest's Agent reads the guest's own Account with the guest's sign-in, marked as an Agent's call.
+      expect(config.headers?.Authorization).toBe(`Bearer ${h.f.bootstrap.credentials.token}`);
+      expect(config.headers?.['x-happier-authority-ceiling']).toBe('account_automation');
+      expect(config.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBeUndefined();
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(config.data);
       const input = UsageModelPriceReadInputSchema.parse(envelope.input);
       priceReads.push(input);
@@ -184,9 +222,15 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   let profileReads = 0;
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
-    if (reviewStartScenario && path === CALLER_MACHINE_DRIVE_REACH_PATH_V1) {
+    if (path === CALLER_MACHINE_DRIVE_REACH_PATH_V1) {
       expect(args[1]?.headers?.Authorization).toBe(`Bearer ${custodianCredentials.token}`);
       return { status: 200, data: { rule: { kind: 'own_machine' } } };
+    }
+    if (path === '/v1/machines/machine') {
+      const exact = await homeRead(...args);
+      const { machine } = z.object({ machine: z.record(z.string(), z.unknown()) }).parse(exact.data);
+      return { ...exact, data: { machine: { ...machine,
+        installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64') } } };
     }
     if (path === '/v2/account/settings' && accountPolicy && (!reviewStartScenario
       || args[1]?.headers?.Authorization === `Bearer ${h.f.bootstrap.credentials.token}`)) return { status: 200, data: {
@@ -401,7 +445,9 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
         const spawnLeaf = (profileId?: string) => executeSpawnSessionRequest({ options: { directory: h.cwd,
           environmentVariables: profileId ? { FIXTURE: 'valid' } : { 'BAD=KEY': 'fixture' },
           agentTarget: { kind: 'agent', identity },
-          ...(profileId ? { profileId } : {}),
+          // As a Workflow step does: its Preset was admitted with the step.
+          ...(profileId ? { profileId, spawnActionContext: { surface: 'rpc' as const,
+            admittedPresetSecretBindingsV1: { presetId: profileId, requirements: [], bindings: {} } } } : {}),
           requesterSessionBootstrap: workflowRequester.bootstrap },
           requesterSessionRuntimeContext: workflowRequester,
           credentials: workflowRequester.bootstrap.credentials, api: workflowRequester.api,
@@ -489,9 +535,10 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       await refuse(request, 'work_depth_exceeded');
       turnDepth = 0;
       permission = 'read-only';
-      // Task intent is intrinsically read-only. Use the adjacent shared delegate
-      // contract so this is a valid write request refused by the caller ceiling.
-      await refuse({ ...request, intent: 'delegate', permissionMode: 'workspace_write' }, 'permission_exceeds_ceiling');
+      // A read-only Agent is refused at its tool's entrance, before anything of a Run exists.
+      expect(await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' }))
+        .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+      expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
       permission = 'yolo';
       const unknownAgent = await start({ ...request, backendTarget: { kind: 'agent',
         identity: { pluginId: 'acme.unadmitted', localId: 'agent' } } });
