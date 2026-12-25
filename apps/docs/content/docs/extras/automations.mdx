@@ -1960,6 +1960,10 @@ Retained Workflow detail screens also offer **Clear run history** in their
 header menu. It removes only server-eligible terminal history for that
 Workflow, not active work.
 
+A stopped Run can be deleted once its Machine has confirmed the stop. If that
+Machine is offline or asleep, start or connect it first. If the Machine was
+removed or deleted, nothing is left to confirm and you can delete the Run.
+
 In unreleased 0.3 development source, Runs recorded before the development
 history-format cut show **History not readable**: “This run was recorded by an
 earlier development build of Happier, so its history cannot be opened. Start a

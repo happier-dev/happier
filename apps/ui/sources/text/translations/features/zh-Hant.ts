@@ -25750,6 +25750,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         uncertainAction: ({ action }) => `${action} 可能已經執行。Happier 沒有收到它的回應。`,
         acknowledgeEffects: '我了解先前的變更可能已經發生',
         waitingForStop: '正在等待停止或確認',
+        deleteNeedsMachine: ({ machine }: { machine: string }) => `請啟動或連接 ${machine}：它確認停止後，你才能刪除此次執行。`,
         remainingNotStarted: ({ count }: { count: number }) => `還有 ${count} 個步驟尚未開始`,
         startReviewedRun: '確認後開始一次新的執行',
         editContinuation: '查看或編輯後續內容',

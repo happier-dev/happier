@@ -3090,7 +3090,8 @@ describe('WorkflowRunContent', () => {
         invocationProgressById: openedLeafProgress('stopping'),
       });
       expect(screen.getTextContent()).toContain('workflows.runState.cancelled');
-      expect(screen.getTextContent()).toContain('workflows.recovery.waitingForStop');
+      // Delete waits for this computer, so the sentence names it and what to do.
+      expect(screen.getTextContent()).toContain('workflows.recovery.deleteNeedsMachine:{"machine":"Build box"}');
       // The physical step's mark retains its own accessible offline Stop state.
       expect(screen.root.findAll(node => typeof node.type === 'string'
         && typeof node.props.accessibilityLabel === 'string'

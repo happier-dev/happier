@@ -1749,7 +1749,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {/* A terminal outcome and unresolved stop confirmation are separate owner facts. */}
                 {props.deleteBlockedByCustody && (props.run.state === 'cancelled' || !stopPending) ? (
                     <Text testID={`${testIDPrefix}-custody-pending`} style={styles.provenance}>
-                        {t('workflows.recovery.waitingForStop')}
+                        {machineLabel !== null && props.machineReachable === false
+                            ? t('workflows.recovery.deleteNeedsMachine', { machine: machineLabel })
+                            : t('workflows.recovery.waitingForStop')}
                     </Text>
                 ) : null}
                 {/* A publication that waits on its approval names it and opens it, also once the Run is terminal. */}

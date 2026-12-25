@@ -25882,6 +25882,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         uncertainAction: ({ action }) => `${action} mogła zostać wykonana. Happier nie otrzymał jej odpowiedzi.`,
         acknowledgeEffects: 'Rozumiem, że wcześniejsze zmiany mogły już nastąpić',
         waitingForStop: 'Czekamy na zatrzymanie lub potwierdzenie',
+        deleteNeedsMachine: ({ machine }: { machine: string }) => `Uruchom lub połącz ${machine}: to uruchomienie można usunąć dopiero po potwierdzeniu zatrzymania.`,
         remainingNotStarted: ({ count }: { count: number }) => `Liczba kroków, które jeszcze się nie rozpoczęły: ${count}`,
         startReviewedRun: 'Rozpocznij nowe, sprawdzone uruchomienie',
         editContinuation: 'Sprawdź lub edytuj kontynuację',

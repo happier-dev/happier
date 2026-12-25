@@ -25790,6 +25790,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         uncertainAction: ({ action }) => `${action} は実行された可能性があります。Happier は応答を受け取れませんでした。`,
         acknowledgeEffects: 'これまでの変更がすでに行われている可能性があることを理解しました',
         waitingForStop: '停止または確認を待っています',
+        deleteNeedsMachine: ({ machine }: { machine: string }) => `${machine} を起動または接続してください。停止が確認されると、この実行を削除できます。`,
         remainingNotStarted: ({ count }: { count: number }) => `${count} 個のステップはまだ開始していません`,
         startReviewedRun: '確認したうえで新しく実行する',
         editContinuation: '続きを確認または編集',

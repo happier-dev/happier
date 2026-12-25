@@ -25871,6 +25871,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         uncertainAction: ({ action }) => `${action} potser s’ha executat. Happier no n’ha rebut la resposta.`,
         acknowledgeEffects: 'Entenc que els canvis anteriors ja poden haver passat',
         waitingForStop: 'Esperant l’aturada o la confirmació',
+        deleteNeedsMachine: ({ machine }: { machine: string }) => `Inicia o connecta ${machine}: ha de confirmar l’aturada abans que puguis suprimir aquesta execució.`,
         remainingNotStarted: ({ count }: { count: number }) => `${count} ${count === 1 ? "pas encara no ha" : "passos encara no han"} començat`,
         startReviewedRun: 'Inicia una execució nova revisada',
         editContinuation: 'Revisa o edita la continuació',

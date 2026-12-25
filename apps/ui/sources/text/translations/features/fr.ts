@@ -25931,6 +25931,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         uncertainAction: ({ action }) => `${action} s’est peut-être exécutée. Happier n’a pas reçu sa réponse.`,
         acknowledgeEffects: 'Je comprends que des modifications précédentes ont peut-être déjà eu lieu',
         waitingForStop: 'En attente de l’arrêt ou d’une confirmation',
+        deleteNeedsMachine: ({ machine }: { machine: string }) => `Démarrez ou connectez ${machine} : l’arrêt doit y être confirmé avant que vous puissiez supprimer cette exécution.`,
         remainingNotStarted: ({ count }: { count: number }) => `${count} ${count === 1 ? "étape n’a" : "étapes n’ont"} pas commencé`,
         startReviewedRun: 'Lancer une nouvelle exécution vérifiée',
         editContinuation: 'Inspecter ou modifier la suite',

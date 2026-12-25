@@ -25854,6 +25854,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         uncertainAction: ({ action }) => `${action} potrebbe essere stata eseguita. Happier non ha ricevuto la sua risposta.`,
         acknowledgeEffects: 'Ho capito che le modifiche precedenti potrebbero essere già avvenute',
         waitingForStop: 'In attesa dell’arresto o di una conferma',
+        deleteNeedsMachine: ({ machine }: { machine: string }) => `Avvia o connetti ${machine}: deve confermare l’arresto prima che tu possa eliminare questa esecuzione.`,
         remainingNotStarted: ({ count }: { count: number }) => `${count} ${count === 1 ? "passaggio non è ancora iniziato" : "passaggi non sono ancora iniziati"}`,
         startReviewedRun: 'Avvia una nuova esecuzione controllata',
         editContinuation: 'Controlla o modifica la continuazione',

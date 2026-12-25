@@ -25730,6 +25730,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         uncertainAction: ({ action }) => `${action} 可能已经运行。Happier 没有收到它的回应。`,
         acknowledgeEffects: '我知道之前的更改可能已经发生',
         waitingForStop: '正在等待停止或确认',
+        deleteNeedsMachine: ({ machine }: { machine: string }) => `请启动或连接 ${machine}：它确认停止后，你才能删除此次运行。`,
         remainingNotStarted: ({ count }: { count: number }) => `还有 ${count} 个步骤尚未开始`,
         startReviewedRun: '确认后开始一次新的运行',
         editContinuation: '查看或编辑后续内容',
