@@ -89,6 +89,10 @@ When a terminal prints a local address, the strip shows it as a pill — for exa
 `localhost:5173 · Open`. **Local services** lists the same address. Package scripts from Local
 services run in a new terminal tab.
 
+In 0.3 development builds, a script's tab keeps showing the same run when you reload the app or
+open the tab on another device. **Close** and **Restart** stop the script first. When the computer
+has restarted, the tab offers **Open** instead of starting the script again by itself.
+
 In 0.3 development builds with Local services enabled, open the running-programs pill in the
 session header to see discovered programs from the session's terminals, including workers that
 do not listen on a port. Use **Open preview** on a supported HTTP service to open its private

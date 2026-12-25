@@ -1751,6 +1751,11 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       params: { terminalId, byteOffset: 0 }, callerAuthority: 'present_user',
       machineAdmission: { ...admission, actorAccountId },
     }),
+    /** A press in another person's app on the same Machine: its custodian, or somebody who may only use it. */
+    terminalPressAs: (person: Readonly<{ accountId: string; role: 'manage' | 'use' }>, method: string, params: unknown) => rpc.handleRequest({
+      method: target.machineId + ':' + method, params, callerAuthority: 'present_user',
+      machineAdmission: { ...admission, actorAccountId: person.accountId, role: person.role },
+    }),
     directCopyPreview: (input: unknown) => rpcInstallation.run(installation, () => rpc.handleRequest({
       method: target.machineId + ':' + RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT,
       params: input, callerAuthority: 'present_user', machineAdmission: admission,

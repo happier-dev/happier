@@ -240,6 +240,10 @@ export type TerminalPtySessionManager = Readonly<{
   /** Born as admitted finite work (`holdUntilExit`); fixed for the terminal's life, unlike the settling hold. */
   isFiniteRun: (terminalId: string) => boolean;
   isServiceOwned: (terminalId: string) => boolean;
+  /** The tab that opened this finite command finds it under its own key; the command's owner keeps its operation key. */
+  claimForTab(input: Readonly<{ terminalId: string; tabKey: string }>): void;
+  /** The finite command a tab of this Account opened last, running or ended. */
+  getTabCommand(input: Readonly<{ tabKey: string; requesterAccountId: string }>): DaemonTerminalListEntryV1 | undefined;
   ensure: (input: TerminalPtyEnsureInput) => Promise<EnsureResult>;
   getRecordedRestartInput: (terminalId: string) => TerminalPtyEnsureInput | undefined;
   readRecordedProgramFailures: (accountId: string) => readonly DaemonTerminalListEntryV1[];
@@ -308,6 +312,8 @@ type PtySession = {
   recordedRestart?: TerminalPtyEnsureInput;
   terminalId: string;
   terminalKey: string;
+  /** Set when a tab opened this finite command; what the tab lists it under. */
+  tabKey?: string;
   storageKey: string;
   cwd: string;
   sessionId?: string;
@@ -498,6 +504,8 @@ export function createTerminalPtySessionManager(params: Readonly<{
   const getSession = (terminalId: string): PtySession | undefined =>
     sessionsById.get(terminalId) ?? endedSessionsById.get(terminalId);
   const allSessions = (): PtySession[] => [...sessionsById.values(), ...endedSessionsById.values()];
+  const tabCommand = (tabKey: string, requesterAccountId: string | undefined): PtySession | undefined =>
+    allSessions().find(session => session.tabKey === tabKey && session.requesterAccountId === requesterAccountId);
   const disposeSessionListeners = (session: PtySession): void => {
     for (const d of session.disposables) {
       try {
@@ -1633,7 +1641,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
 
   const projectListEntry = (session: PtySession): DaemonTerminalListEntryV1 => ({
     terminalId: session.terminalId,
-    terminalKey: session.terminalKey,
+    terminalKey: session.tabKey ?? session.terminalKey,
     cwd: session.cwd,
     ...(session.sessionId ? { sessionId: session.sessionId } : {}),
     ended: session.ended,
@@ -1759,6 +1767,18 @@ export function createTerminalPtySessionManager(params: Readonly<{
     getNativeExecutionIdentity: terminalId => getSession(terminalId)?.nativeExecutionIdentity ?? null,
     isFiniteHeld: (terminalId) => getSession(terminalId)?.finiteHold === true,
     isFiniteRun: (terminalId) => getSession(terminalId)?.finiteRun === true,
+    claimForTab: ({ terminalId, tabKey }) => {
+      const session = getSession(terminalId);
+      if (!session?.finiteRun) return;
+      // The tab shows its newest run; an earlier one stays readable under its operation.
+      const previous = tabCommand(tabKey, session.requesterAccountId);
+      if (previous && previous !== session) previous.tabKey = undefined;
+      session.tabKey = tabKey;
+    },
+    getTabCommand: ({ tabKey, requesterAccountId }) => {
+      const session = tabCommand(tabKey, requesterAccountId);
+      return session && projectListEntry(session);
+    },
     isServiceOwned: (terminalId) => getSession(terminalId)?.serviceOwned === true,
     waitForExit,
     requestStop,

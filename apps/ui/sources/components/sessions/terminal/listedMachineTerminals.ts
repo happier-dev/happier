@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { DaemonTerminalListEntryV1 } from '@happier-dev/protocol/daemon/terminal';
+import type { DaemonTerminalEnsureRequest, DaemonTerminalListEntryV1 } from '@happier-dev/protocol/daemon/terminal';
 import type { SessionTerminalTabV1, SessionTerminalViewTargetV1 } from '@happier-dev/protocol/terminal/workspace';
 
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -28,6 +28,15 @@ export async function readListedMachineTerminals(
     } catch {
         return { status: 'error' };
     }
+}
+
+/** The listed process of one tab. A script belongs to its Project, so its entry names no Session: the tab's own key decides. */
+export function findTabTerminal(terminals: readonly DaemonTerminalListEntryV1[],
+    request: Pick<DaemonTerminalEnsureRequest, 'terminalKey' | 'cwd' | 'sessionId' | 'launch'>): DaemonTerminalListEntryV1 | undefined {
+    return terminals.find(terminal => terminal.terminalKey === request.terminalKey && (request.launch?.kind === 'package_script'
+        ? terminal.sessionId === undefined
+        : (request.cwd === undefined || terminal.cwd === request.cwd)
+            && (request.sessionId === undefined || terminal.sessionId === request.sessionId)));
 }
 
 /** Reads the list once each time `active` begins (Jump opens, the + menu opens); inactive, it asks nothing. */

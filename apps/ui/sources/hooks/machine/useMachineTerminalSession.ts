@@ -570,7 +570,8 @@ export function useMachineTerminalSession(params: Readonly<{
 
             setError(null);
             if (retainOwnedExit()) return;
-            if (admissionRef.current.openCancelled && !requestedAdmissionRef.current) {
+            // A script that was already opened may still run there, so its tab asks the computer first.
+            if (admissionRef.current.openCancelled && !requestedAdmissionRef.current && params.launch?.kind !== 'package_script') {
                 setStatus('not-open');
                 return;
             }

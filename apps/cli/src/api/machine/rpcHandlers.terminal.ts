@@ -548,16 +548,29 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       && (!admittedCensusCustody || sameTerminalCustody(custody, admittedCensusCustody));
   };
 
-  const settleTerminalClose = async (terminalId: string, signal?: AbortSignal) => {
+  const settleTerminalStop = async (terminalId: string, signal?: AbortSignal) => {
     const manager = getSessionManager();
-    if (manager.isServiceOwned(terminalId)) return err('terminal_busy');
     const requested = await manager.requestStop({ terminalId });
     if (requested.kind === 'unconfirmed' || requested.kind === 'unavailable') return err('terminal_busy');
     if (requested.kind === 'requested') {
       const settled = await manager.waitForExit({ terminalId, ...(signal ? { signal } : {}) });
       if (settled.kind !== 'exited') return err('terminal_busy');
     }
-    return manager.close({ terminalId });
+    return { ok: true as const };
+  };
+
+  const settleTerminalClose = async (terminalId: string, signal?: AbortSignal) => {
+    if (getSessionManager().isServiceOwned(terminalId)) return err('terminal_busy');
+    const stopped = await settleTerminalStop(terminalId, signal);
+    return stopped.ok ? getSessionManager().close({ terminalId }) : stopped;
+  };
+
+  /** Finite work ends by itself. Only the person who opened a script in a tab may stop it from there. */
+  const mayStopTabScript = (terminalId: string, context: RpcHandlerContext | undefined): boolean => {
+    const tabKey = getSessionManager().get(terminalId)?.terminalKey;
+    const requesterAccountId = context?.machineAdmission?.actorAccountId;
+    return context?.callerAuthority === 'present_user' && !!tabKey && !!requesterAccountId
+      && getSessionManager().getTabCommand({ tabKey, requesterAccountId })?.terminalId === terminalId;
   };
 
   const openManagedProjectShell = async (request: Readonly<{
@@ -810,8 +823,8 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     return result;
   };
 
-  const runPackageScript = async (cwd: string, request: Readonly<{ cwd?: string; launch: Readonly<{ kind: 'package_script'; runTargetId: string }> }>,
-    requesterIdentity: HostRequesterExecutionIdentity, context?: RpcHandlerContext) => {
+  const runPackageScript = async (cwd: string, request: Readonly<{ terminalKey: string; cwd?: string; launch: Readonly<{ kind: 'package_script'; runTargetId: string }> }>,
+    requesterIdentity: HostRequesterExecutionIdentity, context: RpcHandlerContext | undefined, restart: boolean) => {
     const runTargetId = request.launch.runTargetId;
     const refused = (code: string, details?: unknown) => refuseTerminalLaunch(context, code, details);
     const admission = context?.machineAdmission;
@@ -825,6 +838,15 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       // must not substitute the custodian's credentials for that Account.
       if (admission.actorAccountId !== runtime.accountId) {
         return refused('project_requester_credentials_unavailable');
+      }
+      const manager = getSessionManager();
+      const opened = manager.getTabCommand({ tabKey: request.terminalKey, requesterAccountId: admission.actorAccountId });
+      const running = opened && !opened.ended ? opened : undefined;
+      if (running) {
+        if (!await authorizeTerminal(running.terminalId, context)) return err('terminal_forbidden');
+        // The tab was drawn again, here or on another device: it shows the script it already started.
+        if (!restart) return { ok: true as const, terminalId: running.terminalId, reused: true };
+        if (!mayStopTabScript(running.terminalId, context)) return err('terminal_busy');
       }
       // A reviewed open/restart carries its admitted script child; it spends
       // only that exact launch on this Machine, never another script or target.
@@ -853,7 +875,11 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       if (context.signal.aborted) return refused('machine_admission_changed');
       if (!stillDeclared) return refused('native_target_missing');
       // The receiving producer must borrow the incumbent PTY, including its rings and holds.
-      if (runtime.terminalSessions !== getSessionManager()) return refused('project_terminal_owner_mismatch');
+      if (runtime.terminalSessions !== manager) return refused('project_terminal_owner_mismatch');
+      if (running) {
+        const stopped = await settleTerminalStop(running.terminalId, context.signal);
+        if (!stopped.ok) return stopped;
+      }
       const scriptInput = { workspace: workspaceAddressFromRefV1(script.workspace), selection: { kind: 'native' as const, source: script.source } };
       const result = reviewedChild
         ? await reviewedChild.invoke({ ...MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1, input: scriptInput })
@@ -868,6 +894,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       if (operation?.domainRef?.kind !== 'projectCommand' || operation.domainRef.purpose !== 'script' || !operation.domainRef.terminalId) {
         return refused(operation?.error?.errorCode ?? operation?.observation?.code ?? (operation?.state === 'cancelled' ? 'cancelled' : 'project_terminal_unavailable'));
       }
+      manager.claimForTab({ terminalId: operation.domainRef.terminalId, tabKey: request.terminalKey });
       return { ok: true as const, terminalId: operation.domainRef.terminalId, reused: false };
     } catch (error) {
       return refused(context.signal.aborted ? 'cancelled'
@@ -923,7 +950,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     // A package script runs as the same placed requester: it needs the identity this check admits.
     if (parsed.data.launch?.kind === 'package_script') {
       const cwd = resolveCwd(parsed.data.cwd);
-      return cwd.ok ? await runPackageScript(cwd.cwd, { ...parsed.data, launch: parsed.data.launch }, admittedIdentity, context) : cwd;
+      return cwd.ok ? await runPackageScript(cwd.cwd, { ...parsed.data, launch: parsed.data.launch }, admittedIdentity, context, false) : cwd;
     }
     const placed = placeTerminal(admittedIdentity, context);
     if (!placed.ok) return { ok: false as const, ...normalizeActionExecutorThrownError(placed.error) };
@@ -1085,7 +1112,11 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     const parsed = DaemonTerminalCloseRequestSchema.safeParse(raw);
     if (!parsed.success) return err('terminal_invalid_request');
     if (!await authorizeTerminal(parsed.data.terminalId, context, 'retire')) return err('terminal_forbidden');
-    if (getSessionManager().isFiniteHeld(parsed.data.terminalId)) return err('terminal_busy');
+    if (getSessionManager().isFiniteHeld(parsed.data.terminalId)) {
+      // The Project operation settles by itself and keeps the output.
+      return mayStopTabScript(parsed.data.terminalId, context)
+        ? await settleTerminalStop(parsed.data.terminalId, context?.signal) : err('terminal_busy');
+    }
     return getSessionManager().getCustody(parsed.data.terminalId) || params.deps?.requiredSessionId
       ? await settleTerminalClose(parsed.data.terminalId, context?.signal)
       : getSessionManager().close(parsed.data);
@@ -1125,7 +1156,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     // A package script runs as the same placed requester: it needs the identity this check admits.
     if (parsed.data.launch?.kind === 'package_script') {
       const cwd = resolveCwd(parsed.data.cwd);
-      return cwd.ok ? await runPackageScript(cwd.cwd, { ...parsed.data, launch: parsed.data.launch }, admittedIdentity, context) : cwd;
+      return cwd.ok ? await runPackageScript(cwd.cwd, { ...parsed.data, launch: parsed.data.launch }, admittedIdentity, context, true) : cwd;
     }
     const placed = placeTerminal(admittedIdentity, context);
     if (!placed.ok) return { ok: false as const, ...normalizeActionExecutorThrownError(placed.error) };

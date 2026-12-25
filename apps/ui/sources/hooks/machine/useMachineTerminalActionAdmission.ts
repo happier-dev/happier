@@ -24,6 +24,7 @@ import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPane
 import { inspectMachineTerminalMemberApproval } from '@/components/sessions/terminal/machineTerminalApproval';
 import { buildProjectTerminalKey, resolveProjectTerminalScope } from '@/components/projects/detail/projectTerminalScope';
 import { resolveSessionTerminalIdentity } from '@/components/sessions/terminal/sessionTerminalMode';
+import { findTabTerminal } from '@/components/sessions/terminal/listedMachineTerminals';
 import { awaitPendingMachineTerminalCreation, serializeMachineTerminalAdmission } from '@/sync/ops/machineTerminal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
@@ -102,12 +103,16 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
             || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, workspace.serverId))) {
             return { ok: false, errorCode: 'terminal_access_denied', error: 'terminal_access_denied' };
         }
+        const script = request.launch?.kind === 'package_script';
+        const waitForExplicitOpen = (authority: TerminalAccount | null) => {
+            if (input.scopeId && input.memberId && authority?.accountLifetime.isCurrent()) {
+                dispatchSessionTerminalWorkspaceCommand(input.scopeId, { type: 'openCancelled', terminalId: input.memberId, cancelled: true });
+            }
+        };
         const fail = (code: string, failure?: ActionExecuteFailure): MachineTerminalAdmissionResult => {
             const cancelled = isActionApprovalDeclinedErrorCode(code);
             // Declining a restart does not mean its existing PTY was never opened.
-            if (cancelled && !restart && input.scopeId && input.memberId && accountContext.current?.accountLifetime.isCurrent()) {
-                dispatchSessionTerminalWorkspaceCommand(input.scopeId, { type: 'openCancelled', terminalId: input.memberId, cancelled: true });
-            }
+            if (cancelled && !restart) waitForExplicitOpen(accountContext.current);
             return { ok: false, errorCode: code, error: failure?.error ?? code,
                 ...(failure ? { failure } : {}), ...(cancelled ? { cancelled: true as const } : {}) };
         };
@@ -124,10 +129,16 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
         const actionId = restart ? 'machines.terminal.restart' as const : 'machines.terminal.open' as const;
         const payload = { ...request, ...(workspace ? { workspace } : {}), serverId: capturedAuthority.serverId, machineId };
         const requestId = randomUUID();
+        // A script has effects and an end: drawing its tab again must never run it again, even when the view left before the answer.
+        const opened = <T extends MachineTerminalAdmissionResult>(result: T): T => {
+            if (script && result.ok) waitForExplicitOpen(capturedAuthority);
+            return result;
+        };
         let member = readMember();
         // A new mounted leaf is not a new open intent. Keep the person's decline
         // with the existing member, rather than a renderer cache or local status.
-        if (member?.openCancelled) {
+        // A script's tab first looks for the run it already started; only Open starts another.
+        if (member?.openCancelled && (explicitOpen || !script)) {
             if (!explicitOpen && !restart) return fail('approval_canceled');
             dispatchSessionTerminalWorkspaceCommand(input.scopeId!, { type: 'openCancelled', terminalId: member.id, cancelled: false });
             member = readMember();
@@ -176,9 +187,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                     if (!listed.success) return fail('terminal_invalid_response');
                     if (!listed.data.ok) return fail(listed.data.errorCode, listed.data);
                     const cwd = request.cwd ?? project?.workspace.rootPath;
-                    const existing = listed.data.terminals.find(terminal => terminal.terminalKey === memberKey
-                        && (cwd === undefined || terminal.cwd === cwd)
-                        && (request.sessionId === undefined || terminal.sessionId === request.sessionId));
+                    const existing = findTabTerminal(listed.data.terminals, { ...request, cwd });
                     if (existing) return { ok: true, terminalId: existing.terminalId, reused: true };
                 }
             }
@@ -191,7 +200,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
             succeeded: value => {
                 if (!capturedAuthority.accountLifetime.isCurrent()) return fail('terminal_access_denied');
                 const parsed = DaemonTerminalEnsureResponseSchema.safeParse(value);
-                return parsed.success ? parsed.data : fail('terminal_invalid_response');
+                return parsed.success ? opened(parsed.data) : fail('terminal_invalid_response');
             }, failed: fail, aborted: () => fail('terminal_access_denied'),
             execute: async callbacks => serializeMachineTerminalAdmission(machineId, request.terminalKey, async () => {
                 if (signal.aborted || context?.signal?.aborted || !capturedAuthority.accountLifetime.isCurrent()) return fail('terminal_access_denied');
@@ -200,12 +209,13 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                 // a decline recorded while waiting belongs to that current intent.
                 member = readMember();
                 if (input.scopeId && input.memberId && !member) return fail('terminal_not_found');
-                if (member?.openCancelled && !restart) return fail('approval_canceled');
+                if (member?.openCancelled && !restart && !script) return fail('approval_canceled');
                 const retained = member?.pendingActionApproval;
                 // Pending Artifact custody and explicit restart take their own path.
                 if (member && !retained && !restart) {
                     const existing = await readExistingTerminal();
-                    if (existing) return existing;
+                    if (existing) return opened(existing);
+                    if (member.openCancelled) return fail('approval_canceled');
                 }
                 if (retained) {
                     if (retained.scope.accountId !== capturedAuthority.accountId
@@ -249,6 +259,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                     // Aborting a view releases its interest, not an already
                     // issued effect. Temporary terminal owners still receive
                     // the actual receipt for their existing late cleanup.
+                    if (parsed.success) opened(parsed.data);
                     if (parsed.success && parsed.data.ok) await onIssuedReceipt?.(parsed.data, capturedAuthority.accountLifetime.scope);
                     if (!capturedAuthority.accountLifetime.isCurrent()) return fail('terminal_access_denied');
                     return parsed.success ? parsed.data : fail('terminal_invalid_response');

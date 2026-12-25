@@ -593,6 +593,15 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         const learned = { id: homes.homes.home!.profileId };
         const browserProfileId = learned.id;
         context.onTestFinished(async () => { await removeServerProfile(learned.id); });
+        /** A tab's package script: the Project operation runs it under its own key, the tab finds it under the tab's. */
+        const startScript = async (tabKey: string, custody: TerminalPtyCustody) => {
+            const manager = lifecycle.getFiniteTerminalSessions();
+            const script = await manager.ensure({ terminalKey: `operation-${tabKey}`, cwd: database.baseDir, holdUntilExit: true, custody,
+                launchProcess: { file: '/bin/sh', args: [] } });
+            if (!script.ok) throw new Error(`Script missing: ${JSON.stringify(script)}`);
+            manager.claimForTab({ terminalId: script.terminalId, tabKey });
+            return { terminalId: script.terminalId, ended: () => manager.get(script.terminalId)?.ended };
+        };
         if (targetKind === 'restart' || targetKind === 'own-restart') {
             const executor = createDefaultActionExecutor();
             // Replace only the native dialog boundary for this restart journey.
@@ -630,6 +639,24 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             expect(second.terminalId).not.toBe(first.terminalId);
             expect(spawn).toHaveBeenCalledTimes(2);
             expect(confirm).toHaveBeenCalledTimes(1);
+            // A Session's tab closes over the App's own connection.
+            const paneScope = createSessionPaneScopeId(session.id, homeId, 'script-pane');
+            const member = { id: crypto.randomUUID(), target: { kind: 'machine_shell' as const, machineId: machine.id, cwd: database.baseDir,
+                launch: { kind: 'package_script' as const, runTargetId: 'dev' } } };
+            const wrapper: React.ComponentType<React.PropsWithChildren> = ({ children }) => React.createElement(AppPaneProvider, null, children);
+            const paneHost = await renderHook(() => null, { wrapper });
+            context.onTestFinished(paneHost.unmount);
+            await act(async () => {
+                expect(initializeSessionTerminalWorkspaceForScope(paneScope, EMPTY_TERMINAL_WORKSPACE)).toBe(true);
+                expect(dispatchSessionTerminalWorkspaceCommand(paneScope, { type: 'open', terminal: member })).toBe(true);
+            });
+            const inSession = await startScript(resolveSessionTerminalIdentity({ sessionId: session.id, scopeId: paneScope, terminal: member }).terminalKey,
+                { serverId: daemonProfileId, homeServerIdentityId: homeId, requesterAccountId: requester.id, machineId: machine.id,
+                    installationId: installation.installationId, rootPath: database.baseDir, workspaceRefId: 'project', projectKey: 'project' });
+            const closedTab = await executor.execute('session.terminals.close', { scopeId: paneScope, terminalId: member.id },
+                { ...click, presentUserConfirmation: { actionId: 'session.terminals.close' } });
+            expect(closedTab, JSON.stringify(closedTab)).toMatchObject({ ok: true, result: { ok: true } });
+            expect(inSession.ended()).toBe(true);
             return;
         }
         // A person's own press is answered in its dialog; an agent asking for a terminal leaves

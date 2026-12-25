@@ -6,6 +6,7 @@ import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPane
 import { buildProjectMemberTerminalKey, resolveProjectTerminalScope } from '@/components/projects/detail/projectTerminalScope';
 import { createEmptyTerminalSurfaceState, readTerminalSurfaceState, replaceTerminalSurfaceState } from './terminalSurfaceStateCache';
 import { resolveSessionTerminalRequest } from './sessionTerminalRequest';
+import { findTabTerminal } from './listedMachineTerminals';
 import { inspectMachineTerminalMemberApproval } from './machineTerminalApproval';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -163,9 +164,7 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
             const list = lists.get(censusKey);
             if (list && !list.ok) return failed(list.errorCode);
             const terminalId = list?.ok
-                ? list.terminals.find((terminal) => terminal.terminalKey === identity.terminalKey
-                    && (identity.request.sessionId === undefined || terminal.sessionId === identity.request.sessionId)
-                    && (identity.request.cwd === undefined || terminal.cwd === identity.request.cwd))?.terminalId
+                ? findTabTerminal(list.terminals, { ...identity.request, terminalKey: identity.terminalKey })?.terminalId
                 : approvalReceipts.get(identity.terminalKey) ?? readTerminalSurfaceState(identity.terminalKey)?.terminalId;
             if (!list && !terminalId) return failed('terminal_close_identity_unavailable');
             if (terminalId) closable.push({ ...identity, terminalId });

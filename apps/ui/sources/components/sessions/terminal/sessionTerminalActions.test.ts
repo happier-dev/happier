@@ -48,6 +48,30 @@ describe('mounted terminal Actions', () => {
             expect([...running]).toEqual(['other-session', 'other-root']);
         } finally { retire(); machineRpc.mockReset(); }
     });
+    it('stops the script of the closed tab, and nothing a Session runs under the same key', async () => {
+        const scopeId = 'session:address:home-identity:session-script';
+        let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'activateScope', scopeId });
+        state = appPaneReduce(state, { type: 'terminalWorkspace', scopeId, command: { type: 'open', terminal: {
+            id: 'dev', target: { kind: 'machine_shell', machineId: 'machine', cwd: '/repo', launch: { kind: 'package_script', runTargetId: 'dev' } },
+        } } });
+        const retire = registerSessionTerminalWorkspaceOwner({ getState: () => state, dispatch: action => { state = appPaneReduce(state, action); } });
+        const terminalKey = `${scopeId}:terminal:dev`;
+        const running = [
+            { terminalId: 'agent-shell', terminalKey, sessionId: 'session-script', cwd: '/repo', ended: false, exit: null },
+            // The Project owns a script's process, so the computer names no Session for it.
+            { terminalId: 'script', terminalKey, cwd: '/repo', ended: false, exit: null },
+        ];
+        machineRpc.mockImplementation(async ({ method, payload }: { method: string; payload: { terminalId?: string } }) => {
+            if (method === 'daemon.terminal.list') return { ok: true, terminals: [...running] };
+            const index = running.findIndex(process => process.terminalId === payload.terminalId);
+            if (index >= 0) running.splice(index, 1);
+            return { ok: true };
+        });
+        try {
+            expect(await invokeSessionTerminalAction({ actionId: 'session.terminals.close', input: { scopeId, terminalId: 'dev' } })).toEqual({ ok: true });
+            expect(running.map(process => process.terminalId)).toEqual(['agent-shell']);
+        } finally { retire(); machineRpc.mockReset(); }
+    });
     it('opens and closes requester-owned Project members at their exact accepted roots without a Session', async () => {
         const serverId = 'srv_project_terminal';
         const first = { id: 'accepted', serverId, machineId: 'machine', rootPath: '/accepted', projectKey: 'project', createdAtMs: 1 };

@@ -414,6 +414,67 @@ describe('Project terminal admission through canonical Machine Actions', () => {
             } finally { await hook.unmount(); }
         } finally { await host.unmount(); await home.dispose(); }
     });
+    it('shows the script its tab started again after a reload, and never starts it by itself a second time', async () => {
+        const home = await serveBobActionHomes({ homes: [{ key: 'session', serverUrl: 'https://terminal-script-tab.test', accountId: 'bob', currentAccount: true,
+            settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.terminal.open': ['ui'], 'machines.terminal.restart': ['ui'] } } } }],
+            route: serveBobMachine });
+        const host = await renderScreen(<AppPaneProvider>{null}</AppPaneProvider>);
+        let view: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useMachineTerminalSession>>>> | undefined;
+        try {
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+            const serverId = home.homes.session!.id;
+            const scopeId = createSessionPaneScopeId('script-session', serverId);
+            const launch = { kind: 'package_script' as const, runTargetId: 'dev-target' };
+            const member = { id: 'script-member', target: { kind: 'machine_shell' as const, machineId: 'machine', cwd: '/repo/web', launch } };
+            const workspace = SessionTerminalWorkspaceV1Schema.parse({ v: 1, tabs: [{ id: member.id, terminals: [member],
+                focusedTerminalId: member.id, root: { kind: 'leaf', terminalId: member.id } }], activeTabId: member.id, showList: false });
+            await act(async () => { expect(initializeSessionTerminalWorkspaceForScope(scopeId, workspace)).toBe(true); });
+            const terminalKey = resolveSessionTerminalIdentity({ sessionId: 'script-session', scopeId, terminal: member }).terminalKey;
+            // The computer lists a script under its tab's key; it belongs to the Project, so it names no Session.
+            let terminals: Record<string, unknown>[] = [];
+            let started = 0;
+            rpc.mockReset(); rpc.mockImplementation(async request => {
+                if (request.method === RPC_METHODS.DAEMON_TERMINAL_LIST) return { ok: true, terminals };
+                if (request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE || request.method === RPC_METHODS.DAEMON_TERMINAL_RESTART) {
+                    started += 1;
+                    terminals = [{ terminalId: `script-${started}`, terminalKey, cwd: '/repo/web', ended: false, exit: null }];
+                    return { ok: true, terminalId: `script-${started}`, reused: false };
+                }
+                return new Promise(() => {});
+            });
+            const mount = async () => {
+                const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } };
+                view = await renderHook(() => useMachineTerminalSession({ terminalKey, scopeId, memberId: member.id,
+                    machineId: 'machine', serverId, sessionId: 'script-session', cwd: '/repo/web', launch, terminalRef }));
+                await act(async () => view!.getCurrent().onReady(80, 24));
+                return view;
+            };
+            /** What a reload loses: the drawn view and its cached output. The tab and the computer stay. */
+            const reload = async () => {
+                await view!.unmount();
+                replaceTerminalSurfaceState(terminalKey, createEmptyTerminalSurfaceState());
+                return mount();
+            };
+            await mount();
+            await vi.waitFor(() => expect(view!.getCurrent()).toMatchObject({ status: 'connected', terminalId: 'script-1' }));
+            await reload();
+            await vi.waitFor(() => expect(view!.getCurrent()).toMatchObject({ status: 'connected', terminalId: 'script-1' }));
+            terminals = [{ ...terminals[0], ended: true, exit: { exitCode: 0, signal: null } }];
+            await reload();
+            await vi.waitFor(() => expect(view!.getCurrent().terminalId).toBe('script-1'));
+            expect(started).toBe(1);
+            // The computer restarted: it knows nothing of the script, and the person decides whether it runs again.
+            terminals = [];
+            await reload();
+            await vi.waitFor(() => expect(view!.getCurrent().status).toBe('not-open'));
+            expect(started).toBe(1);
+            await act(async () => view!.getCurrent().retryConnect());
+            await vi.waitFor(() => expect(view!.getCurrent()).toMatchObject({ status: 'connected', terminalId: 'script-2' }));
+            await reload();
+            await vi.waitFor(() => expect(view!.getCurrent()).toMatchObject({ status: 'connected', terminalId: 'script-2' }));
+            expect(started).toBe(2);
+        } finally { await view?.unmount(); await host.unmount(); await home.dispose(); }
+    });
     it('requires the same Machine Action admission for a Session package-script process', async () => {
         const home = await serveBobActionHomes({ homes: [{ key: 'session', serverUrl: 'https://session-terminal-admission.test', accountId: 'bob', currentAccount: true,
             settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.terminal.open': ['ui'] } } } }],
