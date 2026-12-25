@@ -310,7 +310,7 @@ describe('F14: automationWorker perf cost contracts', () => {
             }
             return {
               coverage: 'complete',
-              items: [{ category: 'workflow_run', ownerRef: claim.runId, state: 'active' }],
+              items: [{ category: 'workflow_run', ownerRef: claim.runId, attribution: { kind: 'unknown' }, state: 'active' }],
             };
           },
           subscribe: () => () => {},
@@ -681,7 +681,7 @@ describe('F14: automationWorker perf cost contracts', () => {
       machineId: 'machine-wave2',
       coordinateWorkflowRun: async (claim) => {
         executedRunIds.push(claim.runId);
-        return { outcome: 'completed', custodySettled: true };
+        return { state: 'succeeded' };
       },
     });
 

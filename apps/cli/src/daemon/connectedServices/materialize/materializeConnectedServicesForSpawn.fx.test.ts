@@ -27,7 +27,7 @@ beforeAll(async () => {
         // supplies the real imported callback module at the loading boundary.
         '.happier-plugin-build/agent/runtime/factory.js': 'export function createFxAgentRuntime() {}', ...assets },
       // The public registration is real; physical plugin loading is the fixture boundary.
-      instantiateCommittedModule: () => FX_PLUGIN,
+      instantiateCommittedModule: () => ({ activate: FX_PLUGIN.activate }),
     }],
   });
 });
@@ -74,7 +74,7 @@ it('prepares a private FX HOME for a selected environment-only key before native
     if (!result?.env.HOME) throw new Error('FX launch has no host-prepared HOME');
     await FX_TERMINAL_CONTRIBUTION.resolveLaunch({ sessionId: 'fx-selected-key', cwd: root, metadata: {}, modelSelection: null,
       configuration: { model: { value: 'selected-model', updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 }, permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} },
-      launchEnvironment: { values: result.env, unset: result.unsetEnvKeys },
+      launchEnvironment: { values: result.env, unset: result.unsetEnvKeys ?? [] },
     });
     expect(await readFile(join(nativeHome, '.fx/settings.json'), 'utf8')).toBe(original);
     expect(JSON.parse(await readFile(join(result.env.HOME, '.fx/settings.json'), 'utf8'))).toMatchObject({ provider: 'happier', models: { happier: 'selected-model' }, theme: 'retained' });

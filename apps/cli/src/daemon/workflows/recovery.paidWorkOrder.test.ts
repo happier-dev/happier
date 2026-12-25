@@ -206,7 +206,7 @@ function buildFixture(params: Readonly<{
     machineId,
     serverIdentityId: 'srv_home',
     storage,
-    resolveAccountEncryption: async () => ({ witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, dataEncryptionKey: null, contentKeyPair: null }),
+    resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
     resolveReviewServices: async () => ({}),
     onReviewEntered: async () => {},
     reconcileInvocation: async () => { throw new Error('unexpected reconcile'); },

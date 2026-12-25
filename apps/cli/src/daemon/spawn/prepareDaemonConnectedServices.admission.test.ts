@@ -391,7 +391,7 @@ describe('connected-account spawn admission', () => {
         directory: '/synthetic/workspace', connectedServices,
         get connectedServiceMaterializationIdentityV1() {
           if (connectedServices === malformedBindings) throw new Error('Identity must not be read before admission');
-          return transitionAccountAdmission ? { v: 1, id: transitionAccountAdmission.materializationId, createdAt: 1, source: 'first_spawn' } : undefined;
+          return transitionAccountAdmission ? { v: 1 as const, id: transitionAccountAdmission.materializationId, createdAt: 1, source: 'first_spawn' } : undefined;
         },
       },
       normalizedExistingSessionId: existingSessionId,

@@ -47,7 +47,7 @@ function captureInput(offerFrame: MachineLiveStreamCaptureStartInput['offerFrame
         caps, startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0, offerFrame,
         applyControl: () => ({ ok: true }), emitReceipt: () => {},
         startRequest: { v: 1, streamId: 'stream-1', streamFamily: sourceId, sourceMachineId: 'source', targetMachineId: 'home',
-            routeKind: 'machine_relay', codecId: 'h264.avcc', viewerCodecs: ['h264.avcc'], ...caps },
+            routeKind: 'server_relay', codecId: 'h264.avcc', viewerCodecs: ['h264.avcc'], ...caps },
     };
 }
 

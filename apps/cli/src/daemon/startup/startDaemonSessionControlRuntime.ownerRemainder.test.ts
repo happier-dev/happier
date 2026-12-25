@@ -95,8 +95,8 @@ it('settles a physically exited Stop without recovering unrelated requesters or 
     const expectedRequesterRecoveries = sessions.size - 1;
     blockHome = true;
     const read = runtime.processOwnershipRuntime.readOwners({ freshness: 'fresh' });
-    const physicallyExited = async ({ trackedPids }: Readonly<{ trackedPids: readonly number[] }>) =>
-        await waitForTrackedRunnerProcessesExit({ runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 });
+    const physicallyExited = async ({ runners }: Readonly<{ runners: readonly Readonly<{ pid: number }>[] }>) =>
+        await waitForTrackedRunnerProcessesExit({ runners: runners.map(({ pid }) => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 });
     const stop = createStopSession({ trackedSessionsByKey: sessions, ownerRemainder: runtime.ownerRemainder,
         areTrackedRunnersExited: physicallyExited, waitForTrackedRunnersExit: physicallyExited });
     let stopping: ReturnType<typeof stop> | undefined;

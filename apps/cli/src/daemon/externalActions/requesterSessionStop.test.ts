@@ -109,7 +109,7 @@ describe('createRequesterSessionStopEffect', () => {
         sharedMetadata: { version: rawSession.metadataVersion }, agentState: { version: rawSession.agentStateVersion } } };
     });
     const stop = createRequesterSessionStopEffect({ requester, purpose: { kind: 'external_action' },
-      machineId: machineTarget.machineId, installation: { installationId: 'installation-1', privateKey: keys.secretKey },
+      machineId: machineTarget.machineId, installation: { installationId: 'installation-1', privateKey: encodeBase64(keys.secretKey, 'base64url') },
       // Only physical process exit is replaced; publication uses the real retirement owner.
       stopSession: async (id, options, _resume, recordExplicitIntent) => {
         await recordExplicitIntent();
@@ -176,7 +176,7 @@ describe('createRequesterSessionStopEffect', () => {
         machineId: 'machine-1',
         installation: {
           installationId: 'installation-1',
-          privateKey: keys.secretKey,
+          privateKey: encodeBase64(keys.secretKey, 'base64url'),
         },
         // The physical process Stop is the boundary; it observes the headers its retirement PATCH would carry.
         stopSession: async (sessionId, options) => {

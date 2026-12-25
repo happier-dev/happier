@@ -261,6 +261,7 @@ function createSpawnPreflightRefreshService(input: Readonly<{
       mutateCredential: async () => { throw new Error('unexpected_successful_refresh'); },
       mutateCredentialHealth: async ({ patch }) => {
         const request = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(patch);
+        if (request.expectedCredentialRevision === null) throw new Error('Expected a revisioned credential');
         return { credentialRevision: request.expectedCredentialRevision, configurationRevision: request.expectedConfigurationRevision };
       },
     },

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import {
   deriveSessionCreationTagV1,
   SessionCreationCorrespondenceV1Schema,
@@ -120,7 +121,7 @@ describe('buildHappySessionControlArgs', () => {
     { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_work', modelId: 'provider-model' },
     { source: 'team_resource', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 7, deliveryMode: 'brokered' },
   ] as const)('preserves typed $source model identity through daemon runner arguments', ref => {
-    const selection = { v: 2 as const, updatedAt: 457, ref };
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 457, ref });
     const parsed = partitionProviderSessionArgs({ args: ['codex', ...buildHappySessionControlArgs({ modelSelection: selection })], providerSubcommand: 'codex' });
     expect(parsed.modelSelection).toEqual(selection);
     expect(parsed.providerArgs).toEqual([]);

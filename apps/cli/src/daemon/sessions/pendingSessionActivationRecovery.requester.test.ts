@@ -188,7 +188,7 @@ describe('requester pending reconnect through protected custody and the Home net
       cliVersion: 'test', machineId: attribution.machineId,
       machine: { id: attribution.machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
       credentials, preferredHost: 'host',
-      happyHomeDir: directory, happyLibDir: directory, filesystemAccessPolicy: { kind: 'osUser' },
+      happyHomeDir: directory!, happyLibDir: directory!, filesystemAccessPolicy: { kind: 'osUser' },
       takeoverRequested: false, isShuttingDown: () => false,
       createConnectedApiMachine: () => machineTransport as unknown as MachineClient,
       attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,

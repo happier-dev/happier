@@ -174,7 +174,7 @@ describe('ConnectedAccountRequestAuthSubjectRegistry', () => {
             lease: unionLease,
             subjectId: unionLease.subjectId,
             uses: [managedUse],
-            registerRedaction: (values) => managedRedactions.push([...values]),
+            registerRedaction: (values) => { managedRedactions.push([...values]); },
         });
         const registry = createConnectedAccountRequestAuthSubjectRegistry();
         const agentCapability = await registry.activate({

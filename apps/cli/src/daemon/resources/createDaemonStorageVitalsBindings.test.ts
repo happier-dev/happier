@@ -28,7 +28,7 @@ describe('createDaemonStorageVitalsBindings', () => {
         const bindings = createDaemonStorageVitalsBindings({ readDisk, readOnAC }, {
             latest: () => latestSample,
             isSampling: () => sampling,
-            state: () => reporting ? { state: 'reporting' } : { state: 'idle' },
+            state: () => reporting ? { state: 'reporting' } : { state: 'unavailable', reason: 'helper_missing' },
             subscribeLive: listener => { liveListener = listener; return () => { liveListener = undefined; }; },
         });
         const powerChanges = vi.fn();

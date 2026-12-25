@@ -103,14 +103,14 @@ describe('Workflow input & container result parallel resolution perf contracts',
             root,
             {
                 listCurrentMembers: async () =>
-                    children.map((c) => ({
+                    children.map((c, index) => ({
                         id: c.recordId,
                         runId: c.runId,
                         parentRecordId: root.recordId,
-                        memberOrdinal: c.memberOrdinal,
+                        memberOrdinal: String(index),
                         attempt: '0',
                         contentRevision: '1',
-                        sequence: c.memberOrdinal,
+                        sequence: String(index),
                         createdAt: '',
                         updatedAt: '',
                         lifecycle: 'completed',

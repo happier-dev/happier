@@ -934,7 +934,7 @@ describe('daemon managed policy census transport', () => {
         // The legacy bind still uses the predecessor route and signed request shape.
         vi.spyOn(axios, 'post').mockImplementationOnce(async (url, body) => {
             expect(url).toBe('https://home.example/v1/machines/managed/controller/bind-preset-run');
-            const parsed = body as { proof: string; homeId: string; controller: typeof controller; runId: string; managedId: string; enrolledMachineId: string };
+            const parsed = body as { proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof']; homeId: string; controller: typeof controller; runId: string; managedId: string; enrolledMachineId: string };
             expect(verifyMachineInstallationProof({
                 proof: parsed.proof,
                 publicKey: key.publicKey,

@@ -369,7 +369,7 @@ describe('occurrence-seeded workflow execution', () => {
         repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
           items: { kind: 'input', name: 'choices' } },
         body: [
-          { ...step('first'), execution: { conversation: { kind: 'fresh' }, engine: { kind: 'item', path: ['engine'] } } },
+          { ...step('first'), execution: { conversation: { kind: 'fresh' }, engine: { kind: 'item', field: 'value', path: ['engine'] } } },
           step('second', [previous]),
         ],
       }]),

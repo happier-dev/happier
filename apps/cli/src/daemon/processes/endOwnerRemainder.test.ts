@@ -324,8 +324,8 @@ it('keeps the Stop receipt incomplete when a captured child actually survives bo
         expect(tracked.ownerRemainderResult).toMatchObject({ status: 'incomplete',
             outcomes: [{ pid: childPid, outcome: 'survived' }] });
         expect(nativeKill(childPid, 0)).toBe(true);
-        const physicallyExited = async ({ trackedPids }: Readonly<{ trackedPids: readonly number[] }>) =>
-            await waitForTrackedRunnerProcessesExit({ runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 });
+        const physicallyExited = async ({ runners }: Readonly<{ runners: readonly Readonly<{ pid: number }>[] }>) =>
+            await waitForTrackedRunnerProcessesExit({ runners: runners.map(({ pid }) => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 });
         const stop = createStopSession({ trackedSessionsByKey: sessions, ownerRemainder: remainder,
             areTrackedRunnersExited: physicallyExited, waitForTrackedRunnersExit: physicallyExited });
         await expect(stop(sessionId)).resolves.toMatchObject({ status: 'incomplete', reason: 'runner_signal_incomplete' });

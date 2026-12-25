@@ -216,10 +216,10 @@ describe('external Action mounted plugin admission', () => {
       actions: {
         list: { title: 'List findings', surfaces: insightSource.operations.list.declaration.surfaces,
           inputSchema: insightSchemas.listInput, resultSchema: insightSchemas.listResult,
-          run: async () => ({ ok: true, findings: [] }) },
+          run: async () => ({ ok: true as const, findings: [] }) },
         detail: { title: 'Read finding', surfaces: insightSource.operations.detail.declaration.surfaces,
           inputSchema: insightSchemas.detailInput, resultSchema: insightSchemas.detailResult,
-          run: async () => ({ ok: false, status: 'unavailable', code: 'capture_read_expired', reason: 'trace_expired' }) },
+          run: async () => ({ ok: false, status: 'unavailable', code: 'capture_read_expired', reason: 'trace_expired' } as const) },
       },
       resources: { changes: { source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface',
         execution: { target: 'daemon' }, runtime: {

@@ -385,6 +385,7 @@ function createQualifiedServerBoundary(params: ConstructorParameters<typeof Conn
     },
     mutateCredentialHealth: async ({ patch }) => {
       const input = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(patch);
+      if (input.expectedCredentialRevision === null) throw new Error('Expected a revisioned credential');
       await api.updateConnectedServiceCredentialHealth?.({ ...nativeBinding(input.ref), health: input.health, expectedCredentialRevision: input.expectedCredentialRevision });
       return { credentialRevision: input.expectedCredentialRevision, configurationRevision: input.expectedConfigurationRevision };
     },

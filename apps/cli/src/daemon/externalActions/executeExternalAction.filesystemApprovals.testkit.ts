@@ -1167,7 +1167,9 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     inspectSetup: async ({ workspace, context, reviewSetupConsent }) => {
       const authorization = context.externalActionExecutionAuthorization;
       const requesterCredentials = readRequesterAccountActionContext(authorization)?.credentials ?? credentials;
-      const requester = { credentials: requesterCredentials, authorization, serverHttpBaseUrl: params.serverHttpBaseUrl };
+      const requester = authorization
+        ? { authorization, effectActionId: authorization.binding.actionId, serverHttpBaseUrl: params.serverHttpBaseUrl }
+        : { credentials: requesterCredentials, serverHttpBaseUrl: params.serverHttpBaseUrl };
       const association = await resolveProjectSetupAcceptedWorkspace({
         ...(authorization ? { authorization, effectActionId: authorization.binding.actionId } : { credentials: requesterCredentials }),
         serverHttpBaseUrl: params.serverHttpBaseUrl, address: workspace,

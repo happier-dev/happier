@@ -201,9 +201,7 @@ describe('W10-A workflow recovery storage RTT & ancestor cache contracts', () =>
       machineId,
       storage: wrappedStorage,
       resolveAccountEncryption: async () => ({
-        witness: encryption.witness,
-        dataEncryptionKey: null,
-        contentKeyPair: null,
+        kind: 'available', witness: encryption.witness,
       }),
       reconcileInvocation: async () => ({ kind: 'stopped', code: 'cancelled' }),
     });
@@ -242,9 +240,7 @@ describe('W10-A workflow recovery storage RTT & ancestor cache contracts', () =>
       machineId,
       storage: wrappedStorage,
       resolveAccountEncryption: async () => ({
-        witness: encryption.witness,
-        dataEncryptionKey: null,
-        contentKeyPair: null,
+        kind: 'available', witness: encryption.witness,
       }),
       reconcileInvocation: async () => ({ kind: 'completed', result: 'ok' }),
     });

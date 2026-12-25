@@ -18,9 +18,10 @@ function heldRequester() {
     bootstrap: { attribution, getBoundSessionId: () => 'session-a' },
     isCurrent: async () => { currentnessReads += 1; return true; },
   } as unknown as RequesterSessionRuntimeContext;
-  const tracked = { happySessionId: 'session-a', requesterSessionRuntimeContext: context,
+  const trackingKey = mintSessionTrackingKey();
+  const tracked = { trackingKey, happySessionId: 'session-a', requesterSessionRuntimeContext: context,
     requesterWorkAttributionV1: attribution } as unknown as TrackedSession;
-  const trackedSessions = new Map([['session-a', tracked]]);
+  const trackedSessions = new Map([[trackingKey, tracked]]);
   const resolver = createRequesterSessionRuntimeContextResolver({ trackedSessions,
     getCreateRuntime: () => null, recoverBootstrap: async () => null });
   const custody = createRequesterSessionAccountContextCustody({ trackedSessions,

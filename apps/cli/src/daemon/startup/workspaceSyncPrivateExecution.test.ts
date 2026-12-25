@@ -42,7 +42,7 @@ async function networkBoundary(openCarrier: boolean, nativeMachineId?: string, a
     context: { signal: new AbortController().signal, ...(asker === 'signed' ? { workspaceSyncTargetRouting: { v: 1, phase: 'release',
       operationId: 'open-private', accountServerId: 'home', targetMachineId: 'target',
       targetRootPath: '/member/checkouts/target', targetContext: { callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'requester',
-        custodianAccountId: 'custodian', machineId: 'target', installationId: 'installation', role: 'use', encryptionMode: 'plain' } } } } : {}) },
+        custodianAccountId: 'custodian', machineId: 'target', installationId: 'installation', role: 'use', encryptionMode: 'plain' } } } } as const : {}) },
     createNativeSync: async request => { network = request.network; configuredMachineId = request.configuration.machineId; throw stopAtNativeBoundary; },
   }, {
     resolveNativeAgent: async () => ({ executablePath: '/verified/agent' }),

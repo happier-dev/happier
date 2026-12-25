@@ -28,7 +28,9 @@ it('carries the managed gateway execution-origin refusal in the typed response a
   try {
     adoptTrackedSessionRunnerIdentity(fixture.tracked, fixture.context.runner);
     fixture.tracked.runnerAgentSourceCustodyV1 = fixture.context.retainedAgent.sourceCustody;
-    fixture.tracked.spawnOptions = { ...fixture.tracked.spawnOptions,
+    const retainedOptions = fixture.tracked.spawnOptions;
+    if (!retainedOptions) throw new Error('The attached Session has no spawn options');
+    fixture.tracked.spawnOptions = { ...retainedOptions,
       modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: fixture.fixture.agentTargetKey,
         providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'example' } },
       providerBindingMetadataV1: fixture.authorization.sessionBindingMetadata };

@@ -130,8 +130,8 @@ describe('claimed Automation Action execution', () => {
   it('propagates cancellation to the admitted Action and does not settle its late result', async () => {
     const controller = new AbortController();
     let actionSignal: AbortSignal | undefined;
-    const daemon = vi.fn(async (_request, options: { signal?: AbortSignal }) => {
-      actionSignal = options.signal;
+    const daemon = vi.fn(async (_request: unknown, options?: Readonly<{ signal?: AbortSignal }>) => {
+      actionSignal = options?.signal;
       controller.abort();
       return { matched: true as const, result: { ok: true as const, result: null } };
     });

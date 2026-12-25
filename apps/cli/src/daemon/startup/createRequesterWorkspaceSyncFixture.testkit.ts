@@ -1064,7 +1064,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       localServicesRuntime: localServices,
     });
     installed.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
-      stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: ingressOwner });
+      stopSession: async () => ({ status: 'stopped' }), requestShutdown() {} }, { externalActionIngressOwner: ingressOwner });
     registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: diagnosticRegistrarFor(installed.rpcHandlerManager), service: fixture.parent.workspaceSync });
     return { prepareRequesterAccountContext, createExecutor, resolveOrigin };
   };

@@ -156,7 +156,7 @@ describe('resolveSessionRuntimeSnapshot', () => {
     const result = await resolveColdSessionRuntimeSnapshot({
       incomingOptions: { directory: releasedPresetSessionMetadata.path, existingSessionId: 'released-session' },
       persistedMetadata: releasedPresetSessionMetadata,
-      effectiveBackendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      effectiveBackendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
       readRetainedPreset: async profileId => {
         opened.push(profileId);
         return { ok: true, facts: openedPreset };
@@ -183,7 +183,7 @@ describe('resolveSessionRuntimeSnapshot', () => {
     const result = await resolveColdSessionRuntimeSnapshot({
       incomingOptions: { directory: releasedPresetSessionMetadata.path, existingSessionId: 'released-session' },
       persistedMetadata: releasedPresetSessionMetadata,
-      effectiveBackendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      effectiveBackendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
       readRetainedPreset: async () => ({ ok: true, facts: { rawSettings, profileCatalog: catalog, artifactsById: new Map(),
         ...(state === 'missing' ? { profilesSnapshot: readProfilesFromAccountSettings(rawSettings, undefined, undefined, catalog) } : {}),
       } }),

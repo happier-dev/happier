@@ -430,7 +430,7 @@ it('admits requester MCP through the exact Home of a named profile without its o
 
   const fetchHome = vi.fn<typeof fetch>();
   vi.stubGlobal('fetch', fetchHome);
-  onTestFinished(() => vi.unstubAllGlobals());
+  onTestFinished(() => { vi.unstubAllGlobals(); });
   const input = { credentials: child, catalogCredentials: child, sessionId: 'session', machineId: birth.machineId,
     serverHttpBaseUrl: origin };
   const requestsBeforeAdmission = host.requests.length;

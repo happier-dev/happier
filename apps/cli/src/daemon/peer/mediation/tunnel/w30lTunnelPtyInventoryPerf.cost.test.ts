@@ -206,9 +206,13 @@ describe('W30-L CLI tunnel, local-service inventory & PTY URL detector hot-path 
         }]));
         const ownership = listeners.map((l) => ({
             pid: l.pid,
+            start: { startTimeMs: 1 },
             owner: { kind: 'session' as const, sessionId: `sess-${l.pid}` },
+            ownerEnded: false,
+            level: 'proven' as const,
+            evidence: [],
+            chain: [],
             workspacePath: '/repo/project-5',
-            confidence: 'high' as const,
         }));
 
         const sortSpy = vi.spyOn(Array.prototype, 'sort');
