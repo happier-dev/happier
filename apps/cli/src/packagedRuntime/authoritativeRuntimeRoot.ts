@@ -119,20 +119,16 @@ function resolveModuleRuntimeAuthority(
     // classify its owning checkout exactly like `dist`; leaving it
     // unrecognized makes the plugin-authoring toolchain fail closed with an
     // unavailable runtime root even though the checkout is right there.
-    if (moduleTree === 'dist' || moduleTree === '.dist.hstack-backup') {
+    // `package-dist` is the copy `build` makes for the npm package. In a checkout
+    // it has no plugins of its own beside it, so it is source there as well; the
+    // npm package and an installed version carry no `src`.
+    if (moduleTree === 'dist' || moduleTree === '.dist.hstack-backup' || moduleTree === 'package-dist') {
       return {
         projectRoot: moduleProjectRoot,
         runtimeRoot: moduleProjectRoot,
         provenance: existsSync(join(moduleProjectRoot, 'src'))
           ? 'source-module'
           : 'packaged-module',
-      };
-    }
-    if (moduleTree === 'package-dist') {
-      return {
-        projectRoot: moduleProjectRoot,
-        runtimeRoot: moduleProjectRoot,
-        provenance: 'packaged-module',
       };
     }
   } catch {

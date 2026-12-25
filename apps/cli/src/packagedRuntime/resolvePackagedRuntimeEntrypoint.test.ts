@@ -459,6 +459,18 @@ describe('resolvePackagedRuntimeEntrypoint', () => {
         });
     });
 
+    it.each(['dist', 'package-dist'])('gives a CLI started from the %s of a checkout the source role', (tree) => {
+        vi.mocked(existsSync).mockImplementation((pathLike) => String(pathLike) === '/repo/apps/cli/src');
+        const params = {
+            moduleUrl: `file:///repo/apps/cli/${tree}/chunk.js`,
+            currentExecPath: '/usr/local/bin/node',
+            argv: ['/usr/local/bin/node', `/repo/apps/cli/${tree}/index.mjs`],
+            processEnv: {},
+        };
+        expect(resolveAuthoritativePackagedRuntimeProjectRoot(params)).toEqual({ root: '/repo/apps/cli', provenance: 'source-module' });
+        expect(resolveAuthoritativePackagedRuntimeCustody(params)).toBeNull();
+    });
+
     it('keeps package-dist authoritative when an install ancestor is named src', () => {
         expect(resolveAuthoritativePackagedRuntimeProjectRoot({
             moduleUrl: 'file:///workspace/src/npm/node_modules/@happier-dev/cli/package-dist/chunk.js',
