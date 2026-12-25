@@ -898,6 +898,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "workflow_trigger_list",
   "workflow_trigger_test",
   "workflow_validate",
+  "workspace_files_glob",
   "workspace_files_link_get",
   "workspace_files_replace_preview",
   "workspace_files_search",

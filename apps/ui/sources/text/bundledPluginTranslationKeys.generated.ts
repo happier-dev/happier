@@ -29,26 +29,18 @@ export type BundledPluginTranslationKey =
     | 'channels.email.account.smtpHost'
     | 'channels.email.account.tlsCaPem'
     | 'channels.email.account.username'
-    | 'channels.email.guide.authResults'
-    | 'channels.email.guide.authserv'
-    | 'channels.email.guide.exchange'
-    | 'channels.email.guide.hosts'
-    | 'channels.email.guide.imapPort'
-    | 'channels.email.guide.implicitPort'
     | 'channels.email.guide.resend.forward'
-    | 'channels.email.guide.resend.key'
     | 'channels.email.guide.resend.webhook'
-    | 'channels.email.guide.save'
-    | 'channels.email.guide.starttlsPort'
-    | 'channels.email.guide.tls'
-    | 'channels.email.guide.trust'
     | 'channels.email.provider.description'
     | 'channels.email.setup.account'
     | 'channels.email.setup.accountDescription'
     | 'channels.email.setup.always'
+    | 'channels.email.setup.authResults'
     | 'channels.email.setup.authResultsDescription'
     | 'channels.email.setup.authSource'
+    | 'channels.email.setup.authSourceDescription'
     | 'channels.email.setup.authservId'
+    | 'channels.email.setup.authservIdDescription'
     | 'channels.email.setup.bodyFormat'
     | 'channels.email.setup.bodyFormatDescription'
     | 'channels.email.setup.description'
@@ -1578,9 +1570,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingDeleteUnknownDescription'
     | 'plugins.channels.surface.bindingDeleteUnknownTitle'
     | 'plugins.channels.surface.bindingDeliveryFinalResult'
-    | 'plugins.channels.surface.bindingDeliveryMirrorSession'
     | 'plugins.channels.surface.bindingDeliveryNone'
-    | 'plugins.channels.surface.bindingDeliveryRepliesOnly'
     | 'plugins.channels.surface.bindingDiscussionDelivery'
     | 'plugins.channels.surface.bindingDiscussionEmpty'
     | 'plugins.channels.surface.bindingDiscussionIncomplete'
@@ -1650,9 +1640,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingEnableFailedTitle'
     | 'plugins.channels.surface.bindingEnableQuotaIncompatibleDescription'
     | 'plugins.channels.surface.bindingEndpointFallback'
-    | 'plugins.channels.surface.bindingInputAddressedMessages'
-    | 'plugins.channels.surface.bindingInputAllAllowedMessages'
-    | 'plugins.channels.surface.bindingInputDirectMentionsOnly'
     | 'plugins.channels.surface.bindingInputModeCapability'
     | 'plugins.channels.surface.bindingPolicySection'
     | 'plugins.channels.surface.bindingPolicySectionDescription'
@@ -11733,26 +11720,18 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.email.account.smtpHost",
   "channels.email.account.tlsCaPem",
   "channels.email.account.username",
-  "channels.email.guide.authResults",
-  "channels.email.guide.authserv",
-  "channels.email.guide.exchange",
-  "channels.email.guide.hosts",
-  "channels.email.guide.imapPort",
-  "channels.email.guide.implicitPort",
   "channels.email.guide.resend.forward",
-  "channels.email.guide.resend.key",
   "channels.email.guide.resend.webhook",
-  "channels.email.guide.save",
-  "channels.email.guide.starttlsPort",
-  "channels.email.guide.tls",
-  "channels.email.guide.trust",
   "channels.email.provider.description",
   "channels.email.setup.account",
   "channels.email.setup.accountDescription",
   "channels.email.setup.always",
+  "channels.email.setup.authResults",
   "channels.email.setup.authResultsDescription",
   "channels.email.setup.authSource",
+  "channels.email.setup.authSourceDescription",
   "channels.email.setup.authservId",
+  "channels.email.setup.authservIdDescription",
   "channels.email.setup.bodyFormat",
   "channels.email.setup.bodyFormatDescription",
   "channels.email.setup.description",
@@ -13282,9 +13261,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingDeleteUnknownDescription",
   "plugins.channels.surface.bindingDeleteUnknownTitle",
   "plugins.channels.surface.bindingDeliveryFinalResult",
-  "plugins.channels.surface.bindingDeliveryMirrorSession",
   "plugins.channels.surface.bindingDeliveryNone",
-  "plugins.channels.surface.bindingDeliveryRepliesOnly",
   "plugins.channels.surface.bindingDiscussionDelivery",
   "plugins.channels.surface.bindingDiscussionEmpty",
   "plugins.channels.surface.bindingDiscussionIncomplete",
@@ -13354,9 +13331,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingEnableFailedTitle",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription",
   "plugins.channels.surface.bindingEndpointFallback",
-  "plugins.channels.surface.bindingInputAddressedMessages",
-  "plugins.channels.surface.bindingInputAllAllowedMessages",
-  "plugins.channels.surface.bindingInputDirectMentionsOnly",
   "plugins.channels.surface.bindingInputModeCapability",
   "plugins.channels.surface.bindingPolicySection",
   "plugins.channels.surface.bindingPolicySectionDescription",
