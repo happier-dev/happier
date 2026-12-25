@@ -62,6 +62,8 @@ it.each([
   home.get.mockImplementation(async (address: string) => {
     const { pathname } = new URL(address);
     if (pathname === '/v2/account/settings') return { status: 200, data: { version: 0, content: null } };
+    // Bob chose no default AI account for the Agent.
+    if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: { status: 'absent' } };
     if (pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: { v: 1, rows: [] } };
     if (pathname === '/v1/machines') return { status: 200, data: [{ id: 'alice-machine', kind: 'persistent', active: true,
       revokedAt: null, replacedByMachineId: null, access }] };
