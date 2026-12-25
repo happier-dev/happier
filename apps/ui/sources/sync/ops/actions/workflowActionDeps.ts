@@ -651,7 +651,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         workflowRequesterCustody,
         prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage, observedPreset: params.workflowTriggerArmingPreset, prepareBrokerArm: async (input, signal) => {
             if (Platform.OS === 'web' || input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
-                || input.presetTarget.homeId !== account.serverIdentityId || input.context.visibleTeamId != null) return null;
+                || input.presetTarget.homeId !== account.serverIdentityId) return null;
             const { homeId, presetId } = input.presetTarget;
             const { triggerId, trigger, withdrawalPublicKey } = input.scheduled;
             const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });

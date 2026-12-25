@@ -652,7 +652,7 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
   const setup = scopedPreset?.content.setup;
   const setsUp = setup && Boolean(setup.toolchain || setup.items?.length || setup.scripts?.some(script => script.body));
   try {
-    if (material.definition.visibleTeamId != null || ownerWriteRecipient?.kind !== 'other'
+    if (ownerWriteRecipient?.kind !== 'other'
       || !sameAutomationAccountContentIdentityV1(ownerAccountCurrentness, accountCurrentness)) return null;
     const { accountId, automationId, templateVersion, armingGrantId } = material.scope;
     const owner = await sealAccountRecipientDataKey({

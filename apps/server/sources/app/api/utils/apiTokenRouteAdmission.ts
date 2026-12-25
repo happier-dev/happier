@@ -38,6 +38,7 @@ import {
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
+import { homeDomainActionTransportV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { deriveWorkflowSessionInputLocalIdV2 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
 import { SessionMessageReplyProgressV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageReplyV1";
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -459,10 +460,11 @@ async function readRetainedRestrictedMachineSessionPlacementInTx(
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize"
-    | "invocations.record_admission" | "invocations.read_admission" | "started" | "named-plugins";
+    | "invocations.record_admission" | "invocations.read_admission" | "started" | "named-plugins" | "run-team";
 
 const RESTRICTED_RUN_HEARTBEAT_ROUTE = "/v3/automations/runs/:runId/heartbeat";
 const RESTRICTED_RUN_FAIL_ROUTE = "/v3/automations/runs/:runId/fail";
+const TEAM_READ_ROUTE = homeDomainActionTransportV1("teams.get").path;
 /** What a started Run's own step loop reads and writes. It lists no Runs and hands the Run key to nobody. */
 const startedRestrictedRunOperations: ReadonlySet<unknown> = new Set(["get", "run-key.census", "invocations.current", "invocations.get",
     "invocations.list", "invocations.admit", "invocations.fact", "observation.reserve", "transition", "usage.month", "usage.settle"]);
@@ -493,6 +495,7 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
     if (request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE || request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE) return "started";
     if (readEnrolledRunStepActionId(request) !== undefined) return "started";
     if (isNamedPluginRead(request)) return "named-plugins";
+    if (request.routeOptions?.url === TEAM_READ_ROUTE) return "run-team";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
     const operation = readRecord(request.body)?.operation;
     if (startedRestrictedRunOperations.has(operation)) return "started";
@@ -501,10 +504,10 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
 }
 
 /** A Run it holds has no accepted start yet while the computer checks and installs what the start needs. */
-async function holdsRun(accountId: string, runId: string, machineId: string, begun: boolean): Promise<boolean> {
+async function holdsRun(accountId: string, runId: string, machineId: string, begun: boolean, visibleTeamId?: string): Promise<boolean> {
     return await db.automationRun.findFirst({ select: { id: true }, where: { id: runId, accountId, workflowCustodyState: { not: null },
         ...workflowRunHeldByMachineWhere(machineId),
-        ...(begun ? { workflowCheckpointEnvelope: { not: null } } : {}) } }) !== null;
+        ...(begun ? { workflowCheckpointEnvelope: { not: null } } : {}), ...(visibleTeamId === undefined ? {} : { visibleTeamId }) } }) !== null;
 }
 
 /** Bind the signed request to the Run frozen in the managed enrollment. The Run owner rechecks its arm, assignment and lease in the transaction. */
@@ -525,6 +528,13 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
     const body = readRecord(request.body);
     const enrollment = scope.managedEnrollment;
     if (!body || body.teamArmedRunId !== undefined) return undefined;
+    if (route === "run-team") {
+        // The Sessions of its Run are shown to the Team that sees the Run. It reads that one Team, and only while it holds the Run.
+        if (typeof body.teamId !== "string" || !await holdsRun(request.userId, enrollment.requestId, scope.machineId, true, body.teamId)) return undefined;
+        const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+            accountId: request.userId, request, machineId: scope.machineId, path: TEAM_READ_ROUTE });
+        return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
+    }
     if (route === "started") {
         // This computer's lease on the enrolled Run is the whole right: it ends with the Run.
         const runId = enrollment.requestId;
@@ -565,8 +575,7 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
         return undefined;
     } else if (route === "accepted-snapshot.resolve") {
         if (body.automationId !== grant.automationId
-            || body.originSessionId !== undefined || body.resultDelivery !== undefined
-            || body.visibleTeamId != null) {
+            || body.originSessionId !== undefined || body.resultDelivery !== undefined) {
             return undefined;
         }
     }

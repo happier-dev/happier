@@ -194,8 +194,10 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     const ownerWriteRecipient = { kind: 'other' as const, publicKey: encodeBase64(verified.publicKey),
         bindingFingerprint: verified.bindingFingerprint };
     harness.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: input => {
-        const operation = input as Readonly<{ operation?: unknown; runId?: unknown }>;
+        const operation = input as Readonly<{ operation?: unknown; runId?: unknown; visibleTeamId?: unknown }>;
         if (operation.operation !== 'run-key.census') return { status: 404, body: { error: 'route_not_found' } };
+        // The Home refuses a Team that is named without the Workflow it sees.
+        if (operation.visibleTeamId != null) return { status: 422, body: { error: 'visible_team_not_granted' } };
         return { body: WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: operation.runId, ownerAccountId: accountId,
             access: 'owner', encryptionMode: 'e2ee', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
             visibleTeamId: null, ownerWriteRecipient,
@@ -309,6 +311,12 @@ function serveSavedWorkflows(serverId: string) {
         return answer(input, request);
     } });
     return store;
+}
+/** The Home stores the share, so a trigger of this Workflow saves which Team sees its Runs. */
+async function shareWithMyTeam(definitions: ReturnType<typeof serveSavedWorkflows>, artifactId: string) {
+    const response = await definitions.handle(`/v1/artifacts/${artifactId}/access/grants`, { method: 'PUT',
+        body: JSON.stringify({ artifactId, principal: { kind: 'team', teamId: 'my-team' }, accessLevel: 'view' }) });
+    expect(response?.status).toBe(200);
 }
 function answerHostedEscrow(serverId: string, answer: Parameters<typeof harness.answer>[2]) {
     harness.answer(serverId, `GET ${hostedEscrowPath}`, answer);
@@ -1245,12 +1253,14 @@ describe('saving an unattended trigger held by Happier', () => {
             await createWorkflowDefinition({ definitionId: childId, definition: steps('first'), metadata: metadata('Inside') });
             await createWorkflowDefinition({ definitionId: parentId, metadata: metadata('Nightly check'), definition: { ...steps('unused'),
                 blocks: [{ kind: 'workflow', id: 'child', workflowRef: childId, input: {} }] } });
+            await shareWithMyTeam(definitions, parentId);
             const added = await addWorkflowTrigger({ target: { kind: 'workflow', ref: parentId },
                 project: { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset', homeId, presetId } }, trigger: schedule });
             automationId = added.set.automationId;
             home.rows.set(automationId, { ...home.rows.get(automationId)!, arming: { kind: 'hosted', scope: 'own' } });
             expect(copyIn(0)).toMatchObject({ target: { ref: parentId, metadata: { title: 'Nightly check' }, savedBy: { accountId } },
                 children: { [childId]: { definition: steps('first'), revision: { bodyVersion: 1 }, savedBy: { accountId } } } });
+            expect(readHostedArm(home.writes[0]!.input).material.definition.visibleTeamId).toBe('my-team');
 
             const armedWithFirst = home.rows.get(automationId)!;
 
@@ -1544,6 +1554,7 @@ describe('saving an unattended trigger held by Happier', () => {
 
     it('signs two Workflows for the Home\u2019s private Broker after one Allow, keeps the first key it saw, and turns both off when another key appears', async () => {
         const home = await createArmingHome();
+        const definitions = serveSavedWorkflows(home.serverId);
         const stored = storeHostedEscrow(home.serverId, false);
         home.settings.writeElsewhere({});
         const brokerKey = await createXWingDraft11Recipient(getRandomBytes(32));
@@ -1557,9 +1568,11 @@ describe('saving an unattended trigger held by Happier', () => {
         } });
         try {
             const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
-            const request = (trigger: Parameters<typeof addWorkflowTrigger>[0]['trigger']) => ({ target: { kind: 'inline' as const, definition: createWorkflowDefinitionFixture({
-                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-            }) }, project, trigger, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const });
+            const definition = createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } });
+            const sharedId = randomUUID();
+            await createWorkflowDefinition({ definitionId: sharedId, definition, metadata: { title: 'Shared check' } });
+            await shareWithMyTeam(definitions, sharedId);
+            const request = (trigger: Parameters<typeof addWorkflowTrigger>[0]['trigger'], target: Parameters<typeof addWorkflowTrigger>[0]['target'] = { kind: 'inline', definition }) => ({ target, project, trigger, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const });
             const once = { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } } as const;
 
             // Without the person's Allow nothing is sealed to them.
@@ -1582,7 +1595,7 @@ describe('saving an unattended trigger held by Happier', () => {
             harness.answer(home.serverId, 'POST /v3/automations', refusal);
             expectBrokerRefusal(await addWorkflowTrigger(request(once)).then(() => null, (error: unknown) => error));
             harness.answer(home.serverId, 'POST /v3/automations', { select: home.persistCreate });
-            const added = await addWorkflowTrigger(request(once));
+            const added = await addWorkflowTrigger(request(once, { kind: 'workflow', ref: sharedId }));
             const changing = await addWorkflowTrigger(request(schedule));
             // One Allow, and no question for either Workflow.
             expect(confirm).toHaveBeenCalledOnce();
@@ -1607,6 +1620,7 @@ describe('saving an unattended trigger held by Happier', () => {
             if (!material?.scopedPreset) throw new Error('Expected a private scoped preset');
             expect(first!.setupDigest).toBe(digestPrivateProvisionBrokerSetupV1(material.scopedPreset));
             expect(material.runKeyCensus.ownerWriteRecipient).toEqual(home.ownerWriteRecipient);
+            expect(material.definition.visibleTeamId).toBe('my-team');
             expect(material.scopedPreset).toMatchObject({ homeId, id: presetId, revision: 4, setupRevision: 0, content: home.content });
             expect(JSON.stringify(home.writes)).not.toContain(encodeBase64(sourceKey));
 

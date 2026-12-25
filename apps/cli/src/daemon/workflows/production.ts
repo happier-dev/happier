@@ -3147,7 +3147,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         : undefined;
       if (keyCensus && 'admission' in keyCensus) return keyCensus;
       const census = keyCensus;
-      const confirmedTeam = restricted ? {} : await confirmTeam(census, sourceArtifactId);
+      // The person's saved choice travels sealed in the start. Their own device later gives that Team the Run's key.
+      const confirmedTeam = !restricted ? await confirmTeam(census, sourceArtifactId)
+        : storedDefinition.data.visibleTeamId ? { visibleTeamId: storedDefinition.data.visibleTeamId } : {};
       created = { ...created, snapshot: { ...created.snapshot, ...confirmedTeam } };
       let prepared;
       try {

@@ -166,7 +166,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
                 .execute('machines.presets.get', { homeId, id: presetId }, { signal }),
             hostedSettings ?? account.readSettings(),
             runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null,
-                visibleTeamId: input.context.visibleTeamId ?? null }, signal ? { signal } : undefined),
+                visibleTeamId: null }, signal ? { signal } : undefined),
         ]);
         account.assertCurrent();
         if (found.kind !== 'found') return null;

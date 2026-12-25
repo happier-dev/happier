@@ -6847,9 +6847,17 @@ after each lease until they pass or a person stops the Run.
 
 Such a computer may name only the saved Workflow stored on its own Run
 (`sourceArtifactId`). Another Workflow, and one for a Run made without any, are
-refused with `run_access_denied`. A Team that the computer names is refused with
-`present_user_required`. Without one, the Home applies its usual rule for who
-sees the Run.
+refused with `run_access_denied`. It sends the Team that the person saved with
+the trigger, and the Home checks it with `resolveWorkflowRunVisibleTeamV1` as for
+every other start. Without a saved choice, one Team that shares the Workflow sees
+the Run. With several, or when the chosen Team no longer has the Workflow, the
+start is refused with `visible_team_not_granted` and the Run fails with that
+reason. Of all Teams the computer can read only the one that sees its own Run
+(`teams.get`), signed by itself and while it holds the Run. That Team can open
+the Run once a device of the person has given it the key.
+With one Team and no saved choice, the Team sees that the Run exists, but can't
+open it until the trigger is saved again. The Sessions its steps start stay the
+person's alone; `docs/encryption-sharing.md` says how to share one.
 
 Accepted snapshots also freeze `targetSessionIds`: resolved `origin_session`
 and explicit `existing_session` destinations from the materialized leaves.

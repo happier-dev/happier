@@ -12,6 +12,7 @@ import { WorkflowSessionCompositionError } from './workflowConversation';
 export { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import type { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import type { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createWithheldRequesterAccountSettings, readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import type { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -20,6 +21,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { buildBackendTargetKeyV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -184,6 +186,19 @@ function readActiveStartupScopeState(
   return state;
 }
 
+async function readTeamOfOwnRun({ token, serverHttpBaseUrl, input, signal }: Readonly<{
+  token: string; serverHttpBaseUrl: string; input: Readonly<{ v: 1; teamId: string }>; signal: AbortSignal | undefined;
+}>): Promise<unknown> {
+  const [{ signAsThisComputer }, { default: axios }] = await Promise.all([
+    import('./heldWorkflowSessionStart'), import('@/api/client/credentialAxios')]);
+  const { path, body } = bindHomeDomainActionHttpRequestV1('teams.get', input);
+  const headers = await signAsThisComputer(token)(path, body);
+  if (!headers) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const response = await axios.post<unknown>(`${serverHttpBaseUrl}${path}`, body, { headers: { ...headers }, maxRedirects: 0,
+    validateStatus: status => status < 500, ...(signal ? { signal } : {}) });
+  return response.data;
+}
+
 /** Run-claim-scoped `teams.get` reuse for fresh Workflow Session steps; never caches failures or archived teams. */
 export async function resolveScopedWorkflowTeamSummary(params: Readonly<{
   credentials: StoredCredentials;
@@ -207,17 +222,18 @@ export async function resolveScopedWorkflowTeamSummary(params: Readonly<{
   }
   const fetchSignal = scopeState?.signal ?? params.signal;
   const promise = (async () => {
+    const { token } = params.credentials;
+    const input = { v: 1 as const, teamId: params.teamId };
     const { createAccountServerActionDeps } = await import('@/api/accountServerActionDeps');
-    const parsed = TeamSummaryV1Schema.safeParse(await createAccountServerActionDeps({
-      token: params.credentials.token,
-      serverId: params.serverId,
-      serverHttpBaseUrl,
-    }).homeDomainAction!({
-      actionId: 'teams.get',
-      input: { v: 1, teamId: params.teamId },
-      context: {},
-      ...(fetchSignal ? { signal: fetchSignal } : {}),
-    }));
+    // A computer made for one Run signs for itself: its sign-in reads only the Team that sees this Run.
+    const parsed = TeamSummaryV1Schema.safeParse(readRestrictedMachineCredentialScope(token)
+      ? await readTeamOfOwnRun({ token, serverHttpBaseUrl, input, signal: fetchSignal })
+      : await createAccountServerActionDeps({ token, serverId: params.serverId, serverHttpBaseUrl }).homeDomainAction!({
+        actionId: 'teams.get',
+        input,
+        context: {},
+        ...(fetchSignal ? { signal: fetchSignal } : {}),
+      }));
     if (!parsed.success || parsed.data.id !== params.teamId || parsed.data.archivedAt !== null) {
       throw new WorkflowSessionCompositionError('target_unavailable');
     }

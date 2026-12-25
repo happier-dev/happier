@@ -462,7 +462,10 @@ Run, or the Workflow's sealed header or its owner's share record names the Team
 that Home reports (`confirmWorkflowRunTeamV1`). Every later delivery compares
 the sealed Team with the one Home reports. Without a match the key goes to the
 Run's owner alone and the Run still starts. The Sessions that the Run's steps
-start are shared with the sealed Team, or with nobody when there is none. If you
+start are shared with the sealed Team, or with nobody when there is none. On a
+cloud computer made for the Run, and in a guest's encrypted Run on somebody
+else's computer, the Sessions its steps start stay the person's alone. To let
+the Team read one, share that Session yourself. If you
 start a Workflow somebody else shared with your Team and don't name the Team,
 only you can open the encrypted Run. A Group in the share record names no Team. A Run started
 before this field existed opens for everybody who already has its key.

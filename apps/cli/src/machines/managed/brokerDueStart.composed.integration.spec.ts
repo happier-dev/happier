@@ -27,6 +27,7 @@ import { ManagedBootstrapRegistrationV1Schema } from '@happier-dev/protocol/mach
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -56,7 +57,7 @@ import { persistAcceptedSpawnMarker } from '@/daemon/spawn/persistAcceptedSpawnM
 import { readScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
 import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import { createProductionDaemonWorkflowRuntime } from '@/daemon/workflows/daemonRuntime';
-import { prepareHeldWorkflowSessionStart } from '@/daemon/workflows/heldWorkflowSessionStart';
+import { prepareHeldWorkflowSessionStart, signAsThisComputer } from '@/daemon/workflows/heldWorkflowSessionStart';
 import { bindRestrictedStartToCredentials } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { createInstalledRestrictedWorkflowFirstStartWorker } from '@/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
 import type { WorkflowSessionStartup } from '@/daemon/workflows/sessionStepExecutor';
@@ -76,6 +77,7 @@ import { accountRoutes } from '../../../../server/sources/app/api/routes/account
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerAutomationV3Routes } from '../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
+import { registerTeamRoutes } from '../../../../server/sources/app/teams/registerTeamRoutes';
 import { registerWorkflowRunStorageRoutes } from '../../../../server/sources/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { emitHostedPresetWake } from '../../../../server/sources/app/automations/automationScheduleWake';
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
@@ -161,6 +163,14 @@ it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a
 
 it('runs a Workflow from the person\'s library there', () => runOnBrokerComputer('status first', 'from the library'), 300_000);
 
+it('runs a library Workflow that is shared with one Team, and shows the Run to that Team', () => runOnBrokerComputer('status first', 'from a shared library'), 300_000);
+
+it('shows the Run to the Team the person chose when several share the Workflow', () => runOnBrokerComputer('status first', 'for a chosen Team'), 300_000);
+
+it('keeps the Sessions of a Run to the person when the trigger was saved before its Workflow was shared', () => runOnBrokerComputer('status first', 'shared after saving'), 300_000);
+
+it('ends the Run and says a Team must be chosen when the chosen one no longer has the Workflow', () => runOnBrokerComputer('status first', 'Team without the share'), 300_000);
+
 it('takes the Run again by itself when the connection was lost during the start', () => runOnBrokerComputer('status first', 'connection lost'), 300_000);
 
 it('ends the Run with the reason, deletes the computer and makes one for the next due Run when the Agent can\'t be installed there', () => runOnBrokerComputer('status first', 'no Agent'), 300_000);
@@ -189,9 +199,12 @@ it('runs the steps for the end when the person stops a Run that is paused', () =
 
 it.each(['paused while queued', 'paused while made', 'paused while installing'] as const)('starts no step of a Run that is %s, and starts it once on the same computer after Continue', course => runOnBrokerComputer('status first', course), 300_000);
 
-async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'from the library' | 'connection lost' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
+async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'from the library' | 'from a shared library' | 'shared after saving' | 'for a chosen Team' | 'Team without the share' | 'connection lost' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
   | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'): Promise<void> {
-  const libraryId = course === 'from the library' ? randomUUID() : null;
+  /** The Teams that share the Workflow. The App saves with the trigger which of them sees the Run. */
+  const sharingTeams = course === 'from a shared library' || course === 'shared after saving' ? ['my-team'] : course === 'for a chosen Team' ? ['other-team', 'my-team']
+    : course === 'Team without the share' ? ['other-team', 'third-team'] : [];
+  const libraryId = course === 'from the library' || sharingTeams.length ? randomUUID() : null;
   const pauses = course === 'paused' || course === 'stopped while paused';
   const waitsForPerson = course === 'accepted' || course === 'restarted, then accepted';
   const agentInstalls = course !== 'no Agent';
@@ -222,7 +235,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   enableAuthentication(app);
-  for (const register of [machinesRoutes, accountRoutes, registerAutomationV3Routes, registerWorkflowRunStorageRoutes, registerExternalActionRoutes,
+  for (const register of [machinesRoutes, accountRoutes, registerTeamRoutes, registerAutomationV3Routes, registerWorkflowRunStorageRoutes, registerExternalActionRoutes,
     registerSessionCreateOrLoadRoute, registerSessionListingRoutes, accessKeysRoutes, registerSessionMessageRoutes, registerPluginAvailabilityRoutes,
     homeGovernanceRoutes, featuresRoutes, registerAutomationActionIndexRoutes, registerSessionSecretGrantRoutes, registerSessionTurnMutationRoute, sessionPendingRoutes]) (register as (target: typeof app) => void)(app);
   await app.ready();
@@ -234,15 +247,17 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   let lostConnection = course === 'connection lost';
   /** The computer's own request for the start, sent again with another Workflow or Team before the real one. */
   let refusedStarts: Promise<unknown[]> | undefined;
+  const refusedAnswers = ['run_access_denied', 'run_access_denied', 'visible_team_not_granted', ...(sharingTeams.length > 1 ? ['visible_team_not_granted'] : [])]
+    .map(error => ({ error }));
   const sendAlteredStarts = async (body: Record<string, unknown>) => {
     const { publisherMachineId, ...request } = body;
     const computerStorage = createWorkflowRunStorageClient({ token: String([...web.sandboxes.values()][0]!.guest.registration()!.token), machineId: String(publisherMachineId) });
     const answers: unknown[] = [];
     // The person can open this one too. It isn't the one this Run was made for.
     const otherWorkflowId = await storeWorkflow();
-    for (const change of [{ sourceArtifactId: otherWorkflowId }, { sourceArtifactId: randomUUID() }, { visibleTeamId: 'a-team' }]) {
+    for (const change of [{ sourceArtifactId: otherWorkflowId }, { sourceArtifactId: randomUUID() }, { visibleTeamId: 'a-team' }, ...(sharingTeams.length > 1 ? [{ visibleTeamId: undefined }] : [])]) {
       answers.push(await computerStorage.execute({ ...request, ...change } as Parameters<typeof computerStorage.execute>[0])
-        .then(() => 'accepted', error => error.response?.status));
+        .then(() => 'accepted', error => error.response?.data));
     }
     expect(await readRun()).toMatchObject({ state: 'claimed', workflowAcceptedSnapshotEnvelope: null, sourceArtifactId: libraryId, visibleTeamId: null });
     return answers;
@@ -371,6 +386,13 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const task = 'Water the balcony plants', answerText = 'The plants have water';
   const storeWorkflow = async (id = randomUUID()) => (await db.artifact.create({ data: { id, accountId, kind: 'workflow-definition.v1', header: random(48), body: random(48), dataEncryptionKey: random(80) } })).id;
   if (libraryId) await storeWorkflow(libraryId);
+  if (sharingTeams.length) {
+    for (const id of new Set(['my-team', ...sharingTeams])) {
+      await db.account.create({ data: { id: `member of ${id}`, encryptionMode: 'e2ee' } });
+      await db.team.create({ data: { id, name: id, memberships: { create: [{ accountId, role: 'owner' }, { accountId: `member of ${id}`, role: 'member' }] } } });
+    }
+    for (const teamId of sharingTeams) await db.artifactGrant.create({ data: { artifactId: libraryId!, principalKind: 'team', teamId, accessLevel: 'view' } });
+  }
   const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: [{ kind: 'step', id: 'only',
     document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' }, ...(waitsForPerson ? { pauseForReview: true } : {}) },
     ...(pauses ? [{ kind: 'step', id: 'next', document: { text: 'And then', references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] : [])],
@@ -381,7 +403,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     signIns: { defaultsByAgentTargetKey: { [buildBackendTargetKeyV2({ kind: 'agent', identity: agent })]: { v: 2, bindingsByServiceId: {
       'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: account.accountId } } } } },
     scopedPreset: { homeId, id: presetId, revision, setupRevision, content, copyDataKey: encodeBase64(random(32)) },
-    definition: { automationId, templateVersion, presetTarget: { homeId, presetId }, content: { workspace: { directory }, executionTarget: { kind: 'session' },
+    definition: { automationId, templateVersion, presetTarget: { homeId, presetId }, content: { workspace: { directory }, executionTarget: { kind: 'session' }, ...(sharingTeams.length && course !== 'shared after saving' ? { visibleTeamId: 'my-team' } : {}),
       ...(libraryId ? { workflowTarget: { workflowDefinitionId: libraryId, owner: { kind: 'account', accountId } } } : { inlineDefinition: definition }) } },
     ...(libraryId ? { workflowCopy: { target: { ref: libraryId, metadata: { title: 'My plants' }, definition, revision: { headerVersion: 0, bodyVersion: 0 },
       savedBy: { kind: 'person', accountId } }, children: {} } } : {}) });
@@ -598,9 +620,11 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   onTestFinished(() => updates.mockRestore());
   await computer.catchUp();
 
-  if (course === 'no Agent' || course === 'filtered') {
-    const end = course === 'filtered' ? { state: 'skipped', errorCode: 'filtered' } : { state: 'failed', errorCode: 'target_unavailable' };
+  if (course === 'no Agent' || course === 'filtered' || course === 'Team without the share') {
+    const end = course === 'filtered' ? { state: 'skipped', errorCode: 'filtered' }
+      : { state: 'failed', errorCode: agentInstalls ? 'visible_team_not_granted' : 'target_unavailable' };
     expect(await working).toMatchObject({ state: end.state, reason: end.errorCode, ...(agentInstalls ? {} : { agentInstallErrorCode: 'install_failed' }) });
+    if (sharingTeams.length) expect(await refusedStarts).toEqual(refusedAnswers);
     const ended = await readRun();
     expect(ended).toMatchObject({ ...end, attempt: 1, errorMessage: null, workflowCustodyState: 'settled' });
     // It can't be ended twice or taken again, and nobody else gets it.
@@ -626,9 +650,28 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await db.sessionPendingMessage.findFirstOrThrow({ where: { session: { accountId }, status: 'queued' } }), { timeout: 90_000, interval: 50 })]);
   // The Run was given back once: the connection was lost, or the person paused it.
   expect((await readRun()).attempt).toBe(course === 'connection lost' || course === 'paused while installing' ? 2 : 1);
-  // The start names the Workflow this Run was made for, and nobody else sees the Run.
-  expect(await refusedStarts).toEqual([403, 403, 403]);
-  expect(await readRun()).toMatchObject({ sourceArtifactId: libraryId, visibleTeamId: null });
+  // The start names the Workflow this Run was made for. A Team sees the Run only when the Workflow is shared with it.
+  expect(await refusedStarts).toEqual(refusedAnswers);
+  expect(await readRun()).toMatchObject({ sourceArtifactId: libraryId, visibleTeamId: sharingTeams.length ? 'my-team' : null });
+  // The computer reads the Team that sees its Run, signed by itself, and no other.
+  const readTeam = async (teamId: string, signed = true) => {
+    const { path, body } = bindHomeDomainActionHttpRequestV1('teams.get', { v: 1, teamId });
+    return (await axios.post(`http://localhost${path}`, body, { validateStatus: () => true,
+      headers: { Authorization: `Bearer ${token}`, ...(signed ? await signAsThisComputer(token)(path, body) : {}) } })).status;
+  };
+  expect([await readTeam('my-team'), await readTeam('my-team', false), await readTeam('other-team')]).toEqual([sharingTeams.length ? 200 : 403, 403, 403]);
+  // A member of that Team opens the Run. A member of another Team can't, also when the Workflow is shared with it too.
+  const asMember = async (teamId: string) => createWorkflowRunStorageClient({ machineId: 'phone', token: await auth.createToken(`member of ${teamId}`, undefined,
+    { kind: 'account', authority: 'present_user', signIn: { origin: 'password', deviceLabel: 'Member' } }) });
+  const openAsMember = async (teamId: string) => (await asMember(teamId)).execute({ operation: 'get', runId });
+  if (sharingTeams.length) {
+    await expect(openAsMember('my-team')).resolves.toMatchObject({ run: { id: runId, state: 'running' } });
+    // The computer gives nobody the key. A device of the person does that later.
+    await expect((await asMember('my-team')).execute({ operation: 'run-key.census', runId })).resolves.toMatchObject({ callerDataEncryptionKey: null });
+  }
+  // The Sessions of its steps stay the person's alone: the computer's signed start shares them with nobody.
+  expect(await db.session.findMany({ where: { accountId }, select: { primaryTeamId: true, grants: true } })).toEqual([{ primaryTeamId: null, grants: [] }]);
+  if (sharingTeams.includes('other-team')) await expect(openAsMember('other-team')).rejects.toMatchObject({ response: { status: 404 } });
   // The Run has begun, so a refused start can't end it any more.
   for (const errorCode of ['target_unavailable', 'waiting_for_keys', 'automation_rearm_required'])
     await expect(reportRefusal!({ errorCode })).rejects.toMatchObject({ response: { status: 404 } });
