@@ -20683,6 +20683,8 @@ const portuguese: TeamsTranslationRoot = {
                 ends: "O acesso à equipa e aos grupos termina agora.",
                 leavesGroups: ({ groups }: { groups: string }) => `Sai de ${groups}.`,
                 leavesGroupsAndMore: ({ groups }: { groups: string }) => `Sai de ${groups} e dos seus outros grupos.`,
+                seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `O lugar está pago até ${date}.` : `Os ${count} lugares estão pagos até ${date}.`,
+                nextBill: ({ amount }: { amount: string }) => `A sua próxima fatura é de ${amount}.`,
                 joinAgain: 'Pode voltar a entrar iniciando sessão. Suspenda a pessoa para o impedir.',
                 kept: "As sessões e as mensagens que escreveu ficam onde estão.",
             },

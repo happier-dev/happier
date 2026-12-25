@@ -20574,6 +20574,8 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 ends: "其团队和群组访问权限立即终止。",
                 leavesGroups: ({ groups }: { groups: string }) => `将离开 ${groups}。`,
                 leavesGroupsAndMore: ({ groups }: { groups: string }) => `将离开 ${groups} 及其所在的其他群组。`,
+                seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `其席位已付费至 ${date}。` : `这 ${count} 个席位已付费至 ${date}。`,
+                nextBill: ({ amount }: { amount: string }) => `你的下次账单为 ${amount}。`,
                 joinAgain: '对方重新登录即可再次加入。若要阻止，请将其暂停。',
                 kept: "其写下的会话和消息保留在原处。",
             },

@@ -272,6 +272,16 @@ function getOrCreateEntry<TValue>(
   return entry;
 }
 
+/** The current answer a Team page already holds, without asking the Home; nothing once it may have changed. */
+export function peekTeamPlanRead<TValue>(
+  read: TeamPlanReader<TValue>,
+  scope: TeamSectionContext['scope'],
+  address: TeamSectionContext['address'],
+): TValue | null {
+  const entry = entriesByReader.get(read as TeamPlanReader<unknown>)?.get(serverAccountScopedTeamKey(scope, address));
+  return entry && !entry.stale && !entry.state.failure ? entry.state.value as TValue | null : null;
+}
+
 /**
  * One Team plan read (seats, usage) for a Team page: coalesced per `(read, scope, address)` so concurrent and sibling
  * screens share one in-flight request and settled projection, and revalidated only when a matching Team wake arrives.

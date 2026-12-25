@@ -20505,6 +20505,8 @@ const german: TeamsTranslationRoot = {
                 ends: "Der Team- und Gruppenzugriff endet sofort.",
                 leavesGroups: ({ groups }: { groups: string }) => `Die Person verlässt ${groups}.`,
                 leavesGroupsAndMore: ({ groups }: { groups: string }) => `Die Person verlässt ${groups} und ihre weiteren Gruppen.`,
+                seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `Der Platz ist bis zum ${date} bezahlt.` : `Die ${count} Plätze sind bis zum ${date} bezahlt.`,
+                nextBill: ({ amount }: { amount: string }) => `Deine nächste Rechnung beträgt ${amount}.`,
                 joinAgain: 'Durch Anmelden kann man wieder beitreten. Sperre die Person, um das zu verhindern.',
                 kept: "Sessions und Nachrichten, die sie geschrieben hat, bleiben, wo sie sind.",
             },

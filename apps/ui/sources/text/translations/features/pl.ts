@@ -20726,6 +20726,8 @@ const polish: TeamsTranslationRoot = {
                 ends: "Dostęp tej osoby do zespołu i grup kończy się teraz.",
                 leavesGroups: ({ groups }: { groups: string }) => `Opuszcza: ${groups}.`,
                 leavesGroupsAndMore: ({ groups }: { groups: string }) => `Opuszcza: ${groups} oraz pozostałe swoje grupy.`,
+                seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `To miejsce jest opłacone do ${date}.` : `Miejsca (${count}) są opłacone do ${date}.`,
+                nextBill: ({ amount }: { amount: string }) => `Następny rachunek to ${amount}.`,
                 joinAgain: 'Można dołączyć ponownie, logując się. Aby temu zapobiec, zawieś tę osobę.',
                 kept: "Sesje i wiadomości, które napisała, zostają na miejscu.",
             },

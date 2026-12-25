@@ -20711,6 +20711,8 @@ const catalan: TeamsTranslationRoot = {
                 ends: "El seu accés a l’equip i als grups s’acaba ara.",
                 leavesGroups: ({ groups }: { groups: string }) => `Deixa ${groups}.`,
                 leavesGroupsAndMore: ({ groups }: { groups: string }) => `Deixa ${groups} i els seus altres grups.`,
+                seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `La seva plaça està pagada fins al ${date}.` : `Les seves ${count} places estan pagades fins al ${date}.`,
+                nextBill: ({ amount }: { amount: string }) => `La teva propera factura és de ${amount}.`,
                 joinAgain: 'Pot tornar a unir-s’hi iniciant la sessió. Suspèn la persona per impedir-ho.',
                 kept: "Les sessions i els missatges que ha escrit es queden on són.",
             },

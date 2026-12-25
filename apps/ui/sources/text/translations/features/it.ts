@@ -20698,6 +20698,8 @@ const italian: TeamsTranslationRoot = {
                 ends: "Il suo accesso al team e ai gruppi termina ora.",
                 leavesGroups: ({ groups }: { groups: string }) => `Lascia ${groups}.`,
                 leavesGroupsAndMore: ({ groups }: { groups: string }) => `Lascia ${groups} e gli altri suoi gruppi.`,
+                seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `Il suo posto è pagato fino al ${date}.` : `I loro ${count} posti sono pagati fino al ${date}.`,
+                nextBill: ({ amount }: { amount: string }) => `La tua prossima fattura è di ${amount}.`,
                 joinAgain: 'Può rientrare accedendo di nuovo. Sospendi la persona per impedirlo.',
                 kept: "Le sessioni e i messaggi che ha scritto restano dove sono.",
             },

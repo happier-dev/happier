@@ -20634,6 +20634,8 @@ const japanese: TeamsTranslationRoot = {
                 ends: "チームとグループへのアクセスはすぐに終了します。",
                 leavesGroups: ({ groups }: { groups: string }) => `${groups}から外れます。`,
                 leavesGroupsAndMore: ({ groups }: { groups: string }) => `${groups}と、そのほかのグループから外れます。`,
+                seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `このシートは ${date} まで支払い済みです。` : `${count}席は ${date} まで支払い済みです。`,
+                nextBill: ({ amount }: { amount: string }) => `次回の請求は ${amount} です。`,
                 joinAgain: 'サインインすると再び参加できます。参加させないようにするには停止してください。',
                 kept: "書いたセッションとメッセージはそのまま残ります。",
             },

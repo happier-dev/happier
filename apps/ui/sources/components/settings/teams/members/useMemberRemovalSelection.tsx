@@ -16,6 +16,7 @@ import { removeTeamMember } from '@/sync/ops/teams/teamMemberOperations';
 import { isTeamActionApprovalPendingError, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
 
+import { readTeamSeatRemovalNotice } from '../plan/teamSeatRemovalNotice';
 import { teamMemberRefusalLabel } from './teamMemberPresentation';
 import { readTeamMemberRejoinNotice } from './teamMemberRejoin';
 
@@ -50,10 +51,11 @@ export function useMemberRemovalSelection(input: Readonly<{
         inFlight.current = true;
         setBusy(true);
         try {
+            const removed = { teamId: input.address.teamId, membershipIds: members.map(member => member.id) };
             const confirmed = await Modal.confirm(
                 t('teams.members.removal.bulkTitle', { count: members.length, team: input.teamName }),
-                [t('teams.members.removal.bulkBody', { count: members.length }), readTeamMemberRejoinNotice(scope, {
-                    teamId: input.address.teamId, membershipIds: members.map(member => member.id) })].filter(Boolean).join('\n\n'),
+                [t('teams.members.removal.bulkBody', { count: members.length }), readTeamSeatRemovalNotice(scope, removed),
+                    readTeamMemberRejoinNotice(scope, removed)].filter(Boolean).join('\n\n'),
                 { confirmText: t('common.remove'), destructive: true },
             );
             if (!confirmed) return;

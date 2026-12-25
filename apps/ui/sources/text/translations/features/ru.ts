@@ -20737,6 +20737,8 @@ const russian: TeamsTranslationRoot = {
                 ends: "Доступ к команде и группам прекращается сразу.",
                 leavesGroups: ({ groups }: { groups: string }) => `Участник покидает: ${groups}.`,
                 leavesGroupsAndMore: ({ groups }: { groups: string }) => `Участник покидает: ${groups} и остальные свои группы.`,
+                seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `Место оплачено до ${date}.` : `Места (${count}) оплачены до ${date}.`,
+                nextBill: ({ amount }: { amount: string }) => `Следующий счёт: ${amount}.`,
                 joinAgain: 'Войдя снова, можно вернуться в команду. Чтобы этого не допустить, приостановите участника.',
                 kept: "Сессии и сообщения этого человека остаются на месте.",
             },

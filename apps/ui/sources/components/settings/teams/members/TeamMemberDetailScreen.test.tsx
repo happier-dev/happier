@@ -215,6 +215,77 @@ describe('TeamMemberDetailScreen management source', () => {
     });
 
     it.each([
+        { who: 'a member', role: 'member' as const, platform: 'web' as const, ending: false,
+            says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)', 'teams.members.removal.nextBill(amount=$48)'] },
+        { who: 'a member of a plan that ends', role: 'member' as const, platform: 'web' as const, ending: true,
+            says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)'] },
+        { who: 'a member, in a native app', role: 'member' as const, platform: 'ios' as const, ending: false,
+            says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)'] },
+        { who: 'a guest', role: 'guest' as const, platform: 'web' as const, ending: false, says: [] },
+    ])('tells the billing owner what happens to the paid seat of $who', async ({ role, platform, ending, says }) => {
+        const { Platform } = await import('react-native');
+        const { formatPlanDate } = await import('@/components/plans/planSurfaceCopy');
+        const platformOS = Platform.OS;
+        Platform.OS = platform;
+        try {
+            const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners: true }) }),
+                { plansEnabled: true, paidPlansEnabled: true });
+            await harness.requireUiApproval(serverId, 'teams.members.remove');
+            const membership = teamMembershipFixture({ accountId: 'account-grace', role, capabilities: { ...NO_MEMBER_CAPABILITIES, remove: true } });
+            harness.answer(serverId, MEMBER_GET_PATH, { body: membership });
+            const periodEndsAt = '2027-01-24T12:00:00.000Z';
+            harness.answer(serverId, '/v1/teams/billing/seats', { body: { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1,
+                monthlyPrice: { amountMinor: 2400, currency: 'usd' }, checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [],
+                billingActions: { portalAvailable: true, cancellationAvailable: !ending, cancellationPending: false, cancellationScheduled: ending, periodEndsAt } } });
+            applyTeamMembersPage({ scope: { serverId, accountId: 'account-ada' }, address: { serverId, teamId: 'team-1' },
+                queryKey: teamMembersQueryKey('all'), nextCursor: null, items: [membership] });
+            const screen = await renderDetail(serverId);
+            await waitForTestId(screen, 'team-member-remove');
+            await waitForTestId(screen, role === 'guest' ? 'team-member-seat-none' : 'team-member-seat-held');
+            await vi.waitFor(() => expect(harness.requestsFor('/v1/teams/billing/seats').length).toBeGreaterThan(0));
+            await act(async () => {});
+            const { Modal } = await import('@/modal');
+            vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false);
+            await screen.pressByTestIdAsync('team-member-remove');
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+            const question = String(vi.mocked(Modal.confirm).mock.calls[0]?.[1]);
+            expect(question.match(/teams\.members\.removal\.(?:seatPaidUntil|nextBill)\([^)]*\)/gu) ?? [])
+                .toEqual(says.map(line => line.replace('DATE', formatPlanDate(Date.parse(periodEndsAt)))));
+        } finally { Platform.OS = platformOS; }
+    });
+
+    it.each([
+        { who: 'a person without a name', name: {} },
+        { who: 'a named person', name: { name: 'Grace' } },
+    ])('says the whole Account ID of a removed person once: $who', async ({ name }) => {
+        const team = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) });
+        const serverId = await addHome(team);
+        const fixture = teamMembershipFixture({ accountId: 'account-grace' });
+        const membership = { ...fixture, account: { ...fixture.account, name: null, firstName: null, lastName: null, username: null, ...name } };
+        harness.answer(serverId, MEMBER_GET_PATH, { body: membership });
+        applyTeamMembersPage({ scope: { serverId, accountId: 'account-ada' }, address: { serverId, teamId: 'team-1' },
+            queryKey: teamMembersQueryKey('all'), nextCursor: null, items: [membership] });
+        const { Modal } = await import('@/modal');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createActionConfirmationPresenter } = await import('@/sync/ops/actions/actionConfirmationPresenter');
+        const account = await captureLazyActionAccountContext(serverId);
+        const asked = createDeferred<string>();
+        vi.mocked(Modal.show).mockImplementationOnce((config) => {
+            asked.resolve(String(config.chrome?.kind === 'card' ? config.chrome.title : ''));
+            config.onRequestClose?.();
+            return 'question';
+        });
+        try {
+            await createActionConfirmationPresenter(account)({ actionId: 'teams.members.remove', preview: {},
+                input: { v: 1, teamId: 'team-1', membershipId: 'membership-1' }, context: {} });
+            const title = await asked.promise;
+            // Details name an unnamed person by the whole ID, so the title does not repeat it.
+            expect(title).not.toContain('account-grace');
+            expect(title.includes('Grace')).toBe('name' in name);
+        } finally { account.dispose(); }
+    });
+
+    it.each([
         { who: 'an admin', manageOwners: false, role: 'owner' as const, says: true },
         { who: 'an owner', manageOwners: true, role: 'owner' as const, says: false },
         { who: 'an admin about a member', manageOwners: false, role: 'member' as const, says: false },

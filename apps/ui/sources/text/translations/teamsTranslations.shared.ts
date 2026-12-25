@@ -878,6 +878,8 @@ export const english = {
                 ends: "Their Team and Group access ends now.",
                 leavesGroups: ({ groups }: { groups: string }) => `They leave ${groups}.`,
                 leavesGroupsAndMore: ({ groups }: { groups: string }) => `They leave ${groups} and their other Groups.`,
+                seatPaidUntil: ({ count, date }: { count: number; date: string }) => count === 1 ? `Their seat is paid until ${date}.` : `Their ${count} seats are paid until ${date}.`,
+                nextBill: ({ amount }: { amount: string }) => `Your next bill is ${amount}.`,
                 joinAgain: 'They can join again by signing in. Suspend them to keep them out.',
                 kept: "Sessions and messages they wrote stay where they are.",
             },
