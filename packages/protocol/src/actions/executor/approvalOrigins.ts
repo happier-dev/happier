@@ -1,6 +1,6 @@
 import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
-import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isLocalServiceStopActionIdV1, isSessionMessageApprovalActionV1, isWorkspaceSyncRelationshipControlActionId, type ActionId } from '../actionIds.js';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '../sessionAgentTransitionActionIdsV1.js';
 import { deriveWorkflowSessionInputLocalIdV2 } from '../../sessions/messages/sessionInputAdmission.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
@@ -393,12 +393,12 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   const workflowInput = params.context.workflowSessionInput;
   // An approved message replays as the step that asked, so it keeps that step's record.
   const workflowInvocationRecordId = caller.kind === 'workflowRun' && workflowInput?.purpose === 'invocation'
-    && workflowInput.runId === caller.runId && (params.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || params.actionId === SESSION_AGENT_TRANSITION_ACTION_ID_V1
+    && workflowInput.runId === caller.runId && (isSessionMessageApprovalActionV1(params.actionId) || params.actionId === SESSION_AGENT_TRANSITION_ACTION_ID_V1
       || params.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
         && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-send`)
     ? workflowInput.invocationRecordId : undefined;
   // The turn a message starts runs at its step's depth.
-  const workflowLeafDepth = params.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && workflowInvocationRecordId !== undefined
+  const workflowLeafDepth = isSessionMessageApprovalActionV1(params.actionId) && workflowInvocationRecordId !== undefined
     ? workflowInput?.workDepth : admittedWorkflowLeafDepth;
   const candidate = {
     v: 1,

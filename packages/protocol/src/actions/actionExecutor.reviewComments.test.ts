@@ -525,6 +525,44 @@ describe('createActionExecutor (review comments)', () => {
     })]);
   });
 
+  it('sends the approved Fix of a Workflow step as the step that asked', async () => {
+    const comment = ReviewCommentV1Schema.parse({
+      v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },
+      runId: 'review-run', findingId: 'finding', findingIdentity: 'a'.repeat(64),
+      body: 'Rename the helper', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'nit', transitions: [],
+      anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'run' }, state: 'open', reviewTriageStatus: 'accept', serverRevision: 1, createdAt: 1, updatedAt: 1,
+    });
+    let stored: ApprovalRequest | null = null;
+    const sent: unknown[] = [];
+    const executor = createActionExecutor(createDeps({
+      // Artifact persistence and the authenticated Home/message transports are boundaries.
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'review.apply': { approvalRequiredSurfaces: ['agent'] } } }),
+      resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
+      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'apply-approval' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      reviewCommentAction: async () => ({ items: [comment], cursor: null }),
+      sessionSendMessage: async ({ context }) => {
+        sent.push({ step: context?.workflowSessionInput, startDepth: context?.agentStartWorkDepth });
+        return { status: 'accepted', localId: 'fix' };
+      },
+    }));
+    const step = { purpose: 'invocation', runId: 'run', invocationRecordId: 'fix-record', workDepth: 1 } as const;
+    const asked = await executor.execute('review.apply', { reviewId: 'review', sessionId: 'origin' }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account',
+      defaultSessionId: 'origin', actionRequestId: 'run/fix/0', executionRunWorkflowRunId: 'run', executionRunTargetMachineId: 'machine', workflowSessionInput: step,
+      actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId: 'account' } } } });
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const decided = await executor.execute('approval.request.decide', { artifactId: 'apply-approval', decision: 'approve' }, {
+      surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account' });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    // The turn it starts runs at its step's depth, as without a question.
+    expect(sent).toEqual([{ step, startDepth: undefined }]);
+  });
+
   it('asks about applying a Review while a finding is accepted or undecided, and applies what is accepted at the answer', async () => {
     let comment = ReviewCommentV1Schema.parse({
       v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },

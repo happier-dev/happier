@@ -328,6 +328,11 @@ export const SESSION_PUBLIC_LINK_CREATE_ACTION_ID_V1 = 'session.public_link.crea
 export function isReviewApplySessionMessageEffectV1(rootActionId: string, effectActionId: string): boolean {
   return rootActionId === 'review.apply' && effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1;
 }
+/** An Action whose approval ends in a Session message, sent by whoever asked: directly, or through Apply. */
+export function isSessionMessageApprovalActionV1(actionId: string): boolean {
+  return actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+    || isReviewApplySessionMessageEffectV1(actionId, SESSION_MESSAGE_SEND_ACTION_ID_V1);
+}
 export const SESSION_COMPACT_ACTION_ID_V1 = 'session.compact' as const;
 export const SESSION_TURN_CANCEL_ACTION_ID_V1 = 'session.turn.cancel' as const;
 
