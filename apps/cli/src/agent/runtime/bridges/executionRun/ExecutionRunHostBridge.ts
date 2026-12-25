@@ -3758,9 +3758,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                         serverUrl: requester.serverHttpBaseUrl,
                         runtimeAccountId: this.runtimeAccountId,
                         attachedRequesterAuthorization: authorization,
+                        ...(current.sessionId === null && current.projectLaunchContext
+                          ? { resolveProjectLaunchContext: async () => current.projectLaunchContext ?? null } : {}),
                         resolveAccountSettings: () => settings,
                       },
-                    }).execute('execution.run.start', input, context);
+                    }).execute('execution.run.start', ...(current.sessionId === null
+                      ? [{ ...input, sessionId: null }, { ...context, defaultSessionId: undefined, callerInputAuthorization: authorization,
+                        externalActionExecutionAuthorization: authorization, externalActionContinuation: true }] as const
+                      : [input, context] as const));
                   },
                 },
               },
