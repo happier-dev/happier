@@ -26099,6 +26099,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         waitSelfDependency: 'Cela laisserait le flux de travail en attente de la conversation qui l’a lancé.',
         updateRequired: 'La machine qui exécute ceci a besoin d’un Happier plus récent pour accepter cette étape.',
         ineligible: 'Cette exécution a avancé, ce n’est donc plus possible.',
+        scheduledDeliveryNeedsNewView: 'La clé ou la connexion du bot a changé, ou Happier ne peut plus l’utiliser. Recrée-le avec une nouvelle vue, puis désactive celui-ci.',
         automationResourceConsentRequired: 'Une ressource partagée nécessite une autorisation pour être utilisée sans supervision. Demande à son propriétaire ou à un administrateur de l’équipe d’autoriser les automatisations de l’équipe.',
         encryptedContentUnavailable: 'L’ordinateur qui exécute ceci n’a pas pu ouvrir ou enregistrer un élément chiffré nécessaire ici. S’il n’a pas ta clé de chiffrement, une automatisation qui attend ta réponse avant le démarrage d’une session n’y fonctionne pas encore.',
         runMovedOn: 'L’exécution a avancé. Actualise et réessaie.',

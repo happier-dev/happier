@@ -556,6 +556,9 @@ export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: 
     if (code === 'automation_resource_consent_required') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.automationResourceConsentRequired',
     });
+    if (code === 'offline_delivery_requires_home_custody') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.scheduledDeliveryNeedsNewView',
+    });
     // Also raised by a computer that holds the key, when one item can't be opened.
     if (code === 'artifact_encryption_material_unavailable' || code === 'encryption_material_unavailable') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.encryptedContentUnavailable',

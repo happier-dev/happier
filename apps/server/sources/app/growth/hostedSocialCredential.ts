@@ -11,11 +11,10 @@ export type HostedSocialCredentialResult =
     | Readonly<{ ok: true; value: Readonly<{ grant: string }> }>
     | Readonly<{ ok: false; error: string }>;
 
-/** The claimed requester and exact selected resource revision are the only Cloud credential operands. */
+/** The claimed requester and the selected Saved Secret are the only Cloud credential operands. */
 export async function acquireHostedSocialCredential(input: Readonly<{
     requesterAccountId: string;
     resourceId: string;
-    expectedRevision: number;
     purpose: GrowthWorkerSecretPurpose;
     expectedTeamId: string | null;
     expectedAccountRef: QualifiedConnectedAccountRef;
@@ -28,7 +27,6 @@ export async function acquireHostedSocialCredential(input: Readonly<{
         const minted = await mintGrowthWorkerSecretUseInTx(tx, {
             requesterAccountId: input.requesterAccountId,
             resourceId: input.resourceId,
-            expectedRevision: input.expectedRevision,
             purpose: input.purpose,
             expectedTeamId: input.expectedTeamId,
             jobId: input.jobId,
@@ -57,7 +55,7 @@ export async function acquireHostedSocialCredential(input: Readonly<{
 }
 
 async function acquireQualifiedHostedSocialCredential(input: Readonly<{
-    requesterAccountId: string; resourceId: string; expectedRevision: number; purpose: GrowthWorkerSecretPurpose;
+    requesterAccountId: string; resourceId: string; purpose: GrowthWorkerSecretPurpose;
     jobId: string; expiresAt: Date; signal?: AbortSignal; ownerAccountId: string;
     ref: QualifiedConnectedAccountRef;
 }>): Promise<HostedSocialCredentialResult> {

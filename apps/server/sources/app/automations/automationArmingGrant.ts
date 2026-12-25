@@ -184,9 +184,10 @@ async function readCurrentHostedDeliveryBindingInTx(tx: Tx, input: Readonly<{
         || binding.destinationDigest !== pin.destinationDigest) return null;
     const [credential] = resources;
     if (resources.length !== 1 || credential?.kind !== 'savedSecret'
-        || credential.ownerAccountId !== accountId || credential.resourceId !== binding.credentialResourceId
-        || credential.resourceRevision !== binding.credentialRevision) return null;
-    return await readCurrentHostedChannelsConnectionPinInTx(tx, accountId, binding) ? binding : null;
+        || credential.ownerAccountId !== accountId || credential.resourceId !== binding.credentialResourceId) return null;
+    // The signed arm names the key revision; the published View only names the key.
+    return await readCurrentHostedChannelsConnectionPinInTx(tx, accountId, binding)
+        ? { ...binding, credentialRevision: credential.resourceRevision } : null;
 }
 
 export async function readCurrentHostedChannelsConnectionPinInTx(tx: Tx, accountId: string, binding: Readonly<{
@@ -296,6 +297,9 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     if (!account || account.tokenEpoch !== arm.tokenEpoch) return null;
     const binding = await readCurrentHostedDeliveryBindingInTx(tx, { accountId, pin, resources: arm.resources });
     if (!binding) return null;
+    // A Run at its due time and the review both say that the signed key was replaced, before any alert is due.
+    // Delivery itself opens the key at the signed revision.
+    if (!input.selectCustodyRow && !await areArmedSavedSecretsCurrentInTx(tx, arm.resources)) return null;
     return await useHostedEscrowContent(arm, async (plaintext, rowSeed) => {
         const material = readHostedDeliveryMaterial(plaintext, pin);
         if (!material || material.intent !== binding.intent) return null;

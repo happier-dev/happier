@@ -25898,6 +25898,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         waitSelfDependency: '这会让工作流等待启动它的那个对话。',
         updateRequired: '运行它的机器需要更新的 Happier 才能接受这一步。',
         ineligible: '该运行已经继续往下走了，所以这一步不再可行。',
+        scheduledDeliveryNeedsNewView: '机器人的密钥或连接已更改，或 Happier 无法再使用它。请使用新视图重新创建，并关闭此项。',
         automationResourceConsentRequired: '共享资源需要获得许可才能在无人值守时使用。请让资源所有者或团队管理员允许团队自动化使用该资源。',
         encryptedContentUnavailable: '执行此操作的电脑无法打开或保存所需的加密内容。如果那台电脑没有你的加密密钥，在会话开始前等待你回答的自动化目前无法在那里运行。',
         runMovedOn: '运行已继续推进。请刷新后重试。',

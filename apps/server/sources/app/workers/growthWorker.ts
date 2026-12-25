@@ -471,7 +471,6 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                                     expectedTeamId: row.teamId ?? null,
                                     expectedAccountRef: row.account,
                                     resourceId: row.cloudCredential.resourceId,
-                                    expectedRevision: row.cloudCredential.revision,
                                     purpose: selectedPurpose,
                                     jobId: claim.runId,
                                     expiresAt: new Date(Date.now() + CLOUD_AUTOMATION_LEASE_MS),
@@ -590,15 +589,14 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
 
 type GscTarget = NonNullable<GscSyncClaim['gscTarget']>;
 
-async function readHomeGscCredential(claim: GscSyncClaim, secret: GscTarget['secret']) {
+async function readHomeGscCredential(claim: GscSyncClaim, { resourceId }: GscTarget['secret']) {
     const [{ mintGrowthWorkerSecretUseInTx }, { readHostedWorkerMaterialInTx }] = await Promise.all([
         import('@/app/account/savedSecrets/admittedSecretUse'),
         import('@/app/account/savedSecrets/savedSecretResourceService'),
     ]);
     return inTx(async tx => {
         const minted = await mintGrowthWorkerSecretUseInTx(tx, {
-            requesterAccountId: claim.requesterAccountId, resourceId: secret.resourceId,
-            expectedRevision: secret.revision, purpose: 'growth_gsc_sync', jobId: claim.runId,
+            requesterAccountId: claim.requesterAccountId, resourceId, purpose: 'growth_gsc_sync', jobId: claim.runId,
             expiresAt: new Date(Date.now() + 30_000),
         });
         return minted.ok ? readHostedWorkerMaterialInTx(tx, minted.value) : minted;

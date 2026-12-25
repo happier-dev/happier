@@ -285,6 +285,18 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 hostedWorkerConsents: [{ service: 'always_on', purpose: 'telegram_automation_result' }] } },
         }));
         if (!resource.ok) throw new Error(resource.error);
+        let credentialRevision = resource.value.revision;
+        const replaceKey = async (value: string, consented = true) => {
+            process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'optional';
+            const replaced = await inTx(tx => updateSavedSecretResourceInTx(tx, {
+                accountId, resourceId, expectedRevision: credentialRevision, displayName: 'Fixture Telegram login', kind: 'token',
+                ...(mode === 'e2ee' ? { toMode: 'plain' as const } : {}),
+                storedContent: { t: 'plain', v: { v: 1, name: 'Fixture Telegram login', kind: 'token', value,
+                    ...(consented ? { hostedWorkerConsents: [{ service: 'always_on', purpose: 'telegram_automation_result' }] } : {}) } },
+            }));
+            if (!replaced.ok) throw new Error(replaced.error);
+            credentialRevision = replaced.value.revision;
+        };
         const connectionId = 'selected-connection';
         const destination = { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '12345' } } as const;
         const destinationDigest = computeSha256HexDigest(createCanonicalJsonSigningInput(destination));
@@ -356,7 +368,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             return {
                 v: 1 as const, homeId, automationId, templateVersion, armingGrantId: randomUUID(),
                 issuerMode: 'hosted_escrow' as const,
-                resources: [{ kind: 'savedSecret' as const, ownerAccountId: accountId, resourceId, resourceRevision: resource.value.revision }],
+                resources: [{ kind: 'savedSecret' as const, ownerAccountId: accountId, resourceId, resourceRevision: credentialRevision }],
                 hostedDelivery: { dataViewId: view.id, dataViewRevision: view.revision, connectionId,
                     connectionRevision: connectionRow.revision, destinationDigest },
                 hostedMaterial: { connection, destination, condition, custody: { routingIdentityKey } },
@@ -998,6 +1010,26 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(providerRequests.splice(3)).toHaveLength(2);
             }
 
+            // The published View keeps the revision it was accepted with; the person only replaces the bot's key.
+            await replaceKey('replacement-login');
+            if (rotated) {
+                // The person signed the old key. The schedule says so at its next due time, also when no alert is due.
+                expect(await delivery.openCredential()).toBeNull();
+                expect(await readHostedDataViewDeliveryForClaim({ claim, workerId })).toEqual(custodyRequired);
+                const review = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}?dataViewReview=1`, headers });
+                expect(AutomationDefinitionDetailSchema.parse(review.json()).hostedDataViewDeliveryReview).toEqual({ kind: 'unavailable' });
+            } else {
+                expect(await delivery.openCredential()).toBe('replacement-login');
+                const later = await startOccurrence(scheduledFor + 1_900);
+                expect(await readHostedDataViewDeliveryForClaim({ claim: later, workerId })).toMatchObject({ kind: 'ready' });
+                const laterDelivery = await acquireHostedChannelsDelivery({ claim: later, workerId }, request);
+                if (laterDelivery.kind !== 'admitted') throw new Error(laterDelivery.code);
+                expect(await laterDelivery.openCredential()).toBe('replacement-login');
+                await replaceKey('replacement-login', false);
+                expect(await laterDelivery.openCredential()).toBeNull();
+                await replaceKey('replacement-login');
+            }
+
             await db.pluginCollectionRow.update({ where: { id: connectionRow.id }, data: { revision: { increment: 1 } } });
             expect(await acquireHostedChannelsDelivery({ claim, workerId }, request)).toEqual(custodyRequired);
             await db.pluginCollectionRow.update({ where: { id: connectionRow.id }, data: { revision: connectionRow.revision } });
@@ -1034,6 +1066,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const nextClaim = await startOccurrence(scheduledFor + 1_000);
                 const renewed = await acquireHostedChannelsDelivery({ claim: nextClaim, workerId }, request);
                 if (renewed.kind !== 'admitted') throw new Error(renewed.code);
+                expect(await renewed.openCredential()).toBe('replacement-login');
                 expect(await renewed.store.lookup(obligation)).toEqual({ kind: 'invalid', reason: 'invalidRow' });
                 const renewedRow = await renewed.store.ensure({
                     ...obligation,

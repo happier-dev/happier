@@ -351,7 +351,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             requesterAccountId: owner.id, purpose: 'growth_x_publish',
             ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'selected-provider-account' },
         }))).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social standalone', source: 'standalone' }] });
-        const input = { requesterAccountId: owner.id, resourceId, expectedRevision: 1,
+        const input = { requesterAccountId: owner.id, resourceId,
             purpose: 'growth_x_publish' as const, jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
             expectedTeamId: null, expectedAccountRef: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' } };
         expect(await acquireHostedSocialCredential(input)).toEqual({ ok: true, value: { grant } });
@@ -362,7 +362,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
             }),
         } });
-        expect(await acquireHostedSocialCredential({ ...input, expectedRevision: 2 })).toEqual({ ok: false, error: 'reauth_required' });
+        expect(await acquireHostedSocialCredential(input)).toEqual({ ok: false, error: 'reauth_required' });
     });
 
     it('refreshes one expired Plain Qualified Social credential through the canonical lease and staged CAS', async () => {
@@ -392,7 +392,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 scope: 'tweet.write' }), { status: 200, headers: { 'content-type': 'application/json' } });
         });
         try {
-            const input = { requesterAccountId: owner.id, resourceId, expectedRevision: 1,
+            const input = { requesterAccountId: owner.id, resourceId,
                 purpose: 'growth_x_publish' as const, jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
                 expectedTeamId: null, expectedAccountRef: ref };
             const first = await acquireHostedSocialCredential(input);
@@ -817,7 +817,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             await app.close();
         }
         const open = async (requesterAccountId: string, expectedTeamId = team.id) => inTx(async tx => {
-            const minted = await mintGrowthWorkerSecretUseInTx(tx, { requesterAccountId, resourceId, expectedRevision: 1,
+            const minted = await mintGrowthWorkerSecretUseInTx(tx, { requesterAccountId, resourceId,
                 purpose: 'growth_x_publish', jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000), expectedTeamId });
             return minted.ok ? readHostedWorkerMaterialInTx(tx, minted.value) : minted;
         });
@@ -826,13 +826,13 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         expect(await open(member.id, otherTeam.id)).toEqual({ ok: false, error: 'binding_not_found' });
         expect(await open(outsider.id)).toMatchObject({ ok: false });
         const acquire = (requesterAccountId: string) => acquireHostedSocialCredential({ requesterAccountId,
-            resourceId, expectedRevision: 1, purpose: 'growth_x_publish', jobId: randomUUID(),
+            resourceId, purpose: 'growth_x_publish', jobId: randomUUID(),
             expiresAt: new Date(Date.now() + 60_000), expectedTeamId: team.id, expectedAccountRef: ref });
         expect(await acquire(owner.id)).toEqual({ ok: false, error: 'cloud_credential_missing' });
         expect(await acquire(member.id)).toEqual({ ok: false, error: 'cloud_credential_missing' });
         expect(await acquire(outsider.id)).toEqual({ ok: false, error: 'binding_not_found' });
         const minted = await inTx(tx => mintGrowthWorkerSecretUseInTx(tx, { requesterAccountId: owner.id,
-            resourceId, expectedRevision: 1, purpose: 'growth_x_publish', jobId: randomUUID(),
+            resourceId, purpose: 'growth_x_publish', jobId: randomUUID(),
             expiresAt: new Date(Date.now() + 60_000), expectedTeamId: team.id }));
         if (!minted.ok) throw new Error('Expected owner admission');
         expect(await inTx(tx => readHostedWorkerSavedSecretInTx(tx, minted.value)))
@@ -886,7 +886,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         // Another purpose still never receives a linked account's key.
         const social = await link(ref, [wake, { service: 'always_on', purpose: 'growth_x_publish' }]);
         const publish = await inTx(async tx => {
-            const minted = await mintGrowthWorkerSecretUseInTx(tx, { requesterAccountId: owner.id, resourceId: social, expectedRevision: 1,
+            const minted = await mintGrowthWorkerSecretUseInTx(tx, { requesterAccountId: owner.id, resourceId: social,
                 purpose: 'growth_x_publish', jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000), expectedTeamId: null });
             return minted.ok ? await readHostedWorkerSavedSecretInTx(tx, minted.value) : minted;
         });

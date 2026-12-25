@@ -127,7 +127,11 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
                 || existing.credentialRevision !== (input.source.kind === 'database_query' ? input.source.credentialRevision : null)) {
                 return { ok: false, code: 'data_view_revision_conflict' };
             }
-            if (!isDeepStrictEqual(withoutHostedSavedQueryConsentMetadata(existing.sourceRef), sourceRef)) {
+            // A replaced key is still the key this version was published with.
+            const publishedKey = parseHostedDataViewDeliveryBinding(existing.sourceRef)?.credentialRevision;
+            const proposedRef = deliveryBinding === undefined || publishedKey === undefined ? sourceRef
+                : { ...sourceRef, deliveryBinding: { ...deliveryBinding, credentialRevision: publishedKey } };
+            if (!isDeepStrictEqual(withoutHostedSavedQueryConsentMetadata(existing.sourceRef), proposedRef)) {
                 return { ok: false, code: 'data_view_revision_conflict' };
             }
             const opened = decryptString(['storage', 'dataViews', existing.accountId, existing.id], existing.hostedSourceCiphertext);

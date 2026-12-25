@@ -26050,6 +26050,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         waitSelfDependency: 'To zostawiłoby przepływ pracy czekający na rozmowę, która go uruchomiła.',
         updateRequired: 'Maszyna, która to wykonuje, potrzebuje nowszego Happiera, aby przyjąć ten krok.',
         ineligible: 'To uruchomienie poszło dalej, więc nie jest to już możliwe.',
+        scheduledDeliveryNeedsNewView: 'Klucz lub połączenie bota się zmieniły albo Happier nie może już ich używać. Utwórz to ponownie z nowym widokiem, a to wyłącz.',
         automationResourceConsentRequired: 'Używanie udostępnionego zasobu bez nadzoru wymaga zgody. Poproś właściciela lub administratora zespołu o zezwolenie na automatyzacje zespołu.',
         encryptedContentUnavailable: 'Komputer, który to wykonuje, nie mógł otworzyć lub zapisać potrzebnej tu zaszyfrowanej treści. Jeśli nie ma twojego klucza szyfrowania, automatyzacja, która przed rozpoczęciem sesji czeka na twoją odpowiedź, jeszcze tam nie działa.',
         runMovedOn: 'Uruchomienie poszło dalej. Odśwież i spróbuj ponownie.',

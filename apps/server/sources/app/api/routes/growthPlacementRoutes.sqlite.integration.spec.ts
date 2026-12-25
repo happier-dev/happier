@@ -290,9 +290,12 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
     } });
     const today = new Date().toISOString().slice(0, 10);
     let tokenExchanges = 0;
+    const signedInAs: unknown[] = [];
     const provider = vi.fn<typeof fetch>(async (url, init) => {
         if (String(url) === 'https://oauth2.googleapis.com/token') {
             tokenExchanges += 1;
+            const assertion = new URLSearchParams(await new Response(init?.body).text()).get('assertion') ?? '';
+            signedInAs.push(JSON.parse(Buffer.from(assertion.split('.')[1] ?? '', 'base64url').toString()).iss);
             return Response.json({ access_token: 'test-gsc-token' });
         }
         expect(String(url)).toContain('/searchAnalytics/query');
@@ -339,11 +342,23 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
         expect((await dimensions()).json().rows).toHaveLength(4);
         expect((await read(strangerToken)).statusCode).toBe(409);
+        // The person replaces the key. The schedule still names the revision it was saved with.
+        const updateSecret = (expectedRevision: number, content: Record<string, unknown>) => app.inject({
+            method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'),
+            headers: { authorization: `Bearer ${token}` },
+            payload: { resourceId, expectedRevision, displayName: 'GSC', kind: 'token', storedContent: { t: 'plain', v: content } },
+        });
+        const replaced = await updateSecret(1, { ...credential,
+            value: JSON.stringify({ client_email: 'replacement@example.com', private_key: privateKey }),
+            hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }] });
+        expect(replaced.statusCode, replaced.body).toBe(200);
+        expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
+        expect(signedInAs.slice(-2)).toEqual(['search@example.com', 'replacement@example.com']);
         const strangerSite = randomUUID();
         await createHostedGrowthStore(stranger.id).createPlacement(strangerSite, { kind: 'cloud' });
         expect(await sync(strangerSite, stranger.id)).toEqual({ state: 'failed', errorCode: 'binding_not_found' });
         const bucket = await db.hostedUsageBucket.findFirstOrThrow({ where: { ownerId: owner.id, metric: 'growth_gsc_syncs' } });
-        expect(bucket).toMatchObject({ reserved: 0, settled: 4 });
+        expect(bucket).toMatchObject({ reserved: 0, settled: 5 });
         await db.hostedUsageBucket.update({ where: { ownerKind_ownerId_period_metric: {
             ownerKind: bucket.ownerKind, ownerId: bucket.ownerId, period: bucket.period, metric: bucket.metric,
         } }, data: { settled: 31 } });
@@ -353,17 +368,12 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         const callsBeforeExhaustion = provider.mock.calls.length;
         expect(await sync(siteId, owner.id)).toEqual({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
         expect(provider).toHaveBeenCalledTimes(callsBeforeExhaustion);
-        const withdrawn = await app.inject({
-            method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'),
-            headers: { authorization: `Bearer ${token}` },
-            payload: { resourceId, expectedRevision: 1, displayName: 'GSC', kind: 'token',
-                storedContent: { t: 'plain', v: credential } },
-        });
+        const withdrawn = await updateSecret(2, credential);
         expect(withdrawn.statusCode, withdrawn.body).toBe(200);
-        expect(withdrawn.json()).toEqual({ resourceId, revision: 2 });
-        expect(await sync(siteId, owner.id)).toEqual({ state: 'failed', errorCode: 'resource_changed' });
-        expect(await sync(siteId, owner.id, { ...body, secret: { resourceId, revision: 2 } }))
-            .toEqual({ state: 'failed', errorCode: 'hosted_worker_use_not_allowed' });
+        expect(withdrawn.json()).toEqual({ resourceId, revision: 3 });
+        expect(await sync(siteId, owner.id)).toEqual({ state: 'failed', errorCode: 'hosted_worker_use_not_allowed' });
+        await db.savedSecretResource.delete({ where: { id: resourceId } });
+        expect(await sync(siteId, owner.id)).toEqual({ state: 'failed', errorCode: 'binding_not_found' });
         expect((await read(token)).json().rows).toEqual(retainedDays);
         expect(provider).toHaveBeenCalledTimes(callsBeforeExhaustion);
         const machineId = randomUUID();

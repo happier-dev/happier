@@ -433,9 +433,18 @@ export async function mintPluginWebhookSecretUseInTx<
 }
 
 /**
+ * Which revision of a person's Saved Secret the Home uses for work that runs later: the current one. Replacing a key
+ * keeps its computers, syncs, posts and alerts running. The reader checks owner, access and consent on that
+ * revision. Only an arm the person signed keeps the revision it names.
+ */
+async function readFollowedSecretRevisionInTx(tx: Tx, resourceId: string): Promise<number | null> {
+    const resource = await tx.savedSecretResource.findUnique({ where: { id: resourceId }, select: { revision: true } });
+    return resource?.revision ?? null;
+}
+
+/**
  * Mints a credential use from the requester's live Machine or its pending hosted orphan cleanup.
- * A computer the Home runs follows its Saved Secret: after an edit it uses the current revision, so the Home can still
- * stop and delete it. The reader checks consent and access on that revision, and an armed Workflow keeps its own pins.
+ * A computer the Home runs follows its Saved Secret, so the Home can still stop and delete it after an edit.
  */
 export async function mintManagedMachineSecretUseInTx(
     tx: Tx,
@@ -478,13 +487,12 @@ export async function mintManagedMachineSecretUseInTx(
             return { ok: false, error: 'binding_secret_mismatch' };
         }
     }
-    const current = input.hostedPreset
-        ? await tx.savedSecretResource.findUnique({ where: { id: input.resourceId }, select: { revision: true } }) : null;
+    const followed = input.hostedPreset ? await readFollowedSecretRevisionInTx(tx, input.resourceId) : null;
     return createAdmittedSecretUse({
         domainOwner: 'managed_machine',
         requesterAccountId: input.requesterAccountId,
         resourceId: input.resourceId,
-        expectedRevision: current?.revision ?? input.expectedRevision,
+        expectedRevision: followed ?? input.expectedRevision,
         service: 'always_on',
         purpose: 'cloud_machine_wake',
         jobId: input.jobId,
@@ -496,15 +504,14 @@ export async function mintManagedMachineSecretUseInTx(
 }
 
 /**
- * Pin the requester's Saved Secret for an already admitted Growth job. The
- * canonical worker reader opens the exact revision and checks persisted consent.
+ * Mint the requester's Saved Secret for an already admitted Growth job. A sync or post follows its Saved Secret; the
+ * canonical worker reader checks access and persisted consent.
  */
 export async function mintGrowthWorkerSecretUseInTx<P extends GrowthWorkerSecretPurpose>(
     tx: Tx,
     input: Readonly<{
         requesterAccountId: string;
         resourceId: string;
-        expectedRevision: number;
         purpose: P;
         jobId: string;
         expiresAt: Date;
@@ -514,18 +521,16 @@ export async function mintGrowthWorkerSecretUseInTx<P extends GrowthWorkerSecret
     if (input.purpose !== 'growth_gsc_sync' && input.expectedTeamId === undefined) {
         return { ok: false, error: 'invalid_usage_context' };
     }
-    const resource = await tx.savedSecretResource.findUnique({
-        // The reader qualifies the requester against the resource's current
-        // grants; a Team recipient may differ from its Account owner.
-        where: { id: input.resourceId },
-        select: { id: true },
-    });
-    if (!resource) return { ok: false, error: 'binding_not_found' };
+    // The reader qualifies the requester against the resource's current
+    // grants; a Team recipient may differ from its Account owner.
+    const expectedRevision = await readFollowedSecretRevisionInTx(tx, input.resourceId);
+    if (expectedRevision === null) return { ok: false, error: 'binding_not_found' };
     return createAdmittedSecretUse({
         ...input,
+        expectedRevision,
         domainOwner: 'growth_worker',
         service: 'always_on',
-        bindingId: resource.id,
+        bindingId: input.resourceId,
         workerIdentity: 'growth-worker',
         now: input.now ?? new Date(),
     });
@@ -610,7 +615,7 @@ export async function acquireHostedChannelsDelivery(
         if (binding.destinationDigest !== destinationDigest || binding.connectionId !== destination.connectionId) {
             return hostedChannelsDestinationMismatch;
         }
-        const { connectionId, connectionRevision, credentialResourceId: resourceId, credentialRevision: expectedRevision } = binding;
+        const { connectionId, connectionRevision, credentialResourceId: resourceId } = binding;
         const account = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'serializing', { includeSettings: true });
         if (account.status !== 'ready' || account.account.status !== 'active') return hostedChannelsCustodyRequired;
         if (account.account.currentness.encryptionMode === 'e2ee') {
@@ -620,7 +625,7 @@ export async function acquireHostedChannelsDelivery(
             if (!arm?.scopedCustody) return hostedChannelsCustodyRequired;
             return {
                 kind: 'current' as const, identity: arm.armIdentity, connection: arm.connection, connectionId, connectionRevision,
-                outboundTextLimit: arm.custody?.outboundTextLimit, ...arm.scopedCustody, resourceId, expectedRevision,
+                outboundTextLimit: arm.custody?.outboundTextLimit, ...arm.scopedCustody, resourceId, signedRevision: arm.expectedRevision,
                 expiresAt: leaseExpiresAt,
             };
         }
@@ -639,7 +644,7 @@ export async function acquireHostedChannelsDelivery(
         if (!rowId) return hostedChannelsCustodyRequired;
         return {
             kind: 'current' as const, identity: null, connection, connectionId, connectionRevision, rowId, ...custody,
-            resourceDataKey: undefined, resourceId, expectedRevision, expiresAt: leaseExpiresAt,
+            resourceDataKey: undefined, resourceId, signedRevision: undefined, expiresAt: leaseExpiresAt,
         };
     }
 
@@ -705,8 +710,10 @@ export async function acquireHostedChannelsDelivery(
         kind: 'admitted' as const, connection, destination, connectionRevision, outboundTextLimit, store, authority,
         readRetained: () => store.lookupSelected(rowId),
         openCredential: () => useCurrentScope(async (tx, current) => {
+            const expectedRevision = current.signedRevision ?? await readFollowedSecretRevisionInTx(tx, current.resourceId);
+            if (expectedRevision === null) return null;
             const admitted = createAdmittedSecretUse({
-                resourceId: current.resourceId, expectedRevision: current.expectedRevision,
+                resourceId: current.resourceId, expectedRevision,
                 domainOwner: 'data_view', requesterAccountId: accountId, service: 'always_on', purpose: 'telegram_automation_result',
                 jobId: runId, bindingId: dataViewId, workerIdentity: workerId, expiresAt: current.expiresAt, now: new Date(),
             });

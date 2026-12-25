@@ -25958,6 +25958,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         waitSelfDependency: 'これではワークフローが、自分を開始した会話を待つことになります。',
         updateRequired: 'これを実行しているマシンがこのステップを受け付けるには、新しい Happier が必要です。',
         ineligible: 'この実行は先に進んだため、それはもうできません。',
+        scheduledDeliveryNeedsNewView: 'ボットのキーまたは接続が変わったか、Happier が使用できなくなりました。新しいビューで作り直し、こちらはオフにしてください。',
         automationResourceConsentRequired: '共有リソースを無人で使用するには許可が必要です。所有者またはチーム管理者に、チームの自動化を許可するよう依頼してください。',
         encryptedContentUnavailable: 'これを実行しているコンピューターは、必要な暗号化された内容を開けなかったか、保存できませんでした。そのコンピューターにあなたの暗号化キーがない場合、セッションの開始前にあなたの回答を待つ自動化は、そこではまだ動作しません。',
         runMovedOn: '実行が進みました。更新してもう一度お試しください。',

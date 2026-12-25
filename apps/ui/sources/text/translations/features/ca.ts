@@ -26039,6 +26039,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         waitSelfDependency: 'Això deixaria el flux de treball esperant la conversa que el va iniciar.',
         updateRequired: 'La màquina que ho executa necessita un Happier més nou per acceptar aquest pas.',
         ineligible: 'Aquesta execució ha avançat, així que ja no és possible.',
+        scheduledDeliveryNeedsNewView: 'La clau o la connexió del bot ha canviat, o Happier ja no la pot fer servir. Torna-ho a crear amb una vista nova i desactiva aquest.',
         automationResourceConsentRequired: 'Un recurs compartit necessita permís per executar-se sense supervisió. Demana al propietari o a un administrador de l’equip que permeti les automatitzacions de l’equip.',
         encryptedContentUnavailable: 'L’ordinador que executa això no ha pogut obrir o desar un contingut xifrat que cal aquí. Si aquest ordinador no té la teva clau de xifratge, una automatització que espera la teva resposta abans d’iniciar una sessió encara no hi funciona.',
         runMovedOn: 'L’execució ha avançat. Actualitza i torna-ho a provar.',

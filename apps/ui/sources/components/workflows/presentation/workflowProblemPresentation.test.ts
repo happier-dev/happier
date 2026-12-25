@@ -161,6 +161,9 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'invalid_template' })).toMatchObject({
             message: 'automations.detail.runDetail.invalidTemplate', repair: 'none',
         });
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'offline_delivery_requires_home_custody' })).toMatchObject({
+            message: 'workflows.problem.scheduledDeliveryNeedsNewView', repair: 'none',
+        });
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'private-unknown-server-error' })).toMatchObject({
             message: 'errors.operationFailed', repair: 'none',
         });

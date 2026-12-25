@@ -25538,6 +25538,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         waitSelfDependency: 'Damit würde der Workflow auf die Unterhaltung warten, die ihn gestartet hat.',
         updateRequired: 'Der Rechner, der das ausführt, braucht ein neueres Happier, bevor er diesen Schritt annehmen kann.',
         ineligible: 'Dieser Lauf ist weitergelaufen, deshalb ist das nicht mehr möglich.',
+        scheduledDeliveryNeedsNewView: 'Der Schlüssel oder die Verbindung des Bots hat sich geändert, oder Happier darf sie nicht mehr verwenden. Lege es mit einer neuen Ansicht noch einmal an und schalte dieses hier aus.',
         automationResourceConsentRequired: 'Für die unbeaufsichtigte Nutzung einer freigegebenen Ressource ist eine Freigabe erforderlich. Bitte den Eigentümer oder einen Team-Admin, Team-Automatisierungen zuzulassen.',
         encryptedContentUnavailable: 'Der ausführende Computer konnte etwas Verschlüsseltes, das hier gebraucht wird, nicht öffnen oder speichern. Hat er deinen Verschlüsselungsschlüssel nicht, funktioniert dort eine Automatisierung noch nicht, die vor dem Start einer Session auf deine Antwort wartet.',
         runMovedOn: 'Der Lauf ist weitergelaufen. Aktualisiere und versuche es noch einmal.',

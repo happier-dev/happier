@@ -1361,6 +1361,7 @@ export const en = {
         waitSelfDependency: 'This would leave the workflow waiting on the conversation that started it.',
         updateRequired: 'The machine running this needs a newer Happier before it can accept this step.',
         ineligible: 'This run has moved on, so that is no longer possible.',
+        scheduledDeliveryNeedsNewView: 'The bot’s key or connection changed, or Happier may no longer use it. Create this again with a new View, and turn this one off.',
         automationResourceConsentRequired: 'A shared resource needs permission for unattended use. Ask its owner or Team admin to allow Team automations.',
         encryptedContentUnavailable: 'The computer running this couldn’t open or save something encrypted that this needs. If that computer doesn’t have your encryption key, an Automation that waits for your answer before a Session starts doesn’t work there yet.',
         runMovedOn: 'The run moved on. Refresh and try again.',

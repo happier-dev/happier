@@ -292,8 +292,13 @@ describe('hosted Data View publication', () => {
             const accepted = await publish(deliveryBinding);
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect((await publish(deliveryBinding)).statusCode).toBe(200);
-            const changed = await publish({ ...deliveryBinding, destinationDigest: 'b'.repeat(64) });
-            expect(changed.statusCode, changed.body).toBe(409);
+            // The person replaced the bot's key: a second schedule still joins this version.
+            const replacedKey = await publish({ ...deliveryBinding, credentialRevision: 3 });
+            expect(replacedKey.statusCode, replacedKey.body).toBe(200);
+            for (const other of [{ destinationDigest: 'b'.repeat(64) }, { credentialResourceId: 'another-bot' }]) {
+                const changed = await publish({ ...deliveryBinding, ...other });
+                expect(changed.statusCode, changed.body).toBe(409);
+            }
             const readDeliveryBinding = () => inTx(tx => readHostedDataViewDeliveryBindingInTx(tx, {
                 accountId: owner.id, dataViewId: id, dataViewRevision: 1,
             }));
