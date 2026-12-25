@@ -1243,7 +1243,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     // Deliberately remove the requester binding once. This is the original
     // mis-wiring: a valid Team selection disappears in the custodian catalog.
     dropRequesterContext = true;
-    await expect(openThroughRunner()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+    await expect(openThroughRunner()).rejects.toMatchObject({ code: 'access_removed' });
     expect(brokerOpens).toBe(priorBrokerOpens);
     // A daemon's own Account still uses the same composition without a
     // separate requester context or an alternate catalog/broker path.
