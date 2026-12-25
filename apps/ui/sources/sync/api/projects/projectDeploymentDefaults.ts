@@ -6,6 +6,7 @@ import { ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsPaylo
 import type { DeploymentCreationDefaultsV1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { readRecordedProjectOwner } from '@/sync/ops/teams/shareRecordTransport';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { createProjectSourceActionDeps } from './projectSourceActions';
 
@@ -55,11 +56,11 @@ export async function writeProjectDeploymentDefaults(input: Readonly<{
     const { current, preferences, execute } = input;
     let content: ProjectDeploymentDefaultsRead['metadata']['content'] = null;
     if (Object.keys(preferences).length) {
+        const owner = await readRecordedProjectOwner(input, current.source);
         const created = ArtifactActionOutputSchemasV1['artifact.create'].parse(await execute('artifact.create', {
-            header: nameArtifactProjectSourceV1({ kind: 'project-deployment-defaults.v1', title: current.source.name }, current.source.id, current.owner, input.accountId),
+            header: nameArtifactProjectSourceV1({ kind: 'project-deployment-defaults.v1', title: current.source.name }, current.source.id, owner, input.accountId),
             body: JSON.stringify({ projectSourceId: current.source.id, deploymentDefaults: preferences }),
         }));
-        const owner = current.owner;
         if (owner.kind === 'team' || owner.accountId !== input.accountId) {
             await execute('artifact.access.grants.set', { artifactId: created.artifactId, principal: owner, accessLevel: 'edit' });
         }

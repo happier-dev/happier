@@ -56,10 +56,10 @@ import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1, type SharedArtifactFolderActionId
 import { admitArtifactRecipientsV1, completeSharedFolderMutationV1, prepareChangedSharedFolderArtifactKeysV1, completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1,
   type OpenedArtifactForSealingV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { openArtifactSealedHeaderV1, sealArtifactHeaderForV1, type ArtifactSealedForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
-import { admitItemRecipientsV1, emptyItemSharesV1, isItemSharedWithTeamV1, setItemShareAudiencesV1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { admitItemRecipientsV1, emptyItemSharesV1, isItemSharedWithTeamV1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { admitFolderPressRecipientsV1, splitFolderAudienceV1, shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { keepArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
-import { editItemShares, readItemShareAdmissions, readItemShares } from '@/api/client/readShareRecord';
+import { editItemShares, readItemShareAdmissionsIfReadable, readItemShares } from '@/api/client/readShareRecord';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
 import { readWorkflowPublicShareCopyMutationFromArtifactUpdateV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
@@ -979,10 +979,11 @@ export function createAccountArtifactStore(params: Readonly<{
   const readRecordedShares = (signal?: AbortSignal) => {
     const { credentials } = params;
     const serverBaseUrl = resolveServerHttpBaseUrl();
-    let recorded: Promise<(item: Readonly<{ artifactId: string }>) => ItemRecipientAdmissionV1> | undefined;
-    // A requester's projected content comes without a sign-in, so it reads no record and names nobody.
-    return () => recorded ??= (credentials ? readItemShareAdmissions({ credentials, serverBaseUrl, signal }, 'artifact') : Promise.resolve(null))
-      .then(admissions => item => admissions?.(item.artifactId) ?? (() => false));
+    let recorded: ReturnType<ReadShareAdmissions> | undefined;
+    // A requester's projected content comes without a sign-in, so it has no record and names nobody.
+    return () => recorded ??= credentials
+      ? readItemShareAdmissionsIfReadable({ credentials, serverBaseUrl, signal }, 'artifact').then(admissions => admissions && (item => admissions(item.artifactId)))
+      : Promise.resolve(() => () => false);
   };
   const prepare = async (stored: Pick<StoredArtifactHeader, 'id' | 'header' | 'encryptionMode' | 'dataEncryptionKey' | 'provenance' | 'provenanceDataEncryptionKey'>, codec: Codec, signal?: AbortSignal,
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders, publication?: ProjectSourceArtifactReadOptionsV1,
@@ -1292,12 +1293,13 @@ export function createAccountArtifactStore(params: Readonly<{
     await prepare(current.stored, current.codec, signal, authorizationHeaders, undefined, readRecorded);
   };
   const setAccessGrant = async (input: ArtifactAccessGrantSetInputV1, onKeyRefusal: 'fail' | 'keep_receipt', signal?: AbortSignal,
-    options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; shares?: ItemSharesV1 }>) => {
+    options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; shares?: ItemSharesV1; followsProject?: true }>) => {
     const shares = options?.shares ?? shareArtifactWithV1(emptyItemSharesV1('artifact'), input.artifactId, input.principal);
     const result = ArtifactAccessGrantMutationResponseV1Schema.parse(requireAccessResponse(await axios.put(accessUrl(input.artifactId, 'grants'), input,
       await authorizedAccessConfig(input.artifactId, 'grants', 'PUT', signal, options?.authorizationHeaders, input))));
     return completeArtifactAccessMutationPreparationV1({ result, onKeyRefusal,
-      prepare: () => prepareCurrent(input.artifactId, signal, options?.authorizationHeaders, namedBy(shares), onKeyRefusal === 'fail' ? openNamed : openCurrent) });
+      prepare: () => prepareCurrent(input.artifactId, signal, options?.authorizationHeaders,
+        options?.followsProject ? readRecordedShares(signal) : namedBy(shares), onKeyRefusal === 'fail' ? openNamed : openCurrent) });
   };
   const sharedWriteContext = async (stored: StoredArtifact, currentHeader: Readonly<Record<string, unknown>>,
     candidateHeader: Readonly<Record<string, unknown>>, signal?: AbortSignal, candidateBody?: ArtifactBodyV1 | null,
@@ -2495,8 +2497,9 @@ export function createAccountArtifactStore(params: Readonly<{
         signal?.throwIfAborted();
         return result;
       },
+      /** `followsProject`: this computer passes a Project's content on to its Team. Nobody pressed for it, so the sealed header and the owner's record decide who gets a key. */
       set: (input: ArtifactAccessGrantSetInputV1, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
-        shares?: ItemSharesV1 }>) =>
+        shares?: ItemSharesV1; followsProject?: true }>) =>
         setAccessGrant(input, 'fail', signal, options),
       remove: async (input: ArtifactAccessGrantRemoveInputV1, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
         shares?: ItemSharesV1 }>) => {

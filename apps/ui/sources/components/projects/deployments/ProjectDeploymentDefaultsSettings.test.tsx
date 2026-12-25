@@ -166,6 +166,47 @@ describe('Project deployment defaults', () => {
         } finally { standardCleanup(); context.dispose(); await account.dispose(); }
     });
 
+    it('shares the defaults of the person\'s own Project with nobody when the Home calls it a Team\'s', async () => {
+        const { ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema } = await import('@happier-dev/protocol/projects/projectDeploymentDefaultsV1');
+        const { projectSourceOwnerShareIdV1 } = await import('@happier-dev/protocol/artifacts/artifactProjectSourceV1');
+        const { recordItemShare } = await import('@/sync/ops/teams/shareRecordTransport');
+        const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
+        const kv = createAccountKvHttpFixture();
+        let metadata = ProjectDeploymentDefaultsOutputV1Schema.parse({ ok: true, projectSourceId: 'own-source', sourceRevision: 1, revision: 0, content: null });
+        const account = await createSecretSettingsTestHarness({ mode: 'e2ee', settings: settingsParse({ actionsSettingsV1: { v: 1,
+            approvalWaivedSurfaces: { 'artifact.create': ['ui'], 'artifact.access.grants.set': ['ui'], 'projects.deploymentDefaults.set': ['ui'] } } }),
+            handleRequest: async (path, init) => {
+                if (path.startsWith('/v1/kv')) return await kv.handleFetch(`https://home.test${path}`, init) ?? null;
+                if (path.startsWith('/v1/projects/sources/own-source')) return Response.json({ ok: true, canManage: true,
+                    source: { id: 'own-source', revision: 1, name: 'Own app', owner: { kind: 'team', teamId: 'team-a' }, audience: [], createdByAccountId: 'account-a' } });
+                if (path.startsWith('/v1/projects/own-source/deployment-defaults')) {
+                    if (init?.method === 'PUT') {
+                        const input = ProjectDeploymentDefaultsSetInputV1Schema.parse(JSON.parse(String(init.body)));
+                        if (metadata.ok) metadata = { ...metadata, revision: metadata.revision + 1, content: input.content };
+                    }
+                    return Response.json(metadata);
+                }
+                return null;
+            } });
+        await recordItemShare(account.scope, 'artifact', { id: projectSourceOwnerShareIdV1('own-source'),
+            audience: { accountIds: [account.scope.accountId], teamIds: [], groupIds: [] } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { ProjectDeploymentDefaultsSettings } = await import('./ProjectDeploymentDefaultsSettings');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ProjectDeploymentDefaultsSettings
+                lifetime={context.accountLifetime} sourceId="own-source" demand={{ mounted: true, visible: true, focused: true }} /></InjectedAuthProvider>);
+            const retention = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention')!;
+            await vi.waitFor(() => expect(retention()?.props.disabled).toBe(false));
+            await act(async () => retention().props.onCommit('4'));
+            await vi.waitFor(() => expect(metadata.ok && metadata.content).toBeTruthy());
+            if (!metadata.ok || !metadata.content) throw new Error('Expected published defaults');
+            expect(account.artifacts.readGrants(metadata.content.contentArtifactId)).toEqual([]);
+            expect((await context.readArtifactContent(metadata.content.contentArtifactId))?.header.projectSource)
+                .toEqual({ id: 'own-source' });
+        } finally { standardCleanup(); context.dispose(); await account.dispose(); }
+    });
+
     it('shows Team builtins without borrowing the viewer’s Account preferences and prevents viewer writes', async () => {
         const reads: string[] = [];
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ deploymentDefaultsV1: { retainPreviousDeployments: 99 } }),

@@ -3,6 +3,7 @@ import { admitItemRecipientsV1, buildItemSharesKvKeyV1, createItemShareStoreV1, 
 import type { ItemShareRecordHost } from '@happier-dev/protocol/actions/executor/itemShares';
 import type { ShareRecordTransportV1 } from '@happier-dev/protocol/teams/shareRecordStoreV1';
 import { createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 
 type Home = Readonly<{ credentials: StoredCredentials; serverBaseUrl: string; signal?: AbortSignal }>;
@@ -45,7 +46,7 @@ export async function openShareRecordForPress(input: Home & Readonly<{
 
 export async function openItemShareRecordForPress(input: Parameters<typeof openShareRecordForPress>[0], itemKind: ItemShareKindV1): Promise<ItemShareRecordHost> {
   const record = await openShareRecordForPress(input, buildItemSharesKvKeyV1(itemKind));
-  return record.mode === 'e2ee' ? { mode: 'e2ee', store: createItemShareStoreV1(itemKind, record.transport) } : record;
+  return record.mode === 'e2ee' ? { mode: 'e2ee', accountId: readAccountIdFromToken(input.credentials.token), store: createItemShareStoreV1(itemKind, record.transport) } : record;
 }
 
 /** Whom the person chose for their items of one kind. Null when this computer can't read it. */
@@ -55,10 +56,18 @@ export async function readItemShares(input: Home, itemKind: ItemShareKindV1): Pr
     .catch(() => null);
 }
 
-/** One read for a whole delivery pass. A record this computer can't read admits nobody, so another device delivers. */
+/** One read for a whole delivery pass. Null when this computer can't read the record; an Account without one names nobody. */
+export async function readItemShareAdmissionsIfReadable(input: Home, itemKind: ItemShareKindV1): Promise<((id: string) => ItemRecipientAdmissionV1) | null> {
+  try {
+    const record = await openShareRecordForRead(input, buildItemSharesKvKeyV1(itemKind));
+    const document = record.mode === 'e2ee' ? await createItemShareStoreV1(itemKind, record.transport).read() : null;
+    return id => admitItemRecipientsV1(document, id);
+  } catch { return null; }
+}
+
+/** The same read where a record this computer can't read simply admits nobody, so another device delivers. */
 export async function readItemShareAdmissions(input: Home, itemKind: ItemShareKindV1): Promise<(id: string) => ItemRecipientAdmissionV1> {
-  const document = await readItemShares(input, itemKind);
-  return id => admitItemRecipientsV1(document, id);
+  return await readItemShareAdmissionsIfReadable(input, itemKind) ?? (() => () => false);
 }
 
 /** Changes this Account's own record. A Plain Account keeps none. */

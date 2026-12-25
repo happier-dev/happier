@@ -330,14 +330,24 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   is in the Team and who manages it.
 - **Project content** (a Project's setup, deployment defaults, Environments, target links,
   receipts and telemetry pins) is stored as Artifacts and uses the same document. One entry per
-  Project, `project-source:<id>`, holds its audience; `project-source-owner:<id>` holds the Team it
-  was given to. `projects.sources.create` and `projects.sources.update` change them in the same
-  press that changes the Project. The encrypted header names the Project (`projectSource`), so the
-  Home can't move content into another one. Three cases follow:
+  Project, `project-source:<id>`, holds its audience; `project-source-owner:<id>` says whose Project
+  it is: the person's own Account, or the Team they gave it to. `projects.sources.create`,
+  `projects.sources.update` and an Environment that creates its Project write them in the same
+  press. A Project from before gets its owner entry with the owner's next save. If the record
+  can't be saved then, creating or saving the Project still works, and the next save adds the entry.
+  A new Team Project gets no owner entry, because the Home picks its id.
+  If the Home answers a new Project with the id of one that is recorded, that one's entries stay.
+  The encrypted header names the Project (`projectSource`), and a save keeps its id, so the
+  Home can't move content into another one. The owner entry comes first, whatever owner the header
+  names: for the person's own Project their record decides, and for a Project they gave to a Team
+  that Team does. Without an owner entry the header decides. When a device passes keys on by
+  itself and can't read the record, it gives nobody a Project's key, because the record may hold
+  an entry; a device that can read it delivers later. A computer that passes a deployment's
+  content on to the Project's Team follows the same order. Three cases follow:
   - The Project is the person's own: its audience gets the key, and so does anybody they shared the
     item itself with. A receipt also names the content of its target link, whose guests read it.
-  - A Team owns it: everybody the Home lists for that Team's Project gets the key. That the Team
-    owns the Project is the Home's word when the content is created.
+  - A Team owns it: everybody the Home lists for that Team's Project gets the key. For somebody who didn't give
+    it to the Team themselves, that the Team owns it is the Home's word when the content is created.
   - Somebody else owns it, as for a receipt of a member's deploy: that owner gets the key, and
     so does anybody the author's own record names for the item or the Project. The owner's devices
     then deliver by the owner's record. A receipt takes the owner's name from the opened

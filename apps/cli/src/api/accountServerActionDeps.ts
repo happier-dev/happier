@@ -870,7 +870,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     itemShareRecord: async ({ actionId, itemKind }, context) => {
       const { buildItemSharesKvKeyV1, createItemShareStoreV1 } = await import('@happier-dev/protocol/teams/itemShareRecordV1');
       const record = await openShareRecord(actionId, buildItemSharesKvKeyV1(itemKind), context);
-      return record.mode === 'e2ee' ? { mode: 'e2ee', store: createItemShareStoreV1(itemKind, record.transport) } : record;
+      return record.mode === 'e2ee' ? { mode: 'e2ee', accountId: record.accountId, store: createItemShareStoreV1(itemKind, record.transport) } : record;
     },
     privateLabelPrepare: async (request, context) => {
       const mismatch = await accountServerTargetMismatch(context);

@@ -17,15 +17,19 @@ export function readArtifactProjectSourceV1(header: unknown): ArtifactProjectSou
   return ArtifactProjectSourceV1Schema.safeParse(Reflect.get(header, 'projectSource')).data ?? null;
 }
 
-/** A save that says nothing about the Project, the Environment or the deployment target leaves the content where it belongs. */
+/** A save leaves the content where it belongs: it says nothing about the Project, the Environment or the deployment target,
+ * or it names whose Project it is now. Content never moves into another Project. */
 export function keepArtifactProjectSourceV1<H extends Readonly<Record<string, unknown>>>(previous: Readonly<Record<string, unknown>>, next: H): H {
   const { projectSource, environmentId, targetLinkArtifactId } = previous;
-  return { ...(projectSource === undefined ? {} : { projectSource }), ...(environmentId === undefined ? {} : { environmentId }), ...(targetLinkArtifactId === undefined ? {} : { targetLinkArtifactId }), ...next };
+  const project = readArtifactProjectSourceV1(previous);
+  const leaves = project && readArtifactProjectSourceV1(next)?.id !== project.id;
+  return { ...(projectSource === undefined ? {} : { projectSource }), ...(environmentId === undefined ? {} : { environmentId }), ...(targetLinkArtifactId === undefined ? {} : { targetLinkArtifactId }), ...next,
+    ...(leaves ? { projectSource } : {}) };
 }
 
 /** The entry for a Project's audience in its owner's record of shared Artifacts. The Home picks a Project's id, so the entry has a name no Artifact has. */
 export const projectSourceShareIdV1 = (projectSourceId: string) => `project-source:${projectSourceId}`;
-/** The entry for the Team a Project was given to. A later choice of the audience leaves it as it is. */
+/** The entry for whose Project it is: the person's own Account, or the Team they gave it to. A later choice of the audience leaves it as it is. */
 export const projectSourceOwnerShareIdV1 = (projectSourceId: string) => `project-source-owner:${projectSourceId}`;
 
 /** The header for content of a Project. A person is written as its owner only over content that a manager, the author, adds to it. */

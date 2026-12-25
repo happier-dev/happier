@@ -74,7 +74,7 @@ function shareRecord() {
     row = { value, version: version + 1 };
     return { success: true, version: row.version };
   } });
-  return { host: { mode: 'e2ee', store } as const, audience: async () => (await store.read()).items.map(item => item.audience) };
+  return { host: { mode: 'e2ee', accountId: null, store } as const, audience: async () => (await store.read()).items.map(item => item.audience) };
 }
 
 describe('Collection sharing client through authenticated transport', () => {

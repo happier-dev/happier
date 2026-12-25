@@ -60,7 +60,7 @@ import {
     decodePlainArtifactHeaderRaw, normalizePlainArtifactRow, requireArtifactBodyKind,
 } from '@/sync/domains/artifacts/normalizePlainArtifactRow';
 import { HappyError } from '@/utils/errors/errors';
-import { parseToken } from '@/utils/auth/parseToken';
+import { parseToken, readTokenAccountId } from '@/utils/auth/parseToken';
 import type {
     Artifact,
     ArtifactBodyInput,
@@ -94,12 +94,6 @@ import { ArtifactHttpReadV1Schema, canWriteArtifactRevisionProvenanceV1, type Ar
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-
-/** The Account an authenticated token names, if it names one. */
-function readTokenAccountId(credentials: AuthCredentials): string | undefined {
-    try { return parseToken(credentials.token); }
-    catch { return undefined; }
-}
 
 /** What the stored header says it was sealed for, so a save keeps it. An owner's own save also says whose item it is. */
 async function readStoredSealedFor(codec: ArtifactEncryption, current: DecryptedArtifact, storedHeader: string | undefined, credentials: AuthCredentials) {
@@ -362,9 +356,9 @@ function readRecordedArtifactShares(params: Readonly<{ credentials: AuthCredenti
         // The Account whose content this is, whether or not a screen has read its sign-in yet.
         const scope = createServerAccountScope(
             resolveServerProfileScopeIdForIdentifier(params.serverId ?? getActiveServerSnapshot().serverId), readTokenAccountId(params.credentials));
-        const { readItemShareAdmissions } = await import('@/sync/ops/teams/shareRecordTransport');
-        const admissions = scope ? await readItemShareAdmissions(scope, 'artifact', params.signal) : null;
-        return census => admissions?.(census.artifactId) ?? (() => false);
+        const { readItemShareAdmissionsIfReadable } = await import('@/sync/ops/teams/shareRecordTransport');
+        const admissions = scope ? await readItemShareAdmissionsIfReadable(scope, 'artifact', params.signal) : null;
+        return admissions && (census => admissions(census.artifactId));
     })();
 }
 

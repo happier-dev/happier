@@ -4,7 +4,7 @@ import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope } fr
 import { createArtifactShareHome } from '@/dev/testkit/harness/artifactShareHome';
 import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
-import { nameArtifactProjectSourceV1, projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import { nameArtifactProjectSourceV1, projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { encodeBase64 } from '@/encryption/base64';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -136,6 +136,19 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         await f.choose(projectSourceShareIdV1('project-1'), ['carol', 'dave']);
         await f.read(own);
         expect(f.holders(own)).toEqual(['carol', 'dave']);
+    });
+
+    it('gives nobody else the key of a personal Project\'s content that the Home calls a Team\'s, and the Team its keys once the person gives it the Project', async () => {
+        const f = await fixture();
+        await f.choose(projectSourceOwnerShareIdV1('project-1'), ['owner']);
+        const id = await f.create('Setup', false, nameArtifactProjectSourceV1({}, 'project-1', { kind: 'team', teamId: 'team-1' }));
+        f.grants.add('carol');
+        await prepareOwedArtifactRecipientKeys(f.shared);
+        await f.read(id);
+        expect(f.holders(id)).toEqual([]);
+        await f.choose(projectSourceOwnerShareIdV1('project-1'), [], ['team-1']);
+        await prepareOwedArtifactRecipientKeys(f.shared);
+        expect(f.holders(id)).toEqual(['carol']);
     });
 
     it('delivers on opening an item only to people in the record', async () => {

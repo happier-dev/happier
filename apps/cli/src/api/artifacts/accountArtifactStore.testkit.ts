@@ -150,8 +150,9 @@ export function createKeepingArtifactHome(accountId: string, readers: Record<str
       if (method === 'GET' && leaf === undefined) return caller !== accountId && !envelopes.has(`${id}:${caller}`)
         ? json(409, { error: 'artifact_content_unavailable' }) : json(200, serve(id!));
       if (method === 'PUT' && leaf === 'grants') {
-        const { principal } = mutation as { principal: { accountId: string } };
-        grants.add(principal.accountId);
+        // A Team's members are whoever the test granted.
+        const { principal } = mutation as { principal: { accountId?: string } };
+        if (principal.accountId) grants.add(principal.accountId);
         return json(200, { artifactId: id, ownerAccountId: accountId, access: 'owner', grants: [], changed: true });
       }
       if (leaf === 'grants') return json(200, { artifactId: id, ownerAccountId: accountId, access: 'owner', grants: [] });

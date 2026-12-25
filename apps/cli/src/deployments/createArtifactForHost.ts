@@ -59,7 +59,7 @@ export async function createDeploymentArtifactForHost(input: Readonly<{
         await input.assertCurrent();
         const shared = await input.artifacts.accessGrants.set({ artifactId: created.artifactId,
             principal: input.owner, accessLevel: 'admin' }, input.content.signal,
-            { authorizationHeaders: input.content.authorizationHeaders });
+            { authorizationHeaders: input.content.authorizationHeaders, followsProject: true });
         if (shared.preparation?.status === 'pending') {
             throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
         }

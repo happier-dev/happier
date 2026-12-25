@@ -24,7 +24,7 @@ function world(options: Readonly<{ recorded?: ItemShareAudienceV1; mode?: 'plain
       events.push('record'); value = structuredClone(next); return { success: true, version: ++version };
     },
   });
-  const host: ItemShareRecordHost = options.mode ? { mode: options.mode } : { mode: 'e2ee', store };
+  const host: ItemShareRecordHost = options.mode ? { mode: options.mode } : { mode: 'e2ee', accountId: 'me', store };
   const callHome = async () => { events.push('home'); return await options.home?.() ?? { resourceId: 'secret', revision: 2 }; };
   return { events, create: (next: ItemShareAudienceV1) => executeItemShareActionV1({ actionId: 'secrets.shared.create', openRecord: async () => host, callHome,
       input: { resourceId: 'secret', displayName: 'Key', kind: 'token', encryptionMode: 'plain', storedContent: { t: 'plain', v: { v: 1, name: 'Key', kind: 'token', value: 'value' } },
@@ -114,7 +114,7 @@ function documents(options: Readonly<{ recorded?: Partial<ItemSharesV1>; mode?: 
   let delivered: ItemSharesV1 | undefined;
   return { events, delivered: () => delivered!, recorded: () => value as ItemSharesV1,
     press: (actionId: Parameters<typeof executeItemShareActionV1>[0]['actionId'], input: unknown) => executeItemShareActionV1({ actionId, input,
-      openRecord: async () => options.mode ? { mode: options.mode } : { mode: 'e2ee', store },
+      openRecord: async () => options.mode ? { mode: options.mode } : { mode: 'e2ee', accountId: 'me', store },
       callHome: async shares => { events.push('home'); delivered = shares; return await options.home?.() ?? { ok: 'saved' }; } }) };
 }
 const account = (accountId: string) => ({ kind: 'account' as const, accountId });
@@ -130,7 +130,7 @@ describe('recording whom a Task is shared with', () => {
       compareAndSet: async next => { events.push('record'); value = structuredClone(next); return { success: true, version: 1 }; } });
     return { events, delivered: () => delivered!, recorded: () => (value as ItemSharesV1).items, damage: () => { value = { damaged: true }; },
       press: (actionId: Parameters<typeof executeItemShareActionV1>[0]['actionId'], input: object) => executeItemShareActionV1({ actionId, input: { scope, taskId: 'task', ...input },
-        openRecord: async itemKind => { expect(itemKind).toBe('task'); return { mode: 'e2ee', store }; },
+        openRecord: async itemKind => { expect(itemKind).toBe('task'); return { mode: 'e2ee', accountId: 'me', store }; },
         callHome: async shares => { events.push('home'); delivered = shares; return home(); } }) };
   }
   const allows = (shares: ItemSharesV1, recordId = id) => ['ada', 'bob'].filter(admitItemRecipientsV1(shares, recordId));
@@ -177,7 +177,7 @@ describe('recording whom a Discussion is shared with', () => {
       compareAndSet: async next => { events.push('record'); value = structuredClone(next); return { success: true, version: 1 }; } });
     return { events, delivered: () => delivered, recorded: () => (value as ItemSharesV1).items,
       press: (actionId: Parameters<typeof executeItemShareActionV1>[0]['actionId'], input: object) => executeItemShareActionV1({ actionId, input,
-        openRecord: async itemKind => { expect(itemKind).toBe('discussion'); return { mode: 'e2ee', store }; },
+        openRecord: async itemKind => { expect(itemKind).toBe('discussion'); return { mode: 'e2ee', accountId: 'me', store }; },
         callHome: async shares => { events.push('home'); delivered = shares; return home(); } }) };
   }
   const message = { localId: 'first', content: { v: 1, parts: [{ t: 'text', text: 'Ready?' }] } };
@@ -374,14 +374,17 @@ describe('recording whom a Project is shared with', () => {
   const people = (accountIds: string[], teamIds: string[] = []) => [...accountIds.map(accountId => ({ kind: 'account' as const, accountId })),
     ...teamIds.map(teamId => ({ kind: 'team' as const, teamId }))].map(principal => ({ principal, level: 'view' as const }));
   const entry = (...accountIds: string[]) => ({ id: projectSourceShareIdV1('project'), audience: audience(accountIds) });
-  function projects(items: ItemSharesV1['items'] = [], home: () => unknown = () => ({ ok: true, source: { id: 'project' }, canManage: true })) {
+  const ownedBy = (accountIds: string[], teamIds: string[] = [], id = 'project') => ({ id: projectSourceOwnerShareIdV1(id), audience: audience(accountIds, teamIds) });
+  const saved = (owner: object, id = 'project') => () => ({ ok: true, source: { id, owner }, canManage: true });
+  const me = { kind: 'account', accountId: 'me' }, studio = { kind: 'team', teamId: 'studio' };
+  function projects(items: ItemSharesV1['items'] = [], home: () => unknown = () => ({ ok: true, source: { id: 'project' }, canManage: true }), broken?: 'open' | 'save') {
     let value: unknown = { v: 1, kind: 'item_shares', itemKind: 'artifact', items };
     const events: string[] = [];
     const store = createItemShareStoreV1('artifact', { read: async () => ({ value: structuredClone(value), version: 0 }),
-      compareAndSet: async next => { events.push('record'); value = structuredClone(next); return { success: true, version: 1 }; } });
+      compareAndSet: async next => { if (broken) throw new Error('offline'); events.push('record'); value = structuredClone(next); return { success: true, version: 1 }; } });
     let delivered: ItemSharesV1 | undefined;
     const press = (actionId: 'projects.sources.create' | 'projects.sources.update', input: object) => executeItemShareActionV1({ actionId, input: { serverId: 'home', ...input },
-      openRecord: async itemKind => { expect(itemKind).toBe('artifact'); return { mode: 'e2ee', store }; },
+      openRecord: async itemKind => { expect(itemKind).toBe('artifact'); if (broken === 'open') throw new Error('offline'); return { mode: 'e2ee', accountId: 'me', store }; },
       callHome: async shares => { events.push('home'); delivered = shares; return home(); } });
     return { events, delivered: () => delivered, items: () => (value as ItemSharesV1).items,
       create: (input: object) => press('projects.sources.create', { name: 'Shop', requestKey: 'key', ...input }),
@@ -413,12 +416,69 @@ describe('recording whom a Project is shared with', () => {
   it('records a new Project under the id it got, and nothing for a change that shares nothing', async () => {
     const w = projects();
     await w.create({ audience: people(['ada']) });
-    expect(w.items()).toEqual([entry('ada')]);
+    expect(w.items()).toEqual([entry('ada'), ownedBy(['me'])]);
     const quiet = projects([entry('ada')]);
-    await quiet.create({});
     await quiet.update({ name: 'Store' });
-    expect(quiet.events).toEqual(['home', 'home']);
+    expect(quiet.events).toEqual(['home']);
     expect(quiet.items()).toEqual([entry('ada')]);
+  });
+
+  it('records a personal Project as the person\'s own in the press that creates it, whatever owner the Home answers with', async () => {
+    for (const owner of [undefined, me]) {
+      const w = projects([], saved(studio));
+      await w.create({ ...(owner ? { owner } : {}) });
+      expect(w.items()).toEqual([ownedBy(['me'])]);
+    }
+    const refused = projects([], () => ({ ok: false, error: 'source_access_denied' }));
+    await refused.create({});
+    expect(refused.items()).toEqual([]);
+  });
+
+  it('replaces the person by the Team when they give the Project to it, and puts the person back when the Home refuses', async () => {
+    const w = projects([ownedBy(['me'])], saved(studio));
+    await w.update({ owner: studio });
+    expect(w.items()).toEqual([ownedBy([], ['studio'])]);
+    expect(admitItemRecipientsV1(w.delivered()!, projectSourceOwnerShareIdV1('project'))('zoe')).toBe(true);
+    const refused = projects([ownedBy(['me'])], () => ({ ok: false, error: 'source_access_denied' }));
+    await refused.update({ owner: studio });
+    expect(refused.items()).toEqual([ownedBy(['me'])]);
+  });
+
+  it('adds an earlier Project of the person with its next save, and none that belongs to somebody else', async () => {
+    const w = projects([], saved(me));
+    await w.update({ name: 'Store' });
+    expect(w.items()).toEqual([ownedBy(['me'])]);
+    w.events.length = 0;
+    await w.update({ name: 'Shop', owner: me });
+    expect(w.events).toEqual(['home']);
+    for (const home of [saved(studio), saved({ kind: 'account', accountId: 'zoe' }), saved(me, 'other')]) {
+      const other = projects([], home);
+      await other.update({ name: 'Store' });
+      expect(other.items()).toEqual([]);
+    }
+  });
+
+  it('creates and saves a Project of the person also when the record can\'t be opened or saved', async () => {
+    for (const broken of ['open', 'save'] as const) {
+      const w = projects([], saved(me), broken);
+      await expect(w.create({})).resolves.toMatchObject({ ok: true });
+      await expect(w.update({ name: 'Store' })).resolves.toMatchObject({ ok: true });
+    }
+  });
+
+  it('writes no owner for a new Team Project, because the Home picks its id', async () => {
+    const w = projects([], saved(studio));
+    await w.create({ owner: studio });
+    expect(w.items()).toEqual([]);
+    await w.create({ owner: studio, audience: people(['ada']) });
+    expect(w.items()).toEqual([entry('ada')]);
+  });
+
+  it('keeps what is recorded for a Project when the Home answers a new one with its id', async () => {
+    const before = [ownedBy(['me']), entry('ada')];
+    const w = projects(before, saved(studio));
+    await w.create({ owner: studio, audience: people(['zoe']) });
+    expect(w.items()).toEqual(before);
   });
 });
 
@@ -436,7 +496,7 @@ describe('recording who may deploy an Environment', () => {
     const run = (actionId: 'deployments.environments.create' | 'deployments.environments.update', input: object) =>
       executeDeploymentAction(actionId, { serverId: 'home', ...input } as never, {}, {
         deploymentAction: async () => { events.push('home'); return home() as never; },
-        itemShareRecord: async ({ itemKind }) => { expect(itemKind).toBe('artifact'); return { mode: 'e2ee', store }; } });
+        itemShareRecord: async ({ itemKind }) => { expect(itemKind).toBe('artifact'); return { mode: 'e2ee', accountId: 'me', store }; } });
     return { events, items: () => (value as ItemSharesV1).items,
       create: (input: object) => run('deployments.environments.create', input),
       update: (patch: object, more: object = {}) => run('deployments.environments.update', { environmentId: 'environment', expectedRevision: 1, patch, ...more }) };
@@ -477,6 +537,22 @@ describe('recording who may deploy an Environment', () => {
     await other.create({ ...people, preparedEnvironmentId: 'prepared' });
     await other.create(people);
     expect(other.items()).toEqual([entry(['zoe'])]);
+  });
+
+  it('records whose Project it is when an Environment creates one', async () => {
+    const newProject = (owner: object) => ({ preparedEnvironmentId: 'environment', newProject: { name: 'Shop', requestKey: 'key', owner } });
+    const owned = (accountIds: string[], teamIds: string[] = []) => ({ id: projectSourceOwnerShareIdV1('project-environment'), audience: audience(accountIds, teamIds) });
+    const own = environments();
+    await own.create(newProject(account('me')));
+    expect(own.items()).toEqual([owned(['me'])]);
+    const team = environments();
+    await team.create(newProject({ kind: 'team', teamId: 'studio' }));
+    expect(team.items()).toEqual([owned([], ['studio'])]);
+    // The Home answers with another Environment, or the person only looked at what would happen.
+    const other = environments();
+    await other.create({ ...newProject(account('me')), preparedEnvironmentId: 'prepared' });
+    await other.create({ ...newProject(account('me')), mode: 'preview' });
+    expect(other.items()).toEqual([]);
   });
 
   it('keeps the record as it was for a refusal, a request that waits for approval, a preview and any other change', async () => {

@@ -128,10 +128,21 @@ export const artifactPrivateDetailsNameItemV1 = (opened: unknown, artifactId: st
 /** Somebody created this item for a Team. The Home owns the Team's roster. */
 const TEAM_ARTIFACT_RECIPIENTS: ItemRecipientAdmissionV1 = () => true;
 
-/** Who may get this item's key without the owner's record: what the sealed header itself says. Null means the record decides. */
-function admitSealedArtifactRecipientsV1(opened: Readonly<{ header: ArtifactHeaderRecordV1; sealedFor: ArtifactSealedForV1 }>, accountId: string | undefined): ItemRecipientAdmissionV1 | null {
-  const projectOwner = readArtifactProjectSourceV1(opened.header)?.owner;
-  if (opened.sealedFor.teamId || projectOwner?.kind === 'team') return TEAM_ARTIFACT_RECIPIENTS;
+/** Who may get this item's key without an entry for the item: what this Account recorded about whose Project it is, or
+ * else what the sealed header says. Null means the record's other entries decide. A record that can't be read may hold
+ * an entry, so then nobody gets a Project's key from this device. */
+async function admitSealedArtifactRecipientsV1(opened: Readonly<{ header: ArtifactHeaderRecordV1; sealedFor: ArtifactSealedForV1 }>, accountId: string | undefined,
+  readRecorded: () => Promise<((id: string) => ItemRecipientAdmissionV1) | null>): Promise<ItemRecipientAdmissionV1 | null> {
+  if (opened.sealedFor.teamId) return TEAM_ARTIFACT_RECIPIENTS;
+  const project = readArtifactProjectSourceV1(opened.header);
+  const projectOwner = project?.owner;
+  // A device wrote the Home's word into the header. The person's own choice comes first.
+  const record = project && accountId ? await readRecorded() : undefined;
+  if (record === null) return NOBODY.admits;
+  const recorded = project && record?.(projectSourceOwnerShareIdV1(project.id));
+  // No Account has an empty id, so only a Team or Group admits one.
+  if (accountId && recorded?.(accountId)) return recorded('') ? TEAM_ARTIFACT_RECIPIENTS : null;
+  if (projectOwner?.kind === 'team') return TEAM_ARTIFACT_RECIPIENTS;
   // Somebody else's Project: that person's own record knows its readers, and their device passes the content on.
   return projectOwner && projectOwner.accountId !== accountId ? recipient => recipient === projectOwner.accountId : null;
 }
@@ -158,16 +169,19 @@ export async function admitArtifactRecipientsV1(census: ArtifactAccessRecipientC
   publishedTo?: string;
   /** Null when the item can't be opened with this key or names another item. A failed read rejects. */
   readOpenedItem(): Promise<OpenedArtifactForSealingV1 | null>;
-  readRecorded(): Promise<(census: ArtifactAccessRecipientCensusResponseV1, sealedFor: ArtifactSealedForV1) => ItemRecipientAdmissionV1>;
+  /** Null when this device can't read the record; without a record it names nobody. */
+  readRecorded(): Promise<((census: ArtifactAccessRecipientCensusResponseV1, sealedFor: ArtifactSealedForV1) => ItemRecipientAdmissionV1) | null>;
 }>): Promise<ArtifactRecipientAdmissionV1> {
   if (!census.recipients.some(row => isResourceRecipientEnvelopeOwedV1(row, { provenance: !!census.provenanceDataEncryptionKey }))) return NOBODY;
   const opened = await source.readOpenedItem();
   if (!opened?.sealedFor) return NOBODY;
   const { header, sealedFor } = opened;
-  const sealed = admitSealedArtifactRecipientsV1({ header, sealedFor }, source.accountId);
+  let record: Promise<((id: string) => ItemRecipientAdmissionV1) | null> | undefined;
+  const readRecorded = () => record ??= source.readRecorded().then(recorded => recorded && (artifactId => recorded({ ...census, artifactId }, sealedFor)));
+  const sealed = await admitSealedArtifactRecipientsV1({ header, sealedFor }, source.accountId, readRecorded);
   const readAdmits = async (): Promise<ItemRecipientAdmissionV1> => {
-    const recorded = await source.readRecorded();
-    const admissions = readArtifactShareIds(census.artifactId, header, source.publishedTo).map(artifactId => recorded({ ...census, artifactId }, sealedFor));
+    const recorded = await readRecorded();
+    const admissions = recorded ? readArtifactShareIds(census.artifactId, header, source.publishedTo).map(recorded) : [];
     // In somebody else's Project, whoever this Account chose itself comes on top of the Project's owner.
     return accountId => !!sealed?.(accountId) || admissions.some(admits => admits(accountId));
   };
@@ -178,22 +192,24 @@ export async function admitArtifactRecipientsV1(census: ArtifactAccessRecipientC
 /**
  * For whom the owner's computer may open an Environment, or one of its targets, to deploy it while the owner is away.
  * The sealed header has to name exactly the admitted Environment. Then the Team of a Team Project decides, or the
- * other person whose Project it is, or else the owner's record of deployers. The Home still admits every deployment by itself.
+ * other person whose Project it is, unless this Account recorded the Project as its own, or else the owner's record of deployers. The Home still admits every deployment by itself.
  */
 export async function admitEnvironmentDeployersV1(source: Readonly<{
   /** The Account this computer belongs to, whose record `readRecorded` reads. */
   accountId: string;
   environmentId: string;
   opened: Pick<OpenedArtifactForSealingV1, 'header' | 'sealedFor'>;
-  readRecorded(): Promise<(id: string) => ItemRecipientAdmissionV1>;
+  /** Null when this computer can't read the record; without a record it names nobody. */
+  readRecorded(): Promise<((id: string) => ItemRecipientAdmissionV1) | null>;
 }>): Promise<ItemRecipientAdmissionV1> {
   const { header, sealedFor } = source.opened;
   if (!sealedFor || header.environmentId !== source.environmentId) return NOBODY.admits;
-  const sealed = admitSealedArtifactRecipientsV1({ header, sealedFor }, source.accountId);
+  const sealed = await admitSealedArtifactRecipientsV1({ header, sealedFor }, source.accountId, source.readRecorded);
   if (sealed) return sealed;
   const project = readArtifactProjectSourceV1(header);
   if (!project?.owner && sealedFor.ownerAccountId !== source.accountId) return NOBODY.admits;
   const recorded = await source.readRecorded();
+  if (!recorded) return NOBODY.admits;
   const deployers = recorded(environmentDeployersShareIdV1(source.environmentId));
   const members = project && deployers(PROJECT_MEMBERS_DEPLOY_V1)
     ? [projectSourceShareIdV1(project.id), projectSourceOwnerShareIdV1(project.id)].map(recorded) : [];

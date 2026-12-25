@@ -5,9 +5,10 @@ import type { ActionExecuteFailure } from '../actionExecutionResult.js';
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretPromoteInputV1Schema,
   type SharedSavedSecretCreateInputV1 } from '../../account/settings/savedSecretResourceActionsV1.js';
 import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '../specs/projectSourcesActionIdsV1.js';
-import { ProjectSourcesCreateInputV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateInputV1Schema,
+import { ProjectSourceOwnerV1Schema, ProjectSourcesCreateInputV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateInputV1Schema,
   type ProjectSourcePublicationPatchV1 } from '../../projects/sources/projectSourceV1.js';
 import { projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '../../artifacts/artifactProjectSourceV1.js';
+import { newProjectSourceIdV1, type ProjectSourceOwnerV1 } from '../../projects/sources/projectSourceIdentityV1.js';
 import { InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, type InternalTaskScope } from '../internalTaskActions.js';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { chooseEnvironmentDeployersV1, DeploymentEnvironmentPeopleModeV1Schema, DeploymentEnvironmentPrincipalsV1Schema,
@@ -93,8 +94,11 @@ const replaceAudiences = (changes: readonly ItemShareChangeV1[]): ItemShareEditV
 
 const projectSourceChanges = (projectSourceId: string, { owner, audience }: ProjectSourcePublicationPatchV1): ItemShareChangeV1[] => [
   ...audience ? [{ id: projectSourceShareIdV1(projectSourceId), audience: itemShareAudienceOfV1(audience.map(grant => grant.principal)) }] : [],
-  ...owner ? [{ id: projectSourceOwnerShareIdV1(projectSourceId), audience: itemShareAudienceOfV1(owner.kind === 'team' ? [owner] : []) }] : [],
+  // A Project never goes back to a person, so naming the person here changes nothing.
+  ...owner?.kind === 'team' ? [{ id: projectSourceOwnerShareIdV1(projectSourceId), audience: itemShareAudienceOfV1([owner]) }] : [],
 ];
+const recordsProject = (document: ItemSharesV1, projectSourceId: string) => document.items.some(({ id }) =>
+  id === projectSourceShareIdV1(projectSourceId) || id === projectSourceOwnerShareIdV1(projectSourceId));
 /** Whom a press on a Project names. Everything that belongs to the Project follows this one choice. */
 function readProjectSourceSharesOfAction(actionId: ActionId, input: unknown): ItemShareEditV1 | null {
   if (actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1) {
@@ -104,9 +108,48 @@ function readProjectSourceSharesOfAction(actionId: ActionId, input: unknown): It
   }
   if (actionId !== PROJECT_SOURCE_CREATE_ACTION_ID_V1) return null;
   const created = ProjectSourcesCreateInputV1Schema.parse(input);
-  return created.audience?.length || created.owner?.kind === 'team' ? { narrow: document => document, adds: true,
-    widen: (document, _gained, createdId) => createdId ? setItemShareAudiencesV1(document, projectSourceChanges(createdId, created)) : document } : null;
+  const { audience } = created;
+  // The Home picks the id, so it doesn't prove which Project belongs to a Team from now on: the content's own name does.
+  return audience?.length ? { narrow: document => document, adds: true,
+    // If the Home answers with a Project the person already has, that one's entries stay.
+    widen: (document, _gained, createdId) => createdId && !recordsProject(document, createdId)
+      ? setItemShareAudiencesV1(document, projectSourceChanges(createdId, { audience })) : document } : null;
 }
+
+const SavedProjectSourceSchema = lazyZodSchema(() => z.object({ ok: z.literal(true), source: z.object({ id: z.string(), owner: z.optional(ProjectSourceOwnerV1Schema) }) }));
+const NewProjectSchema = lazyZodSchema(() => z.object({ owner: ProjectSourceOwnerV1Schema }));
+/** The Project that this press created or saved, and whose it is; without an owner it is the person's own. A new one is whose
+ * the person said. For an earlier one the Home's word counts, and only when it names an Account. */
+function readSavedProject(actionId: ActionId, input: unknown, result: unknown): Readonly<{ id: string; owner?: ProjectSourceOwnerV1 }> | null {
+  if (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
+    const { mode, preparedEnvironmentId, newProject } = readRecord(input);
+    const project = NewProjectSchema.safeParse(newProject).data;
+    return project && mode !== 'preview' && typeof preparedEnvironmentId === 'string' && readCreatedId(result) === preparedEnvironmentId
+      ? { id: newProjectSourceIdV1(preparedEnvironmentId), owner: project.owner } : null;
+  }
+  if (actionId !== PROJECT_SOURCE_CREATE_ACTION_ID_V1 && actionId !== PROJECT_SOURCE_UPDATE_ACTION_ID_V1) return null;
+  const source = SavedProjectSourceSchema.safeParse(result).data?.source;
+  if (!source) return null;
+  if (actionId === PROJECT_SOURCE_CREATE_ACTION_ID_V1) {
+    const { owner } = ProjectSourcesCreateInputV1Schema.parse(input);
+    return owner?.kind === 'team' ? null : { id: source.id, owner };
+  }
+  return source.owner?.kind === 'account' && source.id === ProjectSourcesUpdateInputV1Schema.parse(input).sourceId ? source : null;
+}
+
+/** Notes whose Project it is, once. Without the note the Home's word counts until the next save, so it never stops the press. */
+async function recordProjectOwner(project: Readonly<{ id: string; owner?: ProjectSourceOwnerV1 }>, openRecord: () => Promise<ItemShareRecordHost>): Promise<void> {
+  try {
+    const host = await openRecord();
+    if (host.mode !== 'e2ee' || !host.accountId) return;
+    const owner = project.owner ?? { kind: 'account' as const, accountId: host.accountId };
+    if (owner.kind === 'account' && owner.accountId !== host.accountId) return;
+    const id = projectSourceOwnerShareIdV1(project.id);
+    await host.store.edit(document => document.items.some(item => item.id === id) ? document
+      : setItemShareAudiencesV1(document, [{ id, audience: itemShareAudienceOfV1([owner]) }]));
+  } catch { /* The next save writes it. */ }
+}
+
 
 const DeployersChoiceSchema = lazyZodSchema(() => z.object({
   deployerMode: z.optional(DeploymentEnvironmentPeopleModeV1Schema), deployerPrincipals: z.optional(DeploymentEnvironmentPrincipalsV1Schema) }));
@@ -190,8 +233,10 @@ export async function executeItemShareActionV1<Result>(input: Readonly<{
   callHome(shares?: ItemSharesV1): Promise<Result>;
 }>): Promise<Result | ActionExecuteFailure> {
   const shares = readItemSharesOfAction(input.actionId, input.input);
-  if (!shares) return await input.callHome();
-  return await pressItemShareV1(shares, { openRecord: input.openRecord, callHome: input.callHome,
+  const result = shares ? await pressItemShareV1(shares, { openRecord: input.openRecord, callHome: input.callHome,
     readFailure: shares.readFailure ?? readActionFailureEnvelope,
-    readAdded: result => ({ gained: readGainedAccessV1(result), createdId: readCreatedId(result) }) });
+    readAdded: added => ({ gained: readGainedAccessV1(added), createdId: readCreatedId(added) }) }) : await input.callHome();
+  const project = readSavedProject(input.actionId, input.input, result);
+  if (project) await recordProjectOwner(project, () => input.openRecord('artifact'));
+  return result;
 }

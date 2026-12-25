@@ -5,6 +5,12 @@ export function parseToken(token: string) {
     return parseTokenPayload(token).sub.trim();
 }
 
+/** The Account an authenticated token names, if it names one. */
+export function readTokenAccountId(credentials: Readonly<{ token: string }>): string | undefined {
+    try { return parseToken(credentials.token); }
+    catch { return undefined; }
+}
+
 export function parseTokenPayload(token: string): Readonly<Record<string, unknown>> & { sub: string } {
     const parts = token.split('.');
     if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {

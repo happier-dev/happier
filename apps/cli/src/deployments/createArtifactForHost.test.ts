@@ -131,6 +131,7 @@ it.each([{ creator: 'alice', retained: false }, { creator: 'bob', retained: fals
         const path = new URL(String(rawUrl)).pathname;
         const accountId = accountFrom(config);
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: accounts.get(accountId)!.currentness };
+        if (path.startsWith('/v1/kv/')) return { status: 404, data: { error: 'Key not found' } };
         if (path === `/v1/artifacts/${environmentId}/access/grants`) return { status: 401, data: { error: 'artifact_access_forbidden' } };
         if (!receipt || !accessFor(accountId)) return { status: 404, data: { error: 'artifact_not_found' } };
         if (path.endsWith('/grants')) return { status: 200, data: roster(receiptId, accountId) };

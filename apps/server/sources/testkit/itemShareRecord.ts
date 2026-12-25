@@ -11,5 +11,5 @@ export function createItemShareRecordForTest(itemKind: ItemShareKindV1) {
             return { success: true, version: row.version };
         },
     });
-    return { mode: "e2ee", store } as const;
+    return { mode: "e2ee", accountId: null, store } as const;
 }

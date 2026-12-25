@@ -1,4 +1,6 @@
 import { itemShareRecordUnavailableV1, type ItemShareRecordHost } from '@happier-dev/protocol/actions/executor/itemShares';
+import { projectSourceOwnerShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { admitItemRecipientsV1, buildItemSharesKvKeyV1, createItemShareStoreV1, setItemShareAudiencesV1, type ItemRecipientAdmissionV1,
@@ -8,6 +10,7 @@ import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStor
 import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createAccountKvJsonTransport, type AccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readTokenAccountId } from '@/utils/auth/parseToken';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 export type ShareRecordAccount = Pick<LazyActionAccountContext, 'accountLifetime' | 'credentials' | 'request' | 'resolveAccountEncryption'>;
@@ -34,7 +37,7 @@ export async function openShareRecordTransport(account: ShareRecordAccount, key:
 /** Whom the person chose for their items of one kind. */
 export async function openItemShareRecord(account: ShareRecordAccount, itemKind: ItemShareKindV1, signal?: AbortSignal): Promise<ItemShareRecordHost> {
     const record = await openShareRecordTransport(account, buildItemSharesKvKeyV1(itemKind), signal);
-    return record.mode === 'e2ee' ? { mode: 'e2ee', store: createItemShareStoreV1(itemKind, record.transport) } : record;
+    return record.mode === 'e2ee' ? { mode: 'e2ee', accountId: readTokenAccountId(account.credentials) ?? null, store: createItemShareStoreV1(itemKind, record.transport) } : record;
 }
 
 async function withItemShareRecord<T>(scope: ServerAccountScope, itemKind: ItemShareKindV1, signal: AbortSignal | undefined,
@@ -44,12 +47,32 @@ async function withItemShareRecord<T>(scope: ServerAccountScope, itemKind: ItemS
     finally { account.dispose(); }
 }
 
-/** One read for a whole delivery pass. A record this device can't read admits nobody, so a later pass or device delivers. */
+/** One read for a whole delivery pass. Null when this device can't read the record; an Account without one names nobody. */
+export async function readItemShareAdmissionsIfReadable(scope: ServerAccountScope, itemKind: ItemShareKindV1, signal?: AbortSignal,
+): Promise<((id: string) => ItemRecipientAdmissionV1) | null> {
+    return await withItemShareRecord(scope, itemKind, signal, async host => {
+        if (host.mode === 'needs_key') return null;
+        const document = host.mode === 'e2ee' ? await host.store.read() : null;
+        return (id: string) => admitItemRecipientsV1(document, id);
+    }).catch(() => null);
+}
+
+/** The same read where a record this device can't read simply admits nobody, so a later pass or device delivers. */
 export async function readItemShareAdmissions(scope: ServerAccountScope, itemKind: ItemShareKindV1, signal?: AbortSignal,
 ): Promise<(id: string) => ItemRecipientAdmissionV1> {
-    const document = await withItemShareRecord(scope, itemKind, signal, async host => host.mode === 'e2ee' ? await host.store.read() : null)
-        .catch(() => null);
-    return id => admitItemRecipientsV1(document, id);
+    return await readItemShareAdmissionsIfReadable(scope, itemKind, signal) ?? (() => () => false);
+}
+
+/** Whose Project it is, asked before its content goes to somebody nobody pressed for: the person's own record first, or
+ * else what the Home says. A record that can't be read may hold an entry, so then nothing is shared. */
+export async function readRecordedProjectOwner(scope: ServerAccountScope, project: Readonly<{ id: string; owner: ProjectSourceOwnerV1 }>): Promise<ProjectSourceOwnerV1> {
+    const { id, owner } = project;
+    if (owner.kind === 'account' && owner.accountId === scope.accountId) return owner;
+    const admissions = await readItemShareAdmissionsIfReadable(scope, 'artifact');
+    if (!admissions) throw createActionExecuteFailureError(itemShareRecordUnavailableV1());
+    const recorded = admissions(projectSourceOwnerShareIdV1(id));
+    // No Account has an empty id, so only a Team admits one.
+    return recorded(scope.accountId) && !recorded('') ? { kind: 'account', accountId: scope.accountId } : owner;
 }
 
 /** Whether the person's record names this item, and exactly this audience when one is given. True also where no record is kept or this device can't read it: then there is nothing to add here. */

@@ -5,7 +5,7 @@ import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happ
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { admitEnvironmentDeployersV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { readItemShareAdmissions } from '@/api/client/readShareRecord';
+import { readItemShareAdmissionsIfReadable } from '@/api/client/readShareRecord';
 import { hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -66,11 +66,11 @@ export function createEnvironmentDeployerArtifactStore(input: Readonly<{
     if (!environmentId) return null;
     const admittedIds = [environmentId, ...(native && 'kind' in native && native.kind === 'promote' ? [native.sourceEnvironmentId] : [])];
     const { signal } = context;
-    let recorded: ReturnType<typeof readItemShareAdmissions> | undefined;
+    let recorded: ReturnType<typeof readItemShareAdmissionsIfReadable> | undefined;
     const admitOpened: NonNullable<NonNullable<Parameters<AccountArtifactStore['read']>[1]>['admitOpened']> = async opened => {
         const named = admittedIds.find(id => id === opened.header.environmentId);
         const admits = named ? await admitEnvironmentDeployersV1({ accountId, environmentId: named, opened,
-            readRecorded: () => recorded ??= readItemShareAdmissions({ credentials: installed, serverBaseUrl: serverHttpBaseUrl, signal }, 'artifact') }) : null;
+            readRecorded: () => recorded ??= readItemShareAdmissionsIfReadable({ credentials: installed, serverBaseUrl: serverHttpBaseUrl, signal }, 'artifact') }) : null;
         if (!admits?.(binding.accountId)) throw new ArtifactEncryptionMaterialUnavailableError();
     };
     const own = createCredentialedAccountArtifactStore(installed, { serverIdentityId: binding.serverIdentityId });

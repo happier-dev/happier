@@ -11,10 +11,10 @@ type Edit = (document: ItemSharesV1) => ItemSharesV1;
  * `createdId`: the folder the Home made for this press. `preview`: nothing changes, so the record is only read. */
 export type ItemShareEditV1 = Readonly<{ narrow: Edit; widen: (document: ItemSharesV1, gained: readonly string[], createdId?: string) => ItemSharesV1; adds: boolean; preview?: true }>;
 
-/** The person's own record for one kind of item. `needs_key`: this host can't hold it, so the share stays unrecorded. */
+/** The person's own record for one kind of item, with the Account it belongs to. `needs_key`: this host can't hold it, so the share stays unrecorded. */
 export type ItemShareRecordHost =
   | Readonly<{ mode: 'plain' | 'needs_key' }>
-  | Readonly<{ mode: 'e2ee'; store: ItemShareStoreV1 }>;
+  | Readonly<{ mode: 'e2ee'; accountId: string | null; store: ItemShareStoreV1 }>;
 
 const without = (audience: ItemShareAudienceV1, removed: ItemShareAudienceV1): ItemShareAudienceV1 => ({
   accountIds: audience.accountIds.filter(id => !removed.accountIds.includes(id)),

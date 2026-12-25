@@ -171,6 +171,28 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
       expect(f.holders(id)).toEqual(['carol']);
     });
 
+    it('gives content of the owner\'s own Project to nobody when the Home calls it a Team\'s, also when it is shared with that Team as it is saved', async () => {
+      const team = { kind: 'team' as const, teamId: 'team-1' };
+      const f = await fixture();
+      f.home.grant('carol');
+      const save = async () => (await deploymentOf(f, { owner: team })).artifactId;
+      // The Home doesn't say that there is no record: it doesn't answer.
+      const answer = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (url, config) => {
+        if (new URL(String(url)).pathname.startsWith('/v1/kv')) throw new Error('offline');
+        return answer(url, config);
+      });
+      expect(f.holders(await save())).toEqual([]);
+      vi.mocked(axios.get).mockImplementation(answer);
+      expect(f.holders(await save())).toEqual(['carol']);
+      await f.record(names('project-source-owner:project-1', 'owner'));
+      const id = await save();
+      expect(f.holders(id)).toEqual([]);
+      await f.record(document => ({ ...document, items: [{ id: 'project-source-owner:project-1', audience: { accountIds: [], teamIds: ['team-1'], groupIds: [] } }] }));
+      await f.store.prepareRecipients([id]);
+      expect(f.holders(id)).toEqual(['carol']);
+    });
+
     it('keeps the guests of a deployment target when new content takes its place', async () => {
       const f = await fixture();
       await f.record(names('link-content', 'dave'));
