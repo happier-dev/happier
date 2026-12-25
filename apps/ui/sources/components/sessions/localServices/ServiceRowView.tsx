@@ -543,7 +543,8 @@ export function ServiceRowView(props: Readonly<{
     const startLabel = t('localServices.actions.startA11y');
     const canTerminate = !operationActive && offered.terminateDetected;
     const canForget = offered.forget;
-    const canStop = !operationActive && offered.stopManaged;
+    // A Start under way is no reason to hide it: a program that never gets ready ends only here.
+    const canStop = !relocation.relocating && offered.stopManaged;
     const canRestart = !operationActive && offered.restartManaged;
     const showTerminalTarget = operationActive ? null : offered.showTerminal;
     const showLogOccurrence = operationActive ? null : offered.showLogs;

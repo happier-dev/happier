@@ -29,6 +29,12 @@ export function createProcessLineageProjector(processes: ReadonlyMap<number, Pro
         const lineage = [index.byPid.get(listenerPid), ...ancestorsOf(index, listenerPid)].filter((item): item is ProcessCensusRow => item !== undefined);
         const facts = lineage.flatMap(item => { const fact = processes.get(item.pid); return fact ? [fact] : []; });
         const listener = processes.get(listenerPid);
+        const lineagePids = facts.length ? facts.map(item => item.pid) : [listenerPid];
+        // A starter that has already ended is no longer an ancestor. POSIX keeps its number on the group it
+        // led and gives it to nobody else meanwhile; Windows keeps it as the recorded parent.
+        for (const ended of [index.byPid.get(listenerPid)?.pgid, lineage.at(-1)?.ppid]) {
+            if (ended && ended > 1 && !lineagePids.includes(ended)) lineagePids.push(ended);
+        }
         let best = listener;
         for (const fact of facts) if (!best || commandScore(fact.command) > commandScore(best.command)) best = fact;
         const command = redactedCommand(best);
@@ -37,7 +43,7 @@ export function createProcessLineageProjector(processes: ReadonlyMap<number, Pro
             presentation: {
                 pid: listenerPid, ...(listener?.ppid ? { ppid: listener.ppid } : {}),
                 ...(listener?.processStartTimeMs !== undefined ? { processStartTimeMs: listener.processStartTimeMs } : {}),
-                lineagePids: facts.length ? facts.map(item => item.pid) : [listenerPid],
+                lineagePids,
                 command,
                 ...(best?.cwd ? { cwd: best.cwd } : {}), redacted: true as const,
             },

@@ -379,6 +379,7 @@ export interface ManagedServiceProcessSupervisor {
 
 export type ManagedServiceEstablishmentCustodyObservation = Readonly<{
     snapshot(): ManagedServiceProcessSnapshot;
+    observe: NonNullable<ManagedServiceProcessHandle['observe']>;
     hasAcquiredCustody(): boolean;
 }>;
 
@@ -1248,6 +1249,21 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 }
             }
             notifySnapshotListeners(true);
+        };
+        const observeSnapshot = (listener: (snapshot: ManagedServiceProcessSnapshot) => void) => {
+            snapshotListeners.add(listener);
+            try {
+                listener(snapshot);
+            } catch {
+                snapshotListeners.delete(listener);
+                retainObserverFailure();
+                notifySnapshotListeners(false);
+            }
+            return Object.freeze({
+                dispose() {
+                    snapshotListeners.delete(listener);
+                },
+            });
         };
         function recordHealthyProbe(): void {
             const next = { ...snapshot, state: 'healthy' as const, lastHealthyAtMs: now() };
@@ -2587,6 +2603,8 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             if (entry.lifecycle.signal.aborted) {
                 return fail('plugin_managed_server_aborted', 'Managed server operation was aborted');
             }
+            // The program exists from here on, whether or not it ever opens its port.
+            setSnapshot({ ...snapshot, pid: processId });
             if (spec.mode.endpointDetection && !spec.mode.endpointNone) {
                 if (processId === null) {
                     return fail(
@@ -2626,7 +2644,6 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     validateHealthCheckTargets(spec.healthCheck, endpoint);
                 }
             }
-            setSnapshot({ ...snapshot, pid: processId });
             if (params.durability) {
                 try {
                     const pid = processId;
@@ -2763,21 +2780,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     options?.refresh ? await spec.mode.builtinLifecycle?.inspect({ signal: entry.lifecycle.signal, refresh: true }) : undefined);
                 return snapshot;
             },
-            observe(listener: (snapshot: ManagedServiceProcessSnapshot) => void) {
-                snapshotListeners.add(listener);
-                try {
-                    listener(snapshot);
-                } catch {
-                    snapshotListeners.delete(listener);
-                    retainObserverFailure();
-                    notifySnapshotListeners(false);
-                }
-                return Object.freeze({
-                    dispose() {
-                        snapshotListeners.delete(listener);
-                    },
-                });
-            },
+            observe: observeSnapshot,
             async waitUntilHealthy(options?: { timeoutMs?: number; signal?: AbortSignal }) {
                 if ((spec.mode.kind === 'managedSpawn' && spec.mode.endpointNone && !spec.healthCheck)
                     || (spec.mode.kind === 'native' && snapshot.readiness === 'not_reported')) {
@@ -2973,6 +2976,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         }
         const cleanupCustody = registerEstablishmentCleanup?.(cleanup, {
             snapshot: () => snapshot,
+            observe: observeSnapshot,
             hasAcquiredCustody: () => process !== null || retainedLaunchRelease !== null,
         });
         try {

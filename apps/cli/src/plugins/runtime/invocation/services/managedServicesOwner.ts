@@ -2679,7 +2679,9 @@ export type ManagedServiceSemanticEntry = {
         occurrenceId?: never;
         pluginId?: never;
         scope: ProjectManagedServicesScope;
-        project: ProjectManagedServiceWitness & { handle: ProjectManagedServiceHandle | null; identity?: MachineDeploymentServiceIdentityV1;
+        project: ProjectManagedServiceWitness & { handle: ProjectManagedServiceHandle | null;
+            /** Its program runs, its Start isn't answered yet: listed and stoppable, not a binding. */
+            starting?: ProjectManagedServiceHandle; identity?: MachineDeploymentServiceIdentityV1;
             restoreEnvironment?(prepare: NonNullable<WorkspaceProjectManagedServiceSupervisionInput['restoreEnvironment']>): Promise<void> };
     }>
     | Readonly<{
@@ -4492,7 +4494,8 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
     function listProjectServices(options: Readonly<{ requireComplete: true; workspaceRoot?: string }>): Promise<readonly ProjectManagedServiceHandle[]>;
     function listProjectServices(options?: Readonly<{ requireComplete: true; workspaceRoot?: string }>):
         readonly ProjectManagedServiceHandle[] | Promise<readonly ProjectManagedServiceHandle[]> {
-        if (!options) return Object.freeze(projectEntries().flatMap(entry => entry.project.handle ? [entry.project.handle] : []));
+        const listed = (entries: ReturnType<typeof projectEntries>) => Object.freeze(entries.flatMap(entry => entry.project.handle ?? entry.project.starting ?? []));
+        if (!options) return listed(projectEntries());
         return (async () => {
             await restoreProjectServices();
             for (;;) {
@@ -4503,9 +4506,10 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                         : entry.establishmentSettled || entry.terminal || entry.establishmentAbort.signal.aborted))) {
                     throw managedServiceUnavailable('project_native_custody_unsettled', 'Project service native custody is unsettled');
                 }
-                const establishing = matching.filter(entry => !entry.project.handle);
-                if (!establishing.length) return Object.freeze(matching.flatMap(entry => entry.project.handle ? [entry.project.handle] : []));
-                // A complete native read joins the lifecycle that will publish its handle.
+                const establishing = matching.filter(entry => !entry.project.handle && !entry.project.starting);
+                if (!establishing.length) return listed(matching);
+                // A complete native read joins the lifecycle until its program exists. After that the
+                // service is known to be starting, and one that never gets ready must not hold back the others.
                 // Do not turn an in-flight Start/Move into a cached Machine failure. Re-read
                 // after publication: another declaration may have entered while we waited.
                 await Promise.all(establishing.map(entry => entry.establishment.catch(error => {
@@ -4692,6 +4696,33 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 throw managedServiceUnavailable('project_admission_changed', 'Project service admission changed', serviceIdentity);
             }
         };
+        /** An occurrence that isn't established: still starting, or ended before it ever was. */
+        const unestablishedHandle = (instanceId: string, read: () => ManagedServiceSnapshot,
+            lifecycle: Pick<ManagedServiceHandle, 'waitUntilHealthy' | 'request' | 'stop' | 'dispose'>): ProjectManagedServiceHandle => Object.freeze({
+            ...witness, homeServerIdentityId,
+            lifecyclePurpose: witness.kind === 'environment' ? 'deployment' : 'development',
+            actionScope: witness.kind === 'environment' ? { kind: 'environment', environmentId: witness.environmentId }
+                : { kind: 'machine', machineId: witness.workspace.machineId },
+            ...(identity ? { identity } : {}), instanceId,
+            endpointKind: request.processSpec.mode.kind === 'native' ? 'native'
+                : request.processSpec.mode.endpointNone ? 'none' : 'http',
+            retirementSignal: lifetime.signal, isCurrent, snapshot: read,
+            isServing: () => false,
+            inspectCurrentOccurrence: async () => read(),
+            observe(listener: Parameters<ManagedServiceHandle['observe']>[0]) {
+                listener(read());
+                return { dispose() {} };
+            },
+            observeHealth(listener: (snapshot: ManagedServiceProcessHealthSnapshot) => void) {
+                const current = read();
+                listener(Object.freeze({ state: current.state,
+                    ...(current.readiness ? { readiness: current.readiness } : {}),
+                    ...(current.nativePhase ? { nativePhase: current.nativePhase } : {}) }));
+                return { dispose() {} };
+            },
+            readLogs: async () => ({ kind: 'unavailable' as const, reason: 'admission_unavailable' as const }),
+            ...lifecycle,
+        } satisfies ProjectManagedServiceHandle);
         // The owner retains establishment when its caller stops waiting. From
         // this point only that establishment/supervisor releases observation IO.
         observationTransferred = true;
@@ -4738,6 +4769,26 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     entry.establishmentCleanup = cleanup;
                     entry.readProcessSnapshot = observation.snapshot;
                     entry.readAcquiredCustody = observation.hasAcquiredCustody;
+                    if (witness.kind === 'workspace') observation.observe(snapshot => {
+                        if (entry.project.starting || snapshot.pid === null) return;
+                        const end = async (): Promise<void> => {
+                            // Established meanwhile: that handle owns the same process now.
+                            if (entry.project.handle) await entry.project.handle.dispose();
+                            else await retireEntry(entry);
+                        };
+                        entry.project.starting = unestablishedHandle(snapshot.instanceId, () => translateSnapshot(observation.snapshot()), {
+                            waitUntilHealthy: async options => (await entry.establishment).waitUntilHealthy(options),
+                            request: async (rawRequest, options) => (await entry.establishment).request(rawRequest, options),
+                            async stop(options) {
+                                if (entry.project.handle) return entry.project.handle.stop(options);
+                                await end();
+                                return { status: 'stopped' as const };
+                            },
+                            dispose: end,
+                        });
+                        notifyActivity();
+                        invalidateProcessLaunchDiscovery();
+                    });
                     return Object.freeze({
                         release() {
                             if (entry.establishmentCleanup === cleanup) {
@@ -5125,31 +5176,10 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     const unavailable = async (): Promise<never> => {
                         throw managedServiceUnavailable('project_service_not_started', 'Project service start failed', serviceIdentity);
                     };
-                    entry.project.handle = Object.freeze({ ...witness, homeServerIdentityId,
-                        lifecyclePurpose: witness.kind === 'environment' ? 'deployment' : 'development',
-                        actionScope: witness.kind === 'environment' ? { kind: 'environment', environmentId: witness.environmentId }
-                            : { kind: 'machine', machineId: witness.workspace.machineId },
-                        ...(identity ? { identity } : {}), instanceId: snapshot.instanceId,
-                        endpointKind: request.processSpec.mode.kind === 'native' ? 'native'
-                            : request.processSpec.mode.endpointNone ? 'none' : 'http',
-                        retirementSignal: lifetime.signal, isCurrent, snapshot: () => failedSnapshot,
-                        isServing: () => false,
-                        inspectCurrentOccurrence: async () => failedSnapshot,
-                        observe(listener: Parameters<ManagedServiceHandle['observe']>[0]) {
-                            listener(failedSnapshot);
-                            return { dispose() {} };
-                        },
-                        observeHealth(listener: (snapshot: ManagedServiceProcessHealthSnapshot) => void) {
-                            listener(Object.freeze({ state: failedSnapshot.state,
-                                ...(failedSnapshot.readiness ? { readiness: failedSnapshot.readiness } : {}),
-                                ...(failedSnapshot.nativePhase ? { nativePhase: failedSnapshot.nativePhase } : {}) }));
-                            return { dispose() {} };
-                        },
-                        readLogs: async () => ({ kind: 'unavailable' as const, reason: 'admission_unavailable' as const }),
+                    const failed = entry.project.handle = unestablishedHandle(snapshot.instanceId, () => failedSnapshot, {
                         waitUntilHealthy: unavailable, request: unavailable, dispose,
                         async stop() { await dispose(); return { status: 'stopped' as const }; },
-                    } satisfies ProjectManagedServiceHandle);
-                    const failed = entry.project.handle;
+                    });
                     failed.retirementSignal.addEventListener('abort', () => machineServiceRows.retire(failed), { once: true });
                     machineServiceRows.publish(failed);
                     notifyActivity();
@@ -5221,7 +5251,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 ...(entry.authority === 'plugin' ? { pluginId: entry.pluginId,
                     ...(entry.scope.sessionId ? { sessionId: entry.scope.sessionId } : {}) }
                     : entry.authority === 'project' && entry.project.kind === 'workspace' ? { workspaceId: entry.project.workspace.id } : {}) };
-            const stopHandle = entry.processHandle ?? (entry.authority === 'project' ? entry.project.handle : undefined);
+            const stopHandle = entry.processHandle ?? (entry.authority === 'project' ? entry.project.handle ?? entry.project.starting : undefined);
             const capturedEstablishment = entry.establishmentSettled ? entry.establishment : undefined;
             const stop = (entry.authority === 'plugin' || entry.authority === 'project' && entry.project.kind === 'workspace') && (stopHandle || capturedEstablishment) ? async () => {
                 const handle = stopHandle ?? await capturedEstablishment!;

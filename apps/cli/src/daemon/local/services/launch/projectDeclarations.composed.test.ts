@@ -456,6 +456,37 @@ describe('accepted Project Service declaration starter', () => {
         expect(h.owner.listProjectServices().some(service => service.snapshot().state === 'running')).toBe(true);
     });
 
+    it('takes a Stop while the service is still starting as the end of its Start, not as a failure', async () => {
+        const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
+        // The program runs, never opens the port it declares, and takes its time to end.
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port: 45_551,
+            source: { kind: 'command', command: `${JSON.stringify(process.execPath)} -e "process.on('SIGTERM', () => {}); process.on('SIGINT', () => {}); setInterval(() => {}, 1000)"` } } } }));
+        const review = await h.selectStart();
+        const started = h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
+        void started.catch(() => {});
+        const row = async () => (await h.routes.getSnapshot()).targets.find(target => target.id === h.request.targetId);
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ serviceState: 'starting', actions: ['manage'] }), { timeout: 30_000 });
+        const starting = h.owner.listProjectServices()[0]!;
+        const actions = createLocalServiceActionRoutes({ machineId: 'machine', projectManagedServices: h.owner,
+            inventoryRegistry: createLocalServiceInventoryRegistry(),
+            verifyConfirmationNonce: request => request.confirmationNonce === createLocalServiceActionConfirmationNonceV1(request) });
+        const stop = { requestId: 'stop-while-starting', action: 'stop_managed' as const, force: false,
+            target: { kind: 'managed_service' as const, machineId: 'machine', managedServiceId: starting.instanceId,
+                workspaceId: h.workspace.id, declaration: h.request.declaration, cwd: h.root } };
+        const press = () => actions.execute({ ...stop, confirmationNonce: createLocalServiceActionConfirmationNonceV1(stop) },
+            { ingress: h.ingress, actionContext: h.context });
+        const first = press();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        const [stopped, pressedAgain] = await Promise.all([first, press()]);
+        expect(stopped).toMatchObject({ status: 'succeeded' });
+        expect(pressedAgain).toMatchObject({ status: 'succeeded' });
+        expect(await started).toMatchObject({ status: 'failed', reasonCode: 'cancelled' });
+        expect(h.operationRuntime.store.list({ accountId: 'owner', machineId: h.workspace.machineId }).items
+            .find(item => item.actionId === 'localServices.launcher.start')).toMatchObject({ state: 'cancelled' });
+        expect(h.owner.listProjectServices()).toEqual([]);
+        expect((await row())?.actions).toContain('start');
+    });
+
     it('starts with required Project Saved Secret bindings', async () => {
         const h = await fixture();
         const marker = join(h.targetRoot, 'secret-matched');

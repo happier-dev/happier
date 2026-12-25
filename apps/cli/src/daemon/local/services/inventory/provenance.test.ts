@@ -133,6 +133,20 @@ describe('createProcessLineageProjector', () => {
         expect(result.cwd).toBe('/repo/app');
     });
 
+    it.each([
+        // The adopting parent says nothing about the starter; the group still does.
+        ['POSIX', { ppid: 1, pgid: 300 }],
+        // Windows never adopts an orphan: the ended starter stays its recorded parent.
+        ['Windows', { ppid: 300 }],
+    ] as const)('names the starter that has already ended (%s)', (_platform, kept) => {
+        const listener = { pid: 400, start: { startTimeMs: 1 }, principal: null, name: 'python3',
+            commandLine: 'python3 -m http.server 4555', memory: null, cpuTimeUs: null, ...kept };
+        expect(createProcessLineageProjector(new Map([
+            [1, { pid: 1, command: 'init' }],
+            [400, { pid: 400, ppid: kept.ppid, command: listener.commandLine, censusRow: listener }],
+        ]))(400).presentation.lineagePids).toEqual([400, 300]);
+    });
+
     it('stops lineage walking on cycles', () => {
         const result = createProcessLineageProjector(new Map([
                 [10, { pid: 10, ppid: 11, command: 'node server.js', cwd: '/repo' }],

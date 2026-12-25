@@ -1,11 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol';
 import { DaemonLocalServiceInventoryWatchRequestV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 
 import { createLocalServiceInventoryRegistry } from '../inventory/registry';
 import { createLocalServiceInventoryRoutes } from '../inventory/routes';
-import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
+import { normalizeLocalServiceScan, type NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
+import { scanPlatformLocalServices } from '../inventory/platform/scan';
 import { createLocalServicePreviewRegistry, previewIdForInventoryEntry, registerLocalServicePreview } from '../preview/registry';
 import { createLocalServiceLauncherFeed } from './feed';
 import { discoverLocalServiceRunTargets } from './runTargets';
@@ -218,7 +219,8 @@ describe('createLocalServiceLauncherFeed', () => {
                 })(request).then(result => { expect(result).toMatchObject({ ok: true, result: { status: 'moved' } }); });
             }
             void completion.catch(() => {});
-            await vi.waitFor(() => expect(launchEntered).toBe(true));
+            // A Move first ends the old program, which reads the Machine's process table.
+            await vi.waitFor(() => expect(launchEntered).toBe(true), { timeout: 30_000 });
             // An unrelated Workspace need not wait for this declaration's native publication.
             expect((await feed.getSnapshot({ projection: 'managed_bindings', workspaceRoot: join(workspace.rootPath, 'unrelated') })).targets).toEqual([]);
             const observations: unknown[] = [];
@@ -300,6 +302,89 @@ describe('createLocalServiceLauncherFeed', () => {
             await rejected;
             expect(owner.listProjectServices()).toEqual([]);
         } finally { release(); await start.catch(() => {}); await owner.dispose(); }
+    });
+
+    describe('a Project service that is still starting', () => {
+        const directories: string[] = [];
+        afterEach(async () => { for (const directory of directories.splice(0)) await fs.rm(directory, { recursive: true, force: true }); });
+        const mount = async () => {
+            const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'happier-starting-service-')));
+            directories.push(root);
+            const owner = createManagedServicesOwner({
+                processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+                // Literal Project launches never install plugin dependencies.
+                dependencies: Object.freeze({}) as never, resolveScope: scope => scope,
+            });
+            const inventoryRegistry = createLocalServiceInventoryRegistry();
+            const feed = createLocalServiceLauncherFeed({ machineId: 'machine-a', projectManagedServices: owner,
+                inventoryRegistry, previewRegistry: createLocalServicePreviewRegistry() });
+            const start = (name: string, command: string, args: readonly string[]) => owner.superviseProject({
+                kind: 'workspace',
+                workspace: { id: 'checkout', serverId: 'home', machineId: 'machine-a', rootPath: root, createdAtMs: 1 },
+                declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name } },
+                cwd: root, serviceId: `project-service:${name}`, specIdentity: name, isCurrent: () => true,
+                requester: { serverId: 'home', accountId: 'owner', machineId: 'machine-a', installationId: 'installation' },
+                processSpec: { mode: { kind: 'managedSpawn',
+                    endpointDetection: { kind: 'detectAfterLaunch', minimumConfidence: 'high' } } },
+                authorizeLaunch: async () => ({ command, args: [...args], env: {}, release: async () => undefined }),
+            });
+            /** The Machine's own listener scan, narrowed to this test's ports. */
+            const scan = async (...ports: readonly number[]) => {
+                const found = await scanPlatformLocalServices();
+                const snapshot = normalizeLocalServiceScan({ machineId: 'machine-a', now: Date.now(), previous: null,
+                    listeners: found.listeners, processes: found.processes, workspaces: found.workspaces });
+                inventoryRegistry.replaceSnapshot({ ...snapshot, entries: snapshot.entries.filter(entry => ports.includes(entry.port)) });
+            };
+            const listening = async (name: string) => {
+                const path = join(root, name);
+                await expect.poll(() => fs.readFile(path, 'utf8').then(Number).catch(() => 0), { timeout: 30_000 }).toBeGreaterThan(0);
+                return Number(await fs.readFile(path, 'utf8'));
+            };
+            const server = join(root, 'server.cjs');
+            await fs.writeFile(server, `const server = require('node:http').createServer((request, response) => response.end('ok'));
+server.listen(0, '127.0.0.1', () => require('node:fs').writeFileSync(process.argv[2], String(server.address().port)));`);
+            return { root, owner, feed, start, scan, listening, server };
+        };
+
+        it.runIf(process.platform !== 'win32')('runs as one row whose Stop frees the port when its shell ends at once', async () => {
+            const h = await mount();
+            const establishing = h.start('leaver', '/bin/sh', ['-c', `"${process.execPath}" "${h.server}" "${join(h.root, 'port')}" & exit 0`]);
+            void establishing.catch(() => {});
+            try {
+                const port = await h.listening('port');
+                await expect.poll(() => h.owner.listProjectServices().map(service => service.snapshot()), { timeout: 30_000 })
+                    .toEqual([expect.objectContaining({ state: 'healthy', baseUrl: `http://127.0.0.1:${port}` })]);
+                const handle = await establishing;
+                await h.scan(port);
+                expect((await h.feed.getSnapshot({ workspaceRoot: h.root })).targets)
+                    .toEqual([expect.objectContaining({ id: 'project-service:leaver', serviceState: 'healthy', actions: expect.arrayContaining(['manage']) })]);
+                await expect(handle.stop()).resolves.toMatchObject({ status: 'stopped' });
+                await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+            } finally { await h.owner.dispose(); }
+        }, 120_000);
+
+        it('offers its Stop and holds back no other service of the Project', async () => {
+            const h = await mount();
+            // A program that never opens its port keeps its Start open for as long as it runs.
+            const hanging = h.start('hanging', process.execPath, ['-e',
+                `require('node:fs').writeFileSync(${JSON.stringify(join(h.root, 'pid'))}, String(process.pid)); setInterval(() => {}, 1000)`]);
+            const ended = hanging.then(() => null, (error: unknown) => error);
+            try {
+                const pid = await h.listening('pid');
+                const row = expect.objectContaining({ id: 'project-service:hanging', state: 'starting', serviceState: 'starting', actions: ['manage'] });
+                await vi.waitFor(async () => expect((await h.feed.getSnapshot({ workspaceRoot: h.root })).targets).toEqual([row]), { timeout: 10_000 });
+                // The read every Start of this Project begins with.
+                expect((await h.feed.getSnapshot({ projection: 'managed_bindings', workspaceRoot: h.root })).targets).toEqual([row]);
+                const other = await h.start('other', process.execPath, [h.server, join(h.root, 'port')]);
+                expect(other.snapshot()).toMatchObject({ state: 'healthy' });
+
+                const starting = h.owner.listProjectServices().find(handle => handle.serviceId === 'project-service:hanging')!;
+                await expect(starting.stop()).resolves.toMatchObject({ status: 'stopped' });
+                expect(await ended).toBeInstanceOf(Error);
+                expect(() => process.kill(pid, 0)).toThrow();
+                expect(h.owner.listProjectServices().map(handle => handle.serviceId)).toEqual(['project-service:other']);
+            } finally { await h.owner.dispose(); }
+        }, 120_000);
     });
 
     it.each(['inventory', 'declaration', 'move'] as const)('keeps native listener provenance through %s custody and preserves unrelated listeners', async scenario => {

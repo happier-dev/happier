@@ -202,7 +202,9 @@ const refusal = (error: unknown, nativeCompose = false): Extract<LocalServiceLau
         : childFailure || (isPluginError(error) && error.code === 'plugin_managed_service_establishment_failed')
             ? details.establishmentFailure : undefined);
     const reasonCode = !childFailure && failure.success && failure.data.cause === 'port_in_use'
-        ? (nativeCompose ? 'deployment_port_in_use' : 'project_service_start_unavailable') : codeOf(error);
+        ? (nativeCompose ? 'deployment_port_in_use' : 'project_service_start_unavailable')
+        // Somebody stopped the service while it was starting: the Start ended, nothing failed.
+        : codeOf(error) === 'plugin_operation_aborted' ? 'cancelled' : codeOf(error);
     return { ok: false, reasonCode,
         failureCause: childFailure?.failureCause ?? projectActionFailureCauseV1(error, 'service.launch.supervision', { allowUnknownErrorCode: true }),
         ...(error instanceof ServiceStartRefusal && error.review ? error.review : {}),

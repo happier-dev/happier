@@ -113,6 +113,7 @@ const base: WorkspaceExecutionSettingsV1 = {
 async function setup(options: Readonly<{
   running: boolean;
   onCommit?: () => void;
+  onStopManagedService?: React.ComponentProps<typeof import('@/components/sessions/localServices/ServiceRowView').ServiceRowView>['onStopManagedService'];
   serviceState?: LocalServiceLaunchTarget['serviceState'];
   startedAtMs?: number;
   unavailableReason?: string;
@@ -346,7 +347,7 @@ async function setup(options: Readonly<{
     readiness: 'ready',
     ...(options.withRow ? { endpointUrl: 'http://127.0.0.1:39081', endpointKind: 'http' as const } : {}),
     title: 'server',
-    state: 'available',
+    state: options.liveFeeds && options.serviceState === 'starting' ? 'starting' : 'available',
     confidence: 'high',
     actions: ['manage'],
   } satisfies LocalServiceLaunchTarget;
@@ -459,7 +460,7 @@ async function setup(options: Readonly<{
     const rowPlacement = React.isValidElement<React.ComponentProps<typeof ProjectServicePlacementControls>>(renderedPlacement)
       ? React.cloneElement(renderedPlacement, { testID: 'placement' }) : placement;
     return <>{row ? <ServiceRowView key={options.groupedRows ? row.status : undefined} row={row} testID="service-row" presentation="detail" placement={rowPlacement}
-      onStartLauncherTarget={async () => start!()} machineName="Source workstation" /> : null}</>;
+      onStartLauncherTarget={async () => start!()} onStopManagedService={options.onStopManagedService} machineName="Source workstation" /> : null}</>;
   }
   let start: ((choice?: ProjectExecutionChoiceV1) => Promise<unknown>) | undefined;
   function StartProbe() {
@@ -1119,6 +1120,26 @@ describe('Service Runs on through the placement and relocation Actions', () => {
         publishHomeAccountChange(h.serverId, undefined, { source: 'connected' }); });
       await vi.waitFor(() => expect(h.screen.findByTestId('service-row-status-running'), JSON.stringify({ text: h.screen.getTextContent(),
         calls: remote.mock.calls.slice(-10).map(([call]) => ({ machineId: call.machineId, method: call.method, payload: call.payload })) })).toBeTruthy());
+    } finally { await h.screen.unmount(); }
+  });
+
+  it('offers Stop while the Start of a service that already runs its program is still under way', async () => {
+    const onStopManagedService = vi.fn(async () => ({ status: 'succeeded' as const }));
+    const h = await setup({ running: true, serviceState: 'starting', liveFeeds: true, sharedObservation: true, waitEnabled: false,
+      onStopManagedService });
+    try {
+      await vi.waitFor(() => expect(h.screen.findByTestId('service-row-stop'), h.screen.getTextContent()).toBeTruthy());
+      await act(async () => publishActionOperationObservation({ serverId: h.serverId, machineId: 'devbox', observation: 'available', snapshots: [
+        ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'slow-start', revision: 1,
+          actionId: 'localServices.launcher.start', state: 'running', scope: { accountId: 'artifact-account', machineId: 'devbox' },
+          title: 'Start server', createdAt: 10, startedAt: 11, cancellation: 'unsupported',
+          domainRef: { kind: 'projectService', purpose: 'start', sourceWorkspace: { serverId: h.serverId, refId: 'checkout' },
+            workspace: { serverId: h.serverId, machineId: 'devbox', workspaceId: 'checkout', rootPath: '/src/happier' },
+            declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'server' } } },
+          progress: { kind: 'phase', phase: 'starting', label: 'Starting service' } })] }));
+      await vi.waitFor(() => expect(h.screen.getTextContent()).toContain('localServices.row.startingOn'));
+      await h.screen.pressByTestIdAsync('service-row-stop');
+      expect(onStopManagedService).toHaveBeenCalledOnce();
     } finally { await h.screen.unmount(); }
   });
 
