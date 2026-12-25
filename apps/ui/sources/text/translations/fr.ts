@@ -11062,6 +11062,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
 
   voiceSurface: {
     sessionCreated: 'Session créée.',
+    sessionStartUnsure: 'Le démarrage n’est pas encore confirmé. Vérifiez vos sessions avant d’en démarrer une autre.',
     approvalTapRequired: 'Rien n’a encore été fait. Cette demande nécessite un appui dans Happier. Ouvrez-la pour l’approuver ou la refuser.',
     approvalAnswerRequired: 'Rien n’a encore été fait. Dites oui pour continuer, ou non pour en rester là.',
     approvalDetailsOnScreen: 'Tu trouveras plus de détails à l’écran.',

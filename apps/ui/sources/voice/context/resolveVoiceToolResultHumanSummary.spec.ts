@@ -54,7 +54,7 @@ describe('resolveVoiceToolResultHumanSummary', () => {
             organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
         })).toBe(t('voiceSurface.sessionCreated'));
         expect(summarize({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }))
-            .toBe(t('session.askRecord.unsure'));
+            .toBe(t('voiceSurface.sessionStartUnsure'));
         expect(summarize({ type: 'error', code: 'cancelled', retryable: false }))
             .toBe(t('voiceSurface.actionCanceled'));
         expect(summarize({ type: 'error', code: 'machine_offline', retryable: true }))

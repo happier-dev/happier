@@ -12021,6 +12021,7 @@ const enVoiceAssistant = {
 
 const enVoiceSurface = {
   sessionCreated: 'Session created.',
+  sessionStartUnsure: 'The start isn’t confirmed yet. Check your sessions before you start another.',
   approvalTapRequired: 'Nothing has happened yet. This request needs a tap in Happier. Open it to approve or reject.',
   approvalAnswerRequired: 'Nothing has happened yet. Say yes to go ahead, or no to leave it.',
   approvalDetailsOnScreen: 'More details are on the screen.',

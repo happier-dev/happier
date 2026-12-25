@@ -10586,6 +10586,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
 
       voiceSurface: {
         sessionCreated: 'Sessió creada.',
+        sessionStartUnsure: 'Encara no s’ha confirmat l’inici. Comprova les teves sessions abans d’iniciar-ne una altra.',
         approvalTapRequired: 'Encara no ha passat res. Aquesta sol·licitud requereix un toc a Happier. Obre-la per aprovar-la o rebutjar-la.',
         approvalAnswerRequired: 'Encara no ha passat res. Digues sí per continuar o no per deixar-ho.',
         approvalDetailsOnScreen: 'Hi ha més detalls a la pantalla.',

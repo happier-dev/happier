@@ -11450,6 +11450,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
 
   voiceSurface: {
     sessionCreated: 'Sessione creata.',
+    sessionStartUnsure: 'L’avvio non è ancora confermato. Controlla le tue sessioni prima di avviarne un’altra.',
     approvalTapRequired: 'Non è ancora successo nulla. Questa richiesta richiede un tocco in Happier. Aprila per approvarla o rifiutarla.',
     approvalAnswerRequired: 'Non è ancora successo nulla. Di’ sì per continuare o no per lasciar perdere.',
     approvalDetailsOnScreen: 'Trovi altri dettagli sullo schermo.',

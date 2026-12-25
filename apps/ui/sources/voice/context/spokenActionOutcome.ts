@@ -5,7 +5,7 @@ import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { t } from '@/text';
 import { describeActionExecutionPrerequisite, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -109,12 +109,14 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     if (envelope?.ok === false && typeof explanation === 'string') return explanation;
   }
   const owner = readSpokenActionOutcomeOwner(entry.t, entry.args);
-  if (!owner) return null;
   const unknown = t('errors.scmOutcomeUnknown');
+  const unconfirmed = envelope?.ok === false && isActionOutcomeUnknownErrorCodeV1(envelope.errorCode ?? envelope.code);
+  if (!owner) return unconfirmed ? unknown : null;
   if (parseActionExecuteFailure(entry.result)?.errorCode === 'cancelled') {
     return t('voiceSurface.actionCanceled');
   }
   if (envelope?.ok !== true) {
+    if (owner === SESSION_SPAWN_NEW_ACTION_ID_V1 && unconfirmed) return t('voiceSurface.sessionStartUnsure');
     if (owner === SESSION_SPAWN_NEW_ACTION_ID_V1
       && (envelope?.errorCode === 'provider_model_ambiguous' || envelope?.errorCode === 'provider_model_not_found')) {
       // The carrier reads the returned labels or directs the person to the device picker.
@@ -149,7 +151,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     // envelope. The host's presentation retains its bound Agent and alternative.
     switch (body.type) {
       case 'success': return t('voiceSurface.sessionCreated');
-      case 'pending': return t('session.askRecord.unsure');
+      case 'pending': return t('voiceSurface.sessionStartUnsure');
       case 'error': {
         if (body.code === 'cancelled') return t('voiceSurface.actionCanceled');
         const message = typeof envelope.errorMessage === 'string' ? envelope.errorMessage.trim() : '';
@@ -190,6 +192,12 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
   // A decision on a reviewed browser form settles with what the page did, not with a request's status.
   if (body.status === 'sent') return t('voiceSurface.browserFormSent');
   if (body.status === 'not_sent') return t('voicePresence.browserWork.notSent');
+  // The yes is given; what counts now is how the start or the message itself ended.
+  const executed = record(body.execution)?.result;
+  const executedId = SessionSpawnNewActionResultV1Schema.safeParse(executed).success ? SESSION_SPAWN_NEW_ACTION_ID_V1
+    : SessionMessageSendActionResultV1Schema.safeParse(executed).success ? SESSION_MESSAGE_SEND_ACTION_ID_V1 : null;
+  if (executedId) return resolveSpokenActionOutcome({ ...entry, t: VOICE_ACTION_EXECUTE_TOOL_NAME,
+    args: { actionId: executedId, input: {} }, result: { ok: true, result: executed } });
   const status = ApprovalRequestStatusSchema.safeParse(body.status);
   if (!status.success) return unknown;
   return t(`approvals.status.${status.data}`);

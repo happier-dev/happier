@@ -169,6 +169,14 @@ describe('spoken Action owner outcomes', () => {
     })).toBe('Session created.');
   });
 
+  it.each([
+    { actionId: 'session.spawn_new', says: 'voiceSurface.sessionStartUnsure' },
+    { actionId: 'execution.run.start', says: 'errors.scmOutcomeUnknown' },
+  ] as const)('never lets a lost confirmation pass for done or failed: $actionId', ({ actionId, says }) => {
+    expect(resolveSpokenActionOutcome({ t: 'action_execute', args: { actionId, input: {} },
+      result: { ok: false, errorCode: 'outcome_uncertain', errorMessage: 'outcome_uncertain' } })).toBe(t(says));
+  });
+
   it('leaves named-model choices for the carrier to read aloud', () => {
     expect(resolveSpokenActionOutcome({ t: 'spawnSession', args: {},
       result: { ok: false, errorCode: 'provider_model_not_found', error: 'provider_model_not_found',

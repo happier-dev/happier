@@ -3421,6 +3421,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
     voiceSurface: {
       sessionCreated: '工作階段已建立。',
+      sessionStartUnsure: '尚未確認是否已啟動。再次啟動前，請先查看你的工作階段。',
       approvalTapRequired: '尚未執行任何操作。此請求需要在 Happier 中點選確認。開啟請求以批准或拒絕。',
       approvalAnswerRequired: '尚未執行任何操作。說「是」繼續，說「否」放棄。',
       approvalDetailsOnScreen: '更多詳細資訊請看螢幕。',

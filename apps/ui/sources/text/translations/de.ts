@@ -11252,6 +11252,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 
     voiceSurface: {
       sessionCreated: 'Session erstellt.',
+      sessionStartUnsure: 'Der Start ist noch nicht bestätigt. Prüfe deine Sessions, bevor du eine weitere startest.',
       approvalTapRequired: 'Bisher ist nichts passiert. Diese Anfrage erfordert ein Tippen in Happier. Öffne sie, um sie zu genehmigen oder abzulehnen.',
       approvalAnswerRequired: 'Bisher ist nichts passiert. Sag Ja, um fortzufahren, oder Nein, um es zu lassen.',
       approvalDetailsOnScreen: 'Weitere Details stehen auf dem Bildschirm.',

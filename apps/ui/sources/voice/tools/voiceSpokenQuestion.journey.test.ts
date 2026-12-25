@@ -87,6 +87,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         approvalsGet: async ({ artifactId }) => ApprovalRequestSchema.parse(JSON.parse((await read(artifactId))!.body!)),
         approvalsUpdate: ({ artifactId, request, expectedStatus }) => writeApprovalRequestArtifact({ artifactId, request, expectedStatus, read,
             write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis, undefined, { savedBy: null }) }),
+        // The Machine took the start and nothing says yet whether the Session is there.
+        sessionSpawnNew: async () => ({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }),
         scmActionExecute: async ({ actionId, input, context }) => {
             expect(context.defaultSessionId).toBe(SESSION);
             return createGitSessionRpcHarness(gitOnMachine.folder)(SESSION, getActionSpec(actionId).bindings!.rpcMethod!, { ...input as object, cwd: '.' });
@@ -247,6 +249,25 @@ describe('What Voice asks aloud before it does something', () => {
         const asked = await call.calls('spawnSession', { spokenAgentName: 'Open Code', initialInput: { text: 'say hello' }, directory: { kind: 'managed' } });
         expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
         expect(call.requests()).toMatchObject([{ actionArgs: { executionTarget: { machineId: MACHINE } } }]);
+    });
+
+    it('starts in a private folder when Voice names no folder', async () => {
+        await begin();
+        const asked = await call.calls('spawnSession', { initialInput: { text: 'say hello' },
+            executionTarget: { serverId: 'srv_voice_asks', machineId: MACHINE } });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
+        expect(call.requests()).toMatchObject([{ actionArgs: { directory: { kind: 'managed' } } }]);
+    });
+
+    it('never calls a start done that nobody confirmed, after the person said yes', async () => {
+        await begin();
+        const asked = await call.calls('spawnSession', { initialInput: { text: 'say hello' } });
+        const { artifactId } = asked.output.result ?? asked.output;
+        await call.reads();
+        call.personSpeaks();
+        const answered = await says(artifactId);
+        expect(call.requests()).toMatchObject([{ id: artifactId, status: 'executed' }]);
+        expect(answered.summary, JSON.stringify(answered)).toBe(t('voiceSurface.sessionStartUnsure'));
     });
 
     it('asks nothing for an Agent it does not know, and says where the names are', async () => {

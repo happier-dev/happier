@@ -643,11 +643,16 @@ export function createVoiceToolHandlers(
       && areServerProfileIdentifiersEquivalent(serverId, deps.currentExecutionTarget.serverId)) {
       actionInput = { ...input, machineId: deps.currentExecutionTarget.machineId };
     }
-    // A start that names no place runs on the computer of this call; a Project has its own default.
-    if (actionId === 'session.spawn_new' && input && deps.currentExecutionTarget && input.executionTarget === undefined
+    // A start that names no place runs on the computer of this call, in a private folder; a Project has its own default.
+    if (actionId === 'session.spawn_new' && input
       && input.projectContext === undefined && input.sessionPlacement === undefined
       && input.managedTargetPlacement === undefined && input.managedCreation === undefined) {
-      actionInput = { ...input, executionTarget: deps.currentExecutionTarget };
+      // A Preset, a Crew or another Session can bring its own folder.
+      const bringsFolder = [input.directory, input.checkoutCreationDraft, input.profileId, input.crewId, input.crewRowId, input.sourceContext]
+        .some(value => value != null);
+      actionInput = { ...input,
+        ...(deps.currentExecutionTarget && input.executionTarget === undefined ? { executionTarget: deps.currentExecutionTarget } : {}),
+        ...(bringsFolder ? {} : { directory: { kind: 'managed' } }) };
     }
     const heldItem = actionId === 'session.message.send' && input?.heldItem !== undefined
       ? VoiceHeldItemV1Schema.safeParse(input.heldItem) : null;

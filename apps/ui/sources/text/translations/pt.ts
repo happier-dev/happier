@@ -11318,6 +11318,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
 
   voiceSurface: {
     sessionCreated: 'Sessão criada.',
+    sessionStartUnsure: 'O início ainda não foi confirmado. Verifique suas sessões antes de iniciar outra.',
     approvalTapRequired: 'Ainda não aconteceu nada. Este pedido requer um toque no Happier. Abra-o para aprovar ou rejeitar.',
     approvalAnswerRequired: 'Ainda não aconteceu nada. Diga sim para continuar ou não para deixar como está.',
     approvalDetailsOnScreen: 'Há mais detalhes no ecrã.',

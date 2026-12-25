@@ -10893,6 +10893,7 @@ export const zhHans: TranslationStructure = {
 
   voiceSurface: {
     sessionCreated: '会话已创建。',
+    sessionStartUnsure: '尚未确认是否已启动。再次启动前，请先查看你的会话。',
     approvalTapRequired: '尚未执行任何操作。此请求需要在 Happier 中点击确认。打开请求以批准或拒绝。',
     approvalAnswerRequired: '尚未执行任何操作。说“是”继续，说“否”放弃。',
     approvalDetailsOnScreen: '更多详情请看屏幕。',
