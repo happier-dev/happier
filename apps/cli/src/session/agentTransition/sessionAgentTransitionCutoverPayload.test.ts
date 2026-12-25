@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ProviderConnectionIdSchema,
   SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
   SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT,
   TranscriptRawRecordV1Schema,
@@ -38,8 +39,8 @@ describe('buildSessionAgentTransitionDividerPayload', () => {
       v: 2,
       kind: 'route_model',
       agentId: 'claude',
-      from: { agentTargetKey: 'claude', providerConnectionId: 'pc_first', modelId: 'model-a' },
-      to: { agentTargetKey: 'claude', providerConnectionId: 'pc_second', modelId: 'model-b' },
+      from: { agentTargetKey: 'claude', providerConnectionId: ProviderConnectionIdSchema.parse('pc_first'), modelId: 'model-a' },
+      to: { agentTargetKey: 'claude', providerConnectionId: ProviderConnectionIdSchema.parse('pc_second'), modelId: 'model-b' },
     } as const;
     const params = {
       sessionId: 'session', mode: 'plain', ctx: null, submittedLocalId: 'first-new-route-turn',
