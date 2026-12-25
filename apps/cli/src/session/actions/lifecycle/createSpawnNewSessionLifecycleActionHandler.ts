@@ -4,6 +4,7 @@ import {
     projectDaemonSpawnUnavailable,
     projectSpawnValidationFailure,
     type SpawnSessionOptions,
+    type SpawnSessionResult,
 } from '@/session/shared/spawnSessionContract';
 import {
     pickDefinedSpawnSessionOptions,
@@ -42,11 +43,11 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
     stopSession?: SessionLifecycleMachineHandlers['stopSession'];
     serverId?: string;
     awaitAgentSessionOpen?: SessionLifecycleMachineDeps['awaitAgentSessionOpen'];
-}>): SessionLifecycleActionHandler {
+}>): SessionLifecycleActionHandler<SpawnSessionResult> {
     return async (rawParams: unknown, context) => {
         const cancelled = () => ({
             type: 'error' as const,
-            errorCode: 'cancelled',
+            errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED,
             errorMessage: 'cancelled',
         });
         if (context?.signal?.aborted) return cancelled();

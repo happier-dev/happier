@@ -9,12 +9,12 @@ import type { StopSessionOptions } from '@/daemon/sessions/stopSession';
 import type { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 
-export type SessionLifecycleActionHandler = (
+export type SessionLifecycleActionHandler<Result = unknown> = (
     rawParams: unknown,
     context?: Readonly<{ signal?: AbortSignal }> & Pick<SpawnSessionOptions, 'creationAuthorization' | 'callerInputConstraints' | 'multiProviderPoolLaunchAdmission'>
         & Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'requesterSessionBootstrap' | 'admittedStopSessionId' | 'beforeSessionRunnerLaunch' | 'localActionContext'
             | 'callerInputAuthorization' | 'originalActionEnvelope' | 'callerAuthority' | 'sessionActionOrigin'>,
-) => Promise<unknown>;
+) => Promise<Result>;
 
 export type SessionLifecycleMachineHandlers = Readonly<{
     spawnSession: (options: SpawnSessionOptions, admissionSignal?: AbortSignal) => Promise<SpawnSessionResult>;

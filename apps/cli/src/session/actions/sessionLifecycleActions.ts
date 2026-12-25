@@ -1,5 +1,6 @@
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 
 import { createSpawnNewSessionLifecycleActionHandler } from './lifecycle/createSpawnNewSessionLifecycleActionHandler';
@@ -17,7 +18,7 @@ export function createMachineSessionSpawnRpcHandler(params: Readonly<{
     handlers: Pick<SessionLifecycleMachineHandlers, 'spawnSession'> & Partial<Pick<SessionLifecycleMachineHandlers, 'stopSession'>>;
     serverId?: string;
     awaitAgentSessionOpen?: SessionLifecycleMachineDeps['awaitAgentSessionOpen'];
-}>): SessionLifecycleActionHandler {
+}>): SessionLifecycleActionHandler<SpawnSessionResult> {
     return createSpawnNewSessionLifecycleActionHandler({
         spawnSession: params.handlers.spawnSession,
         ...(params.handlers.stopSession ? { stopSession: params.handlers.stopSession } : {}),
