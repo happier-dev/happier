@@ -190,7 +190,7 @@ describe('configured Event source writer consistency', () => {
       expect(f.rows.size).toBe(1);
       expect(f.mutations()).toBe(1);
       const refreshedBaseline = await f.actions.add({ ...request,
-        trigger: { ...request.trigger, sourceConfig: { ...request.trigger.sourceConfig, baseline: 'later-provider-head' } } });
+        trigger: { ...request.trigger, sourceConfig: { ...sourceConfigObject(request.trigger.sourceConfig), baseline: 'later-provider-head' } } });
       const current = [...f.rows.values()][0]!;
       f.rows.set(current.id, AutomationDefinitionDetailSchema.parse({ ...current, triggers: current.triggers.map(trigger =>
         trigger.kind === 'pluginEvent' ? { ...trigger, observation: { kind: 'checkpointedPull', watcher: null } } : trigger) }));

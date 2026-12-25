@@ -216,7 +216,6 @@ describe('public declarative voice model-pack authoring integration fixture', ()
     try {
       const enabledLoad = await loadInstalledPlugins({ happyHomeDir: fixture.happyHomeDir });
       const enabled = await projectLoadedPlugins(fixture.happyHomeDir, fixture.controller);
-      const qualifiedPackId = `${pluginId}/english-small`;
       const qualifiedSettingsId = `${pluginId}/preferences`;
       const qualifiedVoiceProviderId = `${pluginId}/credentialed-browser`;
 
@@ -236,7 +235,8 @@ describe('public declarative voice model-pack authoring integration fixture', ()
         ?.filter(entry => entry.pluginId === pluginId)
         .map(entry => entry.definition)).toEqual(manifest.contributes.settings);
       expect(enabled.projection.settingsById).toHaveProperty(qualifiedSettingsId);
-      expect(enabled.projection.familiesById.modelPacks?.entriesById).toHaveProperty(qualifiedPackId);
+      // Packs reach clients through the catalog alone; the shared projection has no family for them.
+      expect(Object.keys(enabled.projection.familiesById)).not.toContain('modelPacks');
       expect(enabled.catalog).toEqual([
         expect.objectContaining({
           status: 'available',
@@ -261,7 +261,6 @@ describe('public declarative voice model-pack authoring integration fixture', ()
       const disabled = await projectLoadedPlugins(fixture.happyHomeDir, fixture.controller);
 
       expect(disabled.projection.settingsById).not.toHaveProperty(qualifiedSettingsId);
-      expect(disabled.projection.familiesById.modelPacks?.entriesById ?? {}).not.toHaveProperty(qualifiedPackId);
       expect(disabled.projection.familiesById.voiceProviders?.entriesById ?? {}).not.toHaveProperty(
         qualifiedVoiceProviderId,
       );

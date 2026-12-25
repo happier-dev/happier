@@ -64,7 +64,9 @@ async function fixture(options: Readonly<{
     }) : null;
     setActiveAccountSettingsSnapshot({ scopeKey: 'parent-consent-test', source: 'network', settingsVersion: 1,
         settings: accountSettings, rawSettings: {}, settingsSecretsReadKeys: [], loadedAtMs: 1,
-        promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
+        promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] },
+        approvalProfileCatalog: profile ? [{ id: profile.id, profile, access: 'owner',
+            revision: { headerVersion: 1, bodyVersion: 1 } }] : [] });
     const controller = new AbortController();
     const rpc = new ServerBoundPermissionRpcHandlerManager('plugin-parent-consent-session');
     const session = createMutableApiSessionClientFixture({ sessionId: 'plugin-parent-consent-session',
@@ -92,8 +94,6 @@ async function fixture(options: Readonly<{
     const stepProtocol = defineContributionProtocol({ id: 'confirmed-steps', version: 1, operations: {
         step: { required: true, input: { kind: 'protocolDefined', schema: stepInput }, resultSchema: defineProtocolLiteral(null),
             action: { surfaces: ['plugin'], dangerLevel: 'safe' } },
-        approvalProfileCatalog: profile ? [{ id: profile.id, profile, access: 'owner',
-            revision: { headerVersion: 1, bodyVersion: 1 } }] : [],
     } });
     const steps = stepProtocol.point();
     const plugin = definePlugin({ id: action.pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
@@ -144,7 +144,8 @@ async function fixture(options: Readonly<{
                 } } } });
     let targetedEffects = 0;
     const source = definePlugin({ id: 'example.parent-consent-source', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
-        actions: { step: { title: 'Contributed internal step', surfaces: ['plugin'], dangerLevel: 'safe', inputSchema: stepInput,
+        // Offered on its own too, so the Ask saved for it still applies; a plugin-only step follows its parent.
+        actions: { step: { title: 'Contributed internal step', surfaces: ['cli', 'plugin'], dangerLevel: 'safe', inputSchema: stepInput,
             resultSchema: defineProtocolLiteral(null), run: async (_input, context) => {
                 targetedEffects++;
                 results.push(await context.services.interactions.confirm({ kind: 'confirmation', title: 'Contributed step', message: 'Continue?' }));

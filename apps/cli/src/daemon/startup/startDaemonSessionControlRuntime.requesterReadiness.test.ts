@@ -149,6 +149,7 @@ function createMinimalRequesterContext(input: Readonly<{
         accountId: input.accountId,
         serverId: input.serverId,
         machineId: input.machineId,
+        installationId: 'installation',
       },
       credentials: { token: input.token, encryption: null },
       serverHttpBaseUrl: input.serverHttpBaseUrl,
@@ -170,7 +171,7 @@ function createReattachedSessionFixture(input: Readonly<{
   materializationId: string;
   includeSelectionsEnv?: boolean;
   withRunnerIdentity?: boolean;
-  attribution?: Readonly<{ accountId: string; serverId: string; machineId: string }>;
+  attribution?: Readonly<{ accountId: string; serverId: string; machineId: string; installationId: string }>;
   scopedSessionRequester?: ScopedSessionRequester;
 }>): TrackedSession {
   const trackingKey = legacyPidSessionTrackingKey(input.pid);
@@ -280,7 +281,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
           directory,
           profileId: spec.profileId,
           materializationId: `csm_${spec.sessionId}`,
-          attribution: { accountId: spec.accountId, serverId, machineId },
+          attribution: { accountId: spec.accountId, serverId, machineId, installationId: 'installation' },
         });
         return [tracked.trackingKey, tracked] as const;
       }),
@@ -515,7 +516,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
           directory,
           profileId: spec.profileId,
           materializationId: `csm_${spec.sessionId}`,
-          attribution: { accountId: spec.accountId, serverId, machineId },
+          attribution: { accountId: spec.accountId, serverId, machineId, installationId: 'installation' },
         });
         return [tracked.trackingKey, tracked] as const;
       }),
@@ -694,7 +695,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
             profileId: spec.profileId,
             materializationId: `csm_pre_${spec.sessionId}`,
             withRunnerIdentity: true,
-            attribution: { accountId: spec.accountId, serverId, machineId },
+            attribution: { accountId: spec.accountId, serverId, machineId, installationId: 'installation' },
           });
           return [tracked.trackingKey, tracked] as const;
         }),
@@ -804,7 +805,7 @@ describe('reattached session startup parallel recovery cost contract', () => {
             profileId: spec.profileId,
             materializationId: `csm_mid_${spec.sessionId}`,
             withRunnerIdentity: true,
-            attribution: { accountId: spec.accountId, serverId, machineId },
+            attribution: { accountId: spec.accountId, serverId, machineId, installationId: 'installation' },
           });
           return [tracked.trackingKey, tracked] as const;
         }),

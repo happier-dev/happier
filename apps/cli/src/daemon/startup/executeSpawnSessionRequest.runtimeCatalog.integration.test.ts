@@ -85,7 +85,7 @@ const hoisted = vi.hoisted(() => {
   const createRuntimeProviderSpawnAuthorizationAttempt = vi.fn();
   const fetchForkChildSessionOrThrow = vi.fn();
   const updateSessionMetadataWithRetry = vi.fn();
-  const ensureSessionDirectory = vi.fn<() => Promise<MockEnsureSessionDirectoryResult>>(async () => ({
+  const ensureSessionDirectory = vi.fn<(options: Readonly<{ directory: string; approvedNewDirectoryCreation: boolean }>) => Promise<MockEnsureSessionDirectoryResult>>(async () => ({
     ok: false,
     response: {
       type: 'error',
@@ -3414,7 +3414,7 @@ describe('executeSpawnSessionRequest', () => {
       if (request.kind !== 'environment') throw new Error('Expected environment materialization');
       return {
         kind: 'environment' as const,
-        env: Object.fromEntries(request.keys.map(key => [key, `token:${account.accountId}`])),
+        env: Object.fromEntries(request.keys.map((key: string) => [key, `token:${account.accountId}`])),
       };
     });
     const resolveTarget: ConnectedAccountPurposeBindingOwnerDependencies['resolveTarget'] = vi.fn(async target =>
@@ -4428,7 +4428,7 @@ describe('executeSpawnSessionRequest', () => {
         sessionCreationOutcome: { disposition: 'created' },
         trackedSpawnOptions: expect.objectContaining({ teamCredentialBindings: [teamSlotBinding] }),
       });
-      expect(route.initialAccessFilePath).toBeUndefined();
+      expect(route).not.toHaveProperty('initialAccessFilePath');
       expect(route.options).not.toHaveProperty('teamCredentialBindings');
       expect(route.options).not.toHaveProperty('primaryTeamId');
       expect(committedSessionNetwork.setSessionArchivedStateById).not.toHaveBeenCalled();

@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1863,7 +1864,7 @@ describe('admitted requester Action projection', () => {
         ...(sender === 'a Workflow' ? { workflowActionOrigin: { runId: 'guest-run', requestId: 'read' } } : {}),
       } });
       const purpose = { kind: 'external_action' } as const;
-      const choices = { settings: { v: 1 as const, actions: { 'session.message.send': { enabled: false } } }, settingsVersion: 3 };
+      const choices = { settings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.message.send': { enabled: false } } }), settingsVersion: 3 };
       const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
         credentials: { token: fixtureAccountToken(guest, 'guest-sign-in') },
         invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',

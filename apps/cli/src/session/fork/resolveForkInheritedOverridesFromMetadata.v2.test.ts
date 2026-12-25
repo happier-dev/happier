@@ -5,7 +5,7 @@ import { resolveForkInheritedOverridesFromMetadata } from './resolveForkInherite
 
 describe('fork connected-services V2 inheritance', () => {
   it.each(['canonical', 'retained-backend-key'] as const)('retains the captured Team model source when forking (%s)', targetKey => {
-    const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const target = { kind: 'backend' as const, backendId: 'claude' };
     const modelSelection = { v: 2 as const, updatedAt: 5, ref: { source: 'team_resource' as const,
       resourceId: 'resource', teamId: 'team', expectedResourceRevision: 3, deliveryMode: 'direct' as const,
       agentTargetKey: targetKey === 'canonical' ? buildBackendTargetKeyV2(target) : 'backend:claude', modelId: 'shared-model' } };

@@ -655,6 +655,8 @@ describe('registerMachineTerminalRpcHandlers', () => {
             machineId: 'machine', installationId: 'installation',
             reloadController: createPluginReloadController(),
           });
+        }, prepareConnectedAccountProcessEnvironment: async () => {
+          throw new Error('This terminal belongs to no Session, so it has no Account environment');
         } } },
     });
     try {

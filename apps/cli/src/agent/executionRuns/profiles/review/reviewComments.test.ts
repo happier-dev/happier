@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -349,7 +350,7 @@ describe('canonical review Run comments', () => {
       snapshot: { kind: 'none', capturedAt: 1 }, body: 'Bound finding', clientMutationId: `bound-${index}` }), reviewId: 'review-1' }));
     vi.mocked(axios.get).mockClear().mockImplementation(async (url, config) => {
       if (!String(url).endsWith('/v1/reviews/comments')) return artifactGet(url, config);
-      const second = Boolean(config?.params?.cursor);
+      const second = Boolean(readCapturedField(config?.params, 'cursor'));
       return { status: 200, data: { items: [plainStoredComment(comments[second ? 1 : 0]!)], cursor: second ? null : 'next' } };
     });
     const execute = transport();
@@ -753,7 +754,10 @@ describe('canonical review Run comments', () => {
     const comments = createReviewRunCommentService({ cwd: fixture.rootPath,
       scope: { workspace: { machineId: 'machine-1', path: fixture.rootPath } }, execute: transport(), reviewRecords: records });
     const projectSourceRef = { serverId: 'home', sourceId: 'review-project-source' };
-    const initial: ExecutionRunState = { ...run(), status: mode === 'saved-work' ? 'cancelled' : 'succeeded',
+    const settledIntentInput = { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'claude' }],
+      ...(mode === 'fresh' ? { reviewRetryFromRunId: 'older-review-run' } : {}),
+      reviewRound, reviewReviewerId: 'step-1-reviewer-1', reviewRoundSettlement: 'execution', comparisonId: first.comparison.id };
+    const settled: ExecutionRunState = { ...run(), status: mode === 'saved-work' ? 'cancelled' : 'succeeded',
       requesterWorkAttributionV1: { serverId: 'home', accountId: 'new-native-round', machineId: 'machine-1', installationId: 'installation-1' },
       retentionPolicy: mode === 'ephemeral' || mode === 'launch-failed' || mode === 'launch-cleanup-failed' || mode.startsWith('paid-') ? 'ephemeral' : 'resumable',
       ...(mode === 'saved-work' ? { sessionId: null, reviewWorkPreparedCwd: fixture.rootPath } : {}),
@@ -765,9 +769,7 @@ describe('canonical review Run comments', () => {
       ...(mode === 'fresh' ? {} : { structuredMeta: { kind: 'review_findings.v2', payload: {
         ...buildReviewFindingsV2Payload({ runId: 'review-run', callId: 'review-call', backendId: 'claude',
           summary: 'Prior round found missing validation.', findings, generatedAtMs: 2 }), reviewOutcome: 'partial' } } }),
-      intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'claude' }],
-        ...(mode === 'fresh' ? { reviewRetryFromRunId: 'older-review-run' } : {}),
-        reviewRound, reviewReviewerId: 'step-1-reviewer-1', reviewRoundSettlement: 'execution', comparisonId: first.comparison.id },
+      intentInput: settledIntentInput,
     };
     const paid = mode.startsWith('paid-');
     const explicitCostConsent = mode === 'paid-consented' ? true : mode === 'paid-account-override' ? false : undefined;
@@ -776,19 +778,17 @@ describe('canonical review Run comments', () => {
       : mode === 'paid-account-bounded' ? { mode: 'bounded', perRunUsd: 2 } as const : { mode: 'manual' } as const;
     const freshConsent = explicitCostConsent ?? (paidAutomaticWork.mode === 'unlimited');
     const reviewerEngineId = mode === 'paid-alias-unconfirmed'
-      ? buildBackendTargetKeyV2(readBackendTargetRefV2(initial.backendTarget)) : 'claude';
+      ? buildBackendTargetKeyV2(readBackendTargetRefV2(settled.backendTarget)) : 'claude';
     const profileCatalog = buildExecutionRunProfileCatalog(paid ? [{
       id: 'paid-review', intent: 'review', title: 'Paid reviewer', promptAsset: 'review-prompt', compatibleAgents: ['claude'],
       defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
       metadata: { reviewCostConsentOption: 'acceptCharge' },
       optionsSchema: { type: 'object', properties: { acceptCharge: { type: 'boolean', title: 'Accept estimate' } } },
     }] : []);
-    if (paid) {
-      initial.profileId = 'paid-review';
-      initial.intentInput = { ...initial.intentInput, acceptCharge: true,
+    const initial: ExecutionRunState = paid ? { ...settled, profileId: 'paid-review',
+      intentInput: { ...settledIntentInput, acceptCharge: true,
         engines: { claude: { acceptCharge: true, effort: 'high' }, [reviewerEngineId]: { acceptCharge: true, effort: 'high' } },
-        reviewers: [{ kind: 'engine', engineId: reviewerEngineId, options: { acceptCharge: true, effort: 'high' } }] };
-    }
+        reviewers: [{ kind: 'engine', engineId: reviewerEngineId, options: { acceptCharge: true, effort: 'high' } }] } } : settled;
     const started: ExecutionRunManagerStartParams[] = [];
     const result = await runWithScmAccountScope('different-live-account', () => applyExecutionRunAction({ runId: initial.runId,
       params: { actionId: 'review.new_round', input: mode === 'fresh' ? { fresh: true } : explicitCostConsent === undefined ? {} : { costConsent: explicitCostConsent } },
