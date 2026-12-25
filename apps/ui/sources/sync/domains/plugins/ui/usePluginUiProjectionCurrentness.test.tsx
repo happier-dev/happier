@@ -2906,6 +2906,8 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
         const materializations = rawMaterializations.map(value => PluginMachineMaterializationV1Schema.parse(value));
         if (eventReply) materializations.push(PluginMachineMaterializationV1Schema.parse({ ...rawMaterializations[0]!,
             machineId: peerMachineId }));
+        // The Home's first (empty) answer comes before these rows, so it cannot replace them later.
+        await vi.waitFor(() => expect(readPluginAccountAvailability(lifetime.scope).readMaterializations().kind).toBe('available'));
         // The first real AppShell demand may bootstrap Availability after this
         // fixture is installed. Its HTTP producer must describe the same rows.
         harness.answer(homeId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`, {
@@ -3020,7 +3022,8 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
                 const coldCandidate = (eventPicker ? eventComposer?.watcherCandidates : selection?.candidates)?.find(candidate =>
                     getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(candidate)).machineId === 'machine-1');
                 expect(coldCandidate).toMatchObject({ validation: { kind: 'rejected',
-                    reason: priorFailure ? 'daemon_unavailable' : 'source_not_ready' } });
+                    // An install nobody asked about yet names its own source as the missing part.
+                    reason: priorFailure ? 'daemon_unavailable' : 'non_portable' } });
                 if (!priorFailure && !eventPicker) {
                     expect(selection?.loading).toBe(true);
                     const { resolvePluginMachineExecutionOriginPresentation } = await import('@/components/settings/machines/PluginMachineExecutionOriginSelector');
@@ -3029,8 +3032,10 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
                         title: t('common.loading'), unavailable: false,
                     });
                 }
-                expect(projectionRuntime.describe).toHaveBeenCalledTimes(beforeOpen);
-                await togglePicker();
+                // A presented surface asks its automatic Machine by itself; an Event list waits for its picker.
+                expect(projectionRuntime.describe).toHaveBeenCalledTimes(eventPicker ? beforeOpen : beforeOpen + 1);
+                // With no Machine to choose from yet the row is not a control: the automatic read recovers it.
+                if (!priorFailure) await togglePicker();
             }
             if (eventReply) {
                 await flushHookEffects();
@@ -3054,7 +3059,7 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
             });
             if (eventPicker) {
                 await waitForHomeGovernance(() => expect(eventComposer?.watcherFailures?.map(failure => failure.reason))
-                    .toEqual(demand === 'event-picker-selected' ? ['stale'] : []));
+                    .toEqual([]));
                 expect(eventComposer?.watcherCandidates).toContainEqual(expect.objectContaining({
                     source: expect.objectContaining({ origin: executionOrigin }), validation: { kind: 'admitted' },
                 }));
@@ -3123,7 +3128,7 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
                 expect(selection?.canExecute).toBe(true);
             });
             const settledReads = projectionRuntime.describe.mock.calls.length;
-            if (demand === 'picker') await togglePicker();
+            if (demand === 'picker' && !priorFailure) await togglePicker();
             await flushHookEffects();
             expect(projectionRuntime.describe).toHaveBeenCalledTimes(settledReads);
             vi.useFakeTimers();
@@ -3186,6 +3191,8 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
         setMachine({ daemonStateVersion: 2, daemonState });
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('The real Account lifetime was not admitted');
+        // The Home's own (empty) answer comes first, so it cannot replace this install later.
+        await vi.waitFor(() => expect(readPluginAccountAvailability(lifetime.scope).readMaterializations().kind).toBe('available'));
         replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
             availabilityCursor: 1, intentReads: [], materializations: [{ serverIdentityId, machineId: 'machine-1',
                 materializationId: 'preview-installation', pluginId, version: '1.0.0', sourceClass: 'localPath',
@@ -3214,8 +3221,9 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
             await flushHookEffects();
             expect(rendered.getCurrent().selected.selection.selectedOrigin).toBeNull();
             expect(signals).toHaveLength(0);
-            phase = 'connect Machine through the real inventory producer';
-            await act(async () => { setMachine({ active: true }); });
+            phase = 'connect Machine through the real activity producer';
+            await act(async () => { storage.getState().applyMachineActivityUpdates(
+                [{ id: 'machine-1', active: true, activeAt: Date.now() }], { sourceServerId: connection!.home.id }); });
         }
         phase = 'await initial selected supply and targeted read';
         await waitForHomeGovernance(() => {
