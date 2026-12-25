@@ -242,7 +242,7 @@ export function createCliMessageActionDeps(
             idempotencyKey: idempotencyKey!,
           })
         : undefined;
-      const [{ buildPluginSessionInputAdmissionV1, buildCausalSessionInputAdmissionV1, buildWorkflowSessionInputAdmissionV2 }, { sendSessionMessage }, { isOriginalSessionInputExternalActionCustody, isOriginalSessionInputAccountActionCustody }, { resolveSessionMessageAdmissionTimeoutMs }, { hasStoredSessionCredentialProvenance }] = await Promise.all([import("@/session/services/sessionInputAdmissionIdentity"), import("@/session/services/sendSessionMessage"), import("@happier-dev/protocol/actions/externalActionBindingAuthority"), import("@/session/transport/shared/sessionTimeouts"), import("@/persistence")]);
+      const [{ readAgentRequestToSharedSession, buildPluginSessionInputAdmissionV1, buildCausalSessionInputAdmissionV1, buildWorkflowSessionInputAdmissionV2 }, { sendSessionMessage }, { isOriginalSessionInputExternalActionCustody, isOriginalSessionInputAccountActionCustody }, { resolveSessionMessageAdmissionTimeoutMs }, { hasStoredSessionCredentialProvenance }] = await Promise.all([import("@/session/services/sessionInputAdmissionIdentity"), import("@/session/services/sendSessionMessage"), import("@happier-dev/protocol/actions/externalActionBindingAuthority"), import("@/session/transport/shared/sessionTimeouts"), import("@/persistence")]);
       const pluginInputAdmission = pluginCaller
         ? buildPluginSessionInputAdmissionV1({
             caller: pluginCaller,
@@ -638,12 +638,15 @@ export function createCliMessageActionDeps(
       let resolvedSendSessionTarget: import('@/session/services/sendSessionMessage').ResolvedSessionTransportTarget | undefined;
       const settleCanonicalReply = async (sent: Extract<SendSessionMessageResult, { ok: true }>, admission: SessionMessageSendResultV1) => {
         if ((reply !== 'wait' && reply !== 'return') || (admission.status !== 'accepted' && admission.status !== 'alreadyAccepted')) return admission;
+        // The Home holds this answer for the person whose message it was, not for the Session that asked.
+        const sentAsPerson = resolvedSendSessionTarget !== undefined
+          && readAgentRequestToSharedSession(resolvedSendSessionTarget.rawSession, protectedInputAdmission?.request) !== null;
         const address = { credentials: replyCredentials, sessionId: sent.sessionId, localId: admission.localId,
           ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
-          ...(sessionInputSource && params.sessionMessageReplyPublisher ? { sourceSession: params.sessionMessageReplyPublisher } : {}) };
+          ...(sessionInputSource && !sentAsPerson && params.sessionMessageReplyPublisher ? { sourceSession: params.sessionMessageReplyPublisher } : {}) };
         const observe = async (operation: 'inline' | 'release', observationSignal?: AbortSignal) => {
           observationSignal?.throwIfAborted();
-          if (sourceReplyTransport?.ok && context) {
+          if (sourceReplyTransport?.ok && context && !sentAsPerson) {
             const { signal: _observerSignal, ...sourceContext } = context;
             const input = SessionMessageReplyObservationRequestV1Schema.parse({
               requestSessionId: sent.sessionId, requestLocalId: admission.localId, operation,
@@ -684,7 +687,7 @@ export function createCliMessageActionDeps(
           return { ok: false as const, errorCode, error, ...(failureCause ? { failureCause } : {}),
             details: { admission, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) } };
         };
-        const accountPending = context?.accountPendingSessionId === sent.sessionId;
+        const accountPending = sentAsPerson || context?.accountPendingSessionId === sent.sessionId;
         const executionBinding = context?.externalActionExecutionAuthorization?.binding;
         try {
           const observed = await waitForSessionInputResult({ credentials: replyCredentials,
@@ -839,6 +842,7 @@ export function createCliMessageActionDeps(
           ...(signal ? { signal } : {}),
         });
         if (!protectedResult.ok && (protectedResult.code === 'machine_admission_transport_unavailable'
+          || protectedResult.code === 'session_reply_return_unavailable'
           || protectedResult.code === 'credential_scope_denied' || protectedResult.code === 'encryption_material_unavailable'
           || protectedResult.code === 'timeout' && protectedResult.failureCause)) {
           return {

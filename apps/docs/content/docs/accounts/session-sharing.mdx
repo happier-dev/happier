@@ -294,6 +294,8 @@ What a collaborator writes stays in the conversation, and the agent may act on i
 
 In unreleased 0.3 development builds, when Happier closed an idle session to save memory, a message from someone with **Can steer** or **Admin** starts it again, as long as the computer is online. If the owner stopped the session, the computer is offline, or the message came through a public link, the message waits until the owner resumes the session, and Happier tells the sender so. A session in the cloud can also wake its computer for the message, if its owner allows that.
 
+In unreleased 0.3 development builds, a collaborator's agent can also write to a session shared with them if they have **Can steer** or **Admin**. It can wait for the answer, but it can't have the answer sent back later. With view-only access, it can't write to the session.
+
 A message from someone else, or work it starts (a workflow, a background run or a scheduled wake), doesn't let the agent act directly in the session owner's open Happier app, including the browser the session uses there. The agent is told that only the owner can request it, and the owner can send that request themselves.
 
 Only the session owner can start agents beside the conversation, such as a review or a side conversation, because they use the owner's sign-in. Start yours from a session of your own.

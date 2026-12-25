@@ -44,6 +44,7 @@ import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/mess
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionInputForgeEvidenceMetaV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionMessageRefV1Schema, type SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { EXECUTION_RUN_REPLY_REFUSALS_META_KEY, readExecutionRunReplyRefusal } from '@/agent/runtime/bridges/executionRun/messages/sessionMessageReply';
@@ -120,7 +121,7 @@ import {
 } from '@happier-dev/session-core/transcript';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
-import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
+import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, readAgentRequestToSharedSession, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { readSessionOwnerMetadata } from '@/daemon/workflows/heldWorkflowStepSession';
 import {
@@ -1670,6 +1671,11 @@ export async function sendSessionMessage(
   } catch (error) {
     const cancelled = cancelledBeforeAdmission(params.signal, params.inputAdmission !== undefined);
     if (cancelled) return cancelled;
+    if (error instanceof SignedHomeAuthorizationHttpError && error.failure.failureCause?.errorCode === 'session_access_forbidden') {
+      // The Agent's sign-in is fine: its person may read this Session, but not write to it.
+      return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_access_forbidden', failureCause: {
+        phase: 'session.message.send', errorClass: 'Error', errorCode: 'session_access_forbidden', nativeErrorReason: 'session_shared_view_only', httpStatus: null } } };
+    }
     throw error;
   }
   const cancelledAfterResolution = cancelledBeforeAdmission(params.signal, params.inputAdmission !== undefined);
@@ -1796,14 +1802,17 @@ export async function sendSessionMessage(
     return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_invalid' } };
   }
   const sessionRole = readSessionAccessProjectionRoleV1(sessionTarget.rawSession);
-  // Somebody else's Session takes an Agent's message as its own person's: from their Account, with their steer right.
-  // Which Session it came from can only be proven to that person's own Sessions.
-  const agentRequest = sessionRole === 'recipient' && protectedAdmission?.request.v === 1
-    && protectedAdmission.request.sourceSession && !protectedAdmission.request.sourceSession.discussionAddressing
-    && !protectedAdmission.request.sourceAuthority && !params.replyIntent ? protectedAdmission.request : null;
+  const agentRequest = readAgentRequestToSharedSession(sessionTarget.rawSession, protectedAdmission?.request);
+  if (agentRequest?.replyIntent?.mode === 'return') {
+    // A later answer goes to the Session that asked, and this message can't name it.
+    return { ok: false, code: 'session_reply_return_unavailable',
+      message: 'Nothing was sent. A Session of another person can\u2019t send its answer back later. Ask again with reply "wait".' };
+  }
   if (agentRequest) {
-    protectedAdmission = buildTrustedHostSessionInputAdmissionV1(agentRequest.producer === 'happierMcp' ? 'mcp' : 'agent',
+    const admission = buildTrustedHostSessionInputAdmissionV1(agentRequest.producer === 'happierMcp' ? 'mcp' : 'agent',
       undefined, agentRequest.permission.requestedPermissionCeiling);
+    protectedAdmission = { ...admission, request: { ...admission.request,
+      ...(agentRequest.replyIntent ? { replyIntent: agentRequest.replyIntent } : {}) } };
   }
   const usesAccountPending = protectedAdmission?.request.v === 1 && protectedAdmission.request.caller?.kind === 'host'
     && (agentRequest !== null || params.waitsAtHome || params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization) && !params.targetMachineId

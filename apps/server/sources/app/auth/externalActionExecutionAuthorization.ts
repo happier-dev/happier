@@ -86,6 +86,7 @@ import { isExternalActionConnectedAccountInventoryHttpPurpose, isManagedProvisio
 import { isExternalActionConnectedSubscriptionPriceHttpPurpose } from './externalActionConnectedMetadataPurpose';
 import { isExternalActionConnectedCredentialPromotionHttpPurpose } from './externalActionConnectedCredentialPromotionPurpose';
 import * as z from 'zod/mini';
+import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactReadBatchHttpInputV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactTemplateAcceptedVersionInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -1409,7 +1410,7 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
     // requester's own Machine may address that Account's Sessions hosted elsewhere.
     if (isAgentRootOnRequesterMachine(binding)) {
         if (!await reader.session.findFirst({ where: { id: target.sessionId, accountId: binding.accountId }, select: { id: true } })
-            && !await maySendToSharedSessionInTx(reader, binding, target.sessionId)) return false;
+            && !await hasSharedSessionMessageAccessInTx(reader, binding, target.sessionId)) return false;
         return (await reader.machine.findFirst({ where: { id: binding.machineId, accountId: binding.accountId,
             installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } })) !== null;
     }
@@ -1418,13 +1419,24 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
 }
 
 /** A person who may steer somebody else's Session may let their own Agent write to it. Its other Actions stay with the owner. */
-async function maySendToSharedSessionInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1, sessionId: string): Promise<boolean> {
+async function hasSharedSessionMessageAccessInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1, sessionId: string,
+    capability: 'submitAgentInput' | 'readTranscript' = 'submitAgentInput'): Promise<boolean> {
     if (binding.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || !('authentication' in binding)) return false;
     return (await resolveSessionAccessForOperation(reader, {
-        accountId: binding.accountId, sessionId, capability: 'submitAgentInput',
+        accountId: binding.accountId, sessionId, capability,
         authentication: { env: process.env, authority: readExternalActionBindingAuthority(binding),
             authenticationEvidence: binding.authentication.evidence, tokenEpoch: binding.authentication.tokenEpoch },
     })).status === 'allowed';
+}
+
+/** Who may read a Session but not write to it hears just that. Nobody else learns that the Session exists. */
+async function readSharedSessionWriteRefusalInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
+    target: ExternalActionTargetV1): Promise<ActionExecuteFailure | undefined> {
+    if (target.kind !== 'session' || !isAgentRootOnRequesterMachine(binding)
+        || await hasSharedSessionMessageAccessInTx(reader, binding, target.sessionId)
+        || !await hasSharedSessionMessageAccessInTx(reader, binding, target.sessionId, 'readTranscript')) return undefined;
+    return { ok: false, errorCode: 'session_access_forbidden', error: 'session_access_forbidden', failureCause: {
+        phase: `${HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1}original_target`, errorClass: 'Error', errorCode: 'session_access_forbidden', httpStatus: 401 } };
 }
 
 /** An Agent root signed by the Machine hosting its caller Session, whose custodian is the requester. */
@@ -2788,7 +2800,10 @@ async function verifyCommon(
         selectedMachineId: binding.machineId,
     })) return refuse('resolved_target');
     const sessionRefreshTarget = binding.actionId === SESSION_RUNTIME_REFRESH_ACTION_ID_V1 && target.kind === 'session';
-    if (!sessionRefreshTarget && !await hasCurrentOriginalSessionActionTargetInTx(db, binding, target)) return refuse('original_target');
+    if (!sessionRefreshTarget && !await hasCurrentOriginalSessionActionTargetInTx(db, binding, target)) {
+        return refuseExternalActionExecutionRequest('original_target', proof, await readSharedSessionWriteRefusalInTx(db, binding, target),
+            { rootActionId: binding.actionId, effectActionId: effectActionId.data });
+    }
     if (binding.actionId === 'session.pending.resetStart.set' && !binding.pendingResetStartAdmission) return refuse('pending_reset_admission');
     const childPurpose = await readSignedChildPurpose(binding, effectActionId.data, target, proof, binding.custodianAccountId);
     const { createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild,

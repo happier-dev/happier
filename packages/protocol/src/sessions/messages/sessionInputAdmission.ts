@@ -840,8 +840,9 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
 }>): boolean {
   const usesCliAccountPending = input.cliSession?.role === 'recipient'
     || input.cliSession?.role === 'owner' && input.cliSession.pairedTerminal === true;
+  // Somebody else's Session takes no other route, whoever asks for the answer.
   const observesReply = usesCliAccountPending
-    && input.request?.v === 1 && input.request.producer === 'cli';
+    && input.request?.v === 1 && (input.request.producer === 'cli' || input.cliSession?.role === 'recipient');
   return (!input.cliSession || usesCliAccountPending)
     && (input.reply === undefined || input.reply === 'none' || observesReply && input.reply === 'wait')
     && input.wait !== true

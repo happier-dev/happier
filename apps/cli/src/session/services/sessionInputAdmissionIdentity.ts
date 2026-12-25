@@ -2,6 +2,7 @@ import { buildTrustedHostSessionInputAdmissionV1, PluginSessionInputSourceV1Sche
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -24,6 +25,18 @@ export function supportsAccountPendingForCliSessionInput(
     ...input,
     wait: input.request?.v === 1 && input.request.producer === 'cli' ? undefined : input.wait,
   });
+}
+
+/**
+ * Somebody else's Session takes an Agent's message as its own person's: from their Account, with their steer right.
+ * Which Session it came from can only be proven to that person's own Sessions.
+ */
+export function readAgentRequestToSharedSession(
+  rawSession: Parameters<typeof readSessionAccessProjectionRoleV1>[0],
+  request: SessionInputRequest | undefined,
+): SessionInputRequestV1 | null {
+  return readSessionAccessProjectionRoleV1(rawSession) === 'recipient' && request?.v === 1
+    && request.sourceSession && !request.sourceSession.discussionAddressing && !request.sourceAuthority ? request : null;
 }
 
 /** Private host invocation uses the Machine seal; other live input keeps Session custody. */

@@ -30,6 +30,7 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
@@ -37,6 +38,7 @@ import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { projectSessionInputRepliesFromTurnInTx } from '@/app/session/messages/sessionMessageReply';
 import { materializeNextPendingMessage } from '@/app/session/pending/materializeNextPendingMessage';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import {
@@ -240,8 +242,10 @@ describe('Agent Session message to a Session on another Machine', () => {
       refusal?: string;
     }[] = [];
     const refusals = new WeakMap<object, string>();
+    let onForeignMessage: (() => Promise<void>) | undefined;
     app.addHook('onSend', async (request, reply, payload) => {
       if (reply.statusCode >= 400 && typeof payload === 'string') refusals.set(request, payload.slice(0, 300));
+      if (request.method === 'POST' && request.url === `/v2/sessions/${foreign.id}/pending` && reply.statusCode < 300) await onForeignMessage?.();
       return payload;
     });
     app.addHook('onResponse', async (request, reply) => {
@@ -377,6 +381,8 @@ describe('Agent Session message to a Session on another Machine', () => {
             }),
           }),
           pluginActionExecutionOwner: 'current_process',
+          // The asking Session holds only the replies of its person's own Sessions.
+          sessionActionRpcTransport: async () => { throw new Error('The asking Session holds no such reply'); },
           // As the installed daemon: its in-process transport reaches only m1.
           machineActionDirectTargetTransport: {
             machineId: m1.id,
@@ -462,6 +468,26 @@ describe('Agent Session message to a Session on another Machine', () => {
         );
       },
       foreignMachine,
+      /** The other person's Agent takes the message and answers it, before its sender hears that it arrived. */
+      answerForeignMessages: (text: string) => { onForeignMessage = async () => {
+        await inTx(async tx => {
+          // The stored message with the reply custody that Home admitted; only the other person's runner is replaced.
+          const { localId, content, replyProgress, inputAdmissionReceipt, authorAccountId } = await tx.sessionPendingMessage.findFirstOrThrow({ where: { sessionId: foreign.id } });
+          await tx.sessionPendingMessage.deleteMany({ where: { sessionId: foreign.id } });
+          const { seq: inputSeq } = await tx.session.update({ where: { id: foreign.id }, data: { seq: { increment: 1 } }, select: { seq: true } });
+          await tx.sessionMessage.create({ data: { sessionId: foreign.id, localId, seq: inputSeq, messageRole: 'user', content: content!, authorAccountId,
+            replyProgress: replyProgress!, replyDisposition: (replyProgress as { disposition: string }).disposition, inputAdmissionReceipt: inputAdmissionReceipt! } });
+          const { seq } = await tx.session.update({ where: { id: foreign.id }, data: { seq: { increment: 1 } }, select: { seq: true } });
+          await tx.sessionMessage.create({ data: { sessionId: foreign.id, seq, messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text } } } } });
+          const turnId = crypto.randomUUID(), now = BigInt(Date.now());
+          const transcriptAnchorsJson = JSON.stringify({ userMessageSeqs: [inputSeq], startUserMessageSeq: inputSeq,
+            endSeqInclusive: seq, finalAssistantMessageSeq: seq });
+          await tx.sessionTurn.create({ data: { sessionId: foreign.id, turnId, status: 'completed', startedAt: now, updatedAt: now,
+            terminalAt: now, transcriptAnchorsJson } });
+          await projectSessionInputRepliesFromTurnInTx(tx, { sessionId: foreign.id, turnId, status: 'completed', transcriptAnchorsJson });
+        });
+      }; },
       call,
       callForPerson,
       pending,
@@ -996,14 +1022,52 @@ describe('Agent Session message to a Session on another Machine', () => {
             .toMatchObject({ ok: false, errorCode: 'permission_denied' });
           expect(await f.pending(f.foreign.id)).toHaveLength(1);
         } else {
-          expect(sent, diagnostics).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
-          expect(stored).toEqual([]);
+          const viewOnly = { ok: true, result: { status: 'rejected', code: 'session_access_forbidden',
+            failureCause: { phase: 'session.message.send', nativeErrorReason: 'session_shared_view_only', httpStatus: null } } };
+          expect(sent, diagnostics).toMatchObject(viewOnly);
+          expect(await f.call('session.message.send', { sessionId: f.foreign.id, message: 'When?', reply: 'wait', timeoutSeconds: 5 }))
+            .toMatchObject(viewOnly);
+          expect(await f.pending(f.foreign.id)).toEqual([]);
         }
         // Being allowed to write is not being allowed to stop somebody else's Session.
         const before = await db.session.findUniqueOrThrow({ where: { id: f.foreign.id } });
         await f.call('session.stop', { sessionId: f.foreign.id }).catch((error: unknown) => error);
         const after = await db.session.findUniqueOrThrow({ where: { id: f.foreign.id } });
         expect({ active: after.active, archivedAt: after.archivedAt }).toEqual({ active: before.active, archivedAt: before.archivedAt });
+      } finally {
+        await f.close();
+      }
+    });
+  }, 300_000);
+  it.each([true, false])('reads the answer of another person’s Session that the requester may steer (running: %s)', async (running) => {
+    await withConfiguredDaemonTestHome({ prefix: 'agent-shared-ask-' }, async () => {
+      const f = await journey();
+      try {
+        await f.setMachineReach({ kind: 'any' });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.foreign.id,
+          accountId: f.account.id, createdByAccountId: f.foreign.accountId, accessLevel: 'edit' } });
+        await db.session.update({ where: { id: f.foreign.id }, data: { active: running } });
+        const ask = (reply: 'wait' | 'return') => ({ sessionId: f.foreign.id, message: 'On which day is the shop closed?', reply,
+          ...(reply === 'wait' ? { timeoutSeconds: 20 } : {}) });
+        const diagnostics = (answer: unknown) => JSON.stringify({ answer, requests: f.requests.filter((request) => !request.path.startsWith("/v1/updates")).slice(-12) });
+        // A later answer would have to name the asking Session.
+        const later = await f.call('session.message.send', ask('return'));
+        expect(later, diagnostics(later)).toMatchObject({ ok: false, errorCode: 'session_reply_return_unavailable' });
+        // Somebody else's message in the sender's Session doesn't use the sender's right.
+        const steering = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        expect(await f.callForPerson(steering.id, 'session.message.send', ask('wait'))).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+        expect(await f.pending(f.foreign.id)).toEqual([]);
+
+        f.answerForeignMessages('On Monday');
+        const answer = await f.call('session.message.send', ask('wait'));
+        expect(answer, diagnostics(answer)).toMatchObject({ ok: true, result: { status: 'replied', outcome: { kind: 'answer', text: 'On Monday' } } });
+        const asked = await db.sessionMessage.findFirstOrThrow({ where: { sessionId: f.foreign.id, messageRole: 'user' } });
+        // The person's own message, and an Agent never counts as a person who was there.
+        expect(asked).toMatchObject({ inputAdmissionReceipt: { issuer: 'authenticatedAccount', actorAccountId: f.account.id,
+          sessionRelationship: 'sharedEditor' }, replyProgress: { mode: 'wait', disposition: 'inline' } });
+        expect(asked.inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
+        expect(asked.replyProgress).not.toHaveProperty('humanOrigin');
+        expect(asked.replyProgress).not.toHaveProperty('sourceSession');
       } finally {
         await f.close();
       }

@@ -17,7 +17,7 @@ import { openSessionStoredContent } from '@/session/transport/encryption/session
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
-import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
 const network = vi.hoisted(() => ({ connect: undefined as (() => ReturnType<typeof createApiSessionSocketStub>) | undefined }));
@@ -430,3 +430,96 @@ it.each(['account', 'terminal'] as const)(
       expect.soft(routed).toEqual([]);
     });
   }, 30_000);
+
+it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as const)(
+  'lets an Agent ask a Session shared with its person and read the answer (%s, running: %s)', async (mode, running) => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-cli-agent-ask-' }, async () => {
+      const home = 'https://home.test', serverIdentityId = 'srv_home';
+      const ownSessionId = 'cmwiqxdcs00r2mcnz01awx7f8', sessionId = 'cmwiqxdcs00r2mcnz01awx7f9';
+      const localId = 'agent-ask', turnId = 'accepted-turn', answerId = 'answer-message';
+      const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) };
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest', tokenEpoch: 4,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+      const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: mode === 'e2ee' ? material : null };
+      const contentKeyFingerprint = mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+        createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
+      // The owner's Session key, sealed to the guest, and shared metadata that names no computer.
+      const key = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials: { token, encryption: material }, mode });
+      const ctx = key.mode === 'e2ee' ? { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } : null;
+      const stored = (payload: object) => ctx ? { t: 'encrypted', c: encryptSessionPayload({ ctx, payload }) } : { t: 'plain', v: payload };
+      const sharedMetadata = { path: '', host: '', flavor: 'codex' };
+      const session = createSessionRecordFixture({ id: sessionId, active: running, encryptionMode: mode, dataEncryptionKey: key.dataEncryptionKey,
+        share: { accessLevel: 'edit', canApprovePermissions: false },
+        metadata: ctx ? encryptSessionPayload({ ctx, payload: sharedMetadata }) : JSON.stringify(sharedMetadata) });
+      const own = createSessionRecordFixture({ id: ownSessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'guest-machine' }) });
+      const inputPath = `/v2/sessions/${sessionId}/messages/by-local-id/${localId}`;
+      const row = (id: string, seq: number, payload: object, messageLocalId: string | null = null) => ({
+        id, seq, localId: messageLocalId, createdAt: 1, updatedAt: 1, content: stored(payload) });
+      const progress = (disposition = 'observing') => ({ v: 1, mode: 'wait', disposition, acceptedTurnId: turnId,
+        outcome: { kind: 'answer', result: { sessionId, messageId: answerId } } });
+      const waiting: unknown[] = [], observed: unknown[] = [], unexpected: string[] = [], sourceCalls: unknown[] = [];
+      const notFound = (path: string) => Object.assign(new AxiosError(path), { response: { status: 404, data: { error: 'not found' } } });
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const { pathname } = new URL(String(url), home);
+        if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+        if (pathname === `/v2/sessions/${ownSessionId}`) return { status: 200, data: { session: own } };
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, updatedAt: 1,
+          signingKeyFingerprint: null, contentKeyFingerprint } };
+        if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
+        if (pathname.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+        if (pathname === inputPath && waiting.length > 0) return { status: 200, data: { message: {
+          ...row('input-message', 1, { role: 'user', content: { type: 'text', text: 'Question' } }, localId), acceptedTurnId: turnId,
+          turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 3, terminalAt: 3,
+            transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 } } } } };
+        if (pathname === `${inputPath}/reply`) return { status: 200, data: { v: 1, status: 'available', progress: progress() } };
+        if (pathname === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pending: [] } };
+        if (pathname === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { hasMore: false, messages: [
+          row(answerId, 2, { role: 'agent', content: { type: 'text', text: 'On Monday' } })] } };
+        unexpected.push(`GET ${pathname}`);
+        throw notFound(pathname);
+      });
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        const { pathname } = new URL(String(url), home);
+        if (pathname === `/v2/sessions/${sessionId}/pending`) {
+          waiting.push(body);
+          return { status: 200, data: { didWrite: true, terminal: false } };
+        }
+        if (pathname === `${inputPath}/reply`) {
+          observed.push(body);
+          return { status: 200, data: { v: 1, ok: true, progress: progress('inline') } };
+        }
+        unexpected.push(`POST ${pathname}`);
+        throw notFound(pathname);
+      });
+      vi.stubGlobal('fetch', async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
+      network.connect = () => createApiSessionSocketStub({ emitWithAck: () => ({ ok: true }) });
+      const executor = createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId, serverIdentityId, serverApiUrl: home,
+        getCurrentTurnWorkDepth: () => 0, pluginActionExecutionOwner: 'current_process',
+        machineAdmissionTransport: async () => { throw new Error('No computer is named for this Session'); },
+        // The asking Session holds no reply of a Session that isn't its person's own.
+        sessionActionRpcTransport: async request => { sourceCalls.push(request); throw new Error('The asking Session holds no such reply'); },
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) } });
+      const agent = { surface: 'agent', authority: 'account_automation', defaultSessionId: ownSessionId,
+        actionCaller: { kind: 'session', sessionId: ownSessionId, starterDepth: 0, turnDepth: 0 },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        sessionInputSource: { sourceSessionId: ownSessionId, sourceTurnId: 'own-turn', via: 'action' } } as const;
+
+      const later = await executor.execute('session.message.send', { sessionId, message: 'Question', reply: 'return', localId }, agent);
+      expect.soft(later, JSON.stringify({ later, unexpected })).toMatchObject({ ok: false, errorCode: 'session_reply_return_unavailable', error: expect.stringContaining('"wait"') });
+      expect.soft(waiting).toEqual([]);
+
+      const asked = await executor.execute('session.message.send', { sessionId, message: 'Question', reply: 'wait', localId, timeoutSeconds: 5 }, agent);
+      const facts = JSON.stringify({ asked, waiting, observed, sourceCalls, unexpected });
+      expect.soft(asked, facts).toMatchObject({ ok: true, result: { status: 'replied', localId, outcome: { kind: 'answer', text: 'On Monday' } } });
+      // It goes as its person's own message does: nothing names the asking Session, and only a stopped Session is asked to start.
+      expect.soft(waiting, facts).toEqual([expect.objectContaining({ localId, reply: { mode: 'wait' } })]);
+      expect.soft(Reflect.get(Object(waiting[0]), 'resumeWhenAvailable'), facts).toBe(running ? undefined : true);
+      const { content, ciphertext } = Object(waiting[0]);
+      const opened = openSessionStoredContent({ ...(ctx ? { mode: 'e2ee' as const, ctx } : { mode: 'plain' as const, ctx: null }),
+        content: content ?? { t: 'encrypted', c: ciphertext } });
+      expect.soft(opened, facts).toMatchObject({ content: { text: 'Question' } });
+      expect.soft(JSON.stringify(opened)).not.toContain(ownSessionId);
+      expect.soft(observed, facts).toEqual([{ kind: 'inline' }]);
+      expect.soft(sourceCalls, facts).toEqual([]);
+    });
+  });

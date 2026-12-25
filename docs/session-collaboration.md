@@ -144,6 +144,13 @@ For Account input, current read access without **Can steer** yields `403` with
 writes and their duplicate reconciliation, use the same decision. A caller without
 access receives the endpoint's missing-Session `404`.
 
+An Agent writes to another person's Session as its own person, through their Account and
+their **Can steer**; the message doesn't name the Session that asked. So `reply: "wait"` reads
+the answer as that person would, and `reply: "return"` is refused with
+`session_reply_return_unavailable` before anything is sent: a later answer needs a verified
+source Session. If the person may only read, the refusal is `session_access_forbidden` with
+the reason `session_shared_view_only`.
+
 A plaintext Home Cloud Session uses the Session owner's consent for its exact
 Connected Account. A shared editor can Open or Send with that account while the
 Session access owner grants **Can steer**. Each new Start uses the requester's own
