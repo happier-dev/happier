@@ -27,7 +27,7 @@ import type { NormalizedToolTurnChangeTracker } from './diff/normalizedToolTurnC
 import type { NormalizedToolChangeResult } from './diff/normalizedToolChangeTypes.js';
 import { hasAcceptedEphemeralSendOutcome } from './ephemeralSendOutcome.js';
 import type { ACPMessageData, ACPProvider } from './sessionMessageTypes.js';
-import type { StreamedTranscriptFlushSummary } from './streamedTranscriptWriter/index.js';
+import type { StreamedTranscriptFlushSummary, StreamedTranscriptWriter } from './streamedTranscriptWriter/index.js';
 import { carryHolderReplayRange, getHolderReplayCommit, type HolderReplayCommit } from './sessionHolderReplayPosition.js';
 import { getCommittedLaunchCreationTimes, getSessionCommittedTranscriptLocalIds } from './committedTranscriptLocalIdBaseline.js';
 import type { CommittedTranscriptAdmission } from './transcriptPort.js';
@@ -94,6 +94,8 @@ type SessionTranscriptProjection = {
   liveToolOutput: ReturnType<typeof createLiveToolOutputJoiner>;
   /** The main answer a person's Stop cut off. The Agent hands the same text over once more afterwards. */
   stoppedAnswer?: StreamedTranscriptFlushSummary['segments'][number]['interrupted'];
+  /** Settles once everything the Agent streamed so far, and a Stop, reached the writer. */
+  streamedSoFar?: () => Promise<unknown>;
 };
 const transcriptProjections = new WeakMap<RuntimeTranscriptProjectionSession, SessionTranscriptProjection>();
 
@@ -496,7 +498,8 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   eventKind: 'tool-call' | 'turn-complete' | 'turn-failed' | 'turn-cancelled';
   interruptedReason?: string;
   turnId: string;
-  stoppedProjection?: SessionTranscriptProjection;
+  /** The Session whose main answer a person's Stop cuts off here. */
+  stoppedSession?: RuntimeTranscriptProjectionSession;
 }>): Promise<Readonly<{ finalAssistantMessageSeq?: number }>> {
   let summaries: readonly StreamedTranscriptFlushSummary[];
   try {
@@ -514,11 +517,57 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
     );
   }
   assertStreamedTranscriptFlushDurability(summaries, params.eventKind);
-  if (params.stoppedProjection) {
-    params.stoppedProjection.stoppedAnswer = summaries.flatMap((summary) => summary.segments)
-      .filter((segment) => segment.kind === 'assistant' && segment.sidechainId === null).at(-1)?.interrupted;
-  }
+  if (params.stoppedSession) keepStoppedAnswer(params.stoppedSession, summaries, null);
   return readFlushedAssistantReceipt(summaries);
+}
+
+function keepStoppedAnswer(session: RuntimeTranscriptProjectionSession, summaries: readonly StreamedTranscriptFlushSummary[],
+  sidechainId: string | null): void {
+  getSessionTranscriptProjection(session).stoppedAnswer = summaries.flatMap((summary) => summary.segments)
+    .filter((segment) => segment.kind === 'assistant' && segment.sidechainId === sidechainId).at(-1)?.interrupted;
+}
+
+function readFinishedMessageReceipt(summary: StreamedTranscriptFlushSummary, eventKind: 'transcript-message-committed',
+  sidechainId: string | null): TranscriptMessageCommitResult {
+  assertStreamedTranscriptFlushDurability([summary], eventKind);
+  const sequence = summary.segments.find(segment => segment.kind === 'assistant' && segment.sidechainId === sidechainId)?.committedSequence;
+  return { persisted: true, delivered: summary.segments.every(segment => !segment.sawText || segment.didDeliver === true),
+    ...(sequence === undefined ? {} : { committedSequence: sequence }) };
+}
+
+/**
+ * A Run's answer grows through the Run's own writer, while the Agent's record of the conversation is projected onto
+ * the Run's transcript target. Both name a message by the same native id: what this writer finished, or a Stop cut
+ * off, is known to the target's projection, so the record adds no second row.
+ */
+export function joinStreamedAnswersToTranscript({ writer, session, sidechainId, streamedSoFar }: Readonly<{
+  writer: StreamedTranscriptWriter; session: RuntimeTranscriptProjectionSession; sidechainId: string;
+  streamedSoFar: () => Promise<unknown>;
+}>): StreamedTranscriptWriter {
+  getSessionTranscriptProjection(session).streamedSoFar = streamedSoFar;
+  return {
+    ...writer,
+    finalizeSegment: (opts) => {
+      const finished = writer.finalizeSegment(opts);
+      const { commits } = getSessionTranscriptProjection(session);
+      if (opts.kind !== 'assistant' || opts.sidechainId !== sidechainId || commits.has(opts.sourceMessageId)) return finished;
+      const result = finished.then((summary) => {
+        if (!summary) throw new RuntimeTranscriptRequiredAdmissionError('durable_custody_rejected', 'transcript-message-committed');
+        const receipt = readFinishedMessageReceipt(summary, 'transcript-message-committed', sidechainId);
+        getSessionCommittedTranscriptLocalIds(session).add(opts.sourceMessageId);
+        return receipt;
+      });
+      // The target puts the sidechain on what it writes; events for it carry none.
+      commits.set(opts.sourceMessageId, { role: 'assistant', sidechainId: null, hasText: opts.text.trim().length > 0, result });
+      result.catch(() => commits.delete(opts.sourceMessageId));
+      return finished;
+    },
+    flushAll: async (opts) => {
+      const summary = await writer.flushAll(opts);
+      if (opts.reason === 'abort' && summary.assistant.sawText) keepStoppedAnswer(session, [summary], sidechainId);
+      return summary;
+    },
+  };
 }
 
 function readFlushedAssistantReceipt(
@@ -1081,7 +1130,7 @@ async function projectRuntimeTranscriptEventContent(
       eventKind: event.kind,
       turnId: event.turnId,
       ...(params.questionWaitTurnId === event.turnId ? {} : { interruptedReason: 'turn-cancelled' }),
-      stoppedProjection: getSessionTranscriptProjection(params.session),
+      stoppedSession: params.session,
     });
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
       sessionId: params.session.sessionId,
@@ -1118,7 +1167,9 @@ async function projectRuntimeTranscriptEventContent(
   const observation = resolveCommittedTranscriptObservation(event, params.historicalSource);
   assertRequiredTranscriptAdmission(params.admission, event.kind);
   const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
-  const pending = transcriptProjections.get(params.session)!.commits;
+  const projection = getSessionTranscriptProjection(params.session);
+  if (event.role === 'assistant' && !event.turnId) await projection.streamedSoFar?.().catch(() => undefined);
+  const pending = projection.commits;
   const incumbent = pending?.get(event.messageId);
   if (incumbent) {
     // A native ID collision is not delivery evidence for another channel or
@@ -1134,7 +1185,6 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result) };
   }
   if (committedLocalIds.has(event.messageId)) return { projected: true, kind: event.kind };
-  const projection = getSessionTranscriptProjection(params.session);
   if (event.role === 'assistant' && !event.turnId && !event.sidechainId && !event.peer
     && projection.stoppedAnswer?.text.trim() && event.text.trim() === projection.stoppedAnswer.text.trim()) {
     // The stopped turn's row already holds this text; the Agent only names it now. The row keeps that name, so
@@ -1189,11 +1239,9 @@ async function projectRuntimeTranscriptEventContent(
       });
       assertRequiredTranscriptAdmission(params.admission, event.kind);
       if (summary) {
-        assertStreamedTranscriptFlushDurability([summary], event.kind);
+        const receipt = readFinishedMessageReceipt(summary, event.kind, null);
         committedLocalIds.add(event.messageId);
-        const sequence = summary.segments.find(segment => segment.kind === 'assistant' && segment.sidechainId === null)?.committedSequence;
-        return { persisted: true, delivered: summary.segments.every(segment => !segment.sawText || segment.didDeliver === true),
-          ...(sequence === undefined ? {} : { committedSequence: sequence }) };
+        return receipt;
       }
     }
     const result = await commitRequiredRuntimeTranscriptMessage({

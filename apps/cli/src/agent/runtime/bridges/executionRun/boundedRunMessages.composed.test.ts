@@ -18,6 +18,8 @@ import { configuration } from '@/configuration';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
+import { shareSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 
 type RequestedAction = Extract<PendingRequestedActionV1, { v: 1 }>['kind'];
 
@@ -237,6 +239,69 @@ it('stores one answer when the computer loses its Home while a kept Run is writi
         homeIsBack();
         await vi.waitFor(() => expect(task.stored('Once there was a fox and a hen.')).toBe(1), { timeout: 30_000 });
         await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 30_000 });
+        expect(task.stored('Once there was')).toBe(1);
+    });
+});
+
+/** What Claude's own record of the conversation adds: each finished message once more, under the same id, without its turn. */
+const readOwnRecord = (task: Parameters<Parameters<typeof withHandedOffTask>[1]>[0]) => {
+    const bridge = task.fixture.bridge as unknown as {
+        createSessionOwnedRunScope(runId: string): { projectRunTranscriptSession(): RuntimeTranscriptProjectionSession } | null };
+    const target = bridge.createSessionOwnedRunScope(task.runId)!.projectRunTranscriptSession();
+    shareSessionCommittedTranscriptLocalIds(target, task.fixture.session);
+    let sequence = 0;
+    return (messageId: string, text: string) => projectRuntimeTranscriptEvent({ session: target, provider: 'claude', event: {
+        kind: 'transcript-message-committed', sessionId: task.fixture.session.sessionId, sequence: ++sequence, emittedAtMs: Date.now(),
+        role: 'assistant', messageId, text } });
+};
+
+it.each([
+    { kept: true, ioMode: 'streaming' }, { kept: true, ioMode: 'request_response' }, { kept: false, ioMode: 'streaming' },
+] as const)('stores each message once when the Agent also hands over its own record (kept $kept, $ioMode)', { timeout: 90_000 }, async ({ kept, ioMode }) => {
+    await withHandedOffTask({ kept, ioMode, first: { intent: 'agent', instructions: 'Check the notes.', intentInput: {} } }, async task => {
+        if (kept) await task.accepted(task.native.inputs[0]!.inputIds[0]!);
+        const record = readOwnRecord(task);
+        const replyRows = vi.spyOn(task.fixture.session, 'readCommittedTranscriptMessageByLocalId');
+        for (const [id, half, end] of [['m1', 'I look', ' at the notes.'], ['m2', 'They are', ' in order.'], ['m3', 'Anything', ' else?']] as const) {
+            task.native.emit({ kind: 'message-delta', text: half });
+            task.native.emit({ kind: 'message-delta', text: end });
+            task.native.emit({ kind: 'transcript-message-committed', role: 'assistant', messageId: id, text: half + end });
+            // Between the first two messages the Agent works; the third follows the second at once.
+            if (id === 'm1') {
+                task.native.emit({ kind: 'tool-call', toolCallId: 'read', path: 'notes.md' });
+                task.native.emit({ kind: 'tool-result', toolCallId: 'read', output: 'the notes' });
+            }
+            await record(id, half + end);
+            await record(id, half + end);
+        }
+        task.native.complete(null);
+        if (kept) await vi.waitFor(() => expect(task.readRun()?.inputTurns?.last).toMatchObject({ state: 'completed' }), { timeout: 10_000 });
+        else await task.waitForEnd();
+        for (const text of ['I look at the notes.', 'They are in order.', 'Anything else?']) {
+            await vi.waitFor(() => expect([text, task.stored(text)]).toEqual([text, 1]), { timeout: 10_000 });
+        }
+        expect(['I look', 'They are', 'Anything'].map(task.stored)).toEqual([1, 1, 1]);
+        if (!kept) return;
+        // Whoever waits for the reply gets the row of the last message.
+        await vi.waitFor(() => expect(replyRows).toHaveBeenCalled(), { timeout: 10_000 });
+        expect(replyRows.mock.calls).toHaveLength(1);
+        expect(task.sent('Anything else?').at(-1)).toContain(`"localId":"${replyRows.mock.calls[0]![0]}"`);
+    });
+});
+
+it('stores an interrupted answer of a kept Run once when the Agent names it afterwards', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ kept: true, first: { intent: 'agent', instructions: 'Tell a long story.', intentInput: {} } }, async task => {
+        await task.accepted(task.native.inputs[0]!.inputIds[0]!);
+        const record = readOwnRecord(task);
+        task.native.emit({ kind: 'message-delta', text: 'Once there was' });
+        await vi.waitFor(() => expect(task.stored('Once there was')).toBe(1), { timeout: 5_000 });
+        const { occurrenceId, current } = task.readRun()!.inputTurns!;
+        await expect(task.fixture.bridge!.cancelCurrentTurn(task.runId, { occurrenceId: occurrenceId!, turnId: current!.turnId })).resolves.toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(task.readRun()?.inputTurns?.last).toMatchObject({ state: 'cancelled' }), { timeout: 10_000 });
+        await record('m1', 'Once there was');
+        await record('m1', 'Once there was');
+        // The row has the Agent's name for it now, so a later start finds the answer already told.
+        await vi.waitFor(() => expect(task.sent('Once there was').at(-1)).toContain('"sourceMessageId":"m1"'), { timeout: 5_000 });
         expect(task.stored('Once there was')).toBe(1);
     });
 });

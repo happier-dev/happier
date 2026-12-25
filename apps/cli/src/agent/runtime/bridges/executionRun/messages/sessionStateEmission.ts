@@ -516,7 +516,10 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       const nextStreamText = args.computeSidechainStreamText(transcriptText,
         typeof msg.fullText === 'string' ? undefined : streamedSourceLength, contract);
       streamedSourceLength = transcriptText.length;
-      if (typeof nextStreamText === 'string' && nextStreamText !== args.ctrl.sidechainStreamBuffer) {
+      const messageHasGrown = args.ctrl.sidechainStreamBuffer.length > completedStreamPrefix.length;
+      const finishedMessageId = typeof msg.fullText === 'string' ? msg.messageId : undefined;
+      if (typeof nextStreamText === 'string' && nextStreamText !== args.ctrl.sidechainStreamBuffer
+        && !(finishedMessageId && messageHasGrown)) {
         const prevStreamText = args.ctrl.sidechainStreamBuffer;
 
         if (nextStreamText.startsWith(prevStreamText)) {
@@ -534,6 +537,13 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
           streamWriter.overrideAssistantText(nextStreamText.slice(completedStreamPrefix.length), { sidechainId: args.sidechainId });
         }
         args.ctrl.sidechainStreamBuffer = nextStreamText;
+      }
+      if (finishedMessageId && typeof nextStreamText === 'string'
+        && (messageHasGrown || nextStreamText.length > completedStreamPrefix.length)) {
+        // The finished message completes the row it grew in and gives it the Agent's own id. The turn's end checks that it is stored.
+        args.ctrl.sidechainStreamBuffer = nextStreamText;
+        void streamWriter.finalizeSegment({ kind: 'assistant', sidechainId: args.sidechainId, sourceMessageId: finishedMessageId,
+          text: nextStreamText.slice(completedStreamPrefix.length), retainForTurnEnd: true }).catch(() => undefined);
       }
     }
 

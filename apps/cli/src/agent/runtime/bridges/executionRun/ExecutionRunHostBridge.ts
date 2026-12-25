@@ -207,6 +207,7 @@ import type {
 } from '@/agent/runtime/registry/engineRegistryTypes';
 import { runWithExecutionRunTranscriptCustody, createExecutionRunTranscriptProjection } from './messages/sessionStateEmission';
 import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-session-host/transcriptPort';
+import { joinStreamedAnswersToTranscript } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, endExecutionRunHomeDeliveryWait, isExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission } from './executionRunTranscriptPublisher';
 import { logger } from '@/ui/logger';
 import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -641,6 +642,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly boundedRecoveryInputs = new Map<string, { localId: string; consumer?: ExecutionRunPendingInputConsumer }>();
   private readonly markerWriteChains = new Map<string, Promise<void>>();
   private readonly terminalMarkerWritePromises = new Map<string, Promise<void>>();
+  /** What an Agent streams and its own record both reach a Run through one target, which knows what is already written. */
+  private readonly runTranscriptTargets = new Map<string, NativeAgentSessionRunTranscriptTarget>();
   /** Each Run's own transcript secret store: its launches register there, its writers mask with it. */
   private readonly runTranscriptSecrets = new Map<string, Map<string, number>>();
   private readonly runStateChangeWaiters = new Set<(runId: string) => void>();
@@ -902,6 +905,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         this.runs.set(runId, { ...current, launch: { ...current.launch, projectRef } });
       },
       projectRunTranscriptSession: () => {
+        const existing = completingController ? undefined : this.runTranscriptTargets.get(runId);
+        if (existing) return existing;
         const target: NativeAgentSessionRunTranscriptTarget = {
           sessionId: parentSession.sessionId,
           requiresDurableTurnCompletionMarker: true,
@@ -1006,6 +1011,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             return result;
           },
         };
+        if (!completingController) this.runTranscriptTargets.set(runId, target);
         return Object.freeze(target);
       },
     });
@@ -1019,6 +1025,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     let runtimeLifetimeSignal: AbortSignal;
     if (controller.kind === 'backend') {
       runtimeLifetimeSignal = controller.backend.getRuntimeLifetimeSignal();
+      const transcript = controller.streamWriter && this.createSessionOwnedRunScope(runId)?.projectRunTranscriptSession();
+      if (controller.streamWriter && transcript) {
+        controller.streamWriter = joinStreamedAnswersToTranscript({
+          writer: controller.streamWriter, session: transcript, sidechainId, streamedSoFar: async () => await controller.pendingHostBarrier,
+        });
+      }
     } else {
       const lifetime = new AbortController();
       runtimeLifetimeSignal = lifetime.signal;
@@ -2575,6 +2587,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private removeRunProjection(runId: string): void {
     this.runs.delete(runId);
     this.runTranscriptSecrets.delete(runId);
+    this.runTranscriptTargets.delete(runId);
     this.terminalMarkerWritePromises.delete(runId);
     this.emitPublicStateUpdated(runId);
   }

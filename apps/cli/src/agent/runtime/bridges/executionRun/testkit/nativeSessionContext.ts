@@ -25,7 +25,10 @@ export function createNativeSessionBoundary(
     /** Claude and Codex report only that their turn was cancelled, whoever asked. */
     reportedCancelCause?: 'providerCancelled',
 ) {
-    type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string; toolCallId?: string }
+    type Output = { kind: 'message-delta'; text: string }
+        /** The Agent names a finished message only now. */
+        | { kind: 'transcript-message-committed'; role: 'assistant'; text: string; messageId: string }
+        | { kind: 'tool-call'; path: string; toolCallId?: string }
         | { kind: 'tool-result'; toolCallId: string; output: Extract<AgentSessionRuntimeEvent, { kind: 'tool-result' }>['output'] }
         | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'kind' | 'skills'>;
     const opens: AgentSessionOpenRequest[] = [];
@@ -35,7 +38,7 @@ export function createNativeSessionBoundary(
     let disposal = Promise.resolve();
     let readDisposed = () => false;
     let emitCurrent: ((output: Output) => void) | undefined;
-    let completeCurrent: ((text: string, modelId?: string) => void) | undefined;
+    let completeCurrent: ((text: string | null, modelId?: string) => void) | undefined;
     type TurnFailure = Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'];
     let failCurrent: ((diagnostic: TurnFailure) => void) | undefined;
     type RuntimeEnd = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'cause' | 'retryable' | 'diagnostic'>;
@@ -69,7 +72,7 @@ export function createNativeSessionBoundary(
                 const turnId = currentInput.delivery.turnId;
                 listener?.(output.kind === 'tool-call'
                     ? { ...base(), kind: 'tool-call', turnId, toolCallId: output.toolCallId ?? 'fixture-tool', toolName: 'Read', input: { path: output.path } }
-                    : output.kind === 'skill-usage' || output.kind === 'tool-result'
+                    : output.kind === 'skill-usage' || output.kind === 'tool-result' || output.kind === 'transcript-message-committed'
                         ? { ...base(), ...output, turnId }
                         : { ...base(), ...output, turnId, channel: 'assistant' });
             };
@@ -80,7 +83,7 @@ export function createNativeSessionBoundary(
                     observationId: 'fixture-final-usage', source: 'provider', scope: 'turn_delta', modelId,
                     tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
                 });
-                listener?.({ ...base(), kind: 'message-delta', turnId, channel: 'assistant', text });
+                if (text !== null) listener?.({ ...base(), kind: 'message-delta', turnId, channel: 'assistant', text });
                 listener?.({ ...base(), kind: 'turn-complete', turnId });
                 currentInput = null;
             };
@@ -123,7 +126,8 @@ export function createNativeSessionBoundary(
             if (!emitCurrent) throw new Error('The external Agent has not opened');
             emitCurrent(output);
         },
-        complete(text = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string) {
+        /** `null` ends the turn without another word. */
+        complete(text: string | null = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string) {
             if (!completeCurrent) throw new Error('The external Agent has not opened');
             completeCurrent(text, modelId);
         },
