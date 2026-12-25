@@ -87,7 +87,7 @@ describe('Loading planet timeline', () => {
     expect(
       frames
         .filter(({ t }) => t >= ready + L4.FADE)
-        .every(({ phase }) => phase.kind === 'landed' || phase.cover === 0),
+        .every(({ phase }) => phase.kind === 'landed' || (phase.kind !== 'none' && phase.cover === 0)),
     ).toBe(true);
     const travel = frames.find(({ phase }) => phase.kind === 'travel')!;
     expect(travel.t).toBeGreaterThanOrEqual(L4.GRACE + loadingMarkDecodeS);

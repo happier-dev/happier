@@ -58,7 +58,7 @@ it('keeps described Sources rail navigation compact and opens the selected Sourc
     expect(select).toHaveBeenCalledWith(source.id);
     const choose = vi.fn();
     const chooser = await renderScreen(<ProjectOpenSourceChooser groups={[{ id: 'yours', title: 'Your sources', sources: [source] }]}
-        empty={false} query="" onChangeQuery={() => {}} selectedSourceId={source.id} folderSelected={false}
+        empty={false} query="" onChangeQuery={() => {}} selectedSourceId={source.id} chosen={null} folderSelected={false}
         folderDisabled={false} onSelectSource={choose} onPickFolder={() => {}} />);
     const choice = chooser.findAllByType(Item).find(node => node.props.testID === 'projects.open.source.billing')!;
     expect(choice.props.rowRole).toBe('item');

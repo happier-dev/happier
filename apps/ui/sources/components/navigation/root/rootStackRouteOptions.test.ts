@@ -114,9 +114,8 @@ describe('root route identity ownership', () => {
         // The Store root is also a bar destination, which alone adds the tab rule's `animation: 'none'`.
         const { animation: _tabAnimation, ...storeChrome } = options['plugins/index'];
         // Opened by its link it also leads to the Store; the Store itself has the tab bar.
-        const { headerFallbackLeft, ...botsChrome } = bots;
-        expect(botsChrome).toEqual(storeChrome);
-        expect(headerFallbackLeft).toBeTypeOf('function');
+        expect({ ...bots, headerFallbackLeft: undefined }).toEqual(storeChrome);
+        expect(bots).toHaveProperty('headerFallbackLeft', expect.any(Function));
         expect(bots).toMatchObject({ headerShown: true, headerBackTitle: 'common.back' });
     });
     it('gives the secret requirement picker the same way back as the other New pickers', () => {

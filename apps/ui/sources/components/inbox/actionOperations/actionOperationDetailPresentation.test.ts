@@ -43,7 +43,7 @@ describe('action operation detail presentation', () => {
         const failureCause = {
             phase: 'deployment.native.compose.native_compose_command_failed',
             errorClass: 'Error', errorCode: null, httpStatus: null,
-        };
+        } as const;
         const reason = 'Service web exited with code 78. Check the service definition in the Compose file.';
         const snapshot = ActionOperationSnapshotV1Schema.parse(operation({
             actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, state: 'failed', settledAt: 2_000,

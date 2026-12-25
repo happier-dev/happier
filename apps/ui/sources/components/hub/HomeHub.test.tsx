@@ -1623,7 +1623,7 @@ describe('HomeHub plugin widgets', () => {
                 {children}
             </React.Profiler>;
         }
-        const screen = await renderHome((input, init) =>
+        const screen = await renderHome(async (input, init) =>
             createEmptyAccountBootstrapHttpResponse(new URL(String(input)).pathname, init) ?? artifact.request(input, init), 'stored', Measure);
         readRoot = readTestRendererRoot(screen.tree.root);
         try {

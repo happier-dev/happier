@@ -39,7 +39,7 @@ describe('Session composer manual compaction suggestions', () => {
             agentId: 'claude', metadata, declaredCapability: null,
         });
         const options = {
-            sessionId: 's1', kinds: ['slashCommand'] as const,
+            sessionId: 's1', accountLifetime: null, kinds: ['slashCommand'] as const,
             composerReferenceHost: null, actionController, skillSource: null,
         };
         const hook = await renderHook(({ metadata }: { metadata: unknown }) => useSessionComposerSuggestions({

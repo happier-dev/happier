@@ -278,7 +278,7 @@ describe('ProjectDetailScreen active worktree selection', () => {
         const screen = await renderScreen(<runtime.Wrapper>
             <ProjectShellHeaderHost workspaceRef={workspaceRef} activeRootPath="/repo" onSelectRootPath={() => {}} page="overview" />
             <ProjectBuiltinWidgetBody id="project_checkouts" checkout={workspaceRef} testID="checkouts"
-                workspace={{ serverId: runtime.serverId, workspaceId: workspaceRef.id, machineId: workspaceRef.machineId, rootPath: '/repo' }} />
+                workspace={{ serverId: runtime.serverId, workspaceId: workspaceRef.id, machineId: workspaceRef.machineId!, rootPath: '/repo' }} />
         </runtime.Wrapper>);
         const headerName = screen.findByType(ProjectShellHeader).props.checkout.machineName;
         expect(headerName).toBe('NLDW3-5-36-33 · machine-1');

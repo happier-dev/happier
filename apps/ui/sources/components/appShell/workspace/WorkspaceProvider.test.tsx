@@ -1134,7 +1134,7 @@ describe('consumed workspace navigation owner', () => {
             const state = useRootNavigationState();
             const navigation = useNavigationContainerRef();
             React.useEffect(() => {
-                const leaf = navigation.getCurrentRoute();
+                const leaf: Readonly<{ name: string }> | undefined = navigation.getCurrentRoute();
                 if (leaf) routes.push(leaf.name);
             }, [navigation, state]);
             // The Account provider sits above the file-based root Stack in the app.

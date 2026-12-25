@@ -86,6 +86,7 @@ function projectRow(): ProjectsTreeRow {
         id: 'acme-web',
         revision: 1,
         name: 'acme/web',
+        owner: { kind: 'account', accountId: 'owner' },
         audience: [],
         createdByAccountId: 'owner',
       },

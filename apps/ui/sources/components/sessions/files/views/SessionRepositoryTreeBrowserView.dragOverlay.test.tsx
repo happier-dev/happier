@@ -22,7 +22,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // On web, draft persistence reads IndexedDB; the canonical fixture stands in for that browser boundary.
 vi.mock('@/sync/domains/state/browserRecordStorage', async () => (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock());
-vi.mock('@/text', async () => (await import('@/dev/testkit')).createTextModuleMock({ translate: key => key }));
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit')).createModalModuleMock().module);
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit')).createExpoVectorIconsMock());
 vi.mock('@/components/ui/popover', async importOriginal => (await import('@/dev/testkit')).createInlinePopoverModuleMock(importOriginal));
@@ -37,7 +37,7 @@ const locks = installWebLockManagerMock();
 await prepareSessionFilesViewTestkit();
 // Test renderer has no ReactDOM portal host; keep the native DOM SDK boundary inline.
 const { requireReactDOM } = await import('@/utils/web/reactDomCjs');
-const portalBoundary = vi.spyOn(requireReactDOM(), 'createPortal').mockImplementation((content: unknown) => content);
+const portalBoundary = vi.spyOn(requireReactDOM(), 'createPortal').mockImplementation(content => content as React.ReactPortal);
 ({ SessionRepositoryTreeBrowserView } = await import('./SessionRepositoryTreeBrowserView'));
 afterAll(() => { portalBoundary.mockRestore(); locks.restore(); });
 

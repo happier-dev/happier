@@ -37,8 +37,9 @@ vi.mock('@/modal', async () => {
   // The answering show is the spy's own implementation, so afterEach's restoreAllMocks keeps it for every case.
   const boundary = createModalModuleMock({ spies: { show: config => {
     const id = show(config);
-    if ('props' in config && config.props && 'onDecision' in config.props) {
-      queueMicrotask(() => config.props.onDecision(termsPrompt.accept));
+    const props = 'props' in config ? config.props : undefined;
+    if (props && 'onDecision' in props) {
+      queueMicrotask(() => props.onDecision(termsPrompt.accept));
     }
     return id;
   } } });

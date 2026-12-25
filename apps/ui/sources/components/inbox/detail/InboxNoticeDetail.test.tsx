@@ -88,7 +88,7 @@ describe('Inbox notice detail: the way to the cause (COR5B #162 "1 of 1 servers 
 
   it('opens the Environment from the notice and offers its recovery choices through the notice owner', async () => {
     const entry = { artifact: { id: 'notice-1' } } as never;
-    const runRecoveryChoice = vi.fn(async () => ({ ok: true as const }));
+    const runRecoveryChoice = vi.fn(async () => ({ ok: true as const, result: null }));
     const screen = await renderScreen(
       <InboxNoticeDetail
         title="1 of 1 servers down" body={null} source="Service health" createdAt={Date.now() - 60_000} serverId="home-a"

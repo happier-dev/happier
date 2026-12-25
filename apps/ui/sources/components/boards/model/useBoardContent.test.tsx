@@ -1,6 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { applyWorkBoardIntentV1, buildWorkBoardItemKeyV1, createWorkBoardV1} from '@happier-dev/protocol/boards/workBoardV1';
+import { applyWorkBoardIntentV1, buildWorkBoardItemKeyV1, createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';

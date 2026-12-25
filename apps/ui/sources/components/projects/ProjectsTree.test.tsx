@@ -49,8 +49,8 @@ describe('ProjectsTree section render locality', () => {
         const projects = Array.from({ length: 150 }, (_, index) => ({
             key: `project-${index}`, name: `Project ${index}`,
             checkouts: (index === 0 ? [refs[0]!, refs[150]!] : [refs[index]!]).map(ref => ({
-                refId: ref.id, workspaceAddress: { serverId: ref.serverId!, workspaceId: ref.id, machineId: ref.machineId, rootPath: ref.rootPath },
-                machineId: ref.machineId, machineName: 'Machine', label: 'main', path: ref.rootPath, attention: null,
+                refId: ref.id, workspaceAddress: { serverId: ref.serverId!, workspaceId: ref.id, machineId: ref.machineId!, rootPath: ref.rootPath },
+                machineId: ref.machineId!, machineName: 'Machine', label: 'main', path: ref.rootPath, attention: null,
             })),
         }));
         const renders = new Map<string, number>();

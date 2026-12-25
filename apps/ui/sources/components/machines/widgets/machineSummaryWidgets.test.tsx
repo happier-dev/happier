@@ -2848,7 +2848,7 @@ describe('Machines widget presentation', () => {
     ]);
     // Home's Wide card declares two rows of body room, less than the headline and one machine need.
     const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'wide',
-      footprint: getWidgetSizeFootprintV1('home', 'wide')!, bodyAllowance: 116, geometry: { width: 1046 } }}>
+      footprint: getWidgetSizeFootprintV1('home', 'wide')!, bodyAllowance: 116, geometry: { width: 1046, height: 116 } }}>
       <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="wide-fleet" />
     </WidgetPresentationProvider>);
     try {

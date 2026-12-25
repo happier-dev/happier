@@ -34,7 +34,8 @@ vi.mock('@react-navigation/native', async importOriginal => {
     ) };
 });
 vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => {
-    const navigation = await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>();
+    // Router's copy publishes the same module; its bundled types leave the container out.
+    const navigation = await importOriginal<typeof import('@react-navigation/native')>();
     return { ...navigation, NavigationContainer: ({ theme, children, onStateChange }:
         React.ComponentProps<typeof navigation.NavigationContainer>) => (
         <navigation.BaseNavigationContainer theme={theme ?? navigation.DefaultTheme} onStateChange={onStateChange}>
@@ -242,7 +243,7 @@ describe('workspace navigation delivery of shared tab records', () => {
             // At rest, the footer sits at the bottom of the viewport minus its
             // measured height and the bottom band reserved by the real scaffold.
             const composerTop = () => viewport.height - composerHeight
-                - drawn().findByType(ComposerKeyboardScaffold).props.layoutBottomInset;
+                - drawn().findByType(ComposerKeyboardScaffold).props.layoutBottomInset!;
             const firstTop = composerTop();
             expect(firstTop).toBe(viewport.height - composerHeight - phoneBarHeight);
             await act(async () => pending.resolve());

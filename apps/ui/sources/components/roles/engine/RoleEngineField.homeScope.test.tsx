@@ -116,7 +116,7 @@ describe('role engine exact Home qualification', () => {
         const focused = await renderHook(() => useRoleMark());
         const other = await renderHook(() => useRoleMark('another-home'));
         const drawn = (mark: ReturnType<typeof useRoleMark>) =>
-            mark({ engine, runsAs: { kind: 'agent' } }, 16) as React.ReactElement<{ agentMark: React.ReactNode }>;
+            mark({ engine, runsAs: { kind: 'session' } }, 16) as React.ReactElement<{ agentMark: React.ReactNode }>;
         expect(drawn(focused.getCurrent()).props.agentMark).not.toBeNull();
         expect(drawn(other.getCurrent()).props.agentMark).toBeNull();
     });

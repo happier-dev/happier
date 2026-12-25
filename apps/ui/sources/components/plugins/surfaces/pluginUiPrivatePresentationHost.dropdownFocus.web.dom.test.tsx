@@ -175,13 +175,13 @@ function CountedFilterHarness({ reads, onChange }: Readonly<{
                 { id: 'tags', label: 'Tags', kind: 'set' as const, operators: ['is' as const],
                     valueOptions: choices(['Urgent', 'Deferred']) },
             ] },
-            labels: AuthorComponents.buildCollectionConditionEditorLabels((_key, fallback) => fallback),
+            labels: AuthorComponents.buildCollectionConditionEditorLabels((key, fallback) => fallback ?? key),
             onChange,
         };
     }, [onChange, reads]);
     return <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
         <PluginUiPresentationHostProviderInternal host={host}>
-            <AuthorComponents.CollectionFilterMenu filter={filter} testID="counted-filter" />
+            <AuthorComponents.CollectionFilterMenu filter={filter} trigger="funnel" testID="counted-filter" />
         </PluginUiPresentationHostProviderInternal>
     </PluginUiProvider>;
 }
@@ -310,7 +310,7 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
         HTMLElement.prototype.getBoundingClientRect = () => rect(100, 100, 180, 40);
         globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => window.setTimeout(() => callback(0), 0);
-        globalThis.cancelAnimationFrame = (handle: number) => window.clearTimeout(handle);
+        globalThis.cancelAnimationFrame = (handle?: number | null) => window.clearTimeout(handle ?? undefined);
 
         await act(async () => {
             root?.render(content);

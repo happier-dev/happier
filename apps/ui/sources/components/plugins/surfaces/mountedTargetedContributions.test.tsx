@@ -181,7 +181,8 @@ describe('useMountedTargetedContributions', () => {
         await vi.waitFor(() => expect(rendered.getCurrent().projectionInputs?.pluginProjectionV2).toBe(projectionA));
         for (const state of observations.slice(fromA)) {
             expect(state.pluginUiProjection).not.toBeNull();
-            expect(state.pluginUiProjection?.translationsByPluginId[manifest.id]?.bundles.en).toEqual({ 'continuity.title': 'Continuity Work' });
+            expect(state.pluginUiProjection?.translationsByPluginId[manifest.id])
+                    .toHaveProperty('bundles.en', { 'continuity.title': 'Continuity Work' });
         }
         if (selectB) {
             const ref = { kind: 'session', sessionId: 'work-linked-session' } as const;
@@ -229,7 +230,8 @@ describe('useMountedTargetedContributions', () => {
             expect(rendered.getCurrent().targetedContributions).toEqual(accountTarget);
             for (const state of observations.slice(fromB)) {
                 expect(state.pluginUiProjection).not.toBeNull();
-                expect(state.pluginUiProjection?.translationsByPluginId[manifest.id]?.bundles.en).toEqual({ 'continuity.title': 'Continuity Work' });
+                expect(state.pluginUiProjection?.translationsByPluginId[manifest.id])
+                    .toHaveProperty('bundles.en', { 'continuity.title': 'Continuity Work' });
             }
             await act(async () => { machineB.resolve({ supported: true, projection: projectionB }); });
             await vi.waitFor(() => expect(rendered.getCurrent().projectionInputs?.pluginProjectionV2).toBe(projectionB));
@@ -804,7 +806,7 @@ describe('useMountedTargetedContributions', () => {
         expect(mountedAccountAction?.execution.target).toBe('account');
         expect(mountedAccountAction && readPluginUiAccountExecutableOrigin(mountedAccountAction))
             .toEqual(readPluginUiAccountExecutableOrigin(accountAction));
-        const requests: string[] = [];
+        const requests: Array<string | undefined> = [];
         const result = await dispatchPluginSurfaceAction({ action: { pluginId: 'acme.source', localId: 'scan' }, input: {},
             expectedContributorOccurrenceId: 'source-selected', invocationSurface: 'ui',
             pluginUiProjection: mounted.pluginUiProjection,

@@ -96,7 +96,7 @@ describe('Details live instance titles', () => {
         const client: DiscussionRepositoryClient = {
             list: async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [summary('d1', currentTitle), summary('d2', 'Sibling discussion')], nextCursor: null, incomplete: false } }),
             rename: async (_id, title) => { currentTitle = title; return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: summary('d1', title) } }; },
-            attention: unavailable, get: unavailable, read: unavailable, create: unavailable, post: unavailable, archive: unavailable, restore: unavailable, readState: unavailable,
+            attention: unavailable, get: unavailable, read: unavailable, readBatch: unavailable, exactMessages: unavailable, create: unavailable, post: unavailable, archive: unavailable, restore: unavailable, readState: unavailable,
             participants: unavailable, setParticipantPolicy: unavailable, invite: unavailable, inviteExecutableParticipant: unavailable, removeParticipant: unavailable, leave: unavailable,
             getSettings: unavailable, setSettings: unavailable, mutateReaction: unavailable,
             transferOwner: unavailable, listGrants: unavailable, setGrant: unavailable, removeGrant: unavailable,

@@ -117,7 +117,7 @@ describe('UniversalSearchController keystroke descriptor stability', () => {
             <SelectionList
                 rootStep={{
                     id: 'test-highlights',
-                    virtualization: 'never',
+
                     sections: [{ kind: 'static', id: 'commands', options: [option] }],
                 }}
                 inputValue="model"

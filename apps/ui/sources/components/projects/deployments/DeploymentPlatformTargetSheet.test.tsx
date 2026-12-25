@@ -1379,7 +1379,7 @@ it('offers New Project in the non-card Railway editor New mode for a broker-only
       await act(async () => showDeploymentPlatformTargetSheet({
         name: 'Cedar Invoicing',
         environment: { id: 'env-railway-1', revision: 1, definition: { kind: 'repository' as const },
-          projectSourceId, repositoryBranch: 'main' },
+          projectSourceId },
         ownerAccountId: accountId,
         lifetime: context.accountLifetime,
         actions: createDeploymentActions(context.accountLifetime, projectSourceId),
@@ -1411,6 +1411,8 @@ it('offers New Project in the non-card Railway editor New mode for a broker-only
       await act(async () => projectName.props.onPatch({
         providerEnvironment: { kind: 'native', selection: { kind: 'newProject', projectName: 'Cedar Projects' } },
       }));
+      // This Project has no default branch and a saved environment carries no draft branch, so the person names it here.
+      await act(async () => fieldByPath('productionBranch')!.props.onPatch({ productionBranch: 'main' }));
       await waitForHomeGovernance(() => {
         expect(screen.findByTestId('project-deployments.platform.create')?.props.disabled).toBe(false);
       });
@@ -1797,9 +1799,10 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
       await waitForHomeGovernance(() => expect(choices('more-settings')).toHaveLength(1));
       expect(choices('regular-setup')).toHaveLength(0);
       const field = choices('more-settings')[0];
-      expect(field.props.input.providerEnvironment?.selection?.builds?.buildTokenChoice).toBeUndefined();
+      const providerEnvironment = field.props.input.providerEnvironment as Readonly<{ selection?: Readonly<{ builds?: Readonly<{ buildTokenChoice?: string }> }> }> | undefined;
+      expect(providerEnvironment?.selection?.builds?.buildTokenChoice).toBeUndefined();
       await act(async () => field.props.onPatch({ ...field.props.input, providerEnvironment: {
-        ...field.props.input.providerEnvironment, selection: { ...field.props.input.providerEnvironment.selection,
+        ...providerEnvironment, selection: { ...providerEnvironment?.selection,
           builds: { buildTokenChoice: 'b'.repeat(43) } },
       } }));
       await waitForHomeGovernance(() => expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'create',
@@ -1869,6 +1872,7 @@ it('reuses preloaded platforms in DeploymentPlatformTargetEditor without duplica
           platforms={preloaded}
           initialTargetKey={preloaded.state.status === 'ready' ? preloaded.state.targets[0]?.key : undefined}
           onPrepared={() => {}}
+          onApproval={() => {}}
           onClose={() => {}}
         />,
       );

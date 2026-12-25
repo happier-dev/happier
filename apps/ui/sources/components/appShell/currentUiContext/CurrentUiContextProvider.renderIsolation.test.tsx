@@ -96,7 +96,6 @@ describe('CurrentUiContextProvider root render isolation cost contract', () => {
             const [location, setLocation] = React.useState<CurrentRouteLocation>({
                 pathname: '/session/s0',
                 params: { id: 's0' },
-                segments: ['(app)', 'session', '[id]'],
             });
             setRoute = setLocation;
             const stableTree = React.useMemo(
@@ -156,7 +155,7 @@ describe('CurrentUiContextProvider root render isolation cost contract', () => {
 
             // Navigating to a distinct screen updates the published navigation snapshot immediately.
             await act(async () => {
-                setRoute({ pathname: '/settings', params: {}, segments: ['(app)', 'settings'] });
+                setRoute({ pathname: '/settings', params: {} });
             });
             expect(observerMetrics.providerContentRenders).toBe(0);
             expect(capturedReader!.readCurrentUiContext()?.navigation.screen).toBe('settings');

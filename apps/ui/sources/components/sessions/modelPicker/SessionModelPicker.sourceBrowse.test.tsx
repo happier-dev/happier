@@ -396,7 +396,8 @@ describe('SessionModelPicker source browsing', () => {
       favoriteEntries={savedFavorite ? [{ ref: exact, label: 'Saved Gateway favorite' }] : undefined}
       providerProjectionAuthoritative selected={null} onSelect={choose} />);
     const list = screen.findByType(SelectionList);
-    const rows = list.props.rootStep.sections.flatMap((section: import("@/components/ui/selectionList").SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : []);
+    const rows = (list.props.rootStep.sections as readonly import("@/components/ui/selectionList").SelectionListSectionDescriptor[])
+      .flatMap(section => section.kind === 'static' ? section.options : []);
     const offers = rows.filter(row => row.label === 'Vercel model');
     expect(offers.map(row => row.accessibilityLabel)).toHaveLength(2);
     const work = offers[1];

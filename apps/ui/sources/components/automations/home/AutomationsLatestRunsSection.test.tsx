@@ -67,9 +67,6 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
             isDataReady: true,
             // Row metrics read the reader's list density straight from the store's local settings.
             localSettings: { uiItemDensity: 'cozy' },
-            workflowRunsById: {},
-            workflowRunListWindows: {},
-            workflowRunInvocationsByRunId: {},
             ...createWorkflowRunsDomain(args as never),
             ...createAutomationsDomain(args),
         };
@@ -570,7 +567,7 @@ describe('Automations · Latest runs on Home', () => {
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
         const screen = await renderScreen(
             <PluginSurfaceFocusEligibilityProvider active>
-                <AutomationsLatestRunsSection layout="stack" />
+                <AutomationsLatestRunsSection />
             </PluginSurfaceFocusEligibilityProvider>,
         );
         await flushHookEffects({ cycles: 4 });
@@ -585,13 +582,13 @@ describe('Automations · Latest runs on Home', () => {
         // Hide and re-present Home: should call ensureAutomationsRead, NOT refreshAutomations again.
         await screen.update(
             <PluginSurfaceFocusEligibilityProvider active={false}>
-                <AutomationsLatestRunsSection layout="stack" />
+                <AutomationsLatestRunsSection />
             </PluginSurfaceFocusEligibilityProvider>,
         );
         await flushHookEffects({ cycles: 2 });
         await screen.update(
             <PluginSurfaceFocusEligibilityProvider active>
-                <AutomationsLatestRunsSection layout="stack" />
+                <AutomationsLatestRunsSection />
             </PluginSurfaceFocusEligibilityProvider>,
         );
         await flushHookEffects({ cycles: 4 });

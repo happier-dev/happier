@@ -45,6 +45,8 @@ import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artif
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -1353,8 +1355,8 @@ describe('ApprovalDetailScreen', () => {
     // The Run row as the Run list answers it: a pull request trigger is recorded as a conversation with its trigger.
     storage.getState().applyWorkflowRunListPage({ windowId: 'all', mode: 'replace', nextCursor: null, metadataByRunId: {},
       runs: [createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'account-1', origin: { kind: 'automation',
-        automationId: 'automation-1', cause: { kind: 'conversation', triggerId: 'trigger-1',
-          occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } })] });
+        automationId: 'automation-1', cause: { kind: 'conversation', triggerId: AutomationTriggerIdSchema.parse('trigger-1'),
+          occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs'), occurredAt: 1_800_000_000_000 } } })] });
     const { ApprovalReviewModal } = await import('./ApprovalReviewModal');
     const order: string[] = [];
     pushSpy.mockClear();
@@ -2089,7 +2091,7 @@ describe('ApprovalDetailScreen', () => {
     daemonReply = { ok: true, result: { status: 'rejected', execution } };
     const { Modal } = await import('@/modal');
 
-    expect(screen.findByTestId('approvals.automatic-checks:reason').props.children).toBe(t('workflows.contentUnavailable'));
+    expect(screen.findByTestId('approvals.automatic-checks:reason')?.props.children).toBe(t('workflows.contentUnavailable'));
     expect(screen.findByTestId('approvals.cancel')).toBeNull();
     expect(screen.findByTestId('approvals.session-consent')).toBeNull();
     await screen.pressByTestIdAsync('approvals.reject');
@@ -2098,7 +2100,7 @@ describe('ApprovalDetailScreen', () => {
     expect(approvalStatus(screen)).toBe(t('approvals.status.rejected'));
     expect(screen.findByTestId('approvals.automatic-checks:override')).toBeNull();
     expect(screen.findByTestId('approvals.automatic-checks:refused')).not.toBeNull();
-    expect(screen.findByTestId('approvals.automatic-checks:reason').props.children).toBe(t('workflows.contentUnavailable'));
+    expect(screen.findByTestId('approvals.automatic-checks:reason')?.props.children).toBe(t('workflows.contentUnavailable'));
   });
 
   it.each(['decision refusal', 'unconfirmed execution receipt', 'stale refusal'] as const)(
@@ -2195,7 +2197,7 @@ describe('ApprovalDetailScreen', () => {
       ...approvedFixtureLifecycle(artifact.body, executedAtMs), execution });
     const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
     const { registerPendingNavigationRuntime } = await import('@/activity/source/pendingNavigationRuntime');
-    const moveOn = vi.fn(async () => ({ status: 'empty' as const }));
+    const moveOn = vi.fn(async () => ({ status: 'none' as const }));
     onTestFinished(registerPendingNavigationRuntime(moveOn));
     const screen = await renderScreen(<InboxItemDetail needsYou onClose={() => {}}
       focus={{ kind: 'approval', id: artifact.id, serverId: '' }} />);
@@ -3140,7 +3142,7 @@ describe('ApprovalDetailScreen', () => {
 
   it('loads the Account roster for a cached settled requester-bound detail hosted outside the native navigator', async () => {
     const openArtifact = await createRequesterTargetApprovalArtifact('another-requester');
-    const open = TargetActionApprovalRequestV1Schema.parse(JSON.parse(openArtifact.body));
+    const open = TargetActionApprovalRequestV1Schema.parse(JSON.parse(openArtifact.body!));
     const settled = TargetActionApprovalRequestV1Schema.parse({
       ...open,
       status: 'executed',

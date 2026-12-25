@@ -294,7 +294,7 @@ const initialStorageState = storage.getState();
 beforeEach(() => {
     writeShellColumnVisibility('navigation', true);
     storage.setState({ ...initialStorageState, localSettings: { ...initialStorageState.localSettings,
-        sidebarWidthPx: 320, navigationPresentation: 'rail' } }, true);
+        navigationPresentation: 'rail' } }, true);
 });
 afterEach(async () => {
     hoistedState.isDesktopHost = false;
@@ -448,7 +448,7 @@ describe('SidebarNavigator real sidebar render stability', () => {
             <WorkspaceNavigationProvider value={inactive} routePathname={pathname}><SidebarNavigator /></WorkspaceNavigationProvider>
         </MainAppTabStateProvider></AppPaneProvider>;
         const screen = await renderScreen(render('/'));
-        const sessions = () => screen.tree.root.findAll(node => node.type === 'MainView').map(node => node.props.mount);
+        const sessions = () => screen.tree.root.findAll(node => String(node.type) === 'MainView').map(node => node.props.mount);
         const columnHidden = () => [screen.findHostByTestId('navigation-sidebar')?.props.style].flat(Infinity as 1)
             .some((style: { display?: string } | null | undefined) => style?.display === 'none');
         const mounted = sessions();
@@ -527,7 +527,7 @@ describe('SidebarNavigator real sidebar render stability', () => {
             <WorkspaceNavigationProvider value={inactive} routePathname={pathname}><SidebarNavigator /></WorkspaceNavigationProvider>
         </MainAppTabStateProvider></AppPaneProvider>;
         const screen = await renderScreen(render('/'));
-        const sessions = () => screen.tree.root.findAll(node => node.type === 'MainView').map(node => node.props.mount);
+        const sessions = () => screen.tree.root.findAll(node => String(node.type) === 'MainView').map(node => node.props.mount);
         const list = () => screen.findByTestId('main-view')!;
         const mounted = sessions();
         expect(mounted).toHaveLength(1);

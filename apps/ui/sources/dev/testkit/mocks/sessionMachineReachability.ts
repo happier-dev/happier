@@ -19,6 +19,7 @@ export function createReachableSessionMachineReachability(): SessionMachineReach
         machineRpcTargetAvailable: true,
         machineReachability: 'reachable',
         machineLastSeenAt: null,
+        machinePower: null,
     };
 }
 

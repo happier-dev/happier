@@ -866,7 +866,7 @@ describe('mounted current-context descendant commands', () => {
             occurredAt: 1, coverage: 'live', sourceRevision: 1 } as const;
         let automation: ReturnType<typeof useWorkflowEventIntents> | undefined;
         function EventControl() {
-            automation = useWorkflowEventIntents({ fact: event, title: 'Session started', subtitle: null, glyph: 'pulse',
+            automation = useWorkflowEventIntents({ fact: event, title: 'Session started', subtitle: null, glyph: 'pulse', agentId: null, rowTitle: null,
                 needsYou: false, lines: [], open: null, runsStarted: [] }, true);
             // The command owner constructs the builder intent; its separate renderer is covered by the P04 journey.
             return null;
@@ -1147,13 +1147,13 @@ describe('mounted current-context descendant commands', () => {
         expect(reader!.readCurrentUiContext()!.commands).toEqual([]);
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, { surface: 'agent' })).toMatchObject({ ok: false });
         await act(async () => { Modal.hide(foregroundId); });
-        router.navigate.mockClear();
+        vi.mocked(router.navigate).mockClear();
         await act(async () => { expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, { surface: 'agent' })).toMatchObject({ ok: true }); });
-        expect(router.navigate.mock.calls.map(([href]) => href)).toEqual(['/plugins/bots']);
+        expect(vi.mocked(router.navigate).mock.calls.map(([href]) => href)).toEqual(['/plugins/bots']);
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, { surface: 'agent' })).toMatchObject({ ok: false });
         await act(async () => { show!(); });
         await screen.pressByTestIdAsync('phone-from-template');
-        expect(router.navigate.mock.calls.map(([href]) => href)).toEqual(['/plugins/bots', '/plugins/bots']);
+        expect(vi.mocked(router.navigate).mock.calls.map(([href]) => href)).toEqual(['/plugins/bots', '/plugins/bots']);
         await act(async () => { Modal.hideAll(); });
         expect(reader!.readCurrentUiContext()!.commands.map(candidate => candidate.title)).toContain('background details');
     });

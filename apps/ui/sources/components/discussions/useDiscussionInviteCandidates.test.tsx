@@ -57,7 +57,9 @@ describe('Discussion Invite source composition', () => {
             people: { title: 'People', chosen, onChoose: () => undefined } }));
         const section = hook.getCurrent().peopleSection;
         if (section?.kind !== 'dynamic') throw new Error('expected the People section');
-        const { options } = await act(async () => section.resolve('', new AbortController().signal));
+        const resolving = section.resolve('', new AbortController().signal);
+        await act(async () => { await resolving; });
+        const { options } = await resolving;
         expect(options.map(option => option.id)).toEqual(['account:chosen', 'account:teammate']);
     });
     it('keeps the chosen directory person named after clearing search, within the captured Home', async () => {

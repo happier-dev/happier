@@ -765,7 +765,7 @@ describe('saved output restoration', () => {
         await act(async () => setPresented(true));
         expect.soft(boundary.runReads).toEqual(['reading-run']);
 
-        const running = boundary.runs['reading-run']!.run;
+        const running = ExecutionRunGetResponseSchema.parse(boundary.runs['reading-run']).run;
         boundary.runs['reading-run'] = ExecutionRunGetResponseSchema.parse({ run: {
             ...running, status: 'succeeded', finishedAtMs: 2,
             lifecycle: { v: 1, state: 'unavailable' },

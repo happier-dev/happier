@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { MemoryScopeTargetV1 } from '@happier-dev/protocol/actions/executor/types';
 import {
   MEMORY_ARCHIVE_TOPIC_TITLE_V1,
@@ -516,9 +516,9 @@ it('restores the Memory rail width beside an admitted fact', async () => {
     index: [fact('one', 'Verify signatures.')],
     topics: [],
   });
-  storage
-    .getState()
-    .applyLocalSettings({ collectionRailWidthsV1: { memory: 350 } });
+  const { writeCollectionRailWidth } = await import('@/sync/domains/state/paneGeometryUiState');
+  writeCollectionRailWidth('memory', 350);
+  onTestFinished(() => writeCollectionRailWidth('memory', null));
   const screen = await renderScreen(
     <InjectedAuthProvider credentials={connection.credentials}>
       <MemoryDocumentScreen

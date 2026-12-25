@@ -25,8 +25,8 @@ afterEach(async () => { standardCleanup(); await account.reset(); });
 it('selects an eligible personal account through the public chooser and native host', async () => {
     await account.restore({ currentAccount: true, features: createRootLayoutFeaturesResponse({
         features: { connectedServices: { enabled: true }, plugins: { enabled: true,
-            ui: { enabled: true, reactNativeBundles: { enabled: true } } } },
-        capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+            ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } },
+        capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
     }) });
     const service = { pluginId: 'com.acme.review', localId: 'account' };
     const accountId = '35f1d8ec-633c-4bda-9e0d-7055ac95b8af';
@@ -46,6 +46,8 @@ it('selects an eligible personal account through the public chooser and native h
     installConnectedAccountDescriptorProjection({ scopeKey: 'public-personal-review', status: 'ready',
         descriptors: [descriptor], conflicts: [], errorReason: null });
     const onChange = vi.fn();
+    // The host loads the chooser when a plugin first draws one; this journey starts with it loaded.
+    await import('./PluginConnectedAccountPurposeTargetChooser');
     const screen = await renderScreen(<ModalProvider><PluginUiHostPresentationScope
         environment={projectHappierUiEnvironment(createSurfaceContextFixture())}
         presentationHost={createPluginUiPrivatePresentationHost(undefined)}>

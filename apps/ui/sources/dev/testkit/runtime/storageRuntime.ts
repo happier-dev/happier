@@ -8,6 +8,7 @@ import { localSettingsDefaults, type LocalSettings } from '@/sync/domains/settin
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { createReducer } from "@happier-dev/session-core/reducer";
 import type { StorageState } from '@/sync/store/types';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { publishSessionListBotSelection } from '@/sync/store/domains/sessionListBotSelection';
 import { readCurrentProjectAccountRows, readProjectWorkspaceRefs, EMPTY_PROJECT_ORGANIZATIONS, EMPTY_WORKSPACE_RELATIONSHIPS, EMPTY_PINNED_WORKSPACE_REF_IDS } from '@/sync/store/domains/projectAccountRows';
@@ -465,7 +466,7 @@ export function createStorageModuleStub<TOverrides extends object>(
         useMachineListByServerId: () => ({}),
         useMachineListStatusByServerId: () => ({}),
         useMachineListForServer: () => null,
-        useMachineListForServerSelection: <T,>(_serverId: string, select: (machines: readonly never[]) => T): T => select([]),
+        useMachineListForServerSelection: <T,>(_serverId: string | null, select: (machines: readonly Machine[]) => T): T => select([]),
         useMachineListStatusForServer: () => 'idle' as const,
         useIsMachineListSettled: () => false,
         useIsActiveMachineListSettled: () => true,

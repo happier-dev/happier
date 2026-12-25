@@ -134,8 +134,8 @@ describe('DeployFlowSceneSpecimen', () => {
       );
     }
     const lookedAfterDropdown = lookedAfterField.findByType(Dropdown);
-    const homeGroup = (lookedAfterDropdown.props.groups as Array<{ id: string; items: Array<{ id: string; price?: string }> }>)
-      .find((group) => group.id === 'home');
+    const homeGroup = lookedAfterDropdown.props.groups
+      ?.find((group) => group.id === 'home');
     const homeItem = homeGroup?.items.find((item) => item.id === 'home');
     expect(homeItem?.price).toBe('+$4/mo');
     expect(homeItem?.price).not.toBe('$12/mo');

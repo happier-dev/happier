@@ -39,7 +39,7 @@ afterEach(async () => { await standardCleanup(); await account.reset(); });
 
 it('derives saved-row usage from isolated Agent declarations and retires its fixture under the app modal host', async () => {
     const scope = await account.restore({ machines: [], currentAccount: true, features: createRootLayoutFeaturesResponse({
-        capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+        capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
     }) });
     const lifetime = captureActiveServerAccountScopeLifetime();
     const existing = new Map(PROJECTION_CACHE);

@@ -1026,7 +1026,7 @@ describe('plugin app page host route (EU-5b)', () => {
                 pathname={route} focused={visible} visible={visible} navigation={navigation}><ReturnProbe />{children}</DestinationInstanceHost>,
         });
         const shellProjectionFor = (machineId: string) => coldActions
-            ? { ...projectionFor(machineId), actionsById: {} }
+            ? { ...(projectionFor(machineId) as object), actionsById: {} }
             : projectionFor(machineId);
         const model = composeAppProjection(shellProjectionFor(fallback.id), 'server-1', shellProjectionFor(addressed.id));
         const screen = await renderScreen(render(model));
@@ -1109,7 +1109,7 @@ describe('plugin app page host route (EU-5b)', () => {
             const context = readRenderContext();
             expect(context.surface.machineConnectionPending).toBe(false);
             if (ready) expect(targetedContributionsReadMock.mock.calls.map(([target]) => target)).toContain(addressed.id);
-            expect(context.surface.machineExecutionReady, JSON.stringify({ origin: context.surface.executionOrigin,
+            expect(context.surface.machineExecutionReady, JSON.stringify({
                 projectionRequests: contributionProjectionDescribeMock.mock.calls.map(([id]) => id),
                 endpointStatus: storage.getState().endpointStatus,
             })).toBe(ready);

@@ -121,7 +121,7 @@ it('suspends inspection of a retained Session until its mounted Account binding 
         demanded: false, sessionId: 'session-1', machine: { machineId: 'machine-1', serverId: account.home.id,
             connectionGeneration: 1, daemonGeneration: 1 },
         machinePresence: 'online', targetSelections: [selection],
-    }), { initialProps: inspectionAccountScope() });
+    }), { initialProps: inspectionAccountScope() as ReturnType<typeof inspectionAccountScope> | null });
     await hook.rerender(null);
     expect(await hook.getCurrent().request(selection)).toMatchObject({ status: 'indeterminate' });
     expect(transport.calls).toHaveLength(0);

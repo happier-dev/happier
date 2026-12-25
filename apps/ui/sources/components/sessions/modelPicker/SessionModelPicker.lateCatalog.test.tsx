@@ -3,6 +3,7 @@
  * DeepSeek source; the Machine catalog answered a moment later and ten Built-in rows landed above DeepSeek, so a
  * press aimed at a DeepSeek model chose a Built-in one.
  */
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -62,7 +63,8 @@ const machineCatalog = [
   })),
 ];
 const optionId = (modelId: string, connectionId: string | null = null) =>
-  `model-picker-overlay-option:${sessionModelSelectionKey({ agentTargetKey: AGENT, providerConnectionId: connectionId, modelId })}`;
+  `model-picker-overlay-option:${sessionModelSelectionKey({ agentTargetKey: AGENT,
+    providerConnectionId: connectionId && ProviderConnectionIdSchema.parse(connectionId), modelId })}`;
 const flash = optionId('deepseek-v4.1-flash', 'pc_deepseek');
 
 function picker(

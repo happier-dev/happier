@@ -21,7 +21,7 @@ import {
 import type { ActiveSuggestionsHandler } from './useActiveSuggestions';
 import type { AutocompleteSuggestion } from './autocompleteTypes';
 import type { SkillComposerSource } from '@/sync/domains/skills/skillComposerGroups';
-import type { ComposerSuggestionTrigger } from './composerSuggestionGrammar';
+import type { ComposerReferenceTriggerV1 } from '@happier-dev/protocol/plugins/contributions/composer-reference-providers';
 
 /**
  * The composer suggestion picker, wired the way a host wires it.
@@ -98,7 +98,7 @@ function file(fullPath: string): FileItem {
     } as FileItem;
 }
 
-function composerReferenceHost(triggers: ComposerSuggestionTrigger[] = ['@']): ComposerReferenceSearchHost {
+function composerReferenceHost(triggers: ComposerReferenceTriggerV1[] = ['@']): ComposerReferenceSearchHost {
     const projection: PluginProjectionV2 = {
         v: 2,
         generation: 7,
@@ -300,7 +300,7 @@ describe('composer suggestion picker — host wiring', () => {
             query: '$project', host, actions, skills: skillSource,
         };
         const hook = await renderHook((props: typeof initialProps) => {
-            const source = useSessionComposerSuggestions({ sessionId: SESSION_ID, kinds: SESSION_COMPOSER_SUGGESTION_KINDS,
+            const source = useSessionComposerSuggestions({ sessionId: SESSION_ID, accountLifetime: null, kinds: SESSION_COMPOSER_SUGGESTION_KINDS,
                 composerReferenceHost: props.host, actionController: props.actions, skillSource: props.skills });
             return useActiveSuggestions(props.query, source);
         }, { initialProps });

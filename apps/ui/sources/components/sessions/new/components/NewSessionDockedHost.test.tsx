@@ -136,7 +136,7 @@ it('queues the composer preload only after the launch curtain leaves', async () 
   const { startTestLaunchCurtain } = await import('@/dev/testkit/harness/launchCurtainHarness');
   const { NewSessionScreenEntry } = await import('../NewSessionScreenEntry');
   const curtain = startTestLaunchCurtain();
-  const preload = vi.spyOn(NewSessionScreenEntry, 'preload').mockImplementation(() => {});
+  const preload = vi.spyOn(NewSessionScreenEntry, 'preload').mockResolvedValue(true);
   const queueIdle = vi.fn<(callback: IdleRequestCallback) => number>(() => 1);
   vi.stubGlobal('requestIdleCallback', queueIdle);
   vi.stubGlobal('cancelIdleCallback', () => {});
@@ -1039,7 +1039,7 @@ describe('web shell Docked composer', () => {
     let setLocation!: React.Dispatch<React.SetStateAction<ReturnType<typeof readCurrentRouteLocation> | null>>;
     const MemoJourney = React.memo(Journey);
     function RouteHarness() {
-      const [location, setLoc] = React.useState(() => readCurrentRouteLocation('/', {}));
+      const [location, setLoc] = React.useState<ReturnType<typeof readCurrentRouteLocation> | null>(() => readCurrentRouteLocation('/', {}));
       setLocation = setLoc;
       return (
         <CurrentRouteLocationProvider value={location}>

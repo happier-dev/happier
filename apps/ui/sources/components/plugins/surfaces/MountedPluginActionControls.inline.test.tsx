@@ -83,7 +83,7 @@ describe('host Action control placement in a same-realm author tree', () => {
       handleRequest: host.handleRequest, installedMethods: [...host.admissionMethods], isCurrent: () => true });
     const onSettled = vi.fn();
     const screen = await renderScreen(
-      <PluginHostApiProvider hostApi={adapter.api} surfaceActivity={{ active: true }}>
+      <PluginHostApiProvider hostApi={adapter.api}>
         <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context)}
           presentationHost={createMountedPluginUiPresentationHost(undefined, { actionControls: controls })}>
           <Action.Control action={action} title="Apply to Production" reviewedInput={reviewed}

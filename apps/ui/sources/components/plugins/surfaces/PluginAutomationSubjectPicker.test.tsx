@@ -102,7 +102,7 @@ it('retires closed demand and replaced targets, and never substitutes an Account
 it('settles the plugin subject picker when a live Machine mount has no Account lifetime', async () => {
     const screen = await renderScreen(<PluginAutomationSubjectPicker value={null}
         kind={{ kind: 'plugin', pluginId: 'happier.github', subjectKindId: 'issue' }}
-        target={{ kind: 'machine', machineId: 'plugin-machine' }} accountLifetime={null}
+        target={{ kind: 'machine', serverId: 'plugin-home', machineId: 'plugin-machine' }} accountLifetime={null}
         isCurrent={() => true} onChange={vi.fn()} testID="target-picker" />);
     try {
         const menu = () => screen.findByType(DropdownMenu);

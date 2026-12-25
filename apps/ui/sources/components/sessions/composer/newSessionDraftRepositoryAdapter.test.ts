@@ -1131,7 +1131,9 @@ describe('newSessionDraftRepositoryAdapter', () => {
 
         // Another device receives only the synchronized fields, not this device's local choices.
         const automation = cataloguedNewSessionAuthoring(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId }))?.automation?.value;
-        writeNewSessionDraft({ scope, draftId: 'synced-automation-draft', patch: { authoring: { automation } }, materializationIntent: 'userEdit' });
+        writeNewSessionDraft({ scope, draftId: 'synced-automation-draft', patch: { authoring: {
+            automation: automation as NonNullable<Parameters<typeof writeNewSessionDraft>[0]['patch']['authoring']>['automation'],
+        } }, materializationIntent: 'userEdit' });
         const received = readNewSessionDraftFromRepository({ scope, draftId: 'synced-automation-draft' });
         expect(received).toMatchObject({ entryIntent: 'session',
             automationDraft: { enabled: true, triggers: automationDraft.triggers } });

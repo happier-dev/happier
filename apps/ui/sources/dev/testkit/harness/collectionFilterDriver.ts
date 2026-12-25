@@ -8,7 +8,7 @@ import {
     type CollectionFilter,
 } from '@happier-dev/plugin-ui/components';
 
-const LABELS = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+const LABELS = buildCollectionConditionEditorLabels((key, fallback) => fallback ?? key);
 
 /**
  * A list's one filter (`CollectionFilter`) as its mounted menu trigger builds it (`…-filter-open`, the funnel, the

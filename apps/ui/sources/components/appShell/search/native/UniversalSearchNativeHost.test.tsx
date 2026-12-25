@@ -102,7 +102,7 @@ describe('UniversalSearchNativeHost', () => {
         onTestFinished(() => { Object.assign(theme, { surfaces: previousSurfaces }); });
         const screen = await renderScreen(<>
             <RoundButton testID="ordinary-native-button" title="Continue" onPress={() => {}} />
-            <FieldTextInput testID="ordinary-native-input" value="" onChangeText={() => {}} />
+            <FieldTextInput testID="ordinary-native-input" accessibilityLabel="Name" value="" onChangeText={() => {}} />
             <UniversalSearchNativeHost rootStep={makeStep()} query="theme" onChangeQuery={() => {}}
                 onSelect={() => {}} onRequestClose={() => {}} dynamicSectionCache={createDefaultDynamicSectionCache()} />
         </>);

@@ -101,7 +101,7 @@ it('names the plugin Event and its check in approval details and the generated I
     expect(title).toContain(when.value);
 });
 
-it.each([WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID])('reads %s as its trigger summary', actionId => {
+it.each([WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID] as const)('reads %s as its trigger summary', actionId => {
     const trigger = { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1795166538066 } } as const;
     const actionArgs = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
         ? { workflow: 'builtin:review-and-converge', project: { machineId: 'raw-machine-id', directory: '/workspace' },

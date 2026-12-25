@@ -1389,9 +1389,9 @@ describe('CurrentUiContextProvider', () => {
             // Reverse-dispatched Side Chat action from Home A is refused with client_not_available.
             const port = createCurrentUiContextVoiceToolPort({
                 reader: reader!,
-                surface: 'agent',
-                navigate: vi.fn(),
-                openPluginSurface: vi.fn(),
+                invocationSurface: 'agent',
+                readProjection: () => null,
+                readNavigationBinding: () => null,
             });
             const homeAContext = {
                 surface: 'agent' as const,

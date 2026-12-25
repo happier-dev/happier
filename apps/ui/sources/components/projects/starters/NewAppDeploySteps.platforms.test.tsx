@@ -214,7 +214,7 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       const lastUsed = `${pluginId}/alpha`;
       rememberDeployTargetLastUsed(account.accountLifetime.scope, lastUsed);
       expect(readDeployTargetLastUsed(account.accountLifetime.scope)).toBe(lastUsed);
-      let latestFrame: import('@/components/projects/deployments/DeploymentEnvironmentDraft').DeploymentDraftFrame | null = null;
+      let latestFrame = null as import('@/components/projects/deployments/DeploymentEnvironmentDraft').DeploymentDraftFrame | null;
       const screen = await renderScreen(<NewAppDeploySteps setupActive={false} serverId={serverId}
         source={{ kind: 'repository', projectSourceId: 'source-app' }}
         machineId="runtime" phone={false} steps={{ onFrame: (frame) => { latestFrame = frame; }, onExit: () => {} }} onLeave={() => {}} />);

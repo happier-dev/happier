@@ -7,7 +7,6 @@ import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plu
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
-import { EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY } from '@/sync/domains/skills/pluginSkillSourceIdentity';
 import {
     AppShellPluginUiProjectionValueProvider,
     type AppShellPluginUiProjectionValue,
@@ -25,10 +24,7 @@ function createProjectionValue(
     return Object.freeze({
         pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION,
         pluginBrowserProjection: null,
-        skillSourceIdentity: EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY,
-        mountedActionProjections: new Map(),
-        connectedAccountProjection: null,
-        connectedAccountPurposes: [],
+        mountedActionProjections: [],
         phase: 'ready' as const,
         interactionEnabled: true,
         machineId: 'machine-1',
@@ -120,7 +116,7 @@ describe('PluginSurfaceHost activation subscription locality', () => {
             setValue(prev => ({
                 ...prev,
                 clientExecutableActivation: { status: 'ready' },
-                mountedActionProjections: new Map(),
+                mountedActionProjections: [],
             }));
         });
 

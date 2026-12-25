@@ -2060,7 +2060,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
                 const detail = { ...stored, runtimeTargetLink: null, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
                 try {
                     await screen.update(<ItemList><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-                        definitionDocument={{ document: '', change: () => {} }}
+                        definitionDocument={{ document: '', changed: false, change: () => {} }}
                         lifetime={lifetime} demand={{ mounted: true, visible: true, focused: true }}
                         machineName={id => id} environmentTitle={() => null} /></ItemList>);
                     const testId = 'project-deployments.environment.settings.checks-alerts.saved.http-2';
