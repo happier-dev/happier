@@ -224,7 +224,7 @@ test('QA browser refuses an unconfigured browser pool before launching a browser
     targets: [], runtimePlacement: { daemon: { mode: 'local' } }, commandExecution: { mode: 'local' } }));
   const result = await runRaw(['browser', 'start', 'lane', '--stack=agent-qa-browser'], root);
   assert.equal(result.code, 1);
-  assert.match(result.stderr, /no QA browser host.*controller-local browser fallback is disabled/);
+  assert.match(result.stderr, /none of the QA browser hosts .* is among the hosts listed for it: no hosts at all/);
 });
 
 test('GPU QA browser requires an explicit configured target before any browser allocation', async t => {
@@ -248,12 +248,7 @@ test('QA browser keeps worker failure diagnostics on stderr without polluting re
   const root = await mkdtemp(join(tmpdir(), 'hstack-qa-browser-error-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repoDir = join(root, 'repo');
-  const executorPath = join(repoDir, 'apps', 'stack', 'bin', 'hstack-exec');
-  await mkdir(join(repoDir, 'apps', 'stack', 'bin'), { recursive: true });
-  // Native host observation is an external process boundary. Keep the browser
-  // pool selection and worker command/error projection real beneath it.
-  await writeFile(executorPath, '#!/bin/sh\nprintf \'HSTACK_QA_HOST={"platform":"linux","arch":"x64","remote":true,"unreservedMemoryKiB":16777216}\\n\'\n');
-  await chmod(executorPath, 0o755);
+  await mkdir(repoDir);
   await mkdir(join(root, 'agent-qa-browser'), { recursive: true });
   await writeFile(join(root, 'agent-qa-browser', 'dev-targets.json'), JSON.stringify({ version: 3,
     targets: ['linux', 'nl1'].map(name => ({ name, platform: 'posix', ssh: 'fixture-worker', repoDir: '/fixture/repo', cliHomeDir: '/fixture/home' })),
@@ -261,10 +256,10 @@ test('QA browser keeps worker failure diagnostics on stderr without polluting re
   await writeFile(join(root, 'agent-qa-browser', 'env'), 'HAPPIER_STACK_QA_DAEMON_TARGETS=nl1\nHAPPIER_STACK_QA_BROWSER_TARGETS=linux\n');
   const { binDir } = writeFakeBin({ root, name: 'mutagen', content:
     '#!/bin/sh\nif [ "$1 $2" = "sync list" ]; then case "$*" in *json*) printf \'[{"name":"happier-linux","paused":false,"status":"watching","successfulCycles":1,"alpha":{"connected":true,"scanned":true},"beta":{"connected":true,"scanned":true}}]\\n\' ;; *) printf "happier-linux|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|1|ok|0|0\\n" ;; esac; fi\n' });
-  // SSH is the external process boundary; retain the real command, executor,
-  // source-sync barrier, readiness parser, and error projection beneath it.
+  // SSH is the external process boundary: the host tells its platform and free
+  // memory. The real command, host choice, readiness parser and error text run beneath it.
   writeFakeBin({ root, name: 'ssh', content:
-    '#!/bin/sh\ncase "$*" in *qa_browser.mjs*) echo "No usable sandbox!" >&2; echo "browser launch diagnostic"; exit 1;; esac\nexit 0\n' });
+    '#!/bin/sh\ncase "$*" in *qa_browser.mjs*) echo "No usable sandbox!" >&2; echo "browser launch diagnostic"; exit 1;; *"uname -sm"*) printf "Linux x86_64\\n16777216\\n";; esac\nexit 0\n' });
   const result = await runRaw(['browser', 'start', 'lane', '--stack=agent-qa-browser', '--url=http://localhost:19364'], root,
     { PATH: `${binDir}:${process.env.PATH}`, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_STACK_QA_DAEMON_TARGETS: 'launcher-pool' });
   assert.equal(result.code, 1);
@@ -272,8 +267,9 @@ test('QA browser keeps worker failure diagnostics on stderr without polluting re
   assert.match(result.stderr, /No usable sandbox!/);
   assert.match(result.stderr, /browser launch diagnostic/);
 
-  // An unavailable SSH host must fail closed even from the package cwd.
-  writeFakeBin({ root, name: 'ssh', content: '#!/bin/sh\nexit 255\n' });
+  // A host that answers and is then gone must fail closed even from the package cwd.
+  writeFakeBin({ root, name: 'ssh', content:
+    '#!/bin/sh\ncase "$*" in *"uname -sm"*) printf "Linux x86_64\\n16777216\\n"; exit 0;; esac\nexit 255\n' });
   writeFakeBin({ root, name: 'agent-browser', content:
     '#!/bin/sh\ncase "$*" in *about:blank*) echo "fixture Chromium launch refused" >&2; exit 1;; esac\nexit 0\n' });
   const local = await runRaw(['browser', 'start', 'lane', '--stack=agent-qa-browser', '--url=http://localhost:19364'], root,
@@ -989,7 +985,7 @@ test('a remote Stack can borrow the routing producer’s mirror of its private c
   const { ensureDevTargetSyncProject } = await import('./utils/dev_targets/sync_project.mjs');
   const placement = await resolveControlledRuntimePlacement({ stackName, sourceDir, env }, {
     runCaptureResult: async () => ({
-      ok: true, out: 'HSTACK_QA_HOST={"remote":true,"platform":"linux","arch":"x64"}', err: '',
+      ok: true, out: 'Linux x86_64\n16777216\n', err: '',
     }),
   });
   const input = {
