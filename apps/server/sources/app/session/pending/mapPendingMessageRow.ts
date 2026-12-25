@@ -93,14 +93,19 @@ export type PendingMessageRowRaw = {
     authorAccountId: string | null;
 };
 
+/** How a person's own wait for the answer ended before an Agent took the input. An Agent's, a Workflow's or a Discussion's stays theirs. */
+export function readEndedPersonalWait(replyProgress: unknown): 'failed' | 'cancelled' | null {
+    const progress = getReplyProgressSchema().safeParse(replyProgress).data;
+    if (progress?.mode !== 'wait' || progress.acceptedTurnId || progress.workflow || progress.sourceSession || progress.discussion) return null;
+    const ended = progress.outcome?.kind;
+    return ended === 'failed' || ended === 'cancelled' ? ended : null;
+}
+
 /** Shared with Send as new admission. A terminal standalone reply stays on the original. */
 export function projectPendingDeliveryRecovery(status: PendingDeliveryStatusV1, replyProgress: unknown): PendingDeliveryRecoveryV1 {
     if (status.status !== 'blocked' || !isPendingDeliveryProviderEffectPossibleV1(status)) return { canSendAsNew: false };
     if (replyProgress === null) return { canSendAsNew: true };
-    if (status.reason !== 'team_access_removed') return { canSendAsNew: false };
-    const progress = getReplyProgressSchema().safeParse(replyProgress).data;
-    return { canSendAsNew: progress?.mode === 'wait' && progress.outcome?.kind === 'failed'
-        && !progress.acceptedTurnId && !progress.workflow && !progress.sourceSession && !progress.discussion };
+    return { canSendAsNew: status.reason === 'team_access_removed' && readEndedPersonalWait(replyProgress) === 'failed' };
 }
 
 export function readPendingMessageActionAndDeliveryStatus(

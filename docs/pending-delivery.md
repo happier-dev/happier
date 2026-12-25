@@ -1276,6 +1276,10 @@ The server derives this eligibility from the same reply-custody fact checked by
 the recovery mutation, without exposing reply progress. An absent or malformed
 projection supplies no Send as new eligibility.
 
+Re-queue under "Not sent" also takes a message its sender waited on (`send --wait`). The wait ended with the
+discard, and its sender was told so; the row keeps that ended reply progress, because the sealed request still names the wait. An input whose answer belongs to
+an Agent, a Workflow or a Discussion can't be queued again (`readEndedPersonalWait`).
+
 Session Follow originals also re-enter Pending's settlement owner before a
 provider effect. The existing Follow owner checks the original's current
 relations and rules, including the exact manager attachment. A removed or

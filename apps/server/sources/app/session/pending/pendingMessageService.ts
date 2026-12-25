@@ -30,7 +30,7 @@ import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/rec
 import { readPendingQueueCountsInTx } from "@/app/session/pending/materializeNextPendingMessage";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
 import { buildVisiblePendingDiscardedWhere } from './pendingQueueVisibility';
-import { mapPendingMessageRow, projectPendingDeliveryRecovery } from "@/app/session/pending/mapPendingMessageRow";
+import { mapPendingMessageRow, projectPendingDeliveryRecovery, readEndedPersonalWait } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type MachineDriveCaller, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import {
@@ -5645,7 +5645,9 @@ export async function restorePendingMessage(params: {
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, replyProgress: true },
             });
             if (!existing || isPendingDeliveryRetainedResolutionV1(existing)) return { ok: false, error: "not-found" } as const;
-            if (existing.replyProgress !== null && existing.status === 'discarded') return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            if (existing.replyProgress !== null && existing.status === 'discarded' && !readEndedPersonalWait(existing.replyProgress)) {
+                return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            }
             if (existing.status === "discarded" && isPendingDeliveryArchivedUncertaintyReasonV1(existing.discardedReason)) {
                 return { ok: false, error: "delivery-settlement-conflict" } as const;
             }

@@ -284,15 +284,23 @@ describe("pendingMessageService (shared sessions)", () => {
             else expect(row.replyProgress).toBeNull();
             const listed = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/pending?includeDiscarded=true`, headers: { 'x-test-user-id': owner.id } });
             expect(listed.json()).toMatchObject({ pending: [ { failure: { code: 'resume_failed', errorDetail } } ] });
-            if (!observeReply) {
-                expect(await restorePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId }))
-                    .toMatchObject({ ok: true, pendingCount: 1 });
-                const restored = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
-                expect(restored.deliveryFailure).toBeNull();
-                const refreshed = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/pending?includeDiscarded=true`, headers: { 'x-test-user-id': owner.id } });
-                expect(refreshed.json().pending[0]).not.toHaveProperty('failure');
-            }
+            expect(await restorePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId }))
+                .toMatchObject({ ok: true, pendingCount: 1 });
+            expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
+                .toMatchObject({ status: 'queued', deliveryFailure: null });
+            const refreshed = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/pending?includeDiscarded=true`, headers: { 'x-test-user-id': owner.id } });
+            expect(refreshed.json().pending[0]).not.toHaveProperty('failure');
         });
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        const input = { actorUserId: owner.id, sessionId: session.id, publisherAuthority };
+        expect(await materializeNextPendingMessage(input)).toMatchObject({ ok: true, didMaterialize: true });
+        // The sealed message still names the wait, so the computer settles it with that.
+        expect(await settlePendingInputAdmission({ ...input, localId, decision: { kind: 'admit', finalContent: { t: 'encrypted', c: 'admitted' },
+            ...(observeReply ? { validation: { reply: { mode: 'wait' as const } } } : {}) } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(await resolveAcceptedPendingDelivery({ ...input, localId })).toMatchObject({ ok: true, didResolve: true });
+        // The sender was already told that it failed; the later delivery doesn't rewrite that.
+        if (observeReply) expect((await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } })).replyProgress)
+            .toMatchObject({ outcome: { kind: 'failed' } });
     });
 
     it('does not settle a refused resume over an input already claimed by a runner', async () => {
