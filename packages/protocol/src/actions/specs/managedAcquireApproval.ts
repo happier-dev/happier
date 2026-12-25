@@ -12,14 +12,9 @@ import { resolveMachineRetentionNativeIntentV1 } from '../../machines/managed/re
 import { resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/publicTypes.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import type { ActionInputOption } from '../actionInputHintsRuntime.js';
+import { ADMIN_ACCESS_OPTIONS } from './machine/adminAccess.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-
-const ADMIN_ACCESS_OPTIONS = [
-  { value: 'preauthorized', label: 'Preauthorized', labelKey: 'managedMachines.identity.preauthorized' },
-  { value: 'ask', label: 'Ask each time', labelKey: 'managedMachines.identity.ask' },
-  { value: 'none', label: 'None', labelKey: 'managedMachines.identity.none' },
-] as const satisfies readonly ActionInputOption[];
 
 const reviewSchema = lazyZodSchema(() => z.strictObject({
   homeId: z.string(), provider: z.string(), name: z.optional(z.string()), size: z.string(),

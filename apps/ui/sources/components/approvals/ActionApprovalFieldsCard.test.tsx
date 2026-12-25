@@ -1009,6 +1009,16 @@ it('keeps the App an Action runs in above the fold', async () => {
     expect(screen.getTextContent()).not.toContain('orders');
 });
 
+it('says which administrator access an Agent asks for, and the access now, above the fold', async () => {
+    const presentation = describeApprovalActionFields({ actionId: 'machines.setup.adminAccess.set', actionArgs: {
+        machineId: 'vps', expectedMetadataVersion: 3, expectedAdminAccess: { version: 1, mode: 'none' },
+        adminAccess: { version: 1, mode: 'preauthorized' }, comparison: 'field' } });
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed presentation={presentation} />);
+    expect(screen.getTextContent()).toContain(t('managedMachines.identity.preauthorized'));
+    expect(screen.getTextContent()).toContain(t('managedMachines.identity.none'));
+    expect(screen.getTextContent()).not.toContain('Metadata version');
+});
+
 it('keeps the permission and its limit above the fold, even when the sentence already says its name', async () => {
     const presentation = describeApprovalActionFields({ actionId: 'subagents.delegate.start', actionArgs: {
         backendTargetKeys: ['agent:codex'], instructions: 'Summarise the release notes', permissionMode: 'workspace_write' } });

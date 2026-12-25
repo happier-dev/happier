@@ -79,11 +79,12 @@ import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 
 /** A row is the request's permission when its argument is, or when it sets an approval profile inside a group (a Project's Session defaults, VC p73). */
 /** What a folded card never folds away: the permission it asks for, the App it will run in, the Agent it starts, a machine it makes,
- * and the administrator access that machine gets: approving here also answers the step that sets it. */
+ * and the administrator access a machine gets (approving its creation also answers the step that sets it), beside the access it has now. */
 function isStandingRow(row: ApprovalFieldRow): boolean {
     return row.lead === true || row.kind === 'value' && row.reference?.kind === 'machinePreset' && row.reference.makesMachine === true
         || row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || row.path === 'agentTarget'
-        || row.path === 'enrollmentIdentity.adminAccessAtCreation' || row.path === 'presetAdminAccess' || isPermissionRow(row);
+        || row.path === 'enrollmentIdentity.adminAccessAtCreation' || row.path === 'presetAdminAccess'
+        || row.path === 'adminAccess.mode' || row.path === 'expectedAdminAccess.mode' || isPermissionRow(row);
 }
 function isPermissionRow(row: ApprovalFieldRow): boolean {
     return row.kind === 'value' && (isPermissionFieldPath(row.path)

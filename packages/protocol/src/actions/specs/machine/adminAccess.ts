@@ -5,6 +5,7 @@ import { MachineAdminAccessMutationV1Schema, MachineAdminAccessMutationResultV1S
   MachineAdminAccessInspectResultV1Schema } from '../../../machines/adminAccessV1.js';
 import { RPC_METHODS } from '../../../rpc/methods.js';
 import type { PreNormalizedActionSpec } from '../../actionSpecs.js';
+import type { ActionInputOption } from '../../actionInputHintsRuntime.js';
 import { actionInputServerId } from '../definition.js';
 import { MACHINE_ADMIN_ACCESS_ACTION_IDS } from '../../../machines/adminAccessActionIdsV1.js';
 
@@ -26,6 +27,12 @@ export const MACHINE_ADMIN_ACCESS_ACTION_OUTPUT_SCHEMAS = {
   'machines.setup.adminAccess.inspect': MachineAdminAccessInspectResultV1Schema,
 } as const;
 export type MachineAdminAccessActionInput = z.infer<(typeof MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS)[MachineAdminAccessActionId]>;
+/** The words an approval reads for each administrator access, shared with the review of a machine's creation. */
+export const ADMIN_ACCESS_OPTIONS = [
+  { value: 'preauthorized', label: 'Preauthorized', labelKey: 'managedMachines.identity.preauthorized' },
+  { value: 'ask', label: 'Ask each time', labelKey: 'managedMachines.identity.ask' },
+  { value: 'none', label: 'None', labelKey: 'managedMachines.identity.none' },
+] as const satisfies readonly ActionInputOption[];
 const surfaces = { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: true } as const;
 const fields = [{ path: 'serverId', title: 'Home ID', widget: 'text', required: false },
   { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] as const;
@@ -38,6 +45,16 @@ function createMachineAdminAccessActionSpecs() {
     approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'danger', changesAccount: true,
     approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'], uiConfirmation: 'policy' },
     executionPlacement: 'machine', placements: [], surfaces,
+    approvalPresentation: {
+      inputHints: { fields: [...fields,
+        { path: 'adminAccess.mode', title: 'Administrator access', widget: 'select', required: true, options: ADMIN_ACCESS_OPTIONS },
+        { path: 'adminAccess.administratorUsername', title: 'Administrator account', widget: 'text' },
+        { path: 'expectedAdminAccess.mode', title: 'Administrator access now', widget: 'select', required: true, options: ADMIN_ACCESS_OPTIONS },
+        { path: 'expectedMetadataVersion', title: 'Metadata version', widget: 'number', required: true },
+        { path: 'comparison', title: 'Comparison', widget: 'text', required: true },
+      ] },
+      technicalInputPaths: ['expectedMetadataVersion', 'comparison'],
+    },
     operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
     bindings: { mcpToolName: 'machines_setup_admin_access_set', voiceClientToolName: 'machines_setup_admin_access_set', rpcMethod: RPC_METHODS.MACHINE_ADMIN_ACCESS_SET },
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'setup', 'admin-access', 'set'], visibility: 'canonical' }] },
