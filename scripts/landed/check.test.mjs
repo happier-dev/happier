@@ -62,7 +62,7 @@ cd "$copy/$cwd" && TMPDIR=$copy PATH="$copy/node_modules/.bin:$PATH" "$@"
 
 test('reads the small packages in one run, and one that ends early loses only what it had not begun', async t => {
   const { repo, write, commit, start, types } = repository(t);
-  for (const name of ['a', 'b', 'c', 'plugin-sdk', 'protocol']) write(`packages/${name}/package.json`, JSON.stringify({ name, scripts: { typecheck: `echo "src/${name}.ts(1,1): error TS1: One"; exit 1` } }));
+  for (const folder of ['packages/a', 'packages/b', 'packages/c', 'apps/cli', 'apps/server']) write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: `echo "src/own.ts(1,1): error TS1: One"; exit 1` } }));
   write('packages/a/src/own.ts', "import 'node:fs';\n");
   start();
   const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
@@ -70,7 +70,7 @@ test('reads the small packages in one run, and one that ends early loses only wh
   // The connection ends while b is read.
   writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), `${launcher.trimEnd()} | sed '/^{"start":1}/q'\n`);
   const cut = await types();
-  assert.deepEqual([runs(), cut.checked], [3, ['packages/plugin-sdk', 'packages/protocol', 'packages/a', 'packages/b']]);
+  assert.deepEqual([runs(), cut.checked], [3, ['apps/cli', 'apps/server', 'packages/a', 'packages/b']]);
   assert.deepEqual(['a', 'b', 'c'].map(name => [Boolean(cut.packages[`packages/${name}`].sha), Boolean(cut.packages[`packages/${name}`].tried)]), [[true, true], [false, true], [false, false]]);
   assert.equal(Object.keys(cut.failures).length, 3);
   writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), launcher);
@@ -459,6 +459,7 @@ test('counts an error at the package its file lives in, and sorts what is open b
   assert.match(page, /\| apps\/cli \| 1 \(in 3 places\) \| 1 \| 900 \| core 3\.7 GB 600 s, preparing and waiting 300 s, on right \|/u);
   assert.match(page, /types\*\*: [^\n]*at new, which is a commit of v0\.3 with its generated files/u);
   assert.match(page, /\| apps\/server \| 1 \| 0 \| 900 \|  \|/u);
+  assert.match(page, /^- apps\/server\/sources\/s\.ts\(1\): TS1 \(seen by the check of apps\/cli\) <- /mu);
   const unread = { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': {} }, failures: { c: at('apps/server/sources/s.ts', 'TWO', 1) } };
   assert.match(render({ types: unread }, { restart: 'R' }), /\| apps\/server \|  \|  \|/u, 'what another check found there is not its result');
   const changed = { sha: 'new', failures: { a: at('apps/cli/src/a.ts', 'ONE') }, packages: { 'apps/cli': { sha: 'new', change: { before: { ONE: [5, 0], TWO: [0, 2] }, fresh: { ONE: [1, 0] } } } } };

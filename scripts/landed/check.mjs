@@ -37,7 +37,7 @@ const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
-const LARGE = ['apps/cli', 'apps/server', 'packages/protocol', 'packages/plugin-sdk']; // each asks for a large place, the others share a small one
+const LARGE = ['apps/cli', 'apps/server']; // the launcher gives an app's types a large place; all others share a small one
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TESTS_PER_ROUND = 300; // the others are only counted
@@ -641,7 +641,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     if (!list.length) return;
     out.push('', `## ${title} (${list.length})`);
     for (const [lane, own] of [...Map.groupBy(list, ({ by: commit }) => commit?.lane || 'no Lane')].sort(([a], [b]) => a.localeCompare(b))) {
-      out.push('', `### ${lane} (${own.length})`, ...own.map(({ text, by: commit }) => `- ${text.slice(0, 220)} <- ${commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.why}` : by(commit)}`));
+      out.push('', `### ${lane} (${own.length})`, ...own.map(({ text, file, folder, by: commit }) => `- ${text.slice(0, 220)}${file && folder && folder !== packageOf(file) ? ` (seen by the check of ${folder})` : ''} <- ${commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.why}` : by(commit)}`));
     }
   };
   byLane('New at this revision', all.filter(failure => failure.fresh));
