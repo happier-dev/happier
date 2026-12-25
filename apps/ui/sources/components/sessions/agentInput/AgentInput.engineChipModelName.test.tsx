@@ -96,6 +96,13 @@ describe('AgentInput engine chip model name', () => {
         expect(await chipName({ modelPickerPresentation: providerPresentation(false), modelMode: 'openrouter/free' })).not.toBe('openrouter/free');
     });
 
+    it('names a running Session\'s Provider model before the model list was ever opened', async () => {
+        const presentation = { ...providerPresentation(false), providerProjectionOnDemand: true };
+        expect(await chipName({ modelPickerPresentation: presentation, modelMode: 'openrouter/free' })).toBe('openrouter/free');
+        expect(await chipName({ modelPickerPresentation: { ...presentation,
+            boundProviderModel: { ref: presentation.selected, label: 'Free router' } }, modelMode: 'openrouter/free' })).toBe('Free router');
+    });
+
     it('shows a Provider model\'s id when its projection failed', async () => {
         expect(await chipName({ modelPickerPresentation: providerPresentation(true), modelMode: 'openrouter/free' })).toBe('openrouter/free');
     });

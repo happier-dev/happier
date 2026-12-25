@@ -511,6 +511,8 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
     providerProjectionAuthoritative: boolean;
     /** The projection's read failed, rather than not having answered yet. */
     providerProjectionFailed?: boolean;
+    /** The projection is read only when the person opens the picker, so its absence is not a name on its way. */
+    providerProjectionOnDemand?: boolean;
     selected: SessionModelPickerValue;
     boundProviderModel?: BoundProviderModelPresentation | null;
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;

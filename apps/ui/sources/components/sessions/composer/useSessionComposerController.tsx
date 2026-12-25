@@ -4560,6 +4560,7 @@ export function useSessionComposerController({
                 hiddenNativeModelKeys: existingSessionHiddenNativeModelKeys,
                 providerProjectionAuthoritative: providerModelProjection.status === 'success',
                 providerProjectionFailed: providerModelProjection.status === 'error',
+                providerProjectionOnDemand: true,
                 selected: existingSessionSelectedModelRef,
                 boundProviderModel,
                 currentSelectionRecovery: providerModelProjection.data?.currentSelectionRecovery,

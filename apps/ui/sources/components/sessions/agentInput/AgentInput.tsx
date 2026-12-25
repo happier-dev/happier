@@ -3444,7 +3444,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             const name = buildSessionModelSelectedTriggerPresentation(picker).subtitle;
             // An id is not a name: until the projection answers, the chip stays on the Agent.
             return !picker.selectedTeamCredentialModel && !picker.providerProjectionAuthoritative
-                && !picker.providerProjectionFailed && name === sourceBoundModel.modelId
+                && !picker.providerProjectionFailed && !picker.providerProjectionOnDemand && name === sourceBoundModel.modelId
                 ? resolvedAgentLabel
                 : withEffort(name);
         }
