@@ -557,7 +557,8 @@ const PLUGIN_RUNTIME_KEYS = {
     plugin_machine_unreachable: 'pluginSurfaces.originReason.home_unreachable',
     // A Machine Action the Home could not place on any Machine; a typed availability cause says it more exactly.
     target_unavailable: 'pluginRuntime.machineTargetUnavailable',
-    contextual_target_unavailable: 'pluginSurfaces.originReason.home_unreachable',
+    // The computer this page was opened on is gone from the person's list, for example no longer shared with them.
+    contextual_target_unavailable: 'session.machineNoLongerAvailable',
     runtime_mismatch: 'pluginRuntime.missingRequirement',
     artifact_source_integrity_invalid: 'pluginRuntime.integrityFailed',
     artifact_graph_mismatch: 'pluginRuntime.integrityFailed',

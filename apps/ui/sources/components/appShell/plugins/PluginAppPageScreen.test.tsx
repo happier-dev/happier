@@ -1134,7 +1134,7 @@ describe('plugin app page host route (EU-5b)', () => {
             const read = api.readResource('connection', { input: { operation: 'describe' } });
             if (missing) {
                 await expect(read).rejects.toMatchObject({ code: 'contextual_target_unavailable',
-                    message: 'pluginSurfaces.originReason.home_unreachable', retryable: false,
+                    message: 'session.machineNoLongerAvailable', retryable: false,
                     details: { layer: 'executionSelection' } });
             } else {
                 await expect(read).rejects.toThrow();
