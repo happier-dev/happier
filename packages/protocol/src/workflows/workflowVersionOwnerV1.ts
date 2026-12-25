@@ -9,5 +9,5 @@ export function isWorkflowVersionOfOwnerV1(
   ownerAccountId: string | null | undefined,
   by?: 'person',
 ): boolean {
-  return Boolean(ownerAccountId) && [...savedBy].every(saved => saved?.accountId === ownerAccountId && (!by || saved.kind === by));
+  return Boolean(ownerAccountId) && [...savedBy].every(saved => saved?.accountId === ownerAccountId && (!by || saved?.kind === by));
 }
