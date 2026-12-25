@@ -396,10 +396,13 @@ export function registerScmHandlers(
                         }
                         const accessPolicy: FilesystemAccessPolicy = scoped
                             ? { kind: 'restrictedRoots', roots: [scoped.cwd] } : machinePolicy;
-                        return scmRpcOperationContextStorage.run(
+                        const execute = () => scmRpcOperationContextStorage.run(
                             { context: operationContext, workingDirectory: scoped?.cwd ?? workingDirectory, accessPolicy,
                                 ...(managedProject ? { managedProject } : {}) },
                             () => handler((unwrapTarget ? semanticInput : request) as TRequest, operationContext));
+                        // Captured comparisons are kept per Account: a direct request reads those of the person admission named.
+                        const accountId = custody.authorization?.binding.accountId ?? context?.machineAdmission?.actorAccountId;
+                        return accountId ? runWithScmAccountScope(accountId, execute, custody.authorization) : execute();
                     };
                     // Local member placement resolves the root in its own child.
                     if (managed) return handle();

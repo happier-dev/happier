@@ -21,7 +21,7 @@ import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPol
 /** Real registered Git runtime for RPC tests outside a running daemon's plugin activation. */
 type ScmExportPublisher = NonNullable<Parameters<typeof registerScmHandlers>[2]>['prepareFileBytesExport'];
 
-export function createTestGitRpcManager(params: { workingDirectory: string; machineId?: string; prepareFileBytesExport?: ScmExportPublisher }) {
+export function createTestGitRpcManager(params: { workingDirectory: string; machineId?: string; prepareFileBytesExport?: ScmExportPublisher; ownerAccountId?: string }) {
     return createTestRpcManager({ ...params, registry: createTestGitScmBackendRegistry() });
 }
 
@@ -42,7 +42,9 @@ export function createTestRpcManager(params?: { scopePrefix?: string; machineId?
     actionExecutor?: NonNullable<Parameters<typeof registerScmHandlers>[2]>['actionExecutor'];
     accessPolicy?: FilesystemAccessPolicy; prepareFileBytesExport?: ScmExportPublisher;
     /** The receiving computer's own admission, as the daemon installs it. */
-    admissionBoundary?: Parameters<typeof authorizeMachineRpcRequest>[1] }) {
+    admissionBoundary?: Parameters<typeof authorizeMachineRpcRequest>[1];
+    /** The computer's owner sends the requests, as its daemon admits them. */
+    ownerAccountId?: string }) {
     const encryptionKey = new Uint8Array(32).fill(7);
     const encryptionVariant = 'legacy' as const;
     const scopePrefix = params?.scopePrefix ?? 'machine-test';
@@ -55,6 +57,10 @@ export function createTestRpcManager(params?: { scopePrefix?: string; machineId?
         logger: () => undefined,
         ...(params?.admissionBoundary ? {
             authorizeRequest: request => authorizeMachineRpcRequest(request, params.admissionBoundary),
+        } : params?.ownerAccountId ? {
+            authorizeRequest: async () => ({ ok: true as const, machineAdmission: { actorAccountId: params.ownerAccountId!,
+                custodianAccountId: params.ownerAccountId!, machineId: params.machineId ?? scopePrefix, installationId: 'installation',
+                role: 'manage' as const, encryptionMode: 'e2ee' as const } }),
         } : {}),
     });
 

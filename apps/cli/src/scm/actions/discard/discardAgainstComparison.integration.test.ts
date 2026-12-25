@@ -21,8 +21,9 @@ import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/register
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../../packages/plugins/scm-git/src/backend';
 import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
-import { captureScmComparison, deleteCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
-import { executeScmActionOperation } from '../executeScmActionOperation';
+import { captureScmComparison, deleteCapturedScmComparison as deleteCaptured } from '@/scm/comparisons/captureScmComparison';
+import { executeScmActionOperation as executeScmOperation } from '../executeScmActionOperation';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { buildRepositoryCheckpointRefs } from '@/scm/checkpoints/refs';
 import { gitCheckpointAdapter } from '@/scm/checkpoints/gitCheckpointAdapter';
 import { retainRepositoryCheckpointTurnEvidence } from '@/scm/checkpoints/sessionEvidence';
@@ -31,8 +32,13 @@ import { prepareScmFileBytesExport, type ScmFileBytesExportInput } from '../deli
 import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { commitGuardedFileReplace } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 
+// The person who captured the comparison also asks for the discard: evidence is kept per Account.
+const ownerAccountId = 'owner';
+const executeScmActionOperation = (params: Parameters<typeof executeScmOperation>[0]) => executeScmOperation({ ...params,
+  actionContext: { ...params.actionContext, runtimeAccountId: ownerAccountId } });
+const deleteCapturedScmComparison = (input: Parameters<typeof deleteCaptured>[0]) =>
+  runWithScmAccountScope(ownerAccountId, () => deleteCaptured(input));
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 async function captureTurn(rootPath: string, writeAfter: () => Promise<void>) {
@@ -52,7 +58,8 @@ async function captureTurn(rootPath: string, writeAfter: () => Promise<void>) {
       startRef: refs.turnStart!.ref, finalRef: refs.turnFinal!.ref, baseRefSource: 'turn_start',
       contentConfidence: 'exact', attributionScope: 'shared_worktree', receipts: [...before.receipts, ...after.receipts] },
   } });
-  const captured = await captureScmComparison({ cwd: rootPath, sessionId, source: { kind: 'turnCheckpoint', sessionId, turnId } });
+  const captured = await runWithScmAccountScope(ownerAccountId, () =>
+    captureScmComparison({ cwd: rootPath, sessionId, source: { kind: 'turnCheckpoint', sessionId, turnId } }));
   expect(captured.comparison.inventory.state).toBe('complete');
   return { ...captured, sessionId, turnId };
 }
@@ -79,7 +86,7 @@ describe('comparison discard through the SCM Action executor', () => {
     runScmExecutable(fixture.rootPath, 'git', ['commit', '-m', 'comparison base']);
     const after = before.replace('line 3', 'first change').replace('line 30', 'middle change').replace('line 58', 'last change');
     const captured = await captureTurn(fixture.rootPath, async () => { await writeFile(file, after); });
-    const { call } = createTestGitRpcManager({ workingDirectory: fixture.rootPath });
+    const { call } = createTestGitRpcManager({ workingDirectory: fixture.rootPath, ownerAccountId });
     const authorization = { kind: 'session.write' as const, sessionId: captured.sessionId };
     try {
       const evidence = captured.comparison.inventory.files.find(value => value.path === fixture.trackedPath)!;
@@ -303,7 +310,7 @@ describe('comparison discard through the SCM Action executor', () => {
       await writeFile(join(fixture.rootPath, 'added.txt'), 'added by turn\n');
       await rm(join(fixture.rootPath, 'deleted.txt'));
     });
-    const { call } = createTestGitRpcManager({ workingDirectory: fixture.rootPath });
+    const { call } = createTestGitRpcManager({ workingDirectory: fixture.rootPath, ownerAccountId });
     const request = (path: string) => ({ cwd: fixture.rootPath, outcomeVersion: 1, entries: [{ path, kind: 'comparison',
       against: { source: captured.comparison.source, comparisonId: captured.comparison.id }, includeUndo: true }] });
     const authorization = { kind: 'session.write' as const, sessionId: captured.sessionId };
@@ -420,20 +427,9 @@ describe('comparison discard through the SCM Action executor', () => {
     expect(entry.inverseEdits).toBeUndefined();
     if (!entry.previous || !('export' in entry.previous)) throw new Error('Oversized inverse must use its exact preimage export');
     const prepared = entry.previous.export;
-    const downloaded = await lifecycle.requestPayloadFile({ transferId: prepared.transferId, endpointCandidates: prepared.endpointCandidates,
-      destinationPath: join(fixture.rootPath, 'downloaded-undo'), expectedSizeBytes: prepared.sizeBytes, expectedManifestHash: prepared.manifestHash,
-      // Adapt only HTTP transport into the existing prepared-RPC boundary. The
-      // capability, encryption, manifest and actual export byte reader stay real.
-      fetchFn: async (input, init) => {
-        const endpoint = prepared.endpointCandidates[0];
-        if (!endpoint?.authorizationToken) throw new Error('Prepared transfer authority is unavailable');
-        const response = await lifecycle.requestPreparedTransfer({ t: 'prepared_machine_transfer_v1',
-          authorizationToken: endpoint.authorizationToken,
-          recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key')!,
-          path: new URL(String(input)).pathname, httpMethod: init?.method === 'GET' ? 'GET' : 'POST',
-          ...(typeof init?.body === 'string' ? { body: StrictJsonValueSchema.parse(JSON.parse(init.body)) } : {}) });
-        return new Response(response.body, { status: response.status, headers: { 'content-type': 'application/json' } });
-      } });
+    // The same listener reads the export it published itself; no carrier to another computer is involved.
+    const downloaded = await lifecycle.requestPayloadFile({ envelope: null, transferId: prepared.transferId, endpointCandidates: prepared.endpointCandidates,
+      destinationPath: join(fixture.rootPath, 'downloaded-undo'), expectedSizeBytes: prepared.sizeBytes, expectedManifestHash: prepared.manifestHash });
     const bytes = await readFile(downloaded.destinationPath);
     expect(bytes).toEqual(Buffer.from(after));
     expect(await commitGuardedFileReplace({ destPath: file, expectation: entry.hashAfter, source: { kind: 'bytes', bytes } }))
