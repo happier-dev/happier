@@ -41,7 +41,9 @@ function materialize(input: AgentProviderBindingMaterializeInput) {
     GEMINI_API_KEY: value,
     GEMINI_MODEL: input.binding.selection.model.id,
     GOOGLE_GEMINI_BASE_URL: input.binding.endpoint.normalizedUrl,
-    GEMINI_CLI_CUSTOM_HEADERS: headers.length ? headers.map(([name, headerValue]) => `${name}: ${headerValue}`).join(', ') : null,
+    // Gemini fills a missing name from the person's .env files; an empty value counts as set and means Gemini's own default.
+    GEMINI_CLI_CUSTOM_HEADERS: headers.map(([name, headerValue]) => `${name}: ${headerValue}`).join(', '),
+    GEMINI_API_KEY_AUTH_MECHANISM: '',
   };
   return { v: 1 as const, kind: 'spawnEnv' as const,
     env: GEMINI_PROVIDER_OWNED_ENV_KEYS.map(name => ({ name, value: values[name] ?? null, source: 'provider' as const })) };
