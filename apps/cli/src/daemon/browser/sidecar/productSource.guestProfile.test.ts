@@ -12,7 +12,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createDaemonMachineRpcRouteAttachmentCache } from '@/daemon/machineRpcRouteAttachments';
-import { registerDaemonBrowserViewWatchHandler } from '@/rpc/handlers/daemonBrowserControl';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { buildDaemonControlHttpHeaders } from '@/daemon/controlHttp';
 import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
@@ -235,7 +234,8 @@ it.each([
             let activeMachine: ApiMachineClient | null = null;
             const attachments = createDaemonMachineRpcRouteAttachmentCache({ getApiMachineForSessions: () => activeMachine });
             attachments.attachDevicesRoleRoutes({ browserContext: context,
-                browserDiagnostics: createBrowserDiagnosticsRoutes({ store: diagnosticsStore }) });
+                browserDiagnostics: createBrowserDiagnosticsRoutes({ store: diagnosticsStore }),
+                browserViewDiscovery: createBrowserDaemonViewDiscovery({ broker }) });
             const attachMachine = () => {
                 const client = new ApiMachineClient('profile-test-token', { id: 'machine', encryptionMode: 'plain',
                     metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
@@ -244,11 +244,9 @@ it.each([
                 attachments.attachApiMachineForSessions(client);
                 const manager: unknown = Reflect.get(client, 'rpcHandlerManager');
                 if (!(manager instanceof RpcHandlerManager)) throw new Error('Missing Machine RPC owner');
-                registerDaemonBrowserViewWatchHandler(manager, createBrowserDaemonViewDiscovery({ broker }));
                 return manager;
             };
             let rpc = attachMachine();
-            attachments.attachDevicesRoleRoutes({ browserControl: control });
             const rawContext = {
                 verifiedPeerAuthority: 'present_user' as const, rpcContext: { machineAdmission: {
                     actorAccountId: role === 'owner' ? 'owner' : 'guest', custodianAccountId: 'owner',
@@ -256,6 +254,14 @@ it.each([
                     installationId: 'installation', encryptionMode: 'plain' as const,
                 } },
             };
+            if (ingress === 'raw Machine RPC' && role === 'owner') {
+                // A mounted Browser can discover views as soon as the devices role publishes
+                // its broker, while managed Chromium is still coming up after daemon restart.
+                await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_VIEW_LIST,
+                    { machineId: 'machine', browserSessionId: 'machine-session' }, rawContext))
+                    .resolves.toEqual({ protocolVersion: 1, views: [] });
+            }
+            attachments.attachDevicesRoleRoutes({ browserControl: control });
             const exerciseRaw = async (view: Readonly<{ browserSessionId: string; viewId: string }>, denied: boolean) => {
                 const nativeBefore = [...cdpCommands];
                 const attachedBefore = [...attached];

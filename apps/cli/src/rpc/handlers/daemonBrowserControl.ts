@@ -41,6 +41,7 @@ async function unavailableBrowserControl(): Promise<never> {
 // control and confidentiality decisions stay with the shared Browser owner.
 export type DaemonBrowserControlHandlerOptions = Readonly<{
     browserControl?: BrowserDaemonControlRoutes | null;
+    browserViewDiscovery?: BrowserDaemonViewDiscovery;
     browserBridgeStatus?: Pick<BrowserBridgeActionHandler, 'watchStatus'>;
     getNativeClient?: () => ReverseCaptureMachineRpcClient | null | undefined;
 }>;
@@ -96,10 +97,14 @@ export function registerDaemonBrowserControlHandler(
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_BROWSER_VIEW_LIST, async (raw: unknown, context?: RpcHandlerContext) => {
         const request = DaemonBrowserViewListRequestV1Schema.parse(raw);
-        if (!options.browserControl) return unavailableBrowserControl();
-        return DaemonBrowserViewListResponseV1Schema.parse({ protocolVersion: 1,
-            ...(context?.authorization?.kind === 'session.browser' ? { machineId: context.authorization.machineId } : {}),
-            views: options.browserControl.listViews(request.browserSessionId, buildActionExecutorContextForRpc(context ?? {})) });
+        const actor = buildActionExecutorContextForRpc(context ?? {});
+        // The devices role publishes discovery before managed Chromium and command routes are ready.
+        const views = options.browserViewDiscovery
+            ? options.browserViewDiscovery.listViews(request.browserSessionId, browserCommandScope(actor))
+            : options.browserControl?.listViews(request.browserSessionId, actor);
+        if (!views) return unavailableBrowserControl();
+        return DaemonBrowserViewListResponseV1Schema.parse({ protocolVersion: 1, views,
+            ...(context?.authorization?.kind === 'session.browser' ? { machineId: context.authorization.machineId } : {}) });
     });
     rpc.registerHandler(
         RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH,

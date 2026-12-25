@@ -684,7 +684,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     null;
   let browserRecordingRuntimeHasCdpScreencast = false;
   let browserRecordingCdpScreencastAvailable = false;
-  let browserViewDiscoveryPublished = false;
   let browserControlRoutesPublished = false;
   let browserContextRoutesPublished = false;
   let browserAutomationRoutesPublished = false;
@@ -692,10 +691,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   let browserRecordingRoutesPublished = false;
   let refreshBrowserRouteOwnersInFlight: Promise<void> | null = null;
   const publishBrowserRouteOwners = (): void => {
-    if (!browserViewDiscoveryPublished) {
-      browserViewDiscoveryPublished = true;
-      params.onBrowserViewDiscoveryReady?.(browserViewDiscovery, extensionBridgeActionHandler ?? undefined);
-    }
     if (browserControlRoutes && !browserControlRoutesPublished) {
       browserControlRoutesPublished = true;
       runtimeActionRouteProviderTarget.setBrowserDaemonControlRoutesProvider?.(
@@ -1336,6 +1331,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     runtimeActionRouteProviderTarget.setBrowserRecordingComposerAttachHandler?.(undefined);
     params.onBrowserRecordingRuntimeReady?.(null);
   };
+  // Mounted views must be able to read and watch the broker while feature and Chromium setup is pending.
+  params.onBrowserViewDiscoveryReady?.(browserViewDiscovery, extensionBridgeActionHandler ?? undefined);
   return { refreshBrowserRouteOwners, publishBrowserRouteOwners, publishBrowserAutomationRuntimeProvisioner,
     retire, dispose, stopRecording, releaseBrowserForEndedRunner, purgeBrowserStorageForSessionDeleted, purgeBrowserStorageForLogout,
     purgeBrowserStorageForRoleDeactivation };

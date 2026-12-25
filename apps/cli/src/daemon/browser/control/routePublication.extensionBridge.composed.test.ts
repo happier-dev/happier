@@ -1440,6 +1440,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
     teamPolicies.set('sess-devices-policy', 'capture_only');
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const delivered: string[] = [];
+    const featuresReady = Promise.withResolvers<void>();
+    const publishDiscovery = vi.fn<(discovery: import('./viewDiscovery').BrowserDaemonViewDiscovery) => void>();
     let controlRoutes: BrowserDaemonControlRoutes | null = null;
     const activation = await activateDevicesRole({
       params: {
@@ -1454,6 +1456,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           stageTranscriptMessage: async () => {},
         },
         getApiMachineForSessions: () => null,
+        onBrowserViewDiscoveryReady: publishDiscovery,
         onBrowserControlRoutesReady: (routes) => {
           controlRoutes = routes;
         },
@@ -1465,12 +1468,15 @@ describe('daemon live extension bridge wiring (composed)', () => {
         },
       },
       runtimeActionRouteProviderTarget: {},
-      resolveServerFeaturesSnapshot: () => ({
-        status: 'ready',
-        features: FeaturesResponseSchema.parse({ features: {
-          browser: { enabled: true, internal: { enabled: true }, context: { enabled: true }, viewTargets: { enabled: true } },
-        } }),
-      }),
+      resolveServerFeaturesSnapshot: async () => {
+        await featuresReady.promise;
+        return {
+          status: 'ready',
+          features: FeaturesResponseSchema.parse({ features: {
+            browser: { enabled: true, internal: { enabled: true }, context: { enabled: true }, viewTargets: { enabled: true } },
+          } }),
+        };
+      },
       readSessionAccountId: () => custodianAccountId,
       sessionAccounts: {
         resolveSessionAccountContext: async () => null,
@@ -1492,6 +1498,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
     const detachWriter = extensionBridge.attachBridgeWriter(() => {});
     extensionBridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
     try {
+      expect(publishDiscovery.mock.calls[0]?.[0].listViews('sess-devices-policy')).toEqual([]);
+      featuresReady.resolve();
       await activation.browser.refreshRouteOwners();
       expect(
         await extensionBridge.handleDragInAuthorize({
@@ -1543,6 +1551,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         error: { code: 'permission_denied' },
       });
     } finally {
+      featuresReady.resolve();
       detachWriter();
       await activation.stop('shutdown');
       extensionBridge.dispose();

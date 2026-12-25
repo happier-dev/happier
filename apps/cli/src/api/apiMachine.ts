@@ -4459,6 +4459,7 @@ export class ApiMachineClient {
             // Native-view imports are available independently of managed Chromium startup.
             registerDaemonBrowserControlHandler(this.rpcHandlerManager, {
                 ...(routes.browserControl ? { browserControl: routes.browserControl } : {}),
+                ...(routes.browserViewDiscovery ? { browserViewDiscovery: routes.browserViewDiscovery } : {}),
                 ...(routes.browserBridgeStatus ? { browserBridgeStatus: routes.browserBridgeStatus } : {}),
                 getNativeClient: () => this,
             });
