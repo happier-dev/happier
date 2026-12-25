@@ -159,6 +159,7 @@ export function createCliPendingActionDeps(
           });
           return updatePendingQueueV2RequestedAction({ token: credentials.token, sessionId, localId,
             requestedAction: { v: 1, kind: 'reset_start', reset }, ...(initialInput ? { initialInput } : {}),
+            ...(context.authority ? { executionAuthority: context.authority } : {}),
             ...(context.signal ? { signal: context.signal } : {}), resolveAuthorizationHeaders: authorizeRequest,
           });
         });

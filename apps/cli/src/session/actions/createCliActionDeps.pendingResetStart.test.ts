@@ -91,8 +91,8 @@ describe('CLI reset start admission', () => {
         expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer account-token' }) }));
     });
 
-  it.each([[false, 0], [true, 0], [true, 1_000], [true, 4_000]] as const)(
-    'admits the witnessed future window through one pending mutation (initial %s, reset-clock change %i ms)', async (initial, driftMs) => {
+  it.each([[false, 0, undefined], [true, 0, undefined], [true, 1_000, 'present_user'], [true, 4_000, 'account_automation']] as const)(
+    'admits the witnessed future window through one pending mutation (initial %s, reset-clock change %i ms, sent by %s)', async (initial, driftMs, authority) => {
     const resetAtMs = 1_800_000_120_000;
     const observedAtMs = resetAtMs - 20_000;
     const { source, snapshot, reset, requestedAction, record, deps } = fixture(4, { observedAtMs, resetAtMs });
@@ -109,13 +109,14 @@ describe('CLI reset start admission', () => {
     const patch = vi.spyOn(axios, 'patch').mockResolvedValue({ status: 200, data: { ok: true, didUpdate: true, requestedAction } });
     const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'prepared work' } } };
     const result = await deps.sessionPendingResetStartSet!({ sessionId: 'session', localId: 'one-input', reset,
-      ...(initial ? { initialInput: { content, targetMachineId: 'machine' } } : {}), context: { surface: 'cli' } });
+      ...(initial ? { initialInput: { content, targetMachineId: 'machine' } } : {}), context: { surface: 'cli', ...(authority ? { authority } : {}) } });
     expect(result).toEqual({ didUpdate: true, requestedAction });
     const inputs = post.mock.calls.filter(([url]) => String(url).endsWith('/sessions/session/pending'));
     expect(inputs).toHaveLength(initial ? 1 : 0);
     if (initial) {
       expect(inputs[0]?.[1]).toEqual({ localId: 'one-input', content, messageRole: 'user', targetMachineId: 'machine',
-        requestedAction, automatedInput: true });
+        // Only a person's own message goes without the mark.
+        requestedAction, ...(authority === 'present_user' ? {} : { automatedInput: true }) });
       expect(patch).not.toHaveBeenCalled();
     } else expect(patch).toHaveBeenCalledOnce();
   });

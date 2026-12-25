@@ -113,6 +113,8 @@ export async function updatePendingQueueV2RequestedAction(params: Readonly<{
     token: string; sessionId: string; localId: string; requestedAction: PendingRequestedActionV1; signal?: AbortSignal;
     resumeWhenAvailable?: boolean;
     initialInput?: PendingResetStartSetInputV1['initialInput'];
+    /** Who sends the new input. */
+    executionAuthority?: ActionRequiredAuthority;
     resolveAuthorizationHeaders: (request: Readonly<{ method: 'PATCH' | 'POST'; path: string; body: unknown }>) => Readonly<Record<string, string>> | null;
 }>): Promise<SessionPendingActionSetResultV1> {
     const requestedAction = PendingRequestedActionV1Schema.parse(params.requestedAction);
@@ -127,6 +129,7 @@ export async function updatePendingQueueV2RequestedAction(params: Readonly<{
                 ...(initialInput.content.t === 'encrypted' ? { ciphertext: initialInput.content.c } : { content: initialInput.content }),
                 ...(initialInput.targetMachineId ? { targetMachineId: initialInput.targetMachineId } : {}),
             }, ...(params.signal ? { signal: params.signal } : {}),
+            ...(params.executionAuthority ? { executionAuthority: params.executionAuthority } : {}),
             resolveAuthorizationHeaders: request => params.resolveAuthorizationHeaders({ method: 'POST', path: request.path, body: request.body }),
         });
         if (result.didWrite === null || result.terminal || result.suppressed) throw new Error('Invalid Pending reset admission acknowledgement');
