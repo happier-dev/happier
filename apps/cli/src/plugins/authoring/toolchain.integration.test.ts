@@ -249,7 +249,12 @@ describe('runPluginAuthorToolchain', () => {
       )) as { entries: readonly { artifactId: string; executable: { exports: readonly string[] } }[] };
       expect(uiManifest.entries).toEqual([
         expect.objectContaining({
-          artifactId: 'ci', executable: { exports: expect.arrayContaining(['renderSurface']) },
+          artifactId: 'ci',
+          // The App supplies the SDK; the page must not bring its own copy.
+          executable: {
+            exports: expect.arrayContaining(['renderSurface']),
+            hostModules: expect.arrayContaining(['@happier-dev/plugin-sdk', '@happier-dev/plugin-ui', 'react']),
+          },
         }),
       ]);
     } finally {
