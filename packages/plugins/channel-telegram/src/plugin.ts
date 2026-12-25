@@ -221,8 +221,7 @@ function createTelegramPluginDefinition() {
       resultSchema: providers.operations.notificationDestinationSetup.declaration.resultSchema.jsonSchema,
       // The form a person sees through the Channels picker: the picker supplies the connection, they search for the place.
       inputHints: { description: { key: 'plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications', fallback: 'Find the Telegram chat Happier sends notifications to.' }, submitLabel: { key: 'bundledPlugins.shared.search', fallback: 'Search' },
-        fields: [{ path: 'connectionId', title: { key: 'bundledPlugins.shared.connection', fallback: 'Connection' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
-          { path: 'query', title: { key: 'plugins.channelTelegram.text.chat', fallback: 'Chat' }, description: { key: 'plugins.channelTelegram.text.aChatOrGroupYourBotIs', fallback: 'A chat or group your bot is in.' }, placeholder: { key: 'plugins.channelTelegram.text.releaseTeam', fallback: 'Release team' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
+        fields: [{ path: 'query', title: { key: 'plugins.channelTelegram.text.chat', fallback: 'Chat' }, description: { key: 'plugins.channelTelegram.text.aChatOrGroupYourBotIs', fallback: 'A chat or group your bot is in.' }, placeholder: { key: 'plugins.channelTelegram.text.releaseTeam', fallback: 'Release team' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
       hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
       run: setupTelegramNotificationDestination,
     },

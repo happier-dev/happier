@@ -201,21 +201,45 @@ it('selects a configured channel in the notification destination picker without 
   } finally { await fixture.dispose(); }
 });
 
-it('cancels a notification destination picker without changing connections or sending', async () => {
-  const settleEphemeralInput = vi.fn(async () => {});
-  const executeAction = vi.fn(async () => { throw new Error('Cancel must not execute an Action'); });
+it('leaves the title and Cancel of the notification destination picker to its sheet', async () => {
   const context = createChannelsSurfaceContext();
   const fixture = await createPluginUiTestkit({
-    identity: { instanceId: 'notification-destination-cancel', mountNonce: 'notification-destination-cancel' },
+    identity: { instanceId: 'notification-destination-chrome', mountNonce: 'notification-destination-chrome' },
     authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
     surfaceContext: { ...context, mount: { kind: 'embedded', role: 'ephemeralInput', presentation: 'content' } },
-    launchInput: {}, adapter: createChannelsSemanticAdapter(),
-    handlers: { settleEphemeralInput, executeAction, readResource: bindingResourceReader() },
+    launchInput: { inputType: { pluginId: 'happier.channels', localId: 'notification-destination' },
+      semantic: 'notificationDestination', value: { channelId: 'expo_push' } },
+    adapter: createChannelsSemanticAdapter(),
+    handlers: { settleEphemeralInput: vi.fn(async () => {}), readResource: bindingResourceReader() },
   });
   try {
-    await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
-    expect(settleEphemeralInput).toHaveBeenCalledWith(expect.objectContaining({ settlement: { kind: 'cancelled' } }));
-    expect(executeAction).not.toHaveBeenCalled();
+    await fixture.findByRole('button', { name: 'Use channel' });
+    expect(await fixture.queryByRole('button', { name: 'Cancel' })).toBeUndefined();
+    expect(await fixture.queryByText('Alert destination')).toBeUndefined();
+  } finally { await fixture.dispose(); }
+});
+
+it('leads to where a connection is added when the notification destination picker has none', async () => {
+  const operation = { ...providerSetupOperationSnapshot(), role: 'notificationDestinationSetup',
+    action: { pluginId: providerContributor().pluginId, localId: 'notification-destination-setup' } } as const;
+  const opened: unknown[] = [];
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'notification-destination-none', mountNonce: 'notification-destination-none' },
+    authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'embedded', role: 'ephemeralInput', presentation: 'content' },
+      targetedContributions: { target: { pluginId: 'happier.channels', occurrenceId: 'channels-target-occurrence-a',
+        sourceCustody: { kind: 'development', registeredRootId: 'channels-target-root-a' } },
+        points: [{ pointId: operation.point.pointId, protocols: [{ protocol: providerProtocol(), contributions: [{
+          contributor: providerContributor(), protocol: providerProtocol(), operations: [operation], surfaces: [],
+        }] }] }] } }),
+    launchInput: { inputType: { pluginId: 'happier.channels', localId: 'notification-destination' }, semantic: 'notificationDestination',
+      value: { channelId: 'com.example.conversation-provider/alerts' } }, adapter: createChannelsSemanticAdapter(),
+    handlers: { settleEphemeralInput: vi.fn(async () => {}), openSurface: ({ view }) => { opened.push(view); },
+      readResource: async () => jsonResource({ connections: [] }, 'a') },
+  });
+  try {
+    await fixture.press(await fixture.findByRole('button', { name: 'Add a connection' }));
+    expect(opened).toEqual([expect.objectContaining({ localId: 'connections' })]);
   } finally { await fixture.dispose(); }
 });
 

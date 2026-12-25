@@ -878,7 +878,7 @@ describe('ModalCardFrame', () => {
         const { ModalCardFrame } = await import('./ModalCardFrame');
         for (const phone of [false, true]) {
             const chrome = resolvePluginEphemeralInputSurfaceChrome({
-                title: 'Add check', presentation: 'setup', phone, footer: React.createElement('FooterActions'),
+                title: 'Add check', presentation: 'setup', footer: React.createElement('FooterActions'),
             });
             const screen = await renderScreen(React.createElement(ModalCardFrame, {
                 title: chrome.title, scrollHost: chrome.scrollHost, bodyScroll: chrome.bodyScroll,

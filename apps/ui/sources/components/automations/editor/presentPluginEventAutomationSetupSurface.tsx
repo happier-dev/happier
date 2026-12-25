@@ -23,6 +23,8 @@ import {
     createPluginSurfaceHostApiError,
     type PluginSurfaceHostApiHandlers,
 } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
+import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
+import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { readPluginSurfaceEphemeralMountBinding } from '@/components/plugins/surfaces/pluginSurfaceMountBinding';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -39,6 +41,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
@@ -46,7 +49,6 @@ import {
     subscribeMachineContributionRegistryProjectionInvalidation,
 } from '@/sync/ops/machineContributionRegistryProjection';
 import { t } from '@/text';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 export type NativeSetupWatcherChoice = Readonly<{ machineId: string; selected: boolean }>;
 
@@ -116,8 +118,10 @@ function messagesAt(issues: readonly { path: string; message: string }[], path: 
 export function createPluginEventAutomationSetupSurfaceBinding(params: Readonly<{
     isSettled: () => boolean;
     settle: (settlement: PluginUiEphemeralInputSettlementV1) => SetupSurfaceSettleReply | void;
+    openSurface?: PluginSurfaceOpenHandler;
 }>): BoundPluginSurfaceBinding {
     return Object.freeze({
+        ...(params.openSurface ? { openSurface: params.openSurface } : {}),
         createMountedHostApiHandlers: ({ isCurrent }) => {
             const handlers: PluginSurfaceHostApiHandlers = Object.freeze({
                 settleEphemeralInput: (request) => {
@@ -141,10 +145,8 @@ export function createPluginEventAutomationSetupSurfaceBinding(params: Readonly<
 }
 
 /**
- * `setup`: an Automation's event setup page, which draws no title of its own: the card's band carries the
- * event title and its description at every width. `picker`: an Action form's input picker, which continues
- * the form it opens from; its page draws its own title on a wide screen, so the card draws no second band
- * there (the title stays the dialog's accessible name; Cancel and Esc close it). A phone sheet keeps its band.
+ * `setup`: an Automation's event setup page. `picker`: an Action form's input picker, which continues the form it
+ * opens from and wears the same head. Neither page draws a title or a Cancel of its own: the card carries them.
  */
 export type PluginEphemeralInputSurfacePresentation = 'setup' | 'picker';
 
@@ -152,7 +154,6 @@ export function resolvePluginEphemeralInputSurfaceChrome(input: Readonly<{
     title: string;
     description?: string;
     presentation: PluginEphemeralInputSurfacePresentation;
-    phone: boolean;
     footer: React.ReactNode;
 }>) {
     return {
@@ -160,7 +161,7 @@ export function resolvePluginEphemeralInputSurfaceChrome(input: Readonly<{
             title: input.title,
             ...(input.presentation === 'setup' && input.description ? { subtitle: input.description } : {}),
         }),
-        header: input.presentation === 'picker' && !input.phone ? 'none' as const : 'band' as const,
+        header: input.presentation === 'picker' ? 'question' as const : 'band' as const,
         // A setup form is content, not a scroller: the card's body scrolls it under the footer that holds its actions
         // (PAGE-ACCEPT-176 R12-D1). A picker's rows own their scrolling, so its body stays a bounded viewport.
         ...(input.presentation === 'setup' ? { bodyScroll: 'auto' as const } : {}),
@@ -168,8 +169,8 @@ export function resolvePluginEphemeralInputSurfaceChrome(input: Readonly<{
     };
 }
 
-// Keeps the body's height contract (it fills and may shrink) while adding the card's content edge.
-const SETUP_SURFACE_INSET = { flexGrow: 1, flexShrink: 1, minHeight: 0, paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx } as const;
+// Keeps the body's height contract (it fills and may shrink) around the card's content edge.
+const SURFACE_BODY = { flexGrow: 1, flexShrink: 1, minHeight: 0 } as const;
 
 type SetupSurfaceModalProps = Readonly<{
     surface: DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1;
@@ -217,12 +218,20 @@ function PluginEventAutomationSetupSurfaceModal(
         onCloseRef.current();
         return null;
     }, []);
+    const openDestination = usePluginSurfaceDestinationNavigationBinding()?.openSurface;
+    const openSurface = React.useMemo((): PluginSurfaceOpenHandler | undefined => openDestination && (async (...request) => {
+        const opened = await openDestination(...request);
+        // This sheet and the ones it stands on would cover the page that just opened.
+        if (opened.ok) Modal.hideAll();
+        return opened;
+    }), [openDestination]);
     const binding = React.useMemo<BoundPluginSurfaceBinding>(() => (
         createPluginEventAutomationSetupSurfaceBinding({
             isSettled: () => settledRef.current,
             settle,
+            openSurface,
         })
-    ), [settle]);
+    ), [openSurface, settle]);
     // A form that offers its own footer (its Cancel and primary together) takes the card's footer, pinned beside the
     // card's edge; until then, and for forms without one, the card keeps its Cancel (PAGE-ACCEPT-176 R11-D1).
     const footerSlot = usePluginModalCardFooterSlot();
@@ -254,16 +263,17 @@ function PluginEventAutomationSetupSurfaceModal(
             </View>
         } />
     ), [footerSlot, settle]);
-    const phone = useDeviceType() === 'phone';
     const chrome = React.useMemo(() => resolvePluginEphemeralInputSurfaceChrome({
-        title: props.title, description: props.description, presentation: props.presentation, phone, footer,
-    }), [footer, phone, props.description, props.presentation, props.title]);
+        title: props.title, description: props.description, presentation: props.presentation, footer,
+    }), [footer, props.description, props.presentation, props.title]);
     useModalCardChrome(props.setChrome, chrome);
 
     React.useEffect(() => () => {
         if (!settledRef.current) onSettleRef.current({ kind: 'cancelled' });
     }, []);
 
+    const gutterPx = useFlowSheetGutterPx();
+    const { theme } = useUnistyles();
     const originPicker = usePluginMachineExecutionOriginPagePickerState(setupSurface?.contribution.pluginId ?? '');
     if (!mount || !setupSurface) return null;
     const actionInputSelectionFactsKey = props.projection.ephemeralInputSurfaceActionInputSelectionFacts.get(setupSurface);
@@ -297,9 +307,11 @@ function PluginEventAutomationSetupSurfaceModal(
     return (
         <PluginModalCardFooterSlotContext.Provider value={footerSlot.set}>
         <PluginMachineExecutionOriginPickerProvider picker={originPicker}>
-            {/* A setup form stands on the card's content edge, in line with its title and footer; a picker's rows run to
-                the card edge themselves (ROWS-FLEET-OPS-177 F4: the health setup form sat flush against the card). */}
-            {props.presentation === 'setup' ? <View style={SETUP_SURFACE_INSET}>{origin}{host}</View> : host}
+            {/* A setup form stands on the card's content edge, in line with its title and footer (ROWS-FLEET-OPS-177 F4: the
+                health setup form sat flush against the card); a picker's row text does too, so its rows start their own
+                inset before that edge. */}
+            <View style={[SURFACE_BODY, { paddingHorizontal: props.presentation === 'setup'
+                ? HAPPIER_PAGE_METRICS.sheetInsetPx : gutterPx - theme.space.s12 }]}>{origin}{host}</View>
         </PluginMachineExecutionOriginPickerProvider>
         </PluginModalCardFooterSlotContext.Provider>
     );
