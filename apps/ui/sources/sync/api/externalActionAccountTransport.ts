@@ -1134,6 +1134,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             return material.ok ? material.value : null;
         });
     }
+    const runs = params.approvedAction ?? { actionId: binding.actionId, input };
+    const pluginWork = pluginData && foreignGuest && binding.target.kind === 'machine'
+        && (recipientTransport || params.accountMode === 'plain')
+        ? readRequestPluginWorkV1({ ...runs, resource: params.resourceContinuation?.params.resource }) : null;
+    if (params.accountMode === 'plain' && pluginWork) {
+        const { prepareRequestPluginCollectionWriters } = await import('@/sync/api/plugins/data/requestPluginData');
+        await prepareRequestPluginCollectionWriters({ accountLifetime: account.accountOnlyLifetime }, pluginWork, params.signal);
+    }
+
     // Captures this person's own Action settings for the receiving Machine to decide by.
     const attachRequesterPolicy = async (settingsWithheld = recipientTransport !== undefined): Promise<ActionExecuteResult | null> => {
         if (!('authentication' in binding) || params.invocation?.requesterPolicy) return null;
@@ -1152,14 +1161,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 surface: params.invocation?.surface ?? 'ui',
                 authority: params.invocation?.authority ?? params.authority ?? 'present_user',
             };
-            const runs = params.approvedAction ?? { actionId: binding.actionId, input };
             const projectRows = recipientTransport && foreignGuest && binding.target.kind === 'machine'
                 && readsProjectRequestRowsV1(runs.actionId, runs.input)
                 ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, { ...runs, workspaceRefId: binding.target.project?.workspaceRefId,
                     agreedWorkflowFiles: params.agreedWorkflowFiles }, params.signal) : undefined;
-            const pluginWork = pluginData && recipientTransport && foreignGuest && binding.target.kind === 'machine'
-                ? readRequestPluginWorkV1({ ...runs, resource: params.resourceContinuation?.params.resource }) : null;
-            if (pluginData && pluginWork && custody && binding.target.kind === 'machine') {
+            if (pluginData && recipientTransport && pluginWork && custody && binding.target.kind === 'machine') {
                 const { readRequestPluginData } = await import('@/sync/api/plugins/data/requestPluginData');
                 const data = await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime }, pluginWork,
                     { computer: { machineId: binding.target.machineId, installationId: custody.installationId }, projectRows, signal: params.signal,

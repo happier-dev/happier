@@ -45,6 +45,25 @@ export function readsRequestPluginData(scope: ServerAccountScope, work: RequestP
     return work !== null && listNamingActions(scope, work).length > 0;
 }
 
+/** Prepare the requester’s own collections before forwarding work that will access them directly. */
+export async function prepareRequestPluginCollectionWriters({ accountLifetime }: Person, work: RequestPluginWorkV1, signal?: AbortSignal): Promise<void> {
+    const pluginIds = new Set(listNamingActions(accountLifetime.scope, work).map(({ action }) => action.pluginId));
+    if (!pluginIds.size) return;
+    const { ensureActivePluginAccountCollectionContract } = await import('../availability/ensureActivePluginAccountCollectionContract');
+    const readAvailability = () => readPluginAccountAvailability(accountLifetime.scope);
+    await Promise.all([...pluginIds].map(async pluginId => {
+        try {
+            const selected = await readAvailability().ensureCurrentAccountExecution(pluginId);
+            const collection = selected.kind === 'available' ? selected.manifest.contributes.accountCollections[0] : undefined;
+            if (collection) await ensureActivePluginAccountCollectionContract({
+                pluginId, collectionId: collection.id, accountLifetime, readAvailability, signal,
+            });
+        } catch {
+            // The receiving computer still runs the request and reports Home's result.
+        }
+    }));
+}
+
 async function openAccountData({ accountLifetime }: Person, pluginId: string, signal?: AbortSignal) {
     const { createPluginUiRequestDataClient } = await import('./pluginUiDataClient');
     return createPluginUiRequestDataClient({ pluginId, accountLifetime,
