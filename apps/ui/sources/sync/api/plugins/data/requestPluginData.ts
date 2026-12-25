@@ -167,7 +167,11 @@ export async function saveRequestPluginChanges(person: Person, { sent, changes }
                 if (sentRevision !== revision) throw changedMeanwhile();
                 const collection = await rows(collectionId);
                 if (value) await collection.put(rowId, value, { expectedRevision: revision ?? 'absent' });
-                else if (revision !== null) await collection.delete(rowId, { expectedRevision: revision });
+                else if (revision !== null) {
+                    const removed = await collection.delete(rowId, { expectedRevision: revision });
+                    // A request never carries a deletion mark, so with one a later request couldn't add this row again.
+                    await collection.forget(rowId, { expectedRevision: removed.revision });
+                }
             }
             if (own.length) await kv.transaction(async tx => {
                 for (const { key, entry, version, sentVersion } of own) {
