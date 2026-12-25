@@ -1,3 +1,6 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
+import { readRequesterRoleOverridesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { createExecutionRunHeldChildJobs } from '@/agent/executionRuns/controllers/heldChildJobs';
 import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
@@ -520,24 +523,31 @@ async function startAdmittedExecutionRunInWorkspace(
     // when the admission did not identify a different Account.
     const foreign = requesterAccountId !== undefined && requesterAccountId !== args.runtimeAccountId;
     const resolveSnapshot = args.resolveAccountSettingsSnapshot;
+    const bootstrap = ingress?.requesterSessionBootstrap ?? args.params.projectLaunchContext?.requester?.bootstrap;
+    const requesterBootstrap = bootstrap && (!requesterAccountId || bootstrap.attribution.accountId === requesterAccountId)
+      ? bootstrap : undefined;
     const readRequesterOperation = async () => {
-      const requester = readRequesterAccountActionContext(executionAuthorization);
-      const bootstrap = ingress?.requesterSessionBootstrap ?? args.params.projectLaunchContext?.requester?.bootstrap;
-      const requesterBootstrap = bootstrap && (!requesterAccountId || bootstrap.attribution.accountId === requesterAccountId)
-        ? bootstrap : undefined;
-      const operation = requester?.savedSecretOperationContext ?? requesterBootstrap?.savedSecretOperationContext;
+      const operation = readRequesterAccountActionContext(executionAuthorization)?.savedSecretOperationContext
+        ?? requesterBootstrap?.savedSecretOperationContext;
       if (operation || foreign || !resolveSnapshot?.readOperationContext) return operation;
       await resolveSnapshot({ signal: args.params.signal });
       return resolveSnapshot.readOperationContext() ?? undefined;
     };
     let accountRoleOverrides: AccountRoleOverridesReadV1 | undefined;
     if (roleId && !frozenRole) {
+      // A Workflow of an encrypted person holds the Roles their device sent; this computer can't open their Account.
+      const heldRun = requesterBootstrap?.credentials.heldWorkflowRun;
+      const leftOut = heldRun?.birth.roles?.leftOut.find(entry => entry.roleId === roleId);
+      if (leftOut) throw createActionExecuteFailureError(createRoleLeftOutFailureV1(leftOut));
       const operation = await readRequesterOperation();
-      const readAdmittedFacts = operation ? undefined : resolveSnapshot?.readAdmittedFacts;
+      // Withheld Settings hold stand-in rows, never this person's own changes: only what their start brought counts.
+      const readableOperation = operation?.settingsWithheld ? undefined : operation;
+      const readAdmittedFacts = readableOperation || heldRun ? undefined : resolveSnapshot?.readAdmittedFacts;
       const admittedOverrides = readAdmittedFacts
         ? await demandAdmittedRoleOverrides(readAdmittedFacts, requesterAccountId, args.params.signal) : undefined;
-      accountRoleOverrides = operation
-        ? await prepareActiveAccountRoleOverrides({ operationContext: operation, signal: args.params.signal })
+      accountRoleOverrides = readableOperation
+        ? await prepareActiveAccountRoleOverrides({ operationContext: readableOperation, signal: args.params.signal })
+        : heldRun ? readRequesterRoleOverridesV1(heldRun.birth.roles)
         : admittedOverrides ?? { status: 'unavailable', reason: foreign ? 'credentials-unavailable' : 'source-unavailable' };
     }
     const role = resolveExecutionRunRoleV1({

@@ -55,6 +55,7 @@ import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTrans
     type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2, type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
+import { readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -113,6 +114,7 @@ import { readSessionListRowForServerId } from '@/sync/domains/session/listing/se
 import { hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { prepareRequesterAccountCredentials, resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
+import { readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -1246,9 +1248,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     requesterSettings ??= settingsParse((await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw);
                     workflowRunSources = await readWorkflowRunSavedSourcesV1(confirmedRun.data.source,
                         artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }));
-                    // A step starts when this device is no longer there, so its connected accounts go with the start.
+                    // A step starts when this device is no longer there, so its Roles and connected accounts go with the start.
                     const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                    const signIns = await readWorkflowRunSignInsInContext(account, { request: confirmedRun.data, savedSources: workflowRunSources },
+                    const choices = { request: confirmedRun.data, savedSources: workflowRunSources };
+                    const roles = await readUiRequesterRoles(account, params.signal, readWorkflowRunSignInNeedsV1(choices).roleIds);
+                    const signIns = await readWorkflowRunSignInsInContext(account, { ...choices, roles },
                         root.machineId, params.signal);
                     // Their conditions are sealed for this person's devices, and the rules run before every step's Session.
                     const { readOwnSessionStartRulesInContext } = await import('@/sync/ops/actions/actionAutomations');
@@ -1261,7 +1265,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     }, authority => readOwnSessionKeysOnMachine({ authority, sessionIds: namedSessionIds, machineId: root.machineId,
                         signal: params.signal, assertCurrent: account.assertCurrent }));
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,
-                        launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings), ...(signIns ? { signIns } : {}),
+                        launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings), roles, ...(signIns ? { signIns } : {}),
                         ...(sessionStartRules.length > 0 ? { sessionStartRules } : {}),
                         ...(namedSessions.length > 0 ? { namedSessions: namedSessions.map(named => ({ sessionId: named.sessionId,
                             dataKey: encodeBase64(named.dataKey) })) } : {}),
@@ -1310,6 +1314,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ...(root.sealsRequesterSignIn ? { credentials: await prepareRequesterAccountCredentials(account,
                             { machineId: root.machineId, ownMachine: false }, params.signal) } : {}),
                     };
+                    // That Machine can't open this Account, so its Agent can use only the Roles this start brings.
+                    if (root.sealsRequesterSignIn) restrictedStartValues = { ...restrictedStartValues,
+                        roles: await readUiRequesterRoles(account, params.signal) };
                 } catch (error) {
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                     return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');

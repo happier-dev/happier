@@ -25924,6 +25924,11 @@ const es = translated(workflowValueReferenceTranslations.es, {
         accountRolesUnavailableTitle: 'Roles de la cuenta no disponibles',
         accountRolesUnavailable: 'Happier no pudo leer la configuración de roles de tu cuenta.',
         encryptedSharedMachineReviewUnavailable: 'Con una cuenta cifrada, las revisiones aún no están disponibles en el equipo de otra persona. Haz esta revisión en tu propio equipo.',
+        roleLeftOut: {
+            library_document: ({ role }: { role: string }) => `El rol «${role}» usa un documento de tu biblioteca que el equipo de otra persona no puede leer. Escribe sus instrucciones como texto y luego inicia una sesión o un flujo de trabajo nuevos.`,
+            plugin: ({ role }: { role: string }) => `El rol «${role}» viene de uno de tus plugins, que el equipo de otra persona no puede usar. Elige otro rol.`,
+            provider_connection: ({ role }: { role: string }) => `El rol «${role}» usa una de tus conexiones de proveedor, que el equipo de otra persona no puede usar. Dale otro modelo y luego inicia una sesión o un flujo de trabajo nuevos.`,
+        },
         roleRunsAsMismatch: 'La forma de ejecutar este rol no es compatible con este paso. Elige otro rol o cambia cómo se ejecuta el paso.',
         policyDeniedField: 'Los ajustes de tu agente no permiten el ajuste solicitado para trabajo que inicia un agente.',
         permissionExceedsCeiling: 'Esto necesita más permisos de los que tiene el agente que lo inició.',

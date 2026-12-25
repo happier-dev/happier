@@ -120,10 +120,7 @@ import { readMachineWorkflowPluginSource } from '../machineWorkflowPluginSource'
 import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { listWorkflowRunTeamIdsV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
-import { createRoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
-import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
-import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
+import { createUiAccountRoleSourceReader, readUiAccountRoleOverrides } from '@/sync/ops/roles/roleSources';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -193,27 +190,17 @@ export async function readUiWorkflowRoleSelection(
     account: LazyActionAccountContext,
     roleIds: readonly string[],
     signal?: AbortSignal,
-    readRoleSources = createRoleSourceReaderV1({
-        accountId: account.accountId,
-        artifactStore: account.workflowArtifacts,
-        readRawAccountSettings: account.readRawSettings,
-        readPluginRoles: roleSignal => readUiPluginRoleSources(account, roleSignal),
-    }),
+    readRoleSources = createUiAccountRoleSourceReader(account),
 ) {
-    const [roleSourceInventory, projection] = await Promise.all([
+    const [roleSourceInventory, overrides] = await Promise.all([
         readRoleSources(signal, { roleIds }),
-        readPromptLibraryCatalogProjectionInContext(account, signal),
+        readUiAccountRoleOverrides(account, signal),
     ]);
     account.assertCurrent();
-    const overrides = readPromptLibraryCatalogRecordV1({
-        catalog: projection.catalog,
-        key: 'role-overrides',
-        rawSettings: projection.rawSettings,
-    });
-    if (overrides.status !== 'ready' || overrides.record.key !== 'role-overrides') {
+    if (overrides.status !== 'ready') {
         throw Object.assign(new Error('account_role_overrides_unavailable'), { code: 'account_role_overrides_unavailable' });
     }
-    return { roleSourceInventory, settingsOverrides: overrides.record.value.overrides };
+    return { roleSourceInventory, settingsOverrides: overrides.overrides };
 }
 
 export type UiWorkflowAction = WorkflowActionExecute
@@ -666,9 +653,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         } }),
         resolveMaterializer: async (target, caller) => {
             const signal = caller.signal ?? account.invocationSignal;
-            const readRoleSources = createRoleSourceReaderV1({ accountId: account.accountId,
-                artifactStore: account.workflowArtifacts, readRawAccountSettings: account.readRawSettings,
-                readPluginRoles: signal => readUiPluginRoleSources(account, signal) });
+            const readRoleSources = createUiAccountRoleSourceReader(account);
             return createWorkflowMaterializationHostV1({
                 serverId: account.serverId, serverIdentityId: account.serverIdentityId,
                 isHomeEquivalent: serverId => areServerProfileIdentifiersEquivalent(account.serverId, serverId),

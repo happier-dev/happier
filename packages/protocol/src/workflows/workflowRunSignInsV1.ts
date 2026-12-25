@@ -11,6 +11,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { WorkflowRunStartRequestV1 } from './actionsV1.js';
+import type { RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
 import type { WorkflowRunSavedSourceV1 } from './workflowRunSourcesV1.js';
 
 /** Why a connected account could not be lent, as its export owner says it. */
@@ -34,21 +35,32 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1Schema>>;
 
-/** Every Agent and account choice authored in the Workflows this start uses and in its input values. */
+/** Every Agent, account and Role choice authored in the Workflows this start uses and in its input values. */
 export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs'>;
   savedSources: readonly WorkflowRunSavedSourceV1[];
-}>): Readonly<{ agentTargets: ReadonlyMap<string, AgentExecutionTargetV1>; connectedServices: readonly ConnectedServiceBindingsV2[] }> {
+  /** The Roles that go along; each may name its own Agent. */
+  roles?: RequesterRolesV1;
+}>): Readonly<{ agentTargets: ReadonlyMap<string, AgentExecutionTargetV1>; connectedServices: readonly ConnectedServiceBindingsV2[];
+  roleIds: ReadonlySet<string> }> {
   const agentTargets = new Map<string, AgentExecutionTargetV1>();
   const connectedServices: ConnectedServiceBindingsV2[] = [];
+  const roleIds = new Set<string>();
+  const addAgent = (value: unknown) => {
+    const target = AgentExecutionTargetV1Schema.safeParse(value);
+    if (target.success) agentTargets.set(buildBackendTargetKeyV2(target.data), target.data);
+  };
   const visit = (value: unknown): void => {
     if (!value || typeof value !== 'object') return;
     if (Array.isArray(value)) { value.forEach(visit); return; }
     for (const [key, child] of Object.entries(value)) {
-      if (key === 'agentTarget') {
-        const target = AgentExecutionTargetV1Schema.safeParse(child);
-        if (target.success) agentTargets.set(buildBackendTargetKeyV2(target.data), target.data);
-      } else if (key === 'connectedServices') {
+      if (key === 'agentTarget') addAgent(child);
+      else if (key === 'agentTargetKey' && typeof child === 'string') {
+        // A Role names its Agent by either of these keys.
+        const targetKey = readBackendTargetKeyV2(child);
+        addAgent(targetKey ? parseBackendTargetKeyV2(targetKey) : { kind: 'agent', identity: parseQualifiedPluginContributionKey(child) });
+      } else if ((key === 'roleId' || key === 'role') && typeof child === 'string') roleIds.add(child);
+      else if (key === 'connectedServices') {
         const bindings = ConnectedServiceBindingsV2IngressSchema.safeParse(child);
         if (bindings.success) connectedServices.push(bindings.data);
       } else visit(child);
@@ -56,10 +68,11 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   };
   visit(input.request.source);
   visit(input.request.inputs);
+  visit(input.roles);
   for (const { body } of input.savedSources) {
     try { visit(JSON.parse(body)); } catch { /* The materializer refuses a saved Workflow it cannot read. */ }
   }
-  return { agentTargets, connectedServices };
+  return { agentTargets, connectedServices, roleIds };
 }
 
 /** What one background Run needs: the accounts it names or, where it names none, the person's default for its Agent. */
@@ -67,11 +80,11 @@ export function readBackgroundRunSignInNeedsV1(input: unknown): ReturnType<typeo
   const { runnerAgentTarget, backendTarget, connectedServices } = readRecord(input);
   if (connectedServices !== undefined) {
     const chosen = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices);
-    return { agentTargets: new Map(), connectedServices: chosen.success ? [chosen.data] : [] };
+    return { agentTargets: new Map(), connectedServices: chosen.success ? [chosen.data] : [], roleIds: new Set() };
   }
   const key = readBackendTargetKeyV2(runnerAgentTarget ?? backendTarget);
   const agentTarget = key ? parseBackendTargetKeyV2(key) : null;
-  return { connectedServices: [], agentTargets: key && agentTarget?.kind === 'agent' ? new Map([[key, agentTarget]]) : new Map() };
+  return { connectedServices: [], roleIds: new Set(), agentTargets: key && agentTarget?.kind === 'agent' ? new Map([[key, agentTarget]]) : new Map() };
 }
 
 /** Why this Run can't start with its accounts, or null. Nothing runs without an account it was given. */

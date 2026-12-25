@@ -26002,6 +26002,11 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         accountRolesUnavailableTitle: 'Rols del compte no disponibles',
         accountRolesUnavailable: 'Happier no ha pogut llegir la configuració dels rols del teu compte.',
         encryptedSharedMachineReviewUnavailable: 'Amb un compte encriptat, les revisions encara no estan disponibles a la màquina d’una altra persona. Fes aquesta revisió a la teva pròpia màquina.',
+        roleLeftOut: {
+            library_document: ({ role }: { role: string }) => `El rol «${role}» fa servir un document de la teva biblioteca que la màquina d’una altra persona no pot llegir. Escriu les instruccions com a text i després inicia una sessió o un flux de treball nous.`,
+            plugin: ({ role }: { role: string }) => `El rol «${role}» ve d’un dels teus plugins, que la màquina d’una altra persona no pot fer servir. Tria un altre rol.`,
+            provider_connection: ({ role }: { role: string }) => `El rol «${role}» fa servir una de les teves connexions de proveïdor, que la màquina d’una altra persona no pot fer servir. Dona-li un altre model i després inicia una sessió o un flux de treball nous.`,
+        },
         roleRunsAsMismatch: 'La manera d’executar aquest rol no és compatible amb aquest pas. Tria un altre rol o canvia com s’executa el pas.',
         policyDeniedField: 'La configuració del teu agent no permet el paràmetre demanat per a la feina que inicia un agent.',
         permissionExceedsCeiling: 'Això necessita més permisos dels que té l’agent que ho ha iniciat.',

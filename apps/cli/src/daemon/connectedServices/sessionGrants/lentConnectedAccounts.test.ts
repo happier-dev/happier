@@ -48,9 +48,11 @@ it.each(['plain', 'e2ee'] as const)('after a restart asks to continue the Sessio
 
 it('gives an encrypted person’s background Run the account its start lent, and none after a restart', () => {
   const [{ account, content }] = [...work.values()] as [NonNullable<ReturnType<typeof work.get>>];
-  const lent = createRunLentConnectedAccountsReader({ defaultsByAgentTargetKey: {}, accounts: [{ account, content }] });
+  const lent = createRunLentConnectedAccountsReader({ defaultsByAgentTargetKey: {}, accounts: [{ account, content },
+    { account: { ...account, accountId: 'expired' }, content: { refusal: 'access_only_expired' } }] });
   expect(lent(profile('work'))).toEqual({ ok: true, accounts: work });
-  expect(lent(profile('private'))).toMatchObject({ ok: false, code: 'connected_account_not_lent', message: expect.stringContaining('"private"') });
+  // An account that couldn't be lent, or one this computer's owner may have, never stands in.
+  for (const name of ['expired', 'private']) expect(lent(profile(name))).toMatchObject({ ok: false, code: 'connected_account_not_lent', message: expect.stringContaining(`"${name}"`) });
   const restarted = createRunLentConnectedAccountsReader(undefined);
   expect(restarted(profile('work'))).toMatchObject({ ok: false, code: 'connected_account_not_lent', message: expect.stringContaining('Start a new Run') });
   expect(restarted({ v: 2, bindingsByServiceId: {} })).toEqual({ ok: true, accounts: new Map() });

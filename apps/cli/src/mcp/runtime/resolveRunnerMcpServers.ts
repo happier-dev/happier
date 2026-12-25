@@ -495,6 +495,11 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
     return null;
   }
   const { operationContext, resolveAccountSettingsSnapshot: resolver } = input.scope;
+  // The person's servers stay sealed for this Machine: their Run works without them, unless it was asked for with one.
+  if (operationContext.settingsWithheld) {
+    if (input.capabilitySelection?.mcp?.forceIncludeServerIds.length) return refuseMcpExecutionSource('requester_authority_unavailable');
+    return null;
+  }
   type Attachment = Readonly<{ dispose(): void | Promise<void> }>;
   const attachments: Attachment[] = [];
   let materialized: ManagedMcpMaterialization | undefined;

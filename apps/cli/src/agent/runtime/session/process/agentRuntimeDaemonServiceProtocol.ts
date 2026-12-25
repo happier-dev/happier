@@ -64,6 +64,7 @@ import {
   AgentRuntimeDaemonServiceTurnWitnessV1Schema,
   NativeRealtimeInputAdmissionV1Schema,
 } from './agentRuntimeDaemonServiceTurnWitness';
+import { RoleLeftOutV1Schema } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { RoleActionEntryV1Schema, RoleSourceDiagnosticV1Schema } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { ProtectedSessionLiveSettingsSchema, ProtectedSessionRunSettingsSchema } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
@@ -270,6 +271,7 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('role_sources'), inventory: z.strictObject({
     status: z.enum(['ready', 'partial']), entries: z.array(asHostProtocolZod(RoleActionEntryV1Schema)),
     diagnostics: z.array(asHostProtocolZod(RoleSourceDiagnosticV1Schema)),
+    leftOut: z.optional(z.array(asHostProtocolZod(RoleLeftOutV1Schema))),
   }) }),
   // Names whose Role overrides these are, so a Run for another requester cannot consume them.
   z.strictObject({ kind: z.literal('role_overrides'), accountId: z.string().check(z.minLength(1)),

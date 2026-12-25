@@ -81,6 +81,7 @@ export function createRoleSourceReader(params: RoleSourceReaderParams): RoleSour
       status: localInventory.status === 'ready' && accountInventory.status === 'ready' ? 'ready' : 'partial',
       entries: [...localInventory.entries, ...accountInventory.entries],
       diagnostics: [...localInventory.diagnostics, ...accountInventory.diagnostics],
+      ...(accountInventory.leftOut ? { leftOut: accountInventory.leftOut } : {}),
     };
   } : readLocal;
   const pending = new Map<AbortSignal | undefined, ReturnType<RoleSourceReader>>();

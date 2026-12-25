@@ -1,4 +1,5 @@
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import { randomBytes } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -16,6 +17,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import * as persistence from '@/persistence';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
 import { resolveExecutionRunConnectedServicesSelection } from './runtime/connectedServicesEnv';
 import { createExecutionRunRuntime } from './runtime/create';
@@ -221,6 +223,41 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
     expect(purposeReads).toEqual([requesterHome]);
     expect(installed).not.toHaveBeenCalled();
   }
+});
+
+it('takes only the account an encrypted guest named, without asking for their accounts here', async () => {
+  onTestFinished(() => { vi.restoreAllMocks(); });
+  const catalogReads: string[] = [];
+  const key = tweetnacl.box.keyPair();
+  const f = await createProjectSessionRuntimeFixture({ serverId: 'guest-home', serverUrl: 'https://guest-home.test',
+    homeServerIdentityId: 'srv_guest_home', accountId: 'guest', machineAccess: { custodianAccountId: 'custodian', role: 'use', admitted: true },
+    credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`,
+      encryption: { type: 'dataKey', publicKey: key.publicKey, machineKey: key.secretKey } },
+    async readAdditionalHttpResponse(input) {
+      const { pathname } = new URL(input);
+      if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1, settingsVersion: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, accountScopedWriteV2At: 1 } };
+      if (pathname.startsWith(CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1)) catalogReads.push(pathname);
+      return undefined;
+    } });
+  expect(f.bootstrap.settingsWithheld).toBe(true);
+  const start = (connectedServices: ConnectedServiceBindingsV2) => resolveDetachedRunManagedDefaults({
+    sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, connectedServices,
+    // What this computer can read belongs to its owner and never stands in for the guest.
+    accountSettings: { sessionDefaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'yolo' } },
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', signal: f.signal,
+    projectLaunchContext: { requester: { bootstrap: f.bootstrap, isCurrent: f.bootstrap.isCurrent },
+      isCurrent: async () => true, resolveRuntime: async () => { throw new Error('No Project runtime expected'); } },
+  }, { machineId: 'machine', agentSandbox: { machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false },
+    engineRegistry: { contributions: getResolvedContributionRegistry() } });
+  const named = { v: 2 as const, bindingsByServiceId: { 'happier.agent.claude/anthropic': {
+    source: 'connected' as const, selection: 'profile' as const, profileId: 'guest-key' } } };
+  expect((await start(named))?.connectedServices).toEqual(named);
+  // Naming none is refused with that reason. No default of the computer's owner takes its place.
+  await expect(start({ v: 2, bindingsByServiceId: {} })).rejects.toMatchObject({ executionRunErrorCode: 'agent_signed_out',
+    message: 'Choose a credential you can use for this Agent.' });
+  expect(catalogReads).toEqual([]);
 });
 
 it('launches the locked organization model instead of the requester’s exact Team model', async () => {

@@ -84,6 +84,7 @@ import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaul
 import { SessionSpawnPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { WorkflowMaterializationLaunchFactsSchema } from '../../automations/automationArmedWorkflowMaterialV1.js';
+import { RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js';
 import { OpenedActionTriggerV1Schema } from '../../automations/automationActionTriggerV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { WorkflowRunSavedSourceV1Schema, type WorkflowRunSavedSourceV1 } from '../../workflows/workflowRunSourcesV1.js';
@@ -507,6 +508,8 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   /** The guest's start limits, read on their own device; the other computer can't open their Settings. */
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
   signIns: z.optional(WorkflowRunSignInsV1Schema),
+  /** The Roles its steps name; the other computer can't open this Account. */
+  roles: z.optional(RequesterRolesV1Schema),
   /** The guest's own rules before and after a Session starts. Their conditions are sealed for the guest's devices only. */
   sessionStartRules: z.optional(z.array(OpenedActionTriggerV1Schema)),
   /** Keys of the guest's own Sessions that this start names and that run on this same computer. */
@@ -598,7 +601,8 @@ z.refine(({ authorization, restrictedSessionBirth }) =>
   (authorization.binding.restrictedSessionSpawnCodec === true) === (restrictedSessionBirth !== undefined)),
 z.refine(({ authorization, restrictedSessionBirth }) => !restrictedSessionBirth
   || (authorization.binding.sealsRequesterSignIn === true) === (restrictedSessionBirth.credentials !== undefined)),
-z.refine(({ restrictedSessionBirth, startValues }) => startValues === undefined || restrictedSessionBirth !== undefined),
+z.refine(({ restrictedSessionBirth, startValues }) => startValues === undefined || restrictedSessionBirth !== undefined
+  && (startValues.roles === undefined || restrictedSessionBirth.credentials !== undefined)),
 z.refine(({ authorization, telemetryEnvironmentContentKey }) => telemetryEnvironmentContentKey === undefined
   || isTelemetryCollectorKeyPinRequiredV1(authorization.binding) && readTelemetryEnvironmentContentV1(authorization.binding) !== undefined),
 z.refine(plaintext => plaintext.machineSetupAppBlockIds === undefined

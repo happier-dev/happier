@@ -1,4 +1,5 @@
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { readRequesterRoleSourcesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, type AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -12,6 +13,8 @@ export async function readAdmittedRoleSources(input: Readonly<{
   sessionId: string;
   bootstrap: AdmittedRequesterSessionBootstrap;
   roleIds?: readonly string[];
+  /** What this requester's start brought, for an Account this computer can't open. */
+  startRoles: RequesterRolesV1 | undefined;
   signal?: AbortSignal;
   isCurrent(): Promise<boolean>;
 }>): Promise<AgentRuntimeDaemonServiceResponseV1> {
@@ -21,7 +24,12 @@ export async function readAdmittedRoleSources(input: Readonly<{
     code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Requester Session Role sources are unavailable',
   } };
   const current = async () => await bootstrap.isCurrent(signal) && await input.isCurrent();
-  if (bootstrap.settingsWithheld || !await current()) return unavailable;
+  if (!await current()) return unavailable;
+  if (bootstrap.settingsWithheld) {
+    const { status, entries, diagnostics, leftOut } = readRequesterRoleSourcesV1(input.startRoles);
+    return { ok: true, result: { kind: 'admitted_facts', facts: { kind: 'role_sources', inventory: { status, diagnostics: [...diagnostics],
+      entries: entries.filter(entry => !roleIds || roleIds.includes(entry.roleId)), ...(leftOut ? { leftOut: [...leftOut] } : {}) } } } };
+  }
   const session = await fetchSessionById({
     reason: 'session-control', token: credentials.token, sessionId, serverUrl: bootstrap.serverHttpBaseUrl, signal,
   }).catch(() => {

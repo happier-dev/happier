@@ -1,3 +1,8 @@
+import { createRoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { projectRequesterRolesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { PluginRoleDeclarationV1Schema } from '@happier-dev/protocol/plugins/contributions/roles';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -24,4 +29,27 @@ export async function readUiPluginRoleSources(account: LazyActionAccountContext,
     const { id: localId, ...role } = PluginRoleDeclarationV1Schema.parse(source.definition);
     return [{ pluginId: source.pluginId, pluginDisplayName: resolveInstalledPluginText(source.pluginId, 'displayName', installed.displayName), localId, role }];
   });
+}
+
+/** This person's saved Roles and plugin Roles, in the read order every Account role consumer shares. */
+export function createUiAccountRoleSourceReader(account: LazyActionAccountContext) {
+  return createRoleSourceReaderV1({ accountId: account.accountId, artifactStore: account.workflowArtifacts,
+    readRawAccountSettings: account.readRawSettings, readPluginRoles: signal => readUiPluginRoleSources(account, signal) });
+}
+
+export async function readUiAccountRoleOverrides(account: LazyActionAccountContext, signal?: AbortSignal): Promise<AccountRoleOverridesReadV1> {
+  const { catalog, rawSettings } = await readPromptLibraryCatalogProjectionInContext(account, signal);
+  const read = readPromptLibraryCatalogRecordV1({ catalog, key: 'role-overrides', rawSettings });
+  return read.status === 'ready' && read.record.key === 'role-overrides'
+    ? { status: 'ready', overrides: read.record.value.overrides } : { status: 'unavailable', reason: 'source-unavailable' };
+}
+
+/** The Roles one start takes to another person's computer. A part that can't be read says so and doesn't stop the start. */
+export async function readUiRequesterRoles(account: LazyActionAccountContext, signal?: AbortSignal, roleIds?: ReadonlySet<string>): Promise<RequesterRolesV1> {
+  const [overrides, inventory] = await Promise.allSettled([
+    readUiAccountRoleOverrides(account, signal), createUiAccountRoleSourceReader(account)(signal, roleIds ? { roleIds: [...roleIds] } : undefined)]);
+  signal?.throwIfAborted();
+  account.assertCurrent();
+  return projectRequesterRolesV1({ ...(roleIds ? { roleIds } : {}), ...(overrides.status === 'fulfilled' ? { overrides: overrides.value } : {}),
+    ...(inventory.status === 'fulfilled' ? { inventory: inventory.value } : {}) });
 }

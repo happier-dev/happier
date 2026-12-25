@@ -1,3 +1,6 @@
+import { bindHeldWorkflowRun } from '@/persistence';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { request } from 'node:http';
 import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1156,6 +1159,75 @@ describe('startExecutionRun', () => {
       expect(demands).toEqual(['role_overrides']);
       expect(runs.size).toBe(0);
     } finally {
+      await voiceAgentManager.dispose();
+    }
+  });
+
+  const noRoles = { changes: { status: 'ready' as const, overrides: {} }, own: { status: 'ready' as const, entries: [] }, leftOut: [] };
+  const guideReviewer = { roleId: 'second_opinion', name: 'Second opinion', reason: 'library_document' as const };
+  it.each([
+    ['brought their Roles', noRoles, { code: 'target_unavailable', details: { executionRunStart: { refusal: { code: 'agent_start_context_unavailable' } } } }],
+    ['had to leave this Role out', { ...noRoles, leftOut: [guideReviewer] },
+      { code: 'role_target_unavailable', details: { roleLeftOut: guideReviewer, executionRunStart: { runCreation: 'noRunCreated' } } }],
+    ['could not read their Roles', { ...noRoles, changes: { status: 'unavailable' as const } }, { code: 'account_role_overrides_unavailable' }],
+    ['says nothing about Roles', undefined, { code: 'account_role_overrides_unavailable' }],
+  ])('uses only the Roles a guest\'s Workflow holds, never this computer\'s own (their start %s)', async (_label, roles, refusal) => {
+    const runs = new Map<string, ExecutionRunState>();
+    const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+    const birth = { runDataKey: 'unused', dataEncryptionKey: 'unused', ...(roles ? { roles } : {}) };
+    const bootstrap = { attribution, credentials: bindHeldWorkflowRun({ token: 'guest-token', encryption: null }, { runId: 'guest-workflow', birth } as never) };
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('unused'); } });
+    try {
+      await expect(startExecutionRun({
+        params: { sessionId: null, intent: 'task', roleId: 'second_opinion', requesterWorkAttributionV1: attribution,
+          projectLaunchContext: { requester: { bootstrap } } as never,
+          backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Review the change.',
+          accountSettings: {}, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+        runtimeAccountId: 'owner',
+        resolveAccountSettingsSnapshot: Object.assign(async () => null, { readOperationContext: () => null,
+          readAdmittedFacts: async () => { throw new Error('must not ask for this computer\'s Roles'); } }),
+        parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: () => { throw new Error('Runtime must not be reached before admission'); },
+        getNowMs: () => 1, budgetRegistry: null, runs, controllers: new Map(),
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+      })).rejects.toMatchObject(refusal);
+      expect(runs.size).toBe(0);
+    } finally {
+      await voiceAgentManager.dispose();
+    }
+  });
+
+  it.each(['ready', 'unavailable'] as const)('takes a guest\'s changed Reviewer from their Workflow\'s start, not from the stand-in Settings (changes %s)', async status => {
+    const runs = new Map<string, ExecutionRunState>();
+    const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+    const roles = { ...noRoles, changes: status === 'ready' ? { status, overrides: {
+      reviewer: { roleId: 'reviewer', instructionsOverride: roleInstructionsFromTextV1('Check the guest\'s own release rules.') } } } : { status } };
+    const credentials = bindHeldWorkflowRun({ token: 'guest-token', encryption: null },
+      { runId: 'guest-workflow', birth: { runDataKey: 'unused', dataEncryptionKey: 'unused', roles } } as never);
+    const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials, settingsWithheld: true,
+      snapshot: createWithheldRequesterAccountSettings(credentials, 0), serverHttpBaseUrl: 'http://home.test', isCurrent: async () => true });
+    // The Home has no Role rows for this guest: with closed Settings that reads like "changed nothing".
+    const read = vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/v1/account/encryption')
+      ? { mode: 'e2ee', updatedAt: 1 } : { status: 'listed', rows: [] } }));
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('unused'); } });
+    try {
+      const started = startExecutionRun({
+        params: { sessionId: null, intent: 'review', requesterWorkAttributionV1: attribution,
+          projectLaunchContext: { requester: { bootstrap: { attribution, credentials, serverHttpBaseUrl: 'http://home.test', settingsWithheld: true, savedSecretOperationContext } } } as never,
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelId: readOfferedSummaryModelId(), modelSelection: null,
+          instructions: 'Review the change.', accountSettings: {}, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response' },
+        runtimeAccountId: 'owner', parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: createProvisioningRuntime, getNowMs: () => 1, budgetRegistry: null, runs, controllers: new Map(),
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+      });
+      if (status === 'ready') expect(runs.get((await started).runId)?.instructions).toContain('Check the guest\'s own release rules.');
+      else await expect(started).rejects.toMatchObject({ code: 'account_role_overrides_unavailable' });
+      expect(runs.size).toBe(status === 'ready' ? 1 : 0);
+    } finally {
+      read.mockRestore();
       await voiceAgentManager.dispose();
     }
   });

@@ -38,6 +38,8 @@ import { ExecutionRunTurnStreamReadRequestSchema } from '@happier-dev/protocol/e
 import { isExecutionRunWaitingForReopen, normalizeExecutionRunWaitTimeoutMs, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { ProviderErrorCodeV1Schema, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { projectAccountRoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { ScmDiffSummaryErrorCodeSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -1661,9 +1663,14 @@ export function createExecutionRunRpcActionExecutor(
             const request = readRecord(input);
             const start = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? request
               : actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !request.runId ? readRecord(request.start) : null;
-            if (start?.intent === 'review' && resolveReviewExecutionRunIntentInput(start.intentInput).kind !== 'review_follow_up') {
+            const newReview = start?.intent === 'review' && resolveReviewExecutionRunIntentInput(start.intentInput).kind !== 'review_follow_up';
+            const rolesLeftOut = protectedSettings?.rolesLeftOut;
+            if (newReview && !rolesLeftOut) {
               throw createRequesterSettingsUnavailableError('requester_account_settings', REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1);
             }
+            const roleId = start?.roleId ?? (newReview ? resolveExecutionRunImplicitRoleIdV1('review') : undefined);
+            const leftOut = rolesLeftOut?.find(entry => entry.roleId === roleId);
+            if (leftOut) throw createActionExecuteFailureError(createRoleLeftOutFailureV1(leftOut));
           }
         } catch (error) {
           const typed = parseActionExecuteFailure(error);

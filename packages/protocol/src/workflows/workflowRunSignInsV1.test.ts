@@ -11,12 +11,19 @@ const work = { connected: { source: 'connected', selection: 'profile', profileId
 it('names only the Agents and accounts the Workflows and their inputs choose', () => {
   const step = (id: string, execution: Record<string, unknown>) => ({ kind: 'step', id, document: { text: 'Go' }, execution });
   const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: agent('claude') },
-    blocks: [step('one', { connectedServices: bindings(work.connected) }), step('two', { connectedServices: bindings(work.pool) })] });
-  const saved = { version: 1, inputs: [], defaults: {}, blocks: [step('three', { agentTarget: agent('other') })] };
-  const needs = readWorkflowRunSignInNeedsV1({ request: { source: { kind: 'inline', definition }, inputs: { engine: { agentTarget: agent('picked') } } },
+    blocks: [step('one', { roleId: 'my-planner', connectedServices: bindings(work.connected) }), step('two', { connectedServices: bindings(work.pool) })] });
+  // A Role names its Agent by key only.
+  const role = (roleId: string, agentTargetKey: string) => ({ roleId, name: roleId, instructions: [], engine: { agentTargetKey }, runsAs: { kind: 'background_run', intent: 'task' } });
+  const saved = { version: 1, inputs: [], defaults: {}, blocks: [step('three', { agentTarget: agent('other') })],
+    roles: [role('helper', buildBackendTargetKeyV2(agent('helper'))), role('reviewer', 'happier.agent.claude/reviewer'), role('broken', 'not a key')] };
+  const needs = readWorkflowRunSignInNeedsV1({ request: { source: { kind: 'inline', definition }, inputs: { engine: { agentTarget: agent('picked') }, second: { role: 'my-critic' } } },
+    // This Role goes along, so its Agent's accounts do too.
+    roles: { changes: { status: 'ready', overrides: {} }, leftOut: [], own: { status: 'ready', entries: [{ roleId: 'my-planner', role: { name: 'Planner', instructions: [],
+      engine: { agentTargetKey: buildBackendTargetKeyV2(agent('planner')) }, runsAs: { kind: 'background_run', intent: 'task' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } }] } },
     savedSources: [{ artifactId: '00000001-0000-4000-8000-000000000000', revision: { headerVersion: 1, bodyVersion: 1 }, header: {},
       body: JSON.stringify({ definition: saved }), access: 'owner' }] });
-  expect([...needs.agentTargets.keys()].sort()).toEqual(['claude', 'other', 'picked'].map(id => buildBackendTargetKeyV2(agent(id))));
+  expect([...needs.agentTargets.keys()].sort()).toEqual(['claude', 'helper', 'other', 'picked', 'planner', 'reviewer'].map(id => buildBackendTargetKeyV2(agent(id))));
+  expect([...needs.roleIds]).toEqual(expect.arrayContaining(['my-planner', 'my-critic', 'helper']));
   // A Pool names no account by itself. The one it uses now goes along, see below.
   expect(listWorkflowRunLentAccountsV1([...needs.connectedServices, ...needs.connectedServices]))
     .toEqual([{ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' }]);
@@ -26,11 +33,11 @@ it('looks up the default of a background Run only when it names no account, and 
   const key = buildBackendTargetKeyV2(agent('claude'));
   const start = { backendTarget: agent('claude') };
   const named = { ...start, connectedServices: bindings(work.connected) };
-  expect(readBackgroundRunSignInNeedsV1(start)).toEqual({ connectedServices: [], agentTargets: new Map([[key, agent('claude')]]) });
+  expect(readBackgroundRunSignInNeedsV1(start)).toEqual({ connectedServices: [], roleIds: new Set(), agentTargets: new Map([[key, agent('claude')]]) });
   expect(readBackgroundRunSignInNeedsV1(named)).toMatchObject({ connectedServices: [bindings(work.connected)], agentTargets: new Map() });
   expect([...readBackgroundRunSignInNeedsV1({ ...start, runnerAgentTarget: agent('other') }).agentTargets.keys()]).toEqual([buildBackendTargetKeyV2(agent('other'))]);
   // "No account" is a choice, so no default replaces it.
-  expect(readBackgroundRunSignInNeedsV1({ ...start, connectedServices: null })).toEqual({ connectedServices: [], agentTargets: new Map() });
+  expect(readBackgroundRunSignInNeedsV1({ ...start, connectedServices: null })).toEqual({ connectedServices: [], roleIds: new Set(), agentTargets: new Map() });
   const signIns = (content: Record<string, unknown>, defaults = {}) => WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: defaults,
     accounts: [{ account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' }, content }] });
   const lent = { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { apiKey: 'fixture' } } };

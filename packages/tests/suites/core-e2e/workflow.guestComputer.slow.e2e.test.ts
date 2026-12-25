@@ -134,7 +134,7 @@ afterAll(async () => { for (const undo of restore) undo(); await fixture?.stop()
 it.each(modes)("runs a guest's Workflow on a computer shared with them, across a restart, and opens its Session in their App (%s)", async mode => {
   const { owner, guest, stranger } = people[mode];
   const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `agent-${mode}`),
-    captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text' });
+    captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
   // The sign-ins of whoever runs this test must not reach the fake Agent.
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
   const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
@@ -264,14 +264,10 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   await part('a background Agent across a restart', async () => {
     // A background Agent's answer waits for the guest while the computer restarts. The same conversation then writes a new one.
     await guest.withPersonActionClient(async execute => {
-      const input = startInput([{ ...step('background', background, fresh), pauseForReview: true, execution: { roleId: 'helper' } }]);
+      const input = startInput([{ ...step('background', background, fresh), pauseForReview: true,
+        execution: { roleId: 'helper', ...(mode === 'encrypted' ? { connectedServices: guestAccount.choice } : {}) } }]);
       const start = { ...input, source: { ...input.source, definition: { ...input.source.definition, roles: [{ roleId: 'helper', name: 'Helper',
         instructions: [], engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, runsAs: { kind: 'background_run', intent: 'task' } }] } } };
-      if (mode === 'encrypted') {
-        // A background Agent needs a Role, and an encrypted guest's Roles can't be read on this computer yet. Nothing starts, on nobody's account.
-        expect(await execute('workflow.run.start', start, onMachine)).toMatchObject({ ok: false, errorCode: 'source_unavailable', effectAttempted: false });
-        return;
-      }
       const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', start));
       const waiting = await settle(execute, run.id, 'attention');
       expect(waiting.observed, waiting.detail).toMatchObject({ observation: 'needs_attention' });
@@ -304,14 +300,15 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
     const deliveries = (await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'sdk_stdin');
     for (const message of [first, second, later, before, after]) expect(deliveries.filter(event => String(event.userText).includes(message))).toHaveLength(1);
 
-    expect(deliveries.filter(event => [pool, none, ...(mode === 'encrypted' ? [background] : [])].some(text => String(event.userText).includes(text)))).toEqual([]);
+    expect(deliveries.filter(event => [pool, none].some(text => String(event.userText).includes(text)))).toEqual([]);
 
     // Each step has the account it names. Nothing runs on the account of the computer's owner, and no log holds a key.
     const agentKeys = new Map((await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'invocation')
       .map(event => [event.invocationId, event.environmentAttestation]));
     const keyFor = (text: string) => agentKeys.get(deliveries.find(event => String(event.userText).includes(text))!.invocationId);
     expect(keyFor(after)).toMatchObject({ ANTHROPIC_API_KEY: { sha256: sha256(otherGuestAccount.key) } });
-    for (const text of [first, before]) expect(keyFor(text)).toMatchObject({ ANTHROPIC_API_KEY: { sha256: sha256(guestAccount.key) } });
+    // The guest's own device named the background Agent's account as well.
+    for (const text of [first, before, ...(mode === 'encrypted' ? [background] : [])]) expect(keyFor(text)).toMatchObject({ ANTHROPIC_API_KEY: { sha256: sha256(guestAccount.key) } });
     expect(JSON.stringify([...agentKeys.values()])).not.toContain(sha256(ownerAccount.key));
     expect((await filesContaining(machine.homeDir, [guestAccount.key, otherGuestAccount.key, ownerAccount.key])).filter(path => path.endsWith('.log'))).toEqual([]);
   });

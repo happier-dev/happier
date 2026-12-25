@@ -17,6 +17,7 @@ import { listSecretReferenceOverlayV1BindingNames, readLaunchValuesPresetIdV1, r
 import { HappierReplayWritableMaxSeedCharsSchema } from '../replaySeedBudget.js';
 import { SessionRollbackRangesV1Schema } from '../metadata/sessionRollbackRangesV1.js';
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environmentVariables.js';
+import { RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
@@ -60,9 +61,9 @@ const PROFILE_SOURCE_FIELDS = ['artifactId', 'secretBindings', 'shared', 'viewOn
 
 /**
  * What a Session on another person's Machine can't read from its requester's Account: the selected custom
- * Agent's catalog entry, the selected launch profile, the selected Provider connection, and the picked model of
- * their own AI account with the kind of that account. None carries a secret value; the connection names its keys by
- * reference, and selected secrets reach the Session as its own grants.
+ * Agent's catalog entry, the selected launch profile, the selected Provider connection, the picked model of their own
+ * AI account with the kind of that account, and the person's Roles. None carries a secret value; the connection names its
+ * keys by reference, and selected secrets reach the Session as its own grants.
  * The Machine keeps these values to run the Session again.
  */
 export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
@@ -75,6 +76,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
     z.refine(profile => !listProfileEnvironmentVariables(profile).some(isLiteralSecret), 'Start values carry no secret value'))),
   provider: z.optional(SelectedProviderConnectionV1Schema.check(
     z.refine(selected => selected.credentials === undefined, 'Start values carry no secret value'))),
+  /** Only a start that also brings its person's sign-in carries their Roles. */
+  roles: z.optional(RequesterRolesV1Schema),
   /** Which variables the Session's `startEnvironment` grant brings. */
   secretEnvironmentNames: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   /** The Skills chosen for this Session and those its person's rules add (`rule`). One with a version comes with its files in the

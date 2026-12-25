@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { reloadConfiguration } from '@/configuration';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type { ApiMachineClient } from '@/api/apiMachine';
@@ -46,6 +47,23 @@ it.each(['running', 'succeeded'] as const)('prepares a home, but no account, for
   if (status === 'succeeded') expect(await capture({ ...request, controllerOccurrenceId: 'earlier', requesterHome: true })).toBeNull();
 });
 
+it.each([true, false])("gives a guest Workflow's background Agent the accounts of its Run and never this computer's (encrypted: %s)", async encrypted => {
+  const { originWorkflowRunId, ...running } = { ...run('running'), originWorkflowRunId: 'workflow-1' };
+  const { installationId } = await readOrCreateInstallationIdentity();
+  const attribution = { ...running.requesterWorkAttributionV1!, installationId };
+  await retainExecutionRunState({ ...running, originWorkflowRunId, requesterWorkAttributionV1: attribution });
+  const credentials: StoredCredentials = { token: 'guest-token', encryption: null };
+  const bootstrap = { attribution, isCurrent: async () => true, credentials: encrypted
+    ? bindHeldWorkflowRun(credentials, { runId: 'workflow-1', birth: { runDataKey: 'unused', dataEncryptionKey: 'unused' } } as never) : credentials };
+  const captured = await createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
+    externalActionAccountId: 'account-a', trackedSessionsByKey: new Map(), isCurrent: () => true,
+    getApiMachineForSessions: () => ({ captureExecutionRunRequester: async () => ({ workflowRunId: 'workflow-1', bootstrap, isCurrent: () => true }),
+      captureExecutionRunResumeMaterialization: () => null }) as unknown as ApiMachineClient })({ runnerPid: process.pid, runId: 'run-b' });
+  expect(captured).toMatchObject({ requesterSessionBootstrap: { attribution: { accountId: 'account-b' } } });
+  // A person whose sign-in is here keeps using their own accounts.
+  expect(captured && 'lentConnectedAccounts' in captured).toBe(encrypted);
+});
+
 it.each([
   { person: 'an encrypted guest', settingsWithheld: true, lends: true },
   { person: 'a plain guest', settingsWithheld: undefined, lends: false },
@@ -55,7 +73,7 @@ it.each([
   const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{
     account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'own' },
     content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { accessToken: 'lent' } } } }] });
-  const bootstrap = { attribution, isCurrent: async () => true, ...(settingsWithheld ? { settingsWithheld } : {}) } as unknown as AdmittedRequesterSessionBootstrap;
+  const bootstrap = { attribution, credentials: { token: 'guest-token', encryption: null }, isCurrent: async () => true, ...(settingsWithheld ? { settingsWithheld } : {}) } as unknown as AdmittedRequesterSessionBootstrap;
   const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
     externalActionAccountId: 'account-a', trackedSessionsByKey: new Map(), isCurrent: () => true,
     getApiMachineForSessions: () => ({ captureExecutionRunRequester: async () => ({ bootstrap, runSignIns: signIns, isCurrent: () => true }) }) as unknown as ApiMachineClient });

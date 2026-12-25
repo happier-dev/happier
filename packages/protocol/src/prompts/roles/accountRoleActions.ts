@@ -11,6 +11,7 @@ import { buildRoleArtifactHeaderV1, readStoredRoleBodyV1, RoleArtifactV1Schema, 
 import { RoleActionInputSchemasV1, type RoleActionEntryV1, type RoleSourceDiagnosticV1 } from './roleActionsV1.js';
 import type { PluginRoleContributionV1 } from './rolesV1.js';
 import type { RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
+import type { RoleLeftOutV1 } from './roleLeftOutV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { RPC_ERROR_CODES } from '../../rpc/errors.js';
@@ -62,6 +63,8 @@ export type RoleSourceInventoryV1 = Readonly<{
   status: 'ready' | 'partial';
   entries: readonly RoleActionEntryV1[];
   diagnostics: readonly RoleSourceDiagnosticV1[];
+  /** Roles that stayed behind when this person's Roles went to another computer. */
+  leftOut?: readonly RoleLeftOutV1[];
 }>;
 export type RoleSourceReaderV1 = (signal?: AbortSignal, options?: Readonly<{
   /** Omitted means the complete catalog; otherwise return only the requested Roles. */

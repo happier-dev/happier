@@ -1,3 +1,4 @@
+import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -328,7 +329,9 @@ export function resolveWorkflowProblemPresentation(
     const details = failure && 'details' in failure ? failure.details : null;
     const scheduleSharing = failure?.errorCode === 'invalid_input' && failure.details?.code === 'workflow_schedule_sharing_conflict'
         ? failure.details.scheduleSharing : undefined;
+    const roleLeftOut = readRoleLeftOutV1(details);
     return { ...problem,
+        ...(roleLeftOut ? { message: t(`workflows.problem.roleLeftOut.${roleLeftOut.reason}`, { role: roleLeftOut.name }) } : {}),
         ...(scheduleSharing === undefined ? {} : { message: t(`workflows.triggers.editor.scheduleSharing.${scheduleSharing}`) }),
         ...(authorizationPhase ? { message: t('session.startFailure.cause.permission_denied'),
             repair: 'none', repairLabel: null } as const : {}),

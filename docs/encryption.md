@@ -455,6 +455,16 @@ when it starts a Session or a Review: a step of the person's encrypted Workflow 
 its Session this way, and the accounts the person lent the Workflow go to that
 Session with the start the Home signed.
 
+An encrypted person's Roles, also those shared with them, travel with their
+instructions in the same sealed box as that sign-in, because the other Machine can't
+open the Account. `projectRequesterRolesV1` copies name,
+instructions, Agent, model, effort and what the Role may do. A Role that uses a
+library document, a plugin or a saved provider connection stays behind, and a Run
+that needs it is refused with that reason. The box also says when the Roles couldn't
+be read; then a Run with a Role is refused. A start that brings no sign-in brings no
+Roles. The Machine keeps them only with that Session's or Workflow Run's private
+start record.
+
 A start by the person's own API key goes the same way without a token. The Home checks
 the key, then signs the start under that same sign-in row; the binding names the key in
 `startedByApiTokenId`, which only says who started the Session. The Machine gets neither

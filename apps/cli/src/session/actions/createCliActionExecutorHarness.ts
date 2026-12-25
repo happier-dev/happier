@@ -38,6 +38,7 @@ import { createActionExecutionHookDeps } from './createActionExecutionHookDeps';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { consumeDeferredCliApprovalResult, subscribeCliApprovalChanges, type CliApprovalRequestedHandler } from './approvals/deferredResult';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { createLiveCliApprovalOrigin } from './approvals/liveOrigin';
 import { carriesNativeConfirmation } from '@/daemon/actionOperations/nativeConfirmation';
@@ -138,7 +139,13 @@ export function createCliActionExecutorHarness(
   const originationSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
     scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
   });
-  const readHostActionsSettings = (ctx: ActionExecutorContext) => params.actionsSettingsProvider?.getActionsSettings()
+  // While this computer doesn't know an encrypted person's choices, stand-ins switch off what an Agent does by itself.
+  // Their sealed decision already admitted a Workflow step's own Agent, so its start and its later messages use the
+  // defaults. Choices their App has sent apply here as on their own computer.
+  const readHostActionsSettings = (ctx: ActionExecutorContext) => ctx.admittedWorkflowStepStart
+    && params.savedSecretOperationContext?.settingsWithheld && !readRequesterActionChoices(readAccountIdFromToken(params.token) ?? '')
+    ? normalizeActionsSettingsV1(undefined)
+    : params.actionsSettingsProvider?.getActionsSettings()
     ?? ctx.actionsSettings ?? actionSettingsProvider.getActionsSettings();
   const hasAcceptedReservationPolicy = (id: string, ctx: ActionExecutorContext) =>
     isDiscussionInviteActionIdV1(id) && ctx.actionCaller?.kind === 'workflowRun'

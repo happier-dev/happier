@@ -26,6 +26,7 @@ import {
   type WorkflowStepExecutionSelection,
   type WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows';
+import type { StoredCredentials } from '@/persistence';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, type WorkflowActionExecutor, type WorkflowStepExecutor } from './coordinator';
@@ -37,6 +38,10 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/pr
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
+import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createWithheldRequesterAccountSettings, rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import {
   createWorkflowDetachedExecutionRunStepExecutor,
   createWorkflowStepExecutorDispatcher,
@@ -1328,6 +1333,41 @@ describe('workflow detached Execution Run step executor', () => {
     }
   });
 
+  it("starts its own Agent for a person whose Settings can't be read here, until their App says the Agent may not", async () => {
+    let localInputId = '';
+    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, value: unknown) => {
+      localInputId = String(requireActionInput(value).localInputId);
+      return { runId: 'run-withheld', callId: 'call-withheld', sidechainId: 'sidechain-withheld' };
+    });
+    const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'withheld-step-person' })).toString('base64url')}.signature`, encryption: null };
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.invalid',
+      snapshot: createWithheldRequesterAccountSettings(credentials, 1), settingsWithheld: true, isCurrent: async () => true });
+    const { executor: actionExecutor } = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId: 'cli',
+      runtimeActionMachineId: 'machine-1', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', savedSecretOperationContext: operation,
+      actionsSettingsProvider: createSnapshotActionSettingsProvider(() => operation.readSnapshot()!, operation) }, {
+      executionRunStart,
+      executionRunGet: async () => completedRun('run-withheld', localInputId, 'done'),
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      resolveAgentStartContext: async () => null,
+    });
+    const step = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, buildActionContext: () => buildActionContext(),
+      workDepth: 2, resolveRoleInstructions: () => 'Read the notes.', resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null });
+    const result = await step(baseParams());
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed' });
+
+    expect(await actionExecutor.execute('execution.run.start', { sessionId: null, intent: 'agent', instructions: 'More work.', cwd: '/repo',
+      backendTarget: { kind: 'agent', identity: { pluginId: 'acme.step', localId: 'agent' } }, permissionMode: 'default',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' }, buildActionContext()))
+      .toMatchObject({ ok: false, errorCode: 'action_disabled' });
+
+    // Their App sent what they chose. An Off for Agents stops the step here as on their own computer.
+    rememberRequesterActionChoices('withheld-step-person', { settingsVersion: 2, settings: { v: 1, actions: { 'execution.run.start': { disabledSurfaces: ['agent'] } } } });
+    await operation.replaceAccountSettings(createWithheldRequesterAccountSettings(credentials, 2));
+    expect(await step(baseParams())).toMatchObject({ kind: 'failed', code: 'action_disabled' });
+    expect(executionRunStart).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { retained: false, source: 'v1', targetKey: undefined },
     { retained: true, source: 'native', targetKey: undefined },
@@ -1457,6 +1497,38 @@ describe('workflow detached Execution Run step executor', () => {
     const secretReferenceOverlay = { v: 1 as const, bindings: { OPENAI_API_KEY: { ref: 'happier:shared-secret:v1:shared-1', revision: 7 } } };
     await execute(baseParams({ execution: { ...baseParams().execution, profileId: 'chosen-profile', secretReferenceOverlay } }) as never);
     expect(starts).toEqual([expect.objectContaining({ launchProfileId: 'chosen-profile', secretReferenceOverlay })]);
+  });
+
+  it('starts an encrypted guest\'s background Agent with the accounts the Run holds, and stops at one it does not', async () => {
+    const starts: Record<string, unknown>[] = [];
+    const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+    const pick = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'profile' as const, profileId } } });
+    const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`, encryption: null };
+    Object.defineProperty(credentials, 'heldWorkflowRun', { value: { runId: 'workflow-1', birth: { signIns: {
+      defaultsByAgentTargetKey: { [buildBackendTargetKeyV2(CLAUDE_TARGET)]: pick('usual') },
+      pools: [{ service, groupId: 'pool', accountId: 'work' }], accounts: ['usual', 'work'].map(accountId => ({ account: { service, accountId }, content: { kind: 'connectedService',
+        authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { apiKey: 'fixture' } } } })) } } } });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({ workDepth: 0, buildActionContext,
+      actionExecutor: { execute: async (_actionId, value) => {
+        starts.push(requireActionInput(value));
+        return { ok: false as const, errorCode: 'execution_run_failed', error: 'execution_run_failed', details: { runCreation: 'noRunCreated' } };
+      } },
+      startHost: { machineId: 'machine-1', installation: { installationId: 'installation-1', privateKey: tweetnacl.sign.keyPair().secretKey },
+        serverHttpBaseUrl: 'https://home.example', credentials },
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const { connectedServices: _none, ...unchosen } = baseParams().execution;
+    const start = async (chosen: Record<string, unknown>) => await execute(baseParams({ execution: { ...unchosen, ...chosen } }) as never);
+
+    // The step names no account: the guest's own default goes along, as for a Session step.
+    await start({});
+    await start({ connectedServices: pick('work') });
+    // A Pool goes along as the account it used when the Run started.
+    await start({ connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': { source: 'connected', selection: 'group', groupId: 'pool' } } } });
+    expect(starts.map(request => request.connectedServices)).toEqual([pick('usual'), pick('work'), pick('work')]);
+    // An account the guest's device didn't lend: nothing starts, and the reason stays readable.
+    expect(await start({ connectedServices: pick('other') })).toMatchObject({ kind: 'failed', code: 'connected_account_not_lendable' });
+    expect(starts).toHaveLength(3);
   });
 
   it('starts the step of a Workflow another person ran with what the Workflow bound to it', async () => {

@@ -316,6 +316,12 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowProblemPresentation(actionError('role_target_unavailable'))).toMatchObject({
             message: 'workflows.problem.roleTargetUnavailable', repair: 'none',
         });
+        // A Role that couldn't go to the other computer is named with its reason, through the same strict failure.
+        const leftOut = WorkflowActionFailureV1Schema.parse({ ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable',
+            details: { code: 'role_target_unavailable', roleId: 'my-planner', blockId: 'plan',
+                roleLeftOut: { roleId: 'my-planner', name: 'My planner', reason: 'plugin' } } });
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({ rawCode: leftOut.errorCode, message: leftOut.error, failure: leftOut })).message)
+            .toContain('workflows.problem.roleLeftOut.plugin');
     });
 
     it('titles a missing Run for what it is rather than with the generic failure heading', () => {

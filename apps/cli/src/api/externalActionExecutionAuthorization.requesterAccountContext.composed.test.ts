@@ -2256,6 +2256,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       const { credentials, ...birth } = opened.restrictedSessionBirth;
       expect(credentials?.token).toBe(options.teamPick ? tokenOnAliceMachine : undefined);
       expect(JSON.stringify({ ...opened, restrictedSessionBirth: birth })).not.toContain(tokenOnAliceMachine);
+      // Their Roles come with that sign-in and with nothing less. This Home has none to read, and the start says exactly that.
+      expect(opened.startValues?.roles).toEqual(options.teamPick ? { changes: { status: 'unavailable' }, own: { status: 'unavailable' }, leftOut: [] } : undefined);
       expect(JSON.stringify(opened)).not.toContain(token());
       options.encryptedBirth.observeBirth(opened.restrictedSessionBirth);
       const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },

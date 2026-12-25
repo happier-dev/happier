@@ -25501,6 +25501,11 @@ const de = translated(workflowValueReferenceTranslations.de, {
         accountRolesUnavailableTitle: 'Kontorollen nicht verfügbar',
         accountRolesUnavailable: 'Happier konnte die Rolleneinstellungen deines Kontos nicht lesen.',
         encryptedSharedMachineReviewUnavailable: 'Mit einem verschlüsselten Konto sind Reviews auf dem Computer einer anderen Person noch nicht verfügbar. Führe diesen Review auf deinem eigenen Computer aus.',
+        roleLeftOut: {
+            library_document: ({ role }: { role: string }) => `Die Rolle „${role}“ nutzt ein Dokument aus deiner Bibliothek, das der Computer einer anderen Person nicht lesen kann. Schreib ihre Anweisungen als Text und starte dann eine neue Session oder einen neuen Workflow.`,
+            plugin: ({ role }: { role: string }) => `Die Rolle „${role}“ kommt aus einem deiner Plugins, die der Computer einer anderen Person nicht nutzen kann. Wähle eine andere Rolle.`,
+            provider_connection: ({ role }: { role: string }) => `Die Rolle „${role}“ nutzt eine deiner Anbieterverbindungen, die der Computer einer anderen Person nicht nutzen kann. Gib ihr ein anderes Modell und starte dann eine neue Session oder einen neuen Workflow.`,
+        },
         roleRunsAsMismatch: 'Die Ausführungsart dieser Rolle passt nicht zu diesem Schritt. Wähle eine andere Rolle oder ändere, wie der Schritt ausgeführt wird.',
         policyDeniedField: 'Deine Agenteneinstellungen erlauben die angeforderte Einstellung nicht für Arbeit, die ein Agent startet.',
         permissionExceedsCeiling: 'Das erfordert mehr Berechtigungen, als der Agent hat, der es gestartet hat.',

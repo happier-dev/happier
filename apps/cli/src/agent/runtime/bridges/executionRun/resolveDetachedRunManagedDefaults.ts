@@ -16,6 +16,9 @@ import { createSpawnConnectedServicesTeamResourceCatalogResolver,
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { ExecutionRunManagerStartParams } from './executionRunTypes';
 import { createExecutionRunCodedError } from './errors';
+import { resolveScopedSessionCredentialRefusal } from '@/daemon/spawn/scopedSessionLaunch';
+import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
+import { hasConnectedExecutionRunBinding } from './runtime/connectedServicesEnv';
 import { assertExecutionRunAgentDefaultChoice } from './runtime/openInputs';
 import { resolveExecutionRunRuntimeBackendId } from './backendTargets';
 
@@ -23,6 +26,7 @@ import { resolveExecutionRunRuntimeBackendId } from './backendTargets';
 export async function resolveDetachedRunManagedDefaults(params: ExecutionRunManagerStartParams, host: Readonly<{
   machineId: string | null;
   agentSandbox: Pick<ManagedAgentSandboxContext, 'machineIsolation' | 'machineIsolationPolicy' | 'nativeSandboxAvailable'>;
+  engineRegistry?: Pick<ResolvedCliEngineRegistry, 'contributions'>;
 }>) {
   if (params.retainedProjectContext) return null;
   const bootstrap = params.projectLaunchContext?.requester?.bootstrap;
@@ -105,6 +109,16 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
     const model = resolved.resolvedModelSelection
       ? projectSessionModelRefToExecutionModelSelection(resolved.resolvedModelSelection.ref)
       : undefined;
+    // The guest's own default can't be looked up here, so a start that names no sign-in for its Agent says so.
+    if (operationContext?.settingsWithheld && host.engineRegistry
+      && !(resolved.connectedServices && hasConnectedExecutionRunBinding(resolved.connectedServices))) {
+      const { contributions } = host.engineRegistry;
+      const refusal = await resolveScopedSessionCredentialRefusal({ agentId,
+        registry: { contributes: contributions, acquireAgentCatalogEntry: async id => contributions.agentDefinitionsById.get(id)?.catalogEntry ?? null },
+        connectedServices: undefined, teamCredentialBindings: undefined, environmentVariables: {},
+        suppliedProvider: model?.teamCredentialModel !== undefined, grantedSecrets: params.secretReferenceOverlay, startsSession: true });
+      if (refusal) throw createExecutionRunCodedError(refusal.errorCode, refusal.errorMessage);
+    }
     return { ...resolved, childSelection: undefined, modelSelection: model?.modelSelection,
       teamCredentialModel: model?.teamCredentialModel };
   });

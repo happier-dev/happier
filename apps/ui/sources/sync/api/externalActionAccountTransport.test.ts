@@ -648,6 +648,19 @@ async function execute() {
     return result;
 }
 
+const changedReviewer = { roleId: 'reviewer', instructionsOverride: [{ kind: 'inline' as const, id: 'inline', scope: 'session' as const, text: 'My review rules' }] };
+/** This person's Home holds their Role changes, sealed to their Account. */
+async function answerChangedReviewer(secret: Uint8Array) {
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
+    const { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+        content: sealPromptLibraryContentV1({ mode: 'e2ee', material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), record: key === 'role-overrides'
+                ? { key, value: { v: 1, overrides: { reviewer: changedReviewer } } } : emptyPromptLibraryRecordV1(key) }) })) } });
+}
+
 describe('captured Account Action response decoding', () => {
     it('records requester disclosure on the first Full spawn after a Restricted spawn on the same Machine', async () => {
         if (!account) throw new Error('Expected captured Account');
@@ -1023,6 +1036,7 @@ describe('captured Account Action response decoding', () => {
                 sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } } };
         } });
         const sessionId = 'accepted-encrypted-birth';
+        let rolesInBox: unknown;
         const ownGitName = { name: 'Guest Person', email: 'guest@example.test' };
         const movedKey = new Uint8Array(32).fill(77);
         let sessionDataKey: Uint8Array | undefined;
@@ -1055,6 +1069,7 @@ describe('captured Account Action response decoding', () => {
             expect(opened.restrictedSessionBirth.credentials).toEqual(teamPick || caller === 'own connected account'
                 ? { token: createOtherComputerSignInTokenForTests(binding.accountId, machineId), accountXWingPublicKey: expect.any(String) } : undefined);
             expect(JSON.stringify(opened)).not.toContain(captured!.credentials.token);
+            rolesInBox = opened.startValues?.roles;
             expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(opened.restrictedSessionBirth.dataEncryptionKey),
                 contentRoot: deriveAccountContentRootV2(requesterSecret), purpose: 'session' })).toEqual(sessionDataKey);
             // The other person's Machine can't add to these later, and the person's app finds the Session by them.
@@ -1147,6 +1162,8 @@ describe('captured Account Action response decoding', () => {
         const { revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
         if (ownAccount) {
             await installOwnCodexAccount(captured);
+            // This person changed their reviewer. The Home of the other rows doesn't answer for Roles, which the start says.
+            await answerChangedReviewer(requesterSecret);
             const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
             homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
                 c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
@@ -1218,6 +1235,9 @@ describe('captured Account Action response decoding', () => {
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
             }
+            // The Roles come with that sign-in and with nothing less. What couldn't be read is named, and doesn't stop the start.
+            expect(rolesInBox).toEqual(teamPick || caller === 'own connected account' ? { own: { status: 'ready', entries: [] }, leftOut: [],
+                changes: ownAccount ? { status: 'ready', overrides: { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);
             expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : caller === 'Team pick' ? ['pick', 'open', 'set']
                 : teamPick ? ['pick'] : ['set']);
         } finally { installHomeGovernanceBoundaries(homes); }
@@ -1845,6 +1865,7 @@ describe('captured Account Action response decoding', () => {
         const input = { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d', source: { kind: 'inline', definition: {
             version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
                 { kind: 'step', id: 'ask', document: { text: 'Go' }, input: [], execution: { agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } }, connectedServices: ownCodex.selection } },
+                { kind: 'step', id: 'review', document: { text: 'Review it' }, input: [], execution: { roleId: 'reviewer' } },
                 ...['pool', 'deleted'].map(groupId => ({ kind: 'step', id: groupId, document: { text: 'Go' }, input: [], execution: { connectedServices: ownCodexPool(groupId) } })),
                 ...['own-here', 'own-elsewhere', 'shared-by-carol'].map(sessionId => ({ kind: 'action', id: sessionId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
                     input: { sessionId: { kind: 'literal', value: sessionId }, message: { kind: 'literal', value: 'Go' } } }))],
@@ -1878,6 +1899,7 @@ describe('captured Account Action response decoding', () => {
             return { body: { results: sessionIds.map(sessionId => ({ sessionId, detail: { status: 200, body: { session: servedSessions.get(sessionId) } } })) } };
         } });
         await installOwnCodexAccount(captured);
+        await answerChangedReviewer(secret);
         homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: ownCodexPoolAnswer });
         // This person has not saved a default account for any Agent yet.
         homes.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
@@ -1951,6 +1973,8 @@ describe('captured Account Action response decoding', () => {
         // That computer opens neither the person's Settings nor their saved Workflow, so the start brings both.
         expect(opened.workflowRunBirth.launchFacts).toMatchObject({ workDepthLimit: 3 });
         expect(opened.workflowRunSources).toEqual([savedWorkflow]);
+        // And the Roles its steps name, as this person changed them.
+        expect(opened.workflowRunBirth.roles).toEqual({ changes: { status: 'ready', overrides: { reviewer: changedReviewer } }, own: { status: 'ready', entries: [] }, leftOut: [] });
         // The account its step names goes along as a Session start lends it: the access token, never the refresh token.
         expect(opened.workflowRunBirth.signIns).toEqual({ defaultsByAgentTargetKey: {}, pools: [{ service: ownCodex.service, groupId: 'pool', accountId: 'own-account' }],
             accounts: [{ account: { service: ownCodex.service, accountId: 'own-account' },

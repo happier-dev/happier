@@ -1,3 +1,4 @@
+import { readRequesterRoleOverridesV1, readRequesterRoleSourcesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { createWorkflowMaterializationHostV1 as createPortableWorkflowMaterializationHostV1, type WorkflowMaterializationHostDepsV1, type WorkflowMaterializationMachineTargetV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { projectWorkflowMaterializationLaunchFacts, type WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -153,13 +154,14 @@ export function createRunMachineCheck(
   };
 }
 
-/** Host facts only: this computer can't open the requester's Settings, Roles or launch profiles. */
+/** Host facts only: this computer can't open the requester's Settings or launch profiles, and of their Roles only what their start brought. */
 function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterializationHostDepsV1,
-  'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>) {
+  'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
+  & Readonly<{ readRoleSelection?: WorkflowMaterializationHostDepsV1['readRoleSelection'] }>) {
   return createPortableWorkflowMaterializationHostV1({ ...input,
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
     readAuthorizedSession: async () => null,
-    readRoleSelection: async () => { throw workflowMaterializationSourceUnavailable(); },
+    readRoleSelection: input.readRoleSelection ?? (async () => { throw workflowMaterializationSourceUnavailable(); }),
     readLaunchProfile: async () => null,
   });
 }
@@ -234,7 +236,12 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
   const artifactStore = createCredentialedAccountArtifactStore(params.credentials);
   const heldRun = params.credentials.heldWorkflowRun;
   const resolveHeldRun = heldRun && createLocalFactsMaterializationHost({ ...params,
-    callMachineAction: callThisMachine(params.heldRunMachineTransport) });
+    callMachineAction: callThisMachine(params.heldRunMachineTransport),
+    readRoleSelection: async () => {
+      const overrides = readRequesterRoleOverridesV1(heldRun.birth.roles);
+      if (overrides.status !== 'ready') throw Object.assign(new Error('account_role_overrides_unavailable'), { code: 'account_role_overrides_unavailable' });
+      return { roleSourceInventory: readRequesterRoleSourcesV1(heldRun.birth.roles), settingsOverrides: overrides.overrides };
+    } });
   return async (target: MachineTarget): Promise<Materialization & Readonly<{
     agentStartPolicySnapshot: WorkflowMaterializationLaunchFacts;
   }>> => {

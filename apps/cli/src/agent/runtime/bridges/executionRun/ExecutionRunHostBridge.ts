@@ -3484,7 +3484,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             nativeSandboxAvailable: readAgentNativeSandboxCapabilities(agent?.richDefinition?.definition)?.off === true,
           };
           const defaults = await resolveDetachedRunManagedDefaults(params, {
-            machineId: this.machineId, agentSandbox: agentSandboxContext,
+            machineId: this.machineId, agentSandbox: agentSandboxContext, engineRegistry: resolution.engineRegistry,
           }).catch((error: unknown) => {
             throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
           });

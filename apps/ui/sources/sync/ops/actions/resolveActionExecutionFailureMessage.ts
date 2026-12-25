@@ -1,3 +1,4 @@
+import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -281,6 +282,8 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
         reviewStart: options?.reviewStart,
     });
     if (settings) return t(settings.messageKey);
+    const roleLeftOut = readRoleLeftOutV1(options?.detailsAudience === 'recipient' ? undefined : record.details);
+    if (roleLeftOut) return t(`workflows.problem.roleLeftOut.${roleLeftOut.reason}`, { role: roleLeftOut.name });
     if (options?.closedCodesOnly) return readFailureFallbackMessage({
         errorCode: code,
         // Only the runtime refusal's closed reason is read from it; its text never becomes the sentence here.

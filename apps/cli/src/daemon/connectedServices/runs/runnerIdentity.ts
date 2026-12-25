@@ -64,10 +64,12 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
           || record.state.originWorkflowRunId !== requester.workflowRunId
           || !isDeepStrictEqual(attribution, requester.bootstrap.attribution)
           || !requester.isCurrent() || !await requester.bootstrap.isCurrent())) return null;
+        const heldRun = requester?.bootstrap.credentials.heldWorkflowRun;
         return Object.freeze({ identity: params, parentSessionId: null,
           ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
-          ...(requester?.bootstrap.settingsWithheld && !requester.workflowRunId
-            ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(requester.runSignIns) } : {}),
+          ...(heldRun ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(heldRun.birth.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
+            : requester?.bootstrap.settingsWithheld && !requester.workflowRunId
+              ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(requester.runSignIns) } : {}),
           isCurrent: () => params.isCurrent() && (!requester || requester.isCurrent()) && (!resume || resume.isCurrent()) });
       }
     }

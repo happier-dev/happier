@@ -131,6 +131,13 @@ describe('Action failure presentation', () => {
             .toBe(t('workflows.problem.accountRolesUnavailable'));
     });
 
+    it('names the Role that could not go to another computer and says why', () => {
+        const details = { roleLeftOut: { roleId: 'my-planner', name: 'My planner', reason: 'library_document' } };
+        const message = resolveActionExecutionFailureMessage({ ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details }, 'fallback');
+        expect(message).toBe(t('workflows.problem.roleLeftOut.library_document', { role: 'My planner' }));
+        expect(message).toContain('My planner');
+    });
+
     it.each(['codex_reset_credit_sign_in_required', 'codex_reset_credit_native_login_required'])(
         'presents the Codex login repair on a settled Action for %s', (code) => {
             const expected = t('newSession.codexCloud.signInRequired');

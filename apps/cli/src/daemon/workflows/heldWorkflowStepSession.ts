@@ -1,3 +1,6 @@
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 
@@ -36,6 +39,16 @@ export function isHeldWorkflowStepSession(heldRun: NonNullable<StoredCredentials
   const expected = deriveHeldWorkflowStepSessionId(runDataKey, creationKey);
   runDataKey.fill(0);
   return expected === sessionId;
+}
+
+/**
+ * The accounts a step's Agent starts with. This computer cannot read an encrypted guest's Settings, so where the step
+ * names none, the default the guest's device sent along with the Run stands in.
+ */
+export function readHeldWorkflowStepAccounts(credentials: StoredCredentials | undefined,
+  selection: Readonly<{ agentTarget?: AgentExecutionTargetV1; connectedServices?: ConnectedServiceBindingsV2 | null }>): ConnectedServiceBindingsV2 | null | undefined {
+  return selection.connectedServices !== undefined || !selection.agentTarget ? selection.connectedServices
+    : credentials?.heldWorkflowRun?.birth.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(selection.agentTarget)];
 }
 
 /**

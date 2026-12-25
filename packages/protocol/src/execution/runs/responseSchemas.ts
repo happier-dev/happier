@@ -64,6 +64,7 @@ import { ExecutionRunPreflightFailureV1Schema } from './preflight.js';
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema, ConnectedServiceUxDiagnosticV1Schema, readConnectedServiceUxDiagnosticFromError } from '../../connect/connectedServiceUxDiagnostics.js';
 import { ApiTokenGrantDenialReasonV1Schema } from '../../auth/apiTokenGrantDenialReasonV1.js';
 import { AgentStartRefusalV1Schema } from '../../account/settings/admitAgentStartV1.js';
+import { readRoleLeftOutV1, RoleLeftOutV1Schema } from '../../prompts/roles/roleLeftOutV1.js';
 import { CrewRowPresetUnavailableV1Schema } from '../../sessions/crews/crewArtifactV1.js';
 import { AccountRoleOverridesUnavailableReasonV1Schema } from '../../prompts/roles/roleOverrideRecordV1.js';
 
@@ -154,6 +155,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     reason: z.ZodMiniOptional<typeof ExecutionRunStartDetailsReasonSchema>;
     presetId: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.presetId>;
     presetName: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.presetName>;
+    roleLeftOut: z.ZodMiniOptional<typeof RoleLeftOutV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   executionRunStart: ExecutionRunStartFailureEvidenceV1Schema,
   agentStartRefusal: z.optional(AgentStartRefusalV1Schema),
@@ -169,6 +171,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
   reason: z.optional(ExecutionRunStartDetailsReasonSchema),
   presetId: z.optional(CrewRowPresetUnavailableV1Schema.shape.presetId),
   presetName: z.optional(CrewRowPresetUnavailableV1Schema.shape.presetName),
+  roleLeftOut: z.optional(RoleLeftOutV1Schema),
 }));
 export type ExecutionRunStartFailureDetailsV1 = z.infer<typeof ExecutionRunStartFailureDetailsV1Schema>;
 
@@ -216,6 +219,7 @@ export function withExecutionRunStartFailureDetails(
     && 'cause' in details ? details.cause : undefined);
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(details);
   const crewRowPreset = CrewRowPresetUnavailableV1Schema.safeParse(details).data;
+  const roleLeftOut = readRoleLeftOutV1(details);
   const reason = ExecutionRunStartFailureReasonSchema.safeParse(details && typeof details === 'object'
     && 'reason' in details ? details.reason : undefined);
   return {
@@ -230,6 +234,7 @@ export function withExecutionRunStartFailureDetails(
     ...(preflight.success ? { executionRunPreflight: preflight.data } : {}),
     ...(cause.success ? { cause: cause.data } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
+    ...(roleLeftOut ? { roleLeftOut } : {}),
     ...(crewRowPreset ?? (reason.success ? { reason: reason.data } : {})),
   };
 }

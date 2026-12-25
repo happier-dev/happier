@@ -147,7 +147,10 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     // so opening the Run's own Project ignores them. A signed request keeps them with its own custody.
     const { callerInputConstraints: _runLimits, ...ownIngress } = callerIngress;
     const ingress: RpcHandlerContext = callerIngress.callerInputAuthorization ? callerIngress : ownIngress;
-    let accountId = input.scopedSession?.accountId;
+    // An encrypted person's Account stays closed on this computer, their Projects too, unless a signed request brought them.
+    const withoutProject = input.scopedSession ?? (input.requester?.bootstrap.settingsWithheld && !ingress.callerInputAuthorization
+        ? input.requester.bootstrap.attribution : undefined);
+    let accountId = withoutProject?.accountId;
     const resolveLaunchGitIdentity = async (own?: Pick<AgentLaunchGitIdentity, 'person' | 'isCustodian'>): Promise<AgentLaunchGitIdentity | undefined> => {
         const request = await input.readRunRequest?.();
         if (isUnapprovedWorkForAnotherPersonV1({ runtimeAccountId: accountId, actionRequestAttributionV1: request })) {
@@ -160,7 +163,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     const prepare: HostAgentNativeLaunchPreparation = async (signal, cwd, environment, prepareMemberProjectAccess) => {
         await assertCurrent();
         // A guest's Git identity: the repository's own or the one their start brought, never the Machine owner's.
-        if (input.scopedSession) return { gitIdentity: await resolveLaunchGitIdentity({ person: input.scopedSession?.gitIdentity ?? null, isCustodian: false }) };
+        if (withoutProject) return { gitIdentity: await resolveLaunchGitIdentity({ person: input.scopedSession?.gitIdentity ?? null, isCustodian: false }) };
         if (!owner) {
             const installedAccount = !ingress.requesterSessionBootstrap && !ingress.callerInputAuthorization && !ingress.machineAdmission;
             const runtime = await observe('runtime_resolution', () => installedAccount

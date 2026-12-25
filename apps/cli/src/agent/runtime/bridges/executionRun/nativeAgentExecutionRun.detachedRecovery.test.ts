@@ -111,6 +111,33 @@ it.each([
     expect(assertStdioExecution).not.toHaveBeenCalled();
 });
 
+it('starts a background Run without the MCP servers of a person whose settings stay sealed here', async () => {
+    const resolveAccountSettingsSnapshot = vi.fn<AccountSettingsSnapshotResolver>(async () => { throw new Error('sealed for this computer'); });
+    const operationContext = createInvocationSavedSecretOperationContextV1({ snapshot: null, settingsWithheld: true,
+        credentials: { token: 'encrypted-guest', encryption: null }, serverHttpBaseUrl: 'https://guest.test', isCurrent: async () => true });
+    const prepare = (forceIncludeServerIds: string[]) => resolveRunnerMcpServers({
+        kind: 'detached',
+        scope: { kind: 'requester', operationContext, resolveAccountSettingsSnapshot },
+        codeModeDelivery: false,
+        capabilitySelection: SessionCapabilitySelectionV1Schema.parse({ mcp: { forceIncludeServerIds } }),
+        runtimeRegistry: null,
+        currentSession: {} as HostCurrentSessionUiServices,
+        executionRunId: 'detached-managed-mcp-sealed',
+        directory: detachedMcpProjectCwd,
+        machineId: 'machine',
+        agentId: 'codex',
+        agentAcceptsUserMcp: true,
+        permissionMode: 'yolo',
+        signal: new AbortController().signal,
+        authorizeTool: async () => { throw new Error('No tool may be used'); },
+        assertStdioExecution: async () => undefined,
+    });
+    await expect(prepare([])).resolves.toBeNull();
+    // Asked for with one of their servers, it says that it can't have it.
+    await expect(prepare(['records'])).rejects.toMatchObject({ rpcErrorCode: 'agent_isolation_unavailable' });
+    expect(resolveAccountSettingsSnapshot).not.toHaveBeenCalled();
+});
+
 it('honors an explicit managed MCP exclusion without opening a native transport', async () => {
     const excluded = codeModeStdioServer('excluded', ['ordinary']);
     const settings = accountSettingsParse({ mcpServersStrictMode: true });

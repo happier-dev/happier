@@ -23,7 +23,6 @@ import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/provi
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import type { PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1842,7 +1841,7 @@ async function prepareOriginalAccountAction(
     if (encryptedRestrictedSpawn) return fail('credential_scope_denied', 'dispatch.restricted_spawn_before_selection');
   }
   const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
-  let restrictedStart: PreparedRestrictedSessionStartV1 | undefined;
+  let restrictedStart: Extract<Awaited<ReturnType<typeof import('@/session/creation/restrictedSessionStart').prepareRestrictedSessionStart>>, { ok: true }> | undefined;
   // A Pool goes to the other Machine as the account it uses now; without a pick, the person's default for the Agent goes.
   let startConnectedServices = sessionInput?.success ? sessionInput.data.connectedServices : undefined;
   if (restrictedSpawn && sessionInput?.success) {
@@ -2322,6 +2321,9 @@ async function prepareOriginalAccountAction(
           // With Full access the Session acts at the Home as this person, so the sign-in made for that Machine lies in the same box as its key.
           ...(root.sealsRequesterSignIn ? { credentials: await prepareRequesterCredentials(input.credentials, {
             machineId: root.machineId, ownMachine: false, serverHttpBaseUrl: homeUrl, signal: input.signal }) } : {}) };
+        // That Machine can't open this Account, so its Agent can use only the Roles this start brings.
+        if (root.sealsRequesterSignIn && restrictedStart) restrictedStart = { ...restrictedStart,
+          startValues: { ...restrictedStart.startValues, roles: await restrictedStart.readRequesterRoles() } };
       } catch (error) {
         return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
       }

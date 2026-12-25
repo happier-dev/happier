@@ -1,4 +1,5 @@
 import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { describeRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { workflowBuiltinTranslationsEnglish as workflowBuiltinTranslations } from './workflowBuiltinTranslations.shared';
 
@@ -1287,6 +1288,11 @@ export const en = {
         // The Protocol owns the English copy; localized values use the string type.
         accountRolesUnavailable: ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1['read-failed'] as string,
         encryptedSharedMachineReviewUnavailable: ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1['review-withheld'] as string,
+        roleLeftOut: {
+            library_document: ({ role }: { role: string }) => describeRoleLeftOutV1({ name: role, reason: 'library_document' }),
+            plugin: ({ role }: { role: string }) => describeRoleLeftOutV1({ name: role, reason: 'plugin' }),
+            provider_connection: ({ role }: { role: string }) => describeRoleLeftOutV1({ name: role, reason: 'provider_connection' }),
+        },
         roleRunsAsMismatch: 'This role runs in a way this step cannot use. Choose another role or change how the step runs.',
         policyDeniedField: 'Your agent settings do not allow the requested setting for work an agent starts.',
         permissionExceedsCeiling: 'This needs more permission than the agent that started it has.',

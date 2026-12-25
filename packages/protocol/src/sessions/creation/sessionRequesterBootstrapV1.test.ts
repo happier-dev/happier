@@ -1219,6 +1219,11 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(() => bootstrap.sealManagedControllerActionCodecV1(input)).toThrow('installation_xwing_recipient_required');
 
     const sealed = bootstrap.sealManagedControllerActionCodecV1({ ...input, installationXWing: { publicKey: recipient.publicKey, kem } });
+    // This start brings no sign-in, so the person's Roles don't go to that computer either.
+    const sealValues = (startValues: Parameters<typeof bootstrap.sealManagedControllerActionCodecV1>[0]['startValues']) =>
+      bootstrap.sealManagedControllerActionCodecV1({ ...input, startValues, installationXWing: { publicKey: recipient.publicKey, kem } });
+    expect(sealValues({})).toBeDefined();
+    expect(() => sealValues({ roles: { changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] }, leftOut: [] } })).toThrow();
     const open = (authorization: typeof sealed, installationXWing?: { recipient: typeof recipient; kem: typeof kem }) =>
       bootstrap.openManagedControllerActionCodecV1({ authorization, machineId: 'machine', installationId: 'installation',
         serverIdentityId: 'home', installationPrivateKey: installation.secretKey, includeInvocation: true,

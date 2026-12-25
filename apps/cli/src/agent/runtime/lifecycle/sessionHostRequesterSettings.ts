@@ -3,6 +3,7 @@ import { z } from 'zod/mini';
 import { ACCOUNT_SETTING_ARTIFACTS, accountSettingsParse, readAccountSettingValueForBackendTarget } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readBackendTargetKeyV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { RoleLeftOutV1Schema } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -36,19 +37,22 @@ export const ProtectedSessionRunSettingsSchema = lazyZodSchema(() => {
     executionRunsNotifyParentOnCompletionDefault: fields.executionRunsNotifyParentOnCompletionDefault,
     providerDefaultModelSelectionsByAgentTargetKeyV1: fields.providerDefaultModelSelectionsByAgentTargetKeyV1,
     settingsWithheld: z.optional(z.literal(true)),
+    /** Present when this person's start brought their Roles, and names those that could not come along. */
+    rolesLeftOut: z.optional(z.array(RoleLeftOutV1Schema)),
   });
 });
 
 export type ProtectedSessionRunSettings = z.infer<typeof ProtectedSessionRunSettingsSchema>;
 
-export function projectProtectedSessionRunSettings({ settings, settingsWithheld }: Pick<ActiveAccountSettingsSnapshot, 'settings'>
-  & Pick<ProtectedSessionRunSettings, 'settingsWithheld'>): ProtectedSessionRunSettings {
+export function projectProtectedSessionRunSettings({ settings, settingsWithheld, rolesLeftOut }: Pick<ActiveAccountSettingsSnapshot, 'settings'>
+  & Pick<ProtectedSessionRunSettings, 'settingsWithheld' | 'rolesLeftOut'>): ProtectedSessionRunSettings {
   return {
     actionsSettingsV1: settings.actionsSettingsV1,
     codingPromptBehaviorV1: settings.codingPromptBehaviorV1,
     executionRunsNotifyParentOnCompletionDefault: settings.executionRunsNotifyParentOnCompletionDefault,
     providerDefaultModelSelectionsByAgentTargetKeyV1: settings.providerDefaultModelSelectionsByAgentTargetKeyV1,
     ...(settingsWithheld ? { settingsWithheld } : {}),
+    ...(rolesLeftOut ? { rolesLeftOut } : {}),
   };
 }
 

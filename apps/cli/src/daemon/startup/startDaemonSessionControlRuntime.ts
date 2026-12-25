@@ -14516,6 +14516,7 @@ export async function startDaemonSessionControlRuntime(
                   }) }
                   : { kind: 'execution_run_settings' as const, settings: projectProtectedSessionRunSettings({
                     settings: settings.settings, settingsWithheld: bootstrap.settingsWithheld,
+                    rolesLeftOut: trackedSession?.scopedSessionRequester?.startValues?.roles?.leftOut,
                   }) }),
               } } };
             }
@@ -14524,6 +14525,7 @@ export async function startDaemonSessionControlRuntime(
               const { readAdmittedRoleSources } = await import('../agentRuntime/readAdmittedRoleSources');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedRoleSources({
                 sessionId, bootstrap, signal: context.signal, isCurrent, roleIds: demand.roleIds,
+                startRoles: trackedSession?.scopedSessionRequester?.startValues?.roles,
               }));
             }
             if (demand.kind === 'widget_references') {
@@ -14549,6 +14551,7 @@ export async function startDaemonSessionControlRuntime(
               const { readAdmittedRoleOverrides } = await import('../agentRuntime/readAdmittedRoleOverrides');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedRoleOverrides({
                 bootstrap, signal: context.signal, isCurrent,
+                startRoles: trackedSession?.scopedSessionRequester?.startValues?.roles,
               }));
             }
             if (demand.kind === 'session_prompt_sources' || demand.kind === 'prompt_library_sources'

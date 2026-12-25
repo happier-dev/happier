@@ -120,7 +120,20 @@ it.each([
     const bridge = new ExecutionRunHostBridge({ parentProvider: agentId, cwd: fixture.directory, machineId: requester.machineId,
       sendAcp: async () => {}, runtimeAccountId: custodianAccountId,
       resolveAccountSettingsSnapshot: accountSettings,
-      resolveExecutionRunProfileCatalog: () => acquireExecutionRunRuntimeSnapshot({ sessionId: null, machineId: requester.machineId }) });
+      resolveExecutionRunProfileCatalog: async () => {
+        const snapshot = await acquireExecutionRunRuntimeSnapshot({ sessionId: null, machineId: requester.machineId });
+        const { contributions } = snapshot.engineRegistry;
+        const agent = contributions.agentDefinitionsById.get(agentId)!;
+        // This Agent signs in by itself, so a guest's start that names no account isn't refused.
+        return { ...snapshot, engineRegistry: { ...snapshot.engineRegistry, contributions: { ...contributions,
+          agentDefinitionsById: new Map([...contributions.agentDefinitionsById, [agentId, { ...agent, catalogEntry: { ...agent.catalogEntry!,
+            getCliAuthSpec: async () => ({ binaryNames: [], isSafeForBackgroundChecks: true, observesLocalCredentials: true as const }),
+            getConnectedServiceStateSharingDescriptor: async () => ({ providerId: agentId, providerSupportStatus: 'supported' as const,
+              nativeHome: { environmentKey: 'EXAMPLE_AGENT_HOME', defaultRelativePath: '.example', materializedDirectoryName: 'example-home' },
+              config: { supported: false, modes: [], entries: [] },
+              state: { supported: false, modes: [], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity' as const },
+              authIsolation: { mode: 'materialized_home' as const, secretEntries: [] } }) } }]]) } } };
+      } });
     const installation = await readOrCreateInstallationIdentity();
     const purpose = { kind: 'external_action' } as const;
     const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: {

@@ -1,3 +1,4 @@
+import { RoleLeftOutV1Schema, type RoleLeftOutV1 } from '../../prompts/roles/roleLeftOutV1.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from './agentStartRefusalCodesV1.js';
 import type { AgentStartCallerLimitsV1, AgentStartSessionCallerV1 } from './agentStartSessionCallerV1.js';
 export type { AgentStartCallerLimitsV1 } from './agentStartSessionCallerV1.js';
@@ -176,6 +177,7 @@ export type AgentStartRefusalV1 = Readonly<{
   roleId?: string;
   agentTargetKey?: string;
   blockId?: string;
+  roleLeftOut?: RoleLeftOutV1;
   cause?: AgentStartRefusalV1;
   rule?: MachineReachV1;
 } & RoleEngineUnavailableDisplayV1>;
@@ -189,6 +191,7 @@ export const AgentStartRefusalV1Schema: z.ZodMiniType<AgentStartRefusalV1> = laz
   ...RoleEngineUnavailableDisplayV1Schema.shape,
   agentTargetKey: z.optional(z.string().check(z.minLength(1))),
   blockId: z.optional(z.string().check(z.minLength(1))),
+  roleLeftOut: z.optional(RoleLeftOutV1Schema),
   cause: z.optional(z.lazy(() => AgentStartRefusalV1Schema)),
   rule: z.optional(MachineReachV1Schema),
 }));

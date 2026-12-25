@@ -16,6 +16,7 @@ import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -659,9 +660,9 @@ describe('exact-machine workflow materialization effects', () => {
   it('starts an encrypted guest\'s Run with the start rules its own device sealed, and asks for neither Account\'s Settings', async () => {
     const reads = vi.spyOn(axios, 'get').mockRejectedValue(new Error('a held Run reads no Settings'));
     const launchFacts = { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 7, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 };
-    const resolve = createCredentialedWorkflowMaterializationHostV1({
+    const held = (roles?: RequesterRolesV1) => createCredentialedWorkflowMaterializationHostV1({
       credentials: bindHeldWorkflowRun({ token: 'guest-token', encryption: null }, { runId: 'guest-run',
-        birth: { runDataKey: 'unused', dataEncryptionKey: 'unused', launchFacts } }),
+        birth: { runDataKey: 'unused', dataEncryptionKey: 'unused', launchFacts, ...(roles ? { roles } : {}) } }),
       serverHttpBaseUrl: 'http://127.0.0.1:41371',
       readWorkflowDefinition: async () => null,
       // Through Home the computer's own content key would be needed, which a guest's sign-in never opens.
@@ -681,6 +682,7 @@ describe('exact-machine workflow materialization effects', () => {
         throw new Error('unexpected_machine_method');
       } },
     });
+    const resolve = held();
     const host = await resolve({ machineId: 'run-machine', directory: '/repo' });
     expect(host.agentStartPolicySnapshot).toEqual(launchFacts);
     await expect(host.effects.resolveTargetAvailability({ blockId: 'work', executionTarget: { kind: 'session' },
@@ -690,8 +692,16 @@ describe('exact-machine workflow materialization effects', () => {
     await expect(elsewhere.effects.resolveTargetAvailability({ blockId: 'work', executionTarget: { kind: 'session' },
       selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } } } }, { sessionIds: [] }))
       .rejects.toMatchObject({ code: 'source_unavailable' });
-    // The guest's saved Roles stay closed here: a plain refusal, not the computer owner's Roles.
-    await expect(host.effects.readRoleSelection?.('reviewer')).rejects.toMatchObject({ code: 'source_unavailable' });
+    // A start that says nothing about Roles is a refusal, not the computer owner's Roles and not the built-in text.
+    await expect(host.effects.readRoleSelection?.('reviewer')).rejects.toMatchObject({ code: 'account_role_overrides_unavailable' });
+    // With the Roles their start brought, a step runs as the guest's own reviewer, and a Role left behind says why it can't.
+    const instructions = roleInstructionsFromTextV1('Guest review rules');
+    const guidedPlanner = { roleId: 'planner', name: 'Planner', reason: 'library_document' as const };
+    const brought = await held({ changes: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: instructions } } },
+      own: { status: 'ready', entries: [] }, leftOut: [guidedPlanner] })({ machineId: 'run-machine', directory: '/repo' });
+    const read = async (roleId: string) => resolveRoleSelectionV1({ ...await brought.effects.readRoleSelection!(roleId), roleId });
+    expect(await read('reviewer')).toMatchObject({ ok: true, selection: { instructions } });
+    expect(await read('planner')).toEqual({ ok: false, refusal: { code: 'role_target_unavailable', roleId: 'planner', roleLeftOut: guidedPlanner } });
     expect(reads).not.toHaveBeenCalled();
   });
   it.each([true, false])('uses native run machine readiness despite unavailable optional ACP authority: %s', async (detachedAvailable) => {

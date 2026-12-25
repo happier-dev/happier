@@ -32,6 +32,7 @@ import {
   type WorkflowRunSessionStartupScope,
   type WorkflowStepAccountSettingsScope,
 } from './workflowSessionStartup';
+import { readHeldWorkflowStepAccounts } from './heldWorkflowStepSession';
 import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
@@ -318,10 +319,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     } : tools !== undefined
       ? { ...authoredSelection, allowedTools: [...tools], unlistedTools: 'deny' as const }
       : authoredSelection;
-    // This computer cannot read an encrypted guest's Settings, so the guest's device sent their default accounts along.
-    const guestDefault = chosenSelection.connectedServices === undefined && chosenSelection.agentTarget
-      ? deps.credentials.heldWorkflowRun?.birth.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(chosenSelection.agentTarget)] : undefined;
-    const selection = guestDefault ? { ...chosenSelection, connectedServices: guestDefault } : chosenSelection;
+    const stepAccounts = readHeldWorkflowStepAccounts(deps.credentials, chosenSelection);
+    const selection = stepAccounts === undefined ? chosenSelection : { ...chosenSelection, connectedServices: stepAccounts };
     const discussionParticipant = deps.discussionOrigin && launch
       ? { discussionId: deps.discussionOrigin.discussion.discussionId, participantSlotId: creationKey }
       : undefined;

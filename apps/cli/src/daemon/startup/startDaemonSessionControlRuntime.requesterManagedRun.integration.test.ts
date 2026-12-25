@@ -42,7 +42,16 @@ it('projects Run settings from the bound requester when the installed Account di
   } finally { await fixture.cleanup(); }
 });
 
-it("refuses an E2EE guest's Review on another person's Machine through the Run settings the daemon withholds", async () => {
+const noRoleChanges = { changes: { status: 'ready' as const, overrides: {} }, own: { status: 'ready' as const, entries: [] }, leftOut: [] };
+it.each([
+  { start: 'brought no Roles', roles: undefined, refusal: { errorCode: 'requester_account_material_unavailable',
+    failureCause: { phase: 'requester.settings', nativeErrorReason: 'requester_settings_withheld' } } },
+  { start: 'could not bring the changed reviewer', roles: { ...noRoleChanges,
+    leftOut: [{ roleId: 'reviewer', name: 'Reviewer', reason: 'library_document' as const }] },
+  refusal: { errorCode: 'role_target_unavailable', error: expect.stringMatching(/“Reviewer”.*document from your library/u),
+    details: { roleLeftOut: { roleId: 'reviewer', name: 'Reviewer', reason: 'library_document' } } } },
+  { start: 'brought their Roles', roles: noRoleChanges, refusal: undefined },
+])("answers an E2EE guest's Review on another person's Machine when their start $start", async ({ roles, refusal }) => {
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
     requesterEncryption: 'e2ee', coldProviderCatalog: true });
   const transport = await createAttachedManagedRunControlTransport(fixture);
@@ -50,10 +59,13 @@ it("refuses an E2EE guest's Review on another person's Machine through the Run s
   let runHost: ExecutionRunHostBridge | undefined;
   try {
     expect(fixture.requester?.bootstrap.settingsWithheld).toBe(true);
+    fixture.tracked.scopedSessionRequester = { attribution: fixture.requester!.bootstrap.attribution, homeServerIdentityId: 'home',
+      ...(roles ? { startValues: { roles } } : {}) };
     const client = createEncryptedRpcTestClient({ scopePrefix: 'parent-session', callerAuthority: 'present_user',
       registerHandlers: rpc => {
         registration = registerExecutionRunRpcHandlers(rpc, { sessionId: 'parent-session', cwd: fixture.fixture.happyHomeDir,
           parentProvider: 'claude', sendAcp: async () => {},
+          resolveRunReportPolicy: fixture.resolveRunReportPolicy,
           onManagerCreated: host => { runHost = host; },
           // The runner's private daemon transport, as its Session runtime reads Run settings.
           readProtectedRunSettings: async () => {
@@ -73,10 +85,13 @@ it("refuses an E2EE guest's Review on another person's Machine through the Run s
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review the change.',
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     });
-    expect(reply).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable',
-      details: { executionRunStart: { runCreation: 'noRunCreated' } },
-      failureCause: { phase: 'requester.settings', nativeErrorReason: 'requester_settings_withheld' },
-    });
+    if (!refusal) {
+      // Nothing about Roles or Settings stops it any more: it asks for the daemon's admission, which this fixture doesn't serve.
+      expect(reply).toMatchObject({ ok: false, error: 'Daemon admission is unavailable' });
+      return;
+    }
+    expect(reply).toMatchObject({ ok: false, ...refusal, details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    expect(reply).toMatchObject(refusal);
     expect(runHost?.listPublic()).toEqual([]);
   } finally {
     registration?.dispose();
@@ -130,6 +145,36 @@ it("starts an E2EE guest's Session and its Run without the skills and tool serve
     sessionRead.mockImplementation(readPlainSession);
     await fixture.cleanup();
   }
+});
+
+it("answers an E2EE guest's Role questions only from the Roles their start brought", async () => {
+  // The fixture's Home would answer the installed Account's Role to anybody but the guest.
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
+    requesterEncryption: 'e2ee', coldProviderCatalog: true });
+  const requester = fixture.requester;
+  if (!requester) throw new Error('Expected the issued requester');
+  const inline = (text: string) => [{ kind: 'inline' as const, id: 'inline', scope: 'session' as const, text }];
+  const scout = { name: 'Scout', instructions: inline('Look around'), runsAs: { kind: 'background_run' as const, intent: 'task' as const },
+    workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true };
+  const reviewer = { roleId: 'reviewer', instructionsOverride: inline('Guest review rules') };
+  const scoped = { attribution: requester.bootstrap.attribution, homeServerIdentityId: 'home' };
+  const read = async (demand: Readonly<Record<string, unknown>>) => await fixture.dispatch({ kind: 'admitted_facts.read', demand });
+  try {
+    expect(requester.bootstrap.settingsWithheld).toBe(true);
+    fixture.tracked.scopedSessionRequester = { ...scoped, startValues: { roles: {
+      changes: { status: 'ready', overrides: { reviewer } }, own: { status: 'ready', entries: [{ roleId: 'guest-scout', role: scout }] }, leftOut: [],
+    } } };
+    expect(await read({ kind: 'role_overrides' })).toMatchObject({ ok: true, result: { facts: {
+      kind: 'role_overrides', accountId: 'guest', overrides: { status: 'ready', overrides: { reviewer } } } } });
+    expect(await read({ kind: 'role_sources' })).toMatchObject({ ok: true, result: { facts: {
+      kind: 'role_sources', inventory: { status: 'ready', entries: [{ roleId: 'guest-scout', role: scout }] } } } });
+    // Neither "couldn't be read" nor a start that says nothing counts as a guest without Roles.
+    for (const startValues of [undefined, { roles: { changes: { status: 'unavailable' as const }, own: { status: 'unavailable' as const }, leftOut: [] } }]) {
+      fixture.tracked.scopedSessionRequester = { ...scoped, ...(startValues ? { startValues } : {}) };
+      expect(await read({ kind: 'role_overrides' })).toMatchObject({ ok: true, result: { facts: { overrides: { status: 'unavailable' } } } });
+      expect(await read({ kind: 'role_sources' })).toMatchObject({ ok: true, result: { facts: { inventory: { status: 'partial', entries: [] } } } });
+    }
+  } finally { await fixture.cleanup(); }
 });
 
 it("gives an E2EE guest's Session and its Run the skills that came with their start, and reads one for its Agent", async () => {
