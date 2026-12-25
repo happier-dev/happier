@@ -209,15 +209,14 @@ it.each(['agent_session', 'workflow', 'public_share_guest'] as const)('measures 
   );
 });
 
-it('aborts addressed Follow before requesting its parent when the original read is cancelled', async () => {
+it('admits nothing and requests no parent when the original read is cancelled', async () => {
   const abort = new AbortController();
-  const reason = new Error('Follow intake cancelled');
   const transport = http.request.getMockImplementation()!;
   http.request.mockImplementation(async (request: { url: string }) => {
     const response = await transport(request);
     const url = new URL(request.url);
     if (url.searchParams.get('messageId') !== addressing.messageId) return response;
-    abort.abort(reason);
+    abort.abort();
     return { status: 200, data: DiscussionMessagesResponseV1Schema.parse({
       ...response.data, messages: [{ ...message, replyTarget: { kind: 'message', messageId: 'parent' } }],
       keyContext: { encryptionMode: 'plain', keyReadiness: true, dataEncryptionKey: null },
@@ -230,7 +229,7 @@ it('aborts addressed Follow before requesting its parent when the original read 
   } });
   const intake = createDiscussionFollowInputIntake({ session, credentials: { token: 'token', encryption: null } });
   await expect(intake({ observation: { source: { kind: 'discussion', discussionId: addressing.discussionId },
-    destinationSessionId: sessionId, addressing, ...route }, signal: abort.signal })).rejects.toBe(reason);
+    destinationSessionId: sessionId, addressing, ...route }, signal: abort.signal })).resolves.toBe(false);
   expect(http.request.mock.calls.map(([request]) => new URL(request.url).searchParams.get('messageId')))
     .toEqual([addressing.messageId]);
   expect(admission).not.toHaveBeenCalled();

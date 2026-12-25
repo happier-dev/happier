@@ -132,6 +132,12 @@ async function useRealRunnerPreparation(credentials: Parameters<typeof createPre
 
 afterEach(() => { restoreRunnerHttp(); restoreRunnerHttp = () => {}; });
 
+/** The connection to the person's own Home may open early; nothing may leave on it without the Session's own key. */
+function expectNothingSent(socket: ReturnType<typeof createApiSessionSocketStub>) {
+  expect(socket.emitWithAck).not.toHaveBeenCalled();
+  expect(socket.emit).not.toHaveBeenCalled();
+}
+
 describe('createSessionFollowSourceKeyPreparationAfterSet', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -182,8 +188,7 @@ describe('createSessionFollowSourceKeyPreparationAfterSet', () => {
       context: {} as never,
     })).resolves.toEqual({ kind: 'waiting', reason: 'source_key_unavailable', cause: 'source_key_unavailable' });
 
-    expect(socket.emitWithAck).not.toHaveBeenCalled();
-    expect(socket.connect).not.toHaveBeenCalled();
+    expectNothingSent(socket);
   });
 
   it('opens the physical source envelope and transfers exactly its standalone Session DEK', async () => {
@@ -326,8 +331,7 @@ describe('createSessionFollowSourceKeyPreparationAfterSet', () => {
       context: {} as never,
     })).resolves.toEqual({ kind: 'waiting', reason: 'source_key_unavailable', cause: 'source_key_unavailable' });
 
-    expect(socket.emitWithAck).not.toHaveBeenCalled();
-    expect(socket.connect).not.toHaveBeenCalled();
+    expectNothingSent(socket);
   });
 
   it.each(['wrong_machine', 'revoked_machine'] as const)(
