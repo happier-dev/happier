@@ -15992,6 +15992,7 @@ const pt: ProviderCollectionCopy = {
             compareLimitsShared: 'Os mesmos limites, compartilhados',
         },
         connectionDescription: 'Salvo na sua conta. Funciona em todas as máquinas.',
+        connectionLocalDescription: 'Salvo na sua conta. Funciona nas máquinas que alcançam este endereço local.',
         apiKeySavedDescription: 'Guardada como segredo salvo. Nunca é mostrada de novo.',
         modelsShownCount: ({ count }: { count: number }) => `${count} visíveis`,
         showInPickerTitle: 'Mostrar no seletor de modelos',

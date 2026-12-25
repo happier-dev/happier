@@ -1149,6 +1149,9 @@ describe('ProviderConnectionDetailScreen', () => {
                 machineState: 'absent', effectiveState: 'absent' } });
         const stored = installDetailCatalog({ saved });
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        // A local address answers only where it can be reached, so the page doesn't promise every machine.
+        expect(screen.findAllByType(ItemGroup).map(group => group.props.description))
+            .toContain('settingsProvidersCollection.connectionLocalDescription');
         await openAdvanced(screen);
         const machineSwitch = () => screen.findAllByType(Item)
             .find(item => item.props.title === 'Mac')?.props.rightElement?.props;

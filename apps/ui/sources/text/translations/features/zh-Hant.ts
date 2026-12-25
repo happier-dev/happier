@@ -15911,6 +15911,7 @@ const zhHant: ProviderCollectionCopy = {
             compareLimitsShared: '相同的額度，共用',
         },
         connectionDescription: '已儲存到你的帳戶，在每台機器上都可使用。',
+        connectionLocalDescription: '已儲存到你的帳戶，在能連到此本機位址的機器上可使用。',
         apiKeySavedDescription: '以已儲存的密鑰保管，不會再次顯示。',
         modelsShownCount: ({ count }: { count: number }) => `顯示 ${count} 個`,
         showInPickerTitle: '在模型選擇器中顯示',

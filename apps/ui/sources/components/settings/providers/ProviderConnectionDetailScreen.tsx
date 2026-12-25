@@ -1553,7 +1553,9 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             ) : (
             <ItemGroup
                 title={t('settingsProvidersCollection.connectionTitle')}
-                description={t('settingsProvidersCollection.connectionDescription')}
+                description={connection.scope === 'machine'
+                    ? t('settingsProvidersCollection.connectionLocalDescription')
+                    : t('settingsProvidersCollection.connectionDescription')}
             >
                 {nameRow}
                 {connection.credential ? (

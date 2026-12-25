@@ -15893,6 +15893,7 @@ const es: ProviderCollectionCopy = {
             compareLimitsShared: 'Los mismos límites, compartidos',
         },
         connectionDescription: 'Guardado en tu cuenta. Funciona en todas tus máquinas.',
+        connectionLocalDescription: 'Guardado en tu cuenta. Funciona en las máquinas que llegan a esta dirección local.',
         apiKeySavedDescription: 'Se guarda como secreto. No se vuelve a mostrar.',
         modelsShownCount: ({ count }: { count: number }) => `${count} visibles`,
         showInPickerTitle: 'Mostrar en el selector de modelos',

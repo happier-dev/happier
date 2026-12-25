@@ -15951,6 +15951,7 @@ const ja: ProviderCollectionCopy = {
             compareLimitsShared: '同じ上限を共有',
         },
         connectionDescription: 'アカウントに保存されます。すべてのマシンで使えます。',
+        connectionLocalDescription: 'アカウントに保存されます。このローカルアドレスに接続できるマシンで使えます。',
         apiKeySavedDescription: '保存済みのシークレットとして保管され、再表示されません。',
         modelsShownCount: ({ count }: { count: number }) => `${count} 件を表示`,
         showInPickerTitle: 'モデル選択に表示',

@@ -102,6 +102,7 @@ export const en = {
             compareLimitsShared: 'The same limits, shared',
         },
         connectionDescription: 'Saved to your account. Works on every machine.',
+        connectionLocalDescription: 'Saved to your account. Works on machines that reach this local address.',
         apiKeySavedDescription: 'Kept as a saved secret. Never shown again.',
         modelsShownCount: ({ count }: { count: number }) => `${count} shown`,
         showInPickerTitle: 'Show in model picker',

@@ -15891,6 +15891,7 @@ const zhHans: ProviderCollectionCopy = {
             compareLimitsShared: '相同的限额，共用',
         },
         connectionDescription: '已保存到你的账户，在每台机器上都可用。',
+        connectionLocalDescription: '已保存到你的账户，在能访问此本地地址的机器上可用。',
         apiKeySavedDescription: '作为已保存的密钥保管，不会再次显示。',
         modelsShownCount: ({ count }: { count: number }) => `显示 ${count} 个`,
         showInPickerTitle: '在模型选择器中显示',

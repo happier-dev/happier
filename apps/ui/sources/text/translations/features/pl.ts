@@ -16031,6 +16031,7 @@ const pl: ProviderCollectionCopy = {
             compareLimitsShared: 'Te same limity, współdzielone',
         },
         connectionDescription: 'Zapisane na Twoim koncie. Działa na każdej maszynie.',
+        connectionLocalDescription: 'Zapisane na Twoim koncie. Działa na maszynach, które mają dostęp do tego adresu lokalnego.',
         apiKeySavedDescription: 'Przechowywany jako zapisany sekret. Nigdy więcej nie jest pokazywany.',
         modelsShownCount: ({ count }: { count: number }) => `Widoczne: ${count}`,
         showInPickerTitle: 'Pokaż w wyborze modelu',

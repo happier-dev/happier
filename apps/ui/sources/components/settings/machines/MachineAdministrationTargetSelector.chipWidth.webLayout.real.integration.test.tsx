@@ -62,6 +62,9 @@ const { resolveMachineAdministrationTargetState } =
   await import('@/sync/domains/machines/administration/targetSelection');
 const { MachineAdministrationTargetSelector } =
   await import('./MachineAdministrationTargetSelector');
+const { MachineScopedSection } = await import('./MachineScopedSection');
+const { ListPresentationProvider } =
+  await import('@/components/ui/lists/listPresentation');
 
 function createSelection(): MachineAdministrationTargetSelectionV1 {
   const target = {
@@ -149,6 +152,41 @@ it("fills the header chip's chooser with its Machine roster, so a name and its c
     // The popover is the picker's declared width (a large SelectionList popover); the roster takes all of it.
     // A list pinned to the compact-menu width leaves a dead strip beside its columns and truncates the names.
     expect(surface).toBeGreaterThanOrEqual(480);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("keeps a section's Machine chip on its heading's line, clear of the rule under it", async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <View testID="section" style={{ width: 700 }}>
+          <ListPresentationProvider value="page">
+            <MachineScopedSection
+              title="On this machine"
+              selection={createSelection()}
+              unselectedInvitation="Choose one."
+              testIDPrefix="models.target"
+            >
+              <View testID="rows" style={{ height: 40 }} />
+            </MachineScopedSection>
+          </ListPresentationProvider>
+        </View>,
+      ),
+    );
+    const layout = await measureWebLayout(document.body, {
+      viewport: { width: 1440, height: 900 },
+      settle: (replay) => act(replay),
+    });
+    const chip = layout.rect('models.target.chip');
+    const rows = layout.rect('rows');
+    expect(chip.height).toBe(32);
+    expect(chip.top + chip.height).toBeLessThan(rows.top);
   } finally {
     await act(async () => root.unmount());
     host.remove();

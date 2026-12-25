@@ -16041,6 +16041,7 @@ const ru: ProviderCollectionCopy = {
             compareLimitsShared: 'Те же лимиты, общие',
         },
         connectionDescription: 'Сохранено в вашем аккаунте. Работает на любой машине.',
+        connectionLocalDescription: 'Сохранено в вашем аккаунте. Работает на машинах, которым доступен этот локальный адрес.',
         apiKeySavedDescription: 'Хранится как сохранённый секрет. Больше не показывается.',
         modelsShownCount: ({ count }: { count: number }) => `Показано: ${count}`,
         showInPickerTitle: 'Показывать в выборе модели',

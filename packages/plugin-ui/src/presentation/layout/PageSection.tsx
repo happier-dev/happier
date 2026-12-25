@@ -269,8 +269,10 @@ export function HappierPageSectionHeader(props: HappierPageSectionHeaderProps) {
         <View
           onLayout={measureFit ? handleActionLayout : undefined}
           // Beside the text the action is centred on the title's line, so its label reads on the
-          // title's line whatever the description below; its own box may reach past that line.
-          style={stacked || !hasTitle ? null : { height: HAPPIER_PAGE_TEXT.sectionTitle.lineHeight, justifyContent: 'center' }}
+          // title's line whatever the description below; its own box may reach past that line, both ways. A row, so
+          // an action that may shrink gives way in width only: in a column it would shrink to the line and hang below.
+          style={stacked || !hasTitle ? null
+            : { height: HAPPIER_PAGE_TEXT.sectionTitle.lineHeight, flexDirection: 'row', alignItems: 'center' }}
         >
           {/* Stacked beneath the text, a plain action puts its label on the text's edge. */}
           <HappierTextActionEdgeContext.Provider value={stacked ? 'start' : null}>{props.action}</HappierTextActionEdgeContext.Provider>

@@ -15998,6 +15998,7 @@ const ca: ProviderCollectionCopy = {
             compareLimitsShared: 'Els mateixos límits, compartits',
         },
         connectionDescription: 'Desat al teu compte. Funciona a totes les màquines.',
+        connectionLocalDescription: 'Desat al teu compte. Funciona a les màquines que arriben a aquesta adreça local.',
         apiKeySavedDescription: 'Es desa com a secret. No es torna a mostrar mai.',
         modelsShownCount: ({ count }: { count: number }) => `${count} visibles`,
         showInPickerTitle: 'Mostra al selector de models',

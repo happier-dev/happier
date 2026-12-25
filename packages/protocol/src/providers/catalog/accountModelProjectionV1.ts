@@ -82,13 +82,15 @@ export function projectAccountProviderConnectionModelsV1(input: AccountConnectio
 
 export type AccountProviderCatalogCountV1 = Readonly<{ shown: number; total: number }>;
 
+/** `null`: a Provider that is asked for its models has an unknown number until somebody asked, not none. */
 export function projectAccountProviderConnectionCatalogCountV1(input: Readonly<{
   connectionId: ProviderConnectionId;
   source: AccountConnectionCatalogInputV1['source'];
   manualModels?: readonly ProviderManualModelV1[];
   visibility: ProviderConnectionsCatalogV1['modelVisibilityByRef'];
-}>): AccountProviderCatalogCountV1 {
+}>): AccountProviderCatalogCountV1 | null {
   const { rows } = mergeAccountConnectionCatalog(input.source, input.manualModels);
+  if (rows.length === 0 && 'probes' in input.source.catalog) return null;
   let shown = 0;
   for (const row of rows) {
     if (!isAccountConnectionModelHidden(input.visibility, input.connectionId, row.descriptor.id)) shown += 1;
@@ -107,10 +109,11 @@ export function projectAccountProviderCatalogCountsV1(input: Readonly<{
     const source = connection.source.kind === 'custom' ? connection.source.template
       : declarations.get(canonicalizeProviderContributionKeyV1(connection.source.contributionKey));
     if (!source) continue;
-    counts[connection.id] = projectAccountProviderConnectionCatalogCountV1({
+    const count = projectAccountProviderConnectionCatalogCountV1({
       connectionId: connection.id, source, manualModels: readOwnRecordValue(input.catalog.manualModelsByConnectionId, connection.id),
       visibility: input.catalog.modelVisibilityByRef,
     });
+    if (count) counts[connection.id] = count;
   }
   return counts;
 }

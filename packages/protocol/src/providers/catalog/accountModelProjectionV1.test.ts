@@ -117,6 +117,17 @@ describe('Account Provider model projection', () => {
     expect(projectAccountProviderCatalogCountsV1({ catalog: { ...countedCatalog, manualModelsByConnectionId: {}, modelVisibilityByRef: {} }, definitions }))
       .toEqual({ [connection.id]: { shown: 2, total: 2 } });
   });
+  it('names no number for a Provider whose models are asked from its address, instead of none', () => {
+    const probed = [{ contributionKey: 'happier.agent.kilo/kilo-gateway', provenance: 'first_party' as const,
+      definition: ProviderContributionV1Schema.parse(KILO_GATEWAY_PROVIDER_CONTRIBUTION) }];
+    const kilo = ProviderConnectionV1Schema.parse({ ...connection, id: 'pc_kilo',
+      source: { kind: 'contribution', contributionKey: 'happier.agent.kilo/kilo-gateway' } });
+    const unasked = { ...catalog, connections: [kilo], manualModelsByConnectionId: {} };
+    expect(projectAccountProviderCatalogCountsV1({ catalog: unasked, definitions: probed })).toEqual({});
+    expect(projectAccountProviderCatalogCountsV1({ definitions: probed, catalog: { ...unasked,
+      manualModelsByConnectionId: { pc_kilo: [{ id: 'private-model', name: 'Private', addedAt: 2 }] } } }))
+      .toEqual({ pc_kilo: { shown: 1, total: 1 } });
+  });
   it('shows real compatible static/manual models without machine, grant, probe, or confirmation', () => {
     const result = projectAccountProviderModelsV1({ catalog, definitions, agent, request });
     expect(result.status).toBe('success');
