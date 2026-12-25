@@ -70,9 +70,10 @@ describe('managed machine selection draft', () => {
         expect(markFor.mock.calls.map(([row]) => row.id)).toEqual(['preset-a', 'combined']);
         expect(onConfigure).not.toHaveBeenCalled();
         offers[0]?.onSelect?.();
-        expect(onConfigure).toHaveBeenLastCalledWith(preset);
-        offers[1]?.onSelect?.();
-        expect(onConfigure).toHaveBeenLastCalledWith(combined);
+        expect(onConfigure).toHaveBeenLastCalledWith(preset, undefined);
+        // A Pool that starts computers from this preset is named with the choice.
+        offers[1]?.onSelect?.({ poolId: 'pool-a' });
+        expect(onConfigure).toHaveBeenLastCalledWith(combined, { poolId: 'pool-a' });
         offers[2]?.onSelect?.();
         expect(onConfigure).toHaveBeenLastCalledWith(null);
         expect(offers[0]).not.toHaveProperty('draft');

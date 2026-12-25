@@ -72,6 +72,7 @@ const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = aw
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
+const { createAuthoringMemoryHttpBoundary } = await import('@/dev/testkit/mocks/authoringMemoryHttp');
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { SessionServerStartDraftComposerModal } = await import('./SessionServerStartDraftComposerModal');
 const { SessionServerStartDraftRecipeEditor } = await import('./SessionServerStartDraftRecipeEditor');
@@ -157,7 +158,10 @@ describe('mounted Session server-start recipe composer', () => {
             revision: number;
             content: NonNullable<ProfileRowMutationV1['content']>;
         }>();
+        const authoringMemory = createAuthoringMemoryHttpBoundary();
         network.setHttpResponder(async (input, init) => {
+            const memoryResponse = await authoringMemory.handle(input, init);
+            if (memoryResponse) return memoryResponse;
             const url = new URL(String(input));
             const saved = savedRowsByOrigin.get(url.origin);
             const guardRevision = saved?.revision ?? 3;
