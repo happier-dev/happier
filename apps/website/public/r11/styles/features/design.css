@@ -2950,7 +2950,6 @@ html.light .ed--design .dz-ex__code em {
 }
 
 /* ── R21 · #side-chat-canvas: the canvas and the Side Chat pinned to it ───────────────────────────────────────────── */
-.ed--design .dz-split .ed-spot__text > .ed-quiet { margin-top: 18px; }
 .ed--design .dzs { width: 100%; }
 .ed--design .dzs__body { display: grid; grid-template-columns: minmax(0, 1fr) 210px; min-height: 0; }
 .ed--design .dzs__canvas .dz-board { padding: 22px 14px 26px; }

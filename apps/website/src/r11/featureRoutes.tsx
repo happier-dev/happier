@@ -83,7 +83,7 @@ const NEW_FEATURES: FeatureMeta[] = [
             'Run a swarm of coding agents: one lead, crews inside crews, different agents and computers. Results come back up, and you can step in anywhere.',
         ogTitle: 'One lead, a whole swarm of coding agents',
         ogDescription:
-            'Start from one job, reuse nested crews, mix Claude Code, Codex and more in one tree, answer the big questions and stop any branch you like.',
+            'Start from one job, reuse nested crews, mix Claude Code, Codex and more in one tree, answer the big questions and stop one branch without the rest.',
         data: agentSwarmsData,
     },
     {

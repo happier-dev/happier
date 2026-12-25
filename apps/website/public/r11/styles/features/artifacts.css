@@ -1406,7 +1406,6 @@ html.light .ed--artifacts {
 
 /* R21 · #public-link: the owner's Share sheet and the signed-out preview it produces. Both views share one cell, so the
    switch never moves the page; it opens on the client view. */
-.ed--artifacts .bpl-split .ed-spot__text > .ed-quiet { margin-top: 16px; }
 .ed--artifacts .bpl { display: grid; justify-items: center; gap: 14px; width: 100%; max-width: 480px; margin: 0 auto; }
 .ed--artifacts .bpl__stack { display: grid; width: 100%; }
 .ed--artifacts .bpl__p { grid-area: 1 / 1; display: grid; align-items: start; transition: opacity .25s; }

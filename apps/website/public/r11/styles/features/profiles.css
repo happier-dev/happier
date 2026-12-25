@@ -426,7 +426,6 @@
 
 /* R21 · #published-designs: the published-designs strip on @mira's profile and the import sheet one card opens. The
    sheet covers the strip inside the window, so opening it never changes the window's height. */
-.ed--profiles .ppd-split .ed-spot__text > .ed-quiet { margin-top: 16px; }
 .ed--profiles .ppd-stage { display: grid; place-items: center; padding: clamp(18px, 3.2vw, 44px); }
 .ed--profiles .ppd { max-width: 520px; color: var(--fg); }
 .ed--profiles .ppd__body { position: relative; display: grid; gap: 14px; padding: 18px; }
