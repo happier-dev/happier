@@ -136,8 +136,8 @@ export function createAccountKeyProofRequiredFailure(): ActionExecuteFailure {
 
 /** Public Account enrollment data for the refusal shown at dispatch. */
 export function hasSessionMachineAccountEnrollment(input: Pick<AccountEncryptionCurrentnessResponse,
-  'accountScopedWriteV2At' | 'signingKeyFingerprint'> | null | undefined): boolean {
-  return input?.accountScopedWriteV2At != null || input?.signingKeyFingerprint != null;
+  'accountScopedWriteV2At' | 'pqEnrollmentAvailable'> | null | undefined): boolean {
+  return input?.accountScopedWriteV2At != null || input?.pqEnrollmentAvailable === true;
 }
 
 /**

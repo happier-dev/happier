@@ -1943,6 +1943,9 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         ...(mode === 'e2ee' ? { contentKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({
           secret: new Uint8Array(32).fill(23) }).contentKeyFingerprint } : {}) }),
         ...(contentKeyFingerprint ? { accountScopedWriteV2At, contentKeyFingerprint } : {}),
+        // Home names the first recovery key's fingerprint for every encrypted Account, upgraded or not.
+        ...(mode === 'e2ee' ? { signingKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({
+          secret: new Uint8Array(32).fill(23) }).signingKeyFingerprint } : {}),
         ...(options.accountEnrolled ? { pqEnrollmentAvailable: true } : {}),
         ...(options.rotatedRequesterFingerprint ? { rotatedContentKeyFingerprint: options.rotatedRequesterFingerprint } : {}) });
     }
