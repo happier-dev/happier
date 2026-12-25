@@ -293,8 +293,8 @@ export function applySessionPresentationIntent(
         }
 
         case 'board.item.reveal': {
-            const readable = exactPorts.board.canReadItem(intent.widgetId, intent.viewId);
-            if (readable !== true) return readable === null ? UNAVAILABLE : INVALID_TARGET;
+            // Still loading (null) opens too: a closed Board loads only once it is opened, and shows the card when it arrives.
+            if (exactPorts.board.canReadItem(intent.widgetId, intent.viewId) === false) return INVALID_TARGET;
             return fromPresentationOutcome(
                 exactPorts,
                 'board.item.reveal',

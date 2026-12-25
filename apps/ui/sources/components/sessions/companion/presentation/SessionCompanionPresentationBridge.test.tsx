@@ -258,6 +258,25 @@ describe('SessionCompanionPresentationBridge Board currentness', () => {
         expect(revealBoardItem).toHaveBeenCalledWith('visual-1');
     });
 
+    it('opens the Board at a card whose inventory nothing has asked for yet, and refuses one a complete inventory lacks', async () => {
+        const applierRef = { current: null } as React.MutableRefObject<SessionPresentationIntentApplier | null>;
+        const revealBoardItem = vi.fn(() => ({ status: 'applied' as const }));
+        const board = (incomplete: boolean) => <Harness
+            binding={{ status: 'ready', snapshot: projectSessionBoard({
+                layout: undefined, items: new Map(), capabilities: { readTranscript: true, editSessionRecords: true },
+                freshness: 'stale', reachability: 'unknown', loading: 'initial', incomplete,
+            }) }}
+            applierRef={applierRef} openBoard={vi.fn()} revealBoardItem={revealBoardItem}
+        />;
+        const screen = await renderScreen(board(true));
+        expect(applierRef.current?.({ kind: 'board.item.reveal', widgetId: 'panel-1' })).toEqual({ status: 'applied' });
+        expect(revealBoardItem).toHaveBeenCalledWith('panel-1');
+
+        await screen.update(board(false));
+        expect(applierRef.current?.({ kind: 'board.item.reveal', widgetId: 'panel-2' })).toEqual({ status: 'invalidTarget' });
+        expect(revealBoardItem).toHaveBeenCalledTimes(1);
+    });
+
     // Opening the local pane creates content demand. Network readiness and
     // freshness cannot be prerequisites for that first navigation.
     it.each([
