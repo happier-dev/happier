@@ -853,8 +853,11 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
     }
   });
 
-  it('starts Pi for a person who signed in inside Pi itself, and refuses a guest without an account', async () => {
-    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.pi'] } });
+  it.each([
+    { agentId: 'pi', pluginId: 'happier.agent.pi', binary: 'pi', path: 'HAPPIER_PI_PATH' },
+    { agentId: 'ohMyPi', pluginId: 'happier.agent.ohmypi', binary: 'omp', path: 'HAPPIER_OHMYPI_PATH' },
+  ])('starts $agentId for a person who signed in inside it, and refuses a guest without an account', async ({ agentId, pluginId, binary, path }) => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [pluginId] } });
     onTestFinished(async () => await fixture.dispose());
     const home = fixture.happyHomeDir;
     const nativeHome = join(home, 'agent-home');
@@ -864,23 +867,24 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
     await writeFile(join(nativeHome, 'auth.json'),
       JSON.stringify({ anthropic: { type: 'oauth', access: 'synthetic', refresh: 'synthetic', expires: 1 } }));
     const cli = writeExecutableShimSync({ dir: home,
-      fileName: process.platform === 'win32' ? 'pi.cmd' : 'pi',
+      fileName: process.platform === 'win32' ? `${binary}.cmd` : binary,
       contents: process.platform === 'win32' ? '@echo off\r\necho 1.9.1\r\n' : "#!/bin/sh\necho '1.9.1'\n" });
     const params = {
-      happyHomeDir: home, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'pi',
-      options: { directory: home, backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' } },
+      happyHomeDir: home, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: agentId,
+      options: { directory: home, backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' } },
       profileEnvironmentVariables: {}, daemonSpawnHooks: null, nativeAccountSettings: {},
       processEnv: { HOME: home, USERPROFILE: home, PATH: '', PI_CODING_AGENT_DIR: nativeHome,
-        HAPPIER_PI_PATH: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath },
+        [path]: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath },
       logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
     } satisfies Parameters<typeof resolveSpawnChildEnvironment>[0];
-    // Only Pi knows whether that sign-in still works, so its start must reach it.
-    expect(await resolveSpawnChildEnvironment(params)).toMatchObject({ ok: true });
-    // A guest who was lent no account doesn't start at all, so Pi can't find the owner's other sign-ins either.
+    // Only the Agent knows whether that sign-in still works, so its start must reach it.
+    const started = await resolveSpawnChildEnvironment(params);
+    expect(started, started.ok ? '' : `${started.errorCode}: ${started.errorMessage}`).toMatchObject({ ok: true });
+    // A guest who was lent no account doesn't start at all, so the Agent can't find the owner's other sign-ins either.
     await expect(resolveSpawnChildEnvironment({ ...params, allowNativeAccountCredentials: false,
       processEnv: { ...params.processEnv, ANTHROPIC_API_KEY: 'synthetic-owner-key' },
       connectedServiceAuth: { env: { PI_CODING_AGENT_DIR: guestHome }, targetMaterializedRoot: guestHome,
-        cleanupOnFailure: null, cleanupOnExit: null } })).resolves.toMatchObject({ ok: false, errorCode: 'agent_signed_out', agentId: 'pi' });
+        cleanupOnFailure: null, cleanupOnExit: null } })).resolves.toMatchObject({ ok: false, errorCode: 'agent_signed_out', agentId });
   });
 
   it('does not invoke prerequisite acquisition when the Agent CLI is missing', async () => {

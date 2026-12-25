@@ -81,7 +81,7 @@ export function createNativeAgentCliAuthStaticProbe(
         },
         // Without a sign-in of its own to offer, only the computer's owner can be signed in where Happier can't look.
         missingCredentialStatus: (guestStart) => cli.auth.missingCredentialState === 'unknown'
-            && !(guestStart && cli.auth.support === 'status_only')
+            && !(guestStart && cli.auth.support !== 'login_terminal')
             ? { state: 'unknown', reason: 'unsupported' }
             : { state: 'logged_out', reason: 'missing_credentials' },
     });

@@ -29,8 +29,11 @@ The project's own instructions are at
 
 ## Authentication
 
-oh-my-pi has no login flow of its own. It reads a provider API key from the
-environment, and Happier reports it as signed in when one of these is present:
+Sign in inside oh-my-pi with `/login`, or use models from its own configuration,
+such as a local one. Happier can't see that sign-in, but starts oh-my-pi with it.
+
+oh-my-pi also reads a provider API key from the environment, and Happier reports
+it as signed in when one of these is present:
 
 - `OPENAI_CODEX_OAUTH_TOKEN`
 - `OPENAI_API_KEY`
@@ -38,8 +41,7 @@ environment, and Happier reports it as signed in when one of these is present:
 - `ANTHROPIC_API_KEY`
 - `GEMINI_API_KEY`
 
-Because the signal is the environment variable rather than a stored credential,
-the status reflects the environment the agent runs in. A key exported only in
+That status reflects the environment the agent runs in. A key exported only in
 your interactive shell will not be visible to a daemon started at login.
 
 ## What Happier can drive

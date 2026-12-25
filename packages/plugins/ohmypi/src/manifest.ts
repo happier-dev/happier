@@ -92,6 +92,7 @@ export const OH_MY_PI_PLUGIN = definePlugin({
             support: 'manual_only',
             machineLoginKey: 'oh-my-pi',
             environmentVariables: [...OH_MY_PI_AUTH_ENV_KEYS],
+            missingCredentialState: 'unknown',
             loginLaunches: [],
           },
         },
