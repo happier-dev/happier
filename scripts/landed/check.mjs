@@ -153,7 +153,7 @@ function cause(message) {
   const said = first.startsWith('Command failed') || first.startsWith('Error: Command failed') ? rest.filter(line => !/^\s*at /u.test(line)).slice(-3) : [];
   return [first, ...said].map(line => line.trim().replace(/\w+:\/\/\S+|\b\d+(?:\.\d+){3}(?::\d+)?\b/gu, '[address]').slice(0, 300)).join(' | ');
 }
-/** Errors that belong to no test. Vitest names them only in its text, with the file they came from. */
+/** Errors that belong to no test. Vitest names them only in its text. */
 function strayErrors(output) {
   const [, text = ''] = output.replace(/\u001b\[[\d;]*m/gu, '').split(/^⎯+ Unhandled Errors ⎯+$/mu);
   return text.split(/^⎯+ .+ ⎯+$/mu).slice(1).map(one => {
@@ -425,7 +425,8 @@ export async function tests({ entry, sha, tell }) {
   const chosen = due.slice(0, TESTS_PER_ROUND);
   const open = entry.open = Object.fromEntries(Object.entries(entry.open ?? {}).filter(([file]) => known.has(file)));
   const leave = (group, reason, next) => { for (const file of group) open[file] = { reason, next, at: open[file]?.at ?? Date.now() }; };
-  Object.assign(entry, { at: sha, notes: [], files: files.filter(file => TEST.test(file)).length, ran: Object.fromEntries(Object.entries(entry.ran ?? {}).filter(([file]) => known.has(file))) });
+  Object.assign(entry, { at: sha, notes: [], notRun: entry.sha === sha ? entry.notRun ?? [] : [], files: files.filter(file => TEST.test(file)).length, ran: Object.fromEntries(Object.entries(entry.ran ?? {}).filter(([file]) => known.has(file))) });
+  if (!chosen.length) entry.notRun.push('tests: no tests ran at this commit');
   // Through enough files nearly every test is reached. Those far away are a number, a list of them would never get shorter.
   const later = due.slice(TESTS_PER_ROUND);
   leave(later.filter(file => failed.includes(file) || changed.includes(file) || open[file] && open[file].next !== 'part'), 'wait for the next rounds', 'round');
@@ -461,8 +462,10 @@ export async function tests({ entry, sha, tell }) {
     else {
       const suites = report.testResults;
       const strays = strayErrors(output);
-      const strayOf = file => strays.filter(stray => `/${stray.file}`.endsWith(`/${posix.relative(folder, file)}`)).map(({ text }) => text);
-      const healthy = code === 0 || suites.some(suite => suite.status === 'failed') || group.some(file => strayOf(file).length);
+      const belongsTo = (stray, file) => `/${stray.file}`.endsWith(`/${posix.relative(folder, file)}`);
+      const unassigned = strays.filter(stray => !group.some(file => belongsTo(stray, file)));
+      if (unassigned.length) entry.notRun.push(`tests of ${folder}: ${unassigned.map(({ text }) => cause(text)).join(' | ')}`);
+      const healthy = code === 0 || suites.some(suite => suite.status === 'failed') || strays.length > 0;
       for (const file of group) {
         const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
         if (!healthy) { leave([file], `no test failed, but the run did: ${reason}`, 'revision'); continue; }
@@ -473,7 +476,7 @@ export async function tests({ entry, sha, tell }) {
         seen.add(file);
         delete open[file];
         if (suite.assertionResults.some(({ status }) => !['passed', 'failed'].includes(status))) leave([file], 'ran in part, some of its cases did not run', 'part');
-        const outside = [...suite.message ? [suite.message] : [], ...strayOf(file)];
+        const outside = [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
         if (outside.length || !red.length && suite.status === 'failed') red.push({ fullName: suite.assertionResults.length ? 'outside its tests' : 'does not load', failureMessages: [outside.map(cause).join(' | ')] });
         for (const { fullName, failureMessages } of red) {
           failures.set(`${file} ${fullName}`, { file, from: from(file), text: `${file}: ${fullName}: ${cause(failureMessages?.[0] ?? '')}` });
@@ -499,7 +502,7 @@ export async function tests({ entry, sha, tell }) {
       ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: '--required-tools=docker' })
       : launch(sha, one.folder, command(one), { minutes: one.kind === 'slow' ? 15 : 45 })));
   }
-  Object.assign(entry, { sha, notRun: [], notes: [`${ran.size} test files near the last changes`, ...later.length ? [`${later.filter(file => !open[file]).length} farther away not run`] : [], `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`] });
+  Object.assign(entry, { sha, notes: [`${ran.size} test files near the last changes`, ...later.length ? [`${later.filter(file => !open[file]).length} farther away not run`] : [], `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`] });
   tell();
 }
 

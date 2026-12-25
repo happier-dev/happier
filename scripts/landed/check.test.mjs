@@ -437,6 +437,23 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   assert.match(green.page, /\*\*tests\*\*: green/u);
 });
 
+test('a revision that selects no tests keeps the previous results at their own revision', async t => {
+  const { write, commit, file, tests } = await repositoryWithTests(t);
+  file('one', "it('is one', () => expect(value).toBe(1));");
+  commit('test: add one', 'TWO');
+  const passed = await tests();
+  assert.match(passed.page, /\*\*tests\*\*: green at /u);
+
+  write('notes.md', 'a note only\n');
+  commit('docs: add a note', 'THREE');
+  const { page, sha } = await tests();
+  assert.notEqual(sha, passed.sha);
+  assert.match(page, /at this commit: 0 of 1 test files run, 0 errors/u);
+  assert.ok(page.includes(`at older commits: 1 test files, 0 errors (${passed.sha.slice(0, 11)}: 1 test files, 0 errors)`));
+  assert.doesNotMatch(page, /\*\*tests\*\*: green at /u);
+  assert.match(page, /no tests ran/u);
+});
+
 test('a file with cases that ran and cases that were skipped ran in part, and does not wait for another turn', async t => {
   const { commit, file, write, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(1)); it.skip('is two', () => expect(value).toBe(2));");
@@ -473,6 +490,33 @@ test('what goes wrong outside a test is named at its file, and hides neither a f
   assert.match(said[3], /late\.test\.ts: outside its tests: Error: too late$/u);
   assert.ok(ran['packages/a/src/end.test.ts']);
 });
+
+for (const failing of [false, true]) {
+  test(`a runner error ${failing ? 'named outside the group' : 'without a file'} leaves file results intact`, async t => {
+    const { write, commit, file, tests } = await repositoryWithTests(t);
+    write('packages/a/vitest.config.ts', `export default { plugins: [{
+      name: 'broken-reporter',
+      configureVitest({ vitest }) {
+        vitest.config.reporters.push({
+          onTestCaseResult(test) {
+            if (test.name !== 'is good') return;
+            const error = new Error('cannot send results to https://private.example/results');
+            ${failing ? "error.VITEST_TEST_PATH = process.cwd() + '/src/elsewhere.test.ts';" : ''}
+            throw error;
+          }
+        });
+      }
+    }] };`);
+    file('good', "it('is good', () => expect(value).toBe(1));");
+    file('other', `it('is other', () => expect(value).toBe(${failing ? 2 : 1}));`);
+    commit('test: run with a broken reporter', 'TWO');
+    const { failures, page, ran, sha } = await tests();
+    assert.deepEqual(ran, { 'packages/a/src/good.test.ts': sha, 'packages/a/src/other.test.ts': sha }, page);
+    assert.deepEqual(Object.keys(failures), failing ? ['packages/a/src/other.test.ts is other'] : []);
+    assert.match(page, /\*\*tests\*\*: NOT COMPLETE at /u);
+    assert.deepEqual(page.match(/^.*cannot send results.*$/gmu), ['- not run: tests of packages/a: Error: cannot send results to [address]']);
+  });
+}
 
 test('a test file whose own command fails is named with what that command said, without addresses', async t => {
   const { commit, file, tests } = await repositoryWithTests(t);
@@ -548,7 +592,7 @@ test('a start file that no longer loads is a failure of the change since it last
     process.exitCode = ${Number(status === 'failed')};`);
   starts('passed');
   commit('feat: add start files', 'TWO');
-  assert.match((await tests()).page, /green at [^\n]*\n(?:  - [^\n]*\n)*  - all 2 start files load\n/u);
+  assert.match((await tests()).page, /NOT COMPLETE at [^\n]*\n(?:  - [^\n]*\n)*  - all 2 start files load\n/u);
 
   write('packages/a/src/value.ts', 'export const other = 1;\n');
   starts('failed');
