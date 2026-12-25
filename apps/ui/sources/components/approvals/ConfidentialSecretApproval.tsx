@@ -77,6 +77,11 @@ function isActionInputs(approval: ReviewedApproval): approval is ConfidentialAct
     return 'kind' in approval && approval.kind === 'action_inputs';
 }
 
+/** The send was stopped on this device: the request is untouched and the same value can go again. */
+function commandSendNeverLeft(result: ConfidentialActionInputsContinuationResult): boolean {
+    return result.notSent === true && !result.execution.ok && result.execution.errorCode === 'target_unavailable';
+}
+
 function rememberMessage(status: RememberStatus | null, ran: boolean): string | null {
     switch (status) {
         case 'saved': return t('approvals.confidential.rememberSaved');
@@ -254,10 +259,9 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
             account?.dispose();
         };
     }, [attempt, clearDraft, machineId, props.serverId, reviewed]);
-    React.useEffect(() => { if (!props.isOpen && !started.current) clearDraft(); }, [clearDraft, props.isOpen]);
+    React.useEffect(() => { if (!props.isOpen) clearDraft(); }, [clearDraft, props.isOpen, settlement]);
     // The send never left this device, so the same request can be answered again. Once a Machine answered, its answer is the outcome.
-    const notSent = Boolean(command) && settlement?.kind === 'inputs' && settlement.result.notSent === true
-        && !settlement.result.execution.ok && settlement.result.execution.errorCode === 'target_unavailable';
+    const notSent = Boolean(command) && settlement?.kind === 'inputs' && commandSendNeverLeft(settlement.result);
     const notDelivered = notSent && props.isOpen;
     const sessionStopped = props.blocked?.cause === 'session_stopped';
     const block: ConfidentialEntryBlock | null = busy || (settlement && !notDelivered) ? null
@@ -266,8 +270,11 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         : preparationBlock ?? (machineOffline ? { cause: 'machine_offline' }
         : notDelivered ? { cause: 'not_delivered' } : props.blocked);
     const blocked = block !== null;
-    // Nothing a hidden form held is kept.
-    React.useEffect(() => { if (command && blocked) clearDraft(); }, [blocked, clearDraft, command]);
+    // A Home or Machine that is away can come back to the same request, so what was typed waits with it.
+    const mayPass = block !== null && confidentialEntryBlockTakesAnswer(block) && !sessionStopped;
+    React.useEffect(() => { if (command && blocked && !mayPass) clearDraft(); }, [blocked, clearDraft, command, mayPass]);
+    // A send that never left keeps its form in view, held until the Machine can take it.
+    const keepsEntry = notDelivered && mayPass;
     React.useEffect(() => { if (!blocked) setDismissedCause(null); }, [blocked]);
     // Refusing needs only the Home: an absent Machine or Session never leaves the agent's request unanswerable.
     const canRefuse = props.isOpen && (block ? confidentialEntryBlockTakesAnswer(block) && !homeUnreachable : !(command && settlement));
@@ -292,6 +299,8 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
             const draft = draftFor(input.path);
             return draft.saved === null && draft.remember ? [{ path: input.path, name: draft.name.trim() }] : [];
         });
+        let neverLeft = false;
+        let answered = false;
         started.current = true;
         setBusy(true);
         clearDraft();
@@ -306,6 +315,8 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
                     serverId: props.serverId, machineId: reviewed.machineId, accountEncryptionMode: prepared.mode, choices });
                 try {
                     const result = await continueConfidentialActionInputs({ ...context, continuation, remember });
+                    neverLeft = Boolean(command) && commandSendNeverLeft(result);
+                    answered = result.execution.ok && result.remember.every(({ status }) => status === 'not_requested' || status === 'saved');
                     if (mounted.current) setSettlement({ kind: 'inputs', result });
                 } finally {
                     for (const entry of continuation.choices) if (entry.choice.kind === 'once') entry.choice.value = '';
@@ -327,8 +338,11 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
             for (const entry of choices) if (entry.choice.kind === 'once') entry.choice.value = '';
             if (mounted.current) {
                 clearDraft();
+                // Nothing went out: the person gets back what they typed, while their sign-in still holds.
+                if (neverLeft && prepared.account.accountLifetime.isCurrent()) setDrafts(drafts);
                 setBusy(false);
-                if (command) props.tray?.onSendSettled?.();
+                // Sent, and nothing left to say: the card leaves as an answered permission does. Otherwise it stays with its outcome.
+                if (command) (answered && props.tray?.onDismiss ? props.tray.onDismiss : props.tray?.onSendSettled)?.();
             }
         }
     };
@@ -384,7 +398,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         accessibilityHint: commandConsequence,
         disabled: disabled || !prepared || !ready, onPress: continueFill };
     const decisions = <ApprovalDecisionBar layout={props.tray ? 'inline' : 'stacked'} size={props.tray ? 'small' : undefined}
-            busy={busy || props.isDeciding || retrying} quiet={blocked}
+            busy={busy || props.isDeciding || retrying} quiet={blocked || (props.tray ? 'reject' : false)}
             approve={canRetry ? { testID: 'approvals.secret-retry', label: t('common.retry'), busy: retrying, onPress: retry }
                 : block?.cause === 'home_signed_out' ? signIn
                 : command && (settlement || blocked) ? undefined : entryAction}
@@ -400,7 +414,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     if (command) {
         if (block && block.cause === dismissedCause) return null;
         const input = inputs[0]!;
-        const showEntry = busy || (props.isOpen && !started.current && !blocked);
+        const showEntry = busy || keepsEntry || (props.isOpen && !started.current && !blocked);
         // What sending allows stands beside Send: typing and Send privately are the decision.
         const consequence = showEntry ? <Text variant="meta" testID="approvals.secret-command-consequence"
             style={styles.commandConsequence}>{commandConsequence}</Text> : null;

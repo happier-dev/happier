@@ -33,8 +33,9 @@ export type ApprovalDecisionBarProps = Omit<HappierDecisionBarProps, 'Button' | 
   /**
    * A row in a long list of requests (the Inbox): the one-shot answer is a bordered button and Deny is plain text, so a
    * page of requests doesn't shout with a filled button on every row (lab P4). A single request keeps the filled primary.
+   * `reject`: only the refusal is plain text, as beside a permission's filled answer in the composer.
    */
-  quiet?: boolean;
+  quiet?: boolean | 'reject';
   approve?: ApprovalDecisionAction;
   reject?: ApprovalDecisionAction;
   dismiss?: ApprovalDecisionAction;
@@ -61,6 +62,11 @@ function QuietApprovalDecisionButton(props: HappierDecisionButtonProps) {
   return <ApprovalDecisionButton {...props} emphasis={props.emphasis === 'primary' ? 'secondary' : props.emphasis === 'secondary' ? 'plain' : props.emphasis} />;
 }
 
+/** One request in the composer: the answer keeps its filled button, the refusal is plain text. */
+function QuietRejectApprovalDecisionButton(props: HappierDecisionButtonProps) {
+  return <ApprovalDecisionButton {...props} emphasis={props.emphasis === 'secondary' ? 'plain' : props.emphasis} />;
+}
+
 /**
  * A row's answer to an irreversible request: the approval keeps its danger ink without an outline, so a
  * list of such requests doesn't read as a column of alarms and nothing on the row invites the press.
@@ -74,7 +80,7 @@ function QuietIrreversibleApprovalDecisionButton(props: HappierDecisionButtonPro
 export function ApprovalDecisionBar({ approve, reject, dismiss, irreversible, destructive, note, noteTestID, hideIrreversibleNote, hitReach, quiet, layout, ...props }: ApprovalDecisionBarProps) {
   const stacked = useIsBottomSheet() || layout === 'stacked';
   const compact = useDeviceType(!stacked) === 'phone';
-  const decisionBar = <HappierDecisionBar {...props} layout={stacked ? 'stacked' : 'inline'} compact={compact} Button={quiet
+  const decisionBar = <HappierDecisionBar {...props} layout={stacked ? 'stacked' : 'inline'} compact={compact} Button={quiet === 'reject' ? QuietRejectApprovalDecisionButton : quiet
       ? (destructive || irreversible ? QuietIrreversibleApprovalDecisionButton : QuietApprovalDecisionButton)
       : (destructive || irreversible ? IrreversibleApprovalDecisionButton : ApprovalDecisionButton)}
     approve={approve ? { ...approve, label: approve.label ?? t('approvals.approve') } : undefined}

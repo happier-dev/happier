@@ -126,19 +126,21 @@ function applyCommandSecretRequest(input: Readonly<{ machineId?: string | null; 
 async function renderSecretTray(request: ReturnType<typeof applyCommandSecretRequest>, stopped = false) {
     const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
     const phases: string[] = [];
-    const source = createTestSessionTranscriptSource({ sessionId: 'session-1', serverId: request.serverId,
-        interaction: { canSendMessages: true, canApprovePermissions: !stopped, canApproveActions: true },
+    const sourceFor = (sessionStopped: boolean) => createTestSessionTranscriptSource({ sessionId: 'session-1', serverId: request.serverId,
+        interaction: { canSendMessages: true, canApprovePermissions: !sessionStopped, canApproveActions: true },
         actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
         navigate: () => {} });
-    const renderTray = (maxHeightPx: number) => <SessionTranscriptSourceProvider source={source}>
+    const sources = { running: sourceFor(false), stopped: sourceFor(true) };
+    const renderTray = (maxHeightPx: number, sessionStopped = stopped) => <SessionTranscriptSourceProvider source={sessionStopped ? sources.stopped : sources.running}>
         <AgentInputPermissionRequests sessionId="session-1" serverId={request.serverId} permissionRequests={[]}
             approvalRequests={[{ artifact: request.artifact, approval: request.approval }]} permissionLocationsById={new Map()} metadata={null}
-            canApprovePermissions={!stopped} disabledReason={stopped ? 'inactive' : undefined} maxHeightPx={maxHeightPx}
+            canApprovePermissions={!sessionStopped} disabledReason={sessionStopped ? 'inactive' : undefined} maxHeightPx={maxHeightPx}
             onConfidentialSend={(_request, phase) => { phases.push(phase); }}
             onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />
     </SessionTranscriptSourceProvider>;
     const screen = await renderScreen(renderTray(480));
-    return { screen, phases, resize: (height: number) => screen.update(renderTray(height)) };
+    return { screen, phases, resize: (height: number) => screen.update(renderTray(height)),
+        setSessionStopped: (sessionStopped: boolean) => screen.update(renderTray(480, sessionStopped)) };
 }
 
 /** Every tree settles here: the request is drawn and done loading. What it offers is then asserted synchronously. */
@@ -1379,6 +1381,16 @@ describe('confidential approval human continuation', () => {
         expect(screen.findByTestId('approvals.secret-continue')).toBeTruthy();
     });
 
+    it('still holds the typed value when the Machine is away for a moment', async () => {
+        const request = applyCommandSecretRequest();
+        const { screen } = await renderSecretTray(request);
+        await enterOnceValue(screen);
+        await moveMachinePresence(request.serverId, false);
+        expect(screen.getTextContent()).toContain('approvals.confidential.entryBlocked.machineOffline');
+        await moveMachinePresence(request.serverId, true);
+        expect(screen.findByTestId('approvals.secret-value')?.props).toMatchObject({ value: 'one-time-value', editable: true });
+    });
+
     it('keeps the request and its answers when the Home cannot record the refusal, and releases the row once it does', async () => {
         const request = applyCommandSecretRequest();
         home = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
@@ -1430,7 +1442,7 @@ describe('confidential approval human continuation', () => {
         expect(home.readPlainBody('approval-1')).not.toContain('one-time-value');
     });
 
-    it('returns an empty form on Retry after the locked Machine refused before sending, and sends only the new entry', async () => {
+    it('keeps the typed value when the locked Machine stopped the send, and sends it once the Machine is back', async () => {
         const request = applyCommandSecretRequest();
         storage.getState().applyMachines([presentMachine(true)], true, { sourceServerId: request.serverId });
         const { screen, phases } = await renderSecretTray(request);
@@ -1440,18 +1452,58 @@ describe('confidential approval human continuation', () => {
         await screen.pressByTestIdAsync('approvals.secret-continue');
         await flushHookEffects();
         expect(screen.getTextContent()).toContain('approvals.confidential.entryBlocked.notDelivered');
+        // Nothing left this device: the form stays with what the person typed, held until the Machine can take it.
+        expect(screen.findByTestId('approvals.secret-value')?.props).toMatchObject({ value: 'one-time-value', editable: false });
         await act(async () => { storage.getState().applyMachines([presentMachine(true)], true, { sourceServerId: request.serverId }); });
         await screen.pressByTestIdAsync('approvals.secret-retry');
         await flushHookEffects();
         expect(deliveries).toEqual([]);
         expect(screen.getTextContent()).not.toContain('approvals.confidential.entryBlocked.notDelivered');
-        expect(screen.findByTestId('approvals.secret-value')?.props.editable).toBe(true);
-        expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
+        expect(screen.findByTestId('approvals.secret-value')?.props).toMatchObject({ value: 'one-time-value', editable: true });
         expect(phases).not.toContain('dismissed');
-        await act(async () => { screen.changeTextByTestId('approvals.secret-value', 'second-made-up-value'); });
         await screen.pressByTestIdAsync('approvals.secret-continue');
         await flushHookEffects();
+        expect(deliveries).toEqual([expect.objectContaining({ choices: [{ path: 'value', choice: { kind: 'once', value: 'one-time-value' } }] })]);
+    });
+
+    it('forgets the kept value when the Session stops after a send that never left', async () => {
+        const request = applyCommandSecretRequest();
+        storage.getState().applyMachines([presentMachine(true)], true, { sourceServerId: request.serverId });
+        const { screen, setSessionStopped } = await renderSecretTray(request);
+        await enterOnceValue(screen);
+        await act(async () => { storage.getState().applyMachines([{ ...presentMachine(true),
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }], true, { sourceServerId: request.serverId }); });
+        await screen.pressByTestIdAsync('approvals.secret-continue');
+        await flushHookEffects();
+        expect(screen.findByTestId('approvals.secret-value')?.props.value).toBe('one-time-value');
+        await setSessionStopped(true);
+        await flushHookEffects();
+        expect(screen.findByTestId('approvals.secret-value')).toBeFalsy();
+        // Even a Session that runs again starts from an empty field.
+        await setSessionStopped(false);
+        await flushHookEffects();
+        expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
+        expect(deliveries).toEqual([]);
+    });
+
+    it('leaves the composer once the secret is sent, and stays only to say that saving it failed', async () => {
+        const request = applyCommandSecretRequest();
+        const sent = await renderSecretTray(request);
+        await enterOnceValue(sent.screen);
+        await sent.screen.pressByTestIdAsync('approvals.secret-continue');
+        await flushHookEffects();
         expect(deliveries).toHaveLength(1);
+        expect(sent.phases).toEqual(['sending', 'dismissed']);
+        await sent.screen.unmount();
+
+        const unsaved = await renderSecretTray(request);
+        await enterOnceValue(unsaved.screen);
+        await act(async () => { unsaved.screen.findByTestId('approvals.secret-remember')?.props.onValueChange(true); });
+        await unsaved.screen.pressByTestIdAsync('approvals.secret-continue');
+        await vi.waitFor(() => expect(unsaved.screen.getTextContent()).toContain('approvals.confidential.inputsRememberFailed'));
+        expect(unsaved.phases).toEqual(['sending', 'settled']);
+        expect(unsaved.screen.findByTestId('approvals.secret-dismiss')).toBeTruthy();
+        expect(unsaved.screen.findByTestId('approvals.secret-value')).toBeFalsy();
     });
 
     it('never offers the secret or a refusal again once the Machine answered, even with the same code', async () => {
