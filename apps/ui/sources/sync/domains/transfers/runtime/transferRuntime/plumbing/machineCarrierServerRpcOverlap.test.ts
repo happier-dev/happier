@@ -4,7 +4,7 @@ import { createMachineCarrierServerRpcRequester } from './machineCarrierServerRp
 import { prepareDirectImportSession, sendDirectImportChunk } from './directTransferImportClient';
 import { downloadBulkJsonPayloadViaDirectExport } from './directTransferExportDownload';
 import { createTransferManifestHasher } from './transferManifestHasher';
-import { createEncryptedTransferChunkEnvelope } from './transferChunkEncryption';
+import { createFiniteTransferRecipient, startFiniteTransfer } from './transferChunkEncryption';
 
 const mocks = vi.hoisted(() => ({
     callGuardedMachineRpcWithPolicy: vi.fn(),
@@ -32,7 +32,7 @@ describe('overlapped prepare + server_rpc / acquireHome capability id binding (B
             destDisplayPath: '/tmp/file.txt',
             expectedSizeBytes: 5,
             chunkSizeBytes: 1024,
-            recipientPublicKeyBase64: Buffer.alloc(32, 3).toString('base64'),
+            recipientPublicKeyBase64: (await createFiniteTransferRecipient()).recipientPublicKeyBase64,
             expiresAt: Date.now() + 60_000,
             endpointCandidates: [
                 {
@@ -53,6 +53,7 @@ describe('overlapped prepare + server_rpc / acquireHome capability id binding (B
             let boundOperationId = operationId;
             return {
                 kind: 'server_rpc' as const,
+                get finiteAdmission() { return { homeId: 'server-1', accountId: 'account-1', grantId: boundOperationId }; },
                 request: createMachineCarrierServerRpcRequester({
                     machineId: 'machine-1',
                     serverId: 'server-1',
@@ -130,27 +131,21 @@ describe('overlapped prepare + server_rpc / acquireHome capability id binding (B
             ],
         });
 
-        let recipientPubKey = '';
+        let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;
         mocks.machineRpcWithServerScope.mockImplementation(async ({ payload }: { payload: { path: string; recipientPublicKeyBase64?: string } }) => {
-            if (payload.recipientPublicKeyBase64) recipientPubKey = payload.recipientPublicKeyBase64;
             if (payload.path.endsWith('/open')) {
+                sender = await startFiniteTransfer({
+                    context: { homeId: 'server-1', accountId: 'account-1', grantId: daemonTransferId, transferId: daemonTransferId, direction: 'download' },
+                    manifest: { transferId: daemonTransferId, manifestHash, totalChunks: 1, sizeBytes: payloadBytes.byteLength },
+                    recipientPublicKeyBase64: payload.recipientPublicKeyBase64!,
+                });
                 return {
                     status: 200,
                     contentType: 'application/json',
-                    body: JSON.stringify({
-                        transferId: daemonTransferId,
-                        manifestHash,
-                        totalChunks: 1,
-                        sizeBytes: payloadBytes.byteLength,
-                    }),
+                    body: JSON.stringify(sender.manifest),
                 };
             }
-            const envelope = await createEncryptedTransferChunkEnvelope({
-                transferId: daemonTransferId,
-                sequence: 0,
-                payload: payloadBytes,
-                recipientPublicKeyBase64: recipientPubKey,
-            });
+            if (!sender) throw new Error('The export must be opened before its chunk');
             return {
                 status: 200,
                 contentType: 'application/json',
@@ -158,8 +153,7 @@ describe('overlapped prepare + server_rpc / acquireHome capability id binding (B
                     kind: 'chunk',
                     transferId: daemonTransferId,
                     sequence: 0,
-                    payloadBase64: envelope.payloadBase64,
-                    encryptedDataKeyEnvelopeBase64: envelope.encryptedDataKeyEnvelopeBase64,
+                    payloadBase64: await sender.sealChunk(0, payloadBytes),
                 }),
             };
         });
@@ -170,6 +164,7 @@ describe('overlapped prepare + server_rpc / acquireHome capability id binding (B
             let boundOperationId = operationId;
             return {
                 kind: 'server_rpc' as const,
+                get finiteAdmission() { return { homeId: 'server-1', accountId: 'account-1', grantId: boundOperationId }; },
                 request: createMachineCarrierServerRpcRequester({
                     machineId: 'machine-1',
                     serverId: 'server-1',

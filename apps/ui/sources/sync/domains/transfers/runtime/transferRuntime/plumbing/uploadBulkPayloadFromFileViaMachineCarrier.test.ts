@@ -228,6 +228,7 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
                 liveLeases.add(leaseNumber);
                 return {
                     kind: 'browser_stream' as const,
+                    finiteAdmission: { homeId: 'server-1', accountId: 'account-original', grantId: 'browser-grant' },
                     request: async (requested: RequestInfo | URL) => {
                         if (!liveLeases.has(leaseNumber)) {
                             throw new Error('released browser machine stream');
@@ -267,7 +268,7 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
             destDisplayPath: '/repo/browser.bin',
             expectedSizeBytes: 1,
             chunkSizeBytes: 1,
-            recipientPublicKeyBase64: Buffer.alloc(32, 7).toString('base64'),
+            recipientPublicKeyBase64: (await createFiniteTransferRecipient()).recipientPublicKeyBase64,
             expiresAt: 5_000,
             endpointCandidates: [{
                 kind: 'http',

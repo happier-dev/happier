@@ -555,8 +555,8 @@ describe('prepared transfer Home RPC carrier', () => {
         const teardown = vi.fn();
         const uploadId = 'import / unicode-λ';
         const bytes = new Uint8Array([0, 255, 128, 10]);
-        const { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } = await import('./transferChunkEncryption');
-        const recipient = createTransferRecipientKeyPair();
+        const { createFiniteTransferRecipient, openFiniteTransfer } = await import('./transferChunkEncryption');
+        const recipient = await createFiniteTransferRecipient();
         const received: number[] = [];
         respond = async request => {
             if (request.method === `${machineId}:daemon.filesystem.upload`) {
@@ -572,8 +572,13 @@ describe('prepared transfer Home RPC carrier', () => {
             if (phase.path.endsWith('/chunks/0')) {
                 const { z } = await import('zod/mini');
                 const chunk = z.strictObject({ payloadBase64: z.string(), encryptedDataKeyEnvelopeBase64: z.string() }).parse(phase.body);
-                received.push(...await decryptEncryptedTransferChunkEnvelope({ ...chunk, transferId: uploadId, sequence: 0,
-                    recipientSecretKeySeed: recipient.recipientSecretKeySeed }));
+                const reader = await openFiniteTransfer({
+                    context: { homeId: 'srv_prepared_transfer', accountId: 'account-a', grantId: uploadId, transferId: uploadId, direction: 'upload' },
+                    manifest: { transferId: uploadId, totalChunks: 1, sizeBytes: bytes.length,
+                        encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 },
+                    recipient,
+                });
+                received.push(...await reader.openChunk(0, chunk.payloadBase64));
                 return { ok: true, result: rpcResponse({ success: true }) };
             }
             return { ok: true, result: rpcResponse({ success: true, finalized: { success: true, path: '/repo/binary', sizeBytes: bytes.length }, sha256: 'binary-digest' }) };
