@@ -14,6 +14,7 @@ import { type Fastify } from "../../types";
 import { z } from "zod/mini";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { log } from "@/utils/logging/log";
 import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSuccessResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema, AccountEncryptionMigrateForbiddenResponseSchema, AccountEncryptionMigrateNotFoundResponseSchema, AccountEncryptionMigrateConflictResponseSchema, AccountEncryptionMigrateInternalResponseSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateInvalidParamsReasonSchema, AccountEncryptionMigrateTransitionPrepareRequestSchema, AccountEncryptionMigrateTransitionPrepareResponseSchema, AccountEncryptionMigrateTransitionAuthorizeRequestSchema, AccountEncryptionMigrateTransitionAuthorizeResponseSchema, AccountEncryptionMigrateCollectionInventoryPageRequestSchema, AccountEncryptionMigrateCollectionInventoryPageSchema, AccountEncryptionMigrateCollectionStageBatchRequestSchema, AccountEncryptionMigrateCollectionStageBatchResponseSchema, AccountEncryptionMigrateTransitionCancelRequestSchema, AccountEncryptionMigrateTransitionCancelResponseSchema, AccountEncryptionMigrateTransitionActivateRequestSchema, AccountEncryptionMigrateTransitionActivateResponseSchema, ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES, createAccountEncryptionMigrationContinuationV1, createAccountEncryptionMigrateProofSigningInputV1, createAccountEncryptionMigrateRequestBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1, type AccountEncryptionMigrateKeyProof, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionAuthorizeRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactKeyHandoffRequiredResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
@@ -189,6 +190,13 @@ type VerifiedMigrationKeyProof = Readonly<{
     contentKeyFingerprint: string;
     contentKeyBinding: VerifiedAccountContentKeyBinding;
 }>;
+
+/** Names the failed place without its message, which may quote stored content. */
+function logMigrationFailure(request: Readonly<{ method: string; routeOptions?: Readonly<{ url?: string }> }>, error: unknown): void {
+    const frames = error instanceof Error ? (error.stack ?? "").split("\n").filter(line => /^\s+at /.test(line)).slice(0, 6) : [];
+    log({ module: "account-encryption", level: "error", route: `${request.method} ${request.routeOptions?.url ?? ""}`,
+        errorName: error instanceof Error ? error.name : typeof error, frames }, "Account encryption change failed");
+}
 
 function verifyAccountEncryptionMigrationKeyProof(params: Readonly<{
     keyProof: AccountEncryptionMigrateKeyProof;
@@ -629,6 +637,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.migration_inventory_changed });
         } catch (error) {
             if (error instanceof InactiveAccountError) throw error;
+            logMigrationFailure(request, error);
             return reply.code(500).send({ error: 'internal' });
         }
     });
@@ -655,6 +664,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             if (error instanceof AutomationAccountEncryptionMigrationApprovalPendingError) {
                 return reply.code(400).send({ error: "invalid-params", reason: "workflow_admission_approval_pending" });
             }
+            logMigrationFailure(request, error);
             return reply.code(500).send({ error: "internal" });
         }
     });
@@ -693,6 +703,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 );
             } catch (error) {
                 if (error instanceof InactiveAccountError) throw error;
+                logMigrationFailure(request, error);
                 return reply.code(500).send({
                     error: "internal",
                 });
@@ -721,6 +732,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 }));
             } catch (error) {
                 if (error instanceof InactiveAccountError) throw error;
+                logMigrationFailure(request, error);
                 return reply.code(500).send({
                     error: "internal",
                 });
@@ -770,6 +782,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 return reply.send(result.transition);
             } catch (error) {
                 if (error instanceof InactiveAccountError) throw error;
+                logMigrationFailure(request, error);
                 return reply.code(500).send({ error: "internal" });
             }
         },
@@ -808,6 +821,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 return reply.send({ success: true });
             } catch (error) {
                 if (error instanceof InactiveAccountError) throw error;
+                logMigrationFailure(request, error);
                 return reply.code(500).send({ error: "internal" });
             }
         },
@@ -853,6 +867,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 });
             } catch (error) {
                 if (error instanceof InactiveAccountError) throw error;
+                logMigrationFailure(request, error);
                 return reply.code(500).send({ error: "internal" });
             }
         },
@@ -898,6 +913,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 });
             } catch (error) {
                 if (error instanceof InactiveAccountError) throw error;
+                logMigrationFailure(request, error);
                 return reply.code(500).send({ error: "internal" });
             }
         },
@@ -934,6 +950,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 return reply.send({ success: true });
             } catch (error) {
                 if (error instanceof InactiveAccountError) throw error;
+                logMigrationFailure(request, error);
                 return reply.code(500).send({ error: "internal" });
             }
         },
@@ -979,6 +996,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             } catch (error) {
                 if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code, items: error.items });
                 if (error instanceof InactiveAccountError) throw error;
+                logMigrationFailure(request, error);
                 return reply.code(500).send({ error: "internal" });
             }
         },
@@ -2520,6 +2538,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             .migration_inventory_changed,
                 });
             }
+            logMigrationFailure(request, error);
             return reply.code(500).send({ error: "internal" });
         }
     });

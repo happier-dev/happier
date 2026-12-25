@@ -13,7 +13,8 @@ import { createAccountScopedBlobHistoryReader, createAccountScopedCryptoMaterial
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { openAutomationTemplateStoredV1, openAutomationTemplateStoredForMigrationV1,
     readAutomationTemplateStoredEnvelopeV1, readAutomationTemplateStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
-import { parseAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { parseAutomationRunExecutionRecipeV1, parseAutomationStoredDefinitionExecutionRecipeV1, readPublicHomeMonitorEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { AutomationRunExecutionInputV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -266,19 +267,40 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
         }
         return null;
     };
+    const convertLegacyTemplate = (id: string, templateCiphertext: string, resolveSession = params.resolveSession) =>
+        convertAccountEncryptionMigrationTemplate({ id, templateCiphertext, toMode: params.toMode,
+            decryptRaw: sourceMaterial && params.sourceStorage.readPredecessorHistory ? async ciphertext => {
+                const opened = await history.openPredecessor({ kind: 'automation_template_payload',
+                    ciphertext, source: 'trusted_stored_field' });
+                return opened?.value ?? null;
+            } : undefined,
+            target, historicalMaterial: sourceMaterial ?? undefined, resolveSession,
+        });
+    /** A Run keeps the input it started with: a Workflow envelope, an Action recipe, or the template of a 0.2 schedule. */
+    const convertExecutionInput = async (runId: string, serialized: string | null): Promise<string | null> => {
+        if (serialized === null) return null;
+        const raw = JSON.parse(serialized);
+        const recipe = parseAutomationRunExecutionRecipeV1(serialized);
+        if (recipe.kind === 'available') {
+            const { template, triggerEvidence } = recipe.recipe;
+            return JSON.stringify({ ...raw,
+                template: JSON.parse(seal(await open(JSON.stringify(template), 'automation_template_payload'), 'automation_template_payload')),
+                triggerEvidence: triggerEvidence === null || readPublicHomeMonitorEvidenceV1(triggerEvidence) ? triggerEvidence
+                    : JSON.parse(seal(await open(JSON.stringify(triggerEvidence), 'automation_trigger_evidence'), 'automation_trigger_evidence')) });
+        }
+        const retained = createStoredReadSchema(AutomationRunExecutionInputV1Schema).safeParse(raw);
+        if (!retained.success) return await convert(serialized, 'automation_template_payload');
+        // A finished Run never opens its input again, so a Session deleted since then leaves it as it is.
+        const resolveSession: MigrationTemplateSessionResolver = async sessionId =>
+            await params.resolveSession?.(sessionId) ?? { sessionId, encryptionMode: 'e2ee' };
+        return JSON.stringify({ ...retained.data,
+            templateCiphertext: await convertLegacyTemplate(runId, retained.data.templateCiphertext, resolveSession) });
+    };
     try {
         const templates: Extract<AccountEncryptionMigrateAutomationsDirectiveInput, { action: 'migrate' }>['templates'] = [];
         for (const row of params.inventory.templates) {
             const templateCiphertext = await convertCurrentDefinition(row.templateCiphertext, row.expectedTemplateVersion)
-                ?? await convertAccountEncryptionMigrationTemplate({
-                id: row.automationId, templateCiphertext: row.templateCiphertext, toMode: params.toMode,
-                decryptRaw: sourceMaterial && params.sourceStorage.readPredecessorHistory ? async ciphertext => {
-                    const opened = await history.openPredecessor({ kind: 'automation_template_payload',
-                        ciphertext, source: 'trusted_stored_field' });
-                    return opened?.value ?? null;
-                } : undefined,
-                target, historicalMaterial: sourceMaterial ?? undefined, resolveSession: params.resolveSession,
-            });
+                ?? await convertLegacyTemplate(row.automationId, row.templateCiphertext);
             const triggers: typeof templates[number]['triggerDefinitionEnvelopes'] = [];
             for (const trigger of row.triggerDefinitionEnvelopes) {
                 const payload = await open(trigger.envelope, 'automation_trigger_definition');
@@ -339,7 +361,7 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
                 ...(row.triggerDefinitionEnvelope === undefined ? {}
                     : { triggerDefinitionEnvelope: (await convert(row.triggerDefinitionEnvelope, 'automation_trigger_definition'))! }),
                 triggerEvidenceEnvelope: await convert(row.triggerEvidenceEnvelope, 'automation_trigger_evidence'), occurrenceEvidenceEqualityTag,
-                executionInputEnvelope: await convert(row.executionInputEnvelope, 'automation_template_payload'),
+                executionInputEnvelope: await convertExecutionInput(row.runId, row.executionInputEnvelope),
                 resultEnvelope: workflowTarget ? workflowTarget.resultEnvelope : await convert(row.resultEnvelope, 'automation_run_result'),
                 replyContextEnvelope: await convert(row.replyContextEnvelope, 'automation_conversation_reply_context'),
                 failureDetailEnvelope: await convert(row.failureDetailEnvelope, 'automation_run_failure_detail'),

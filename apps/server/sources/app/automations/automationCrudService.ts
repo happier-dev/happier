@@ -161,6 +161,7 @@ import {
     AutomationStoredContentReadError,
     readAutomationTriggerDefinitionBinding,
     validateAutomationStoredContentEnvelopeOuterForMode,
+    validateRetainedAutomationRunExecutionInputV2OuterForMode,
     validateAutomationTriggerDefinitionEnvelopeOuterForMode,
     validateAutomationRunFailureDetailEnvelopeOuterForMode,
 } from "./automationStoredContentRead";
@@ -3480,13 +3481,25 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
                 raw: params.content.executionInputEnvelope,
                 mode: params.mode,
             });
-        if (executionInput !== null && executionInput.kind !== "available") {
-            throw new AutomationValidationError(
-                "Workflow definition envelope does not match the Account mode",
-            );
-        }
-        if (executionInput?.envelope.t === "encrypted") {
-            params.writes?.push({ kind: "automation_template_payload", ciphertext: executionInput.envelope.c });
+        if (executionInput?.kind === "available") {
+            if (executionInput.envelope.t === "encrypted") {
+                params.writes?.push({ kind: "automation_template_payload", ciphertext: executionInput.envelope.c });
+            }
+        } else if (executionInput !== null) {
+            // A schedule still in its 0.2 form starts a Workflow Run whose input keeps that form.
+            const retainedV2OriginKind = retainedV2OriginKindForRun(params.row);
+            const retained = retainedV2OriginKind === undefined ? null
+                : validateRetainedAutomationRunExecutionInputV2OuterForMode({
+                    raw: params.content.executionInputEnvelope!, mode: params.mode, retainedV2OriginKind,
+                });
+            if (retained?.kind !== "available") {
+                throw new AutomationValidationError(
+                    "Workflow definition envelope does not match the Account mode",
+                );
+            }
+            if (retained.templateCiphertext !== null) {
+                params.writes?.push({ kind: "automation_template_payload", ciphertext: retained.templateCiphertext });
+            }
         }
         const baseBinding = {
             v: 1 as const,

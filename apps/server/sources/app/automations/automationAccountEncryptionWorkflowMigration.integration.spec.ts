@@ -7,6 +7,7 @@ import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDeri
 import { admitAccountWritePolicy, buildAccountStoredContentCompatibilityHttpHeadersV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
 import {
     AutomationTriggerIdSchema,
+    deriveAutomationOccurrenceKeyV1,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
     serializeAutomationStoredWorkflowDefinitionRecipeV2,
 } from "@happier-dev/protocol";
@@ -31,6 +32,7 @@ import {
     migrateAutomationAccountEncryptionInTx,
     readAutomationAccountEncryptionMigrationInventoryInTx,
 } from "./automationCrudService";
+import { encodeAutomationRunCause } from "./automationRunCauseCodec";
 
 describe("active Account migration of current Workflow content (real SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -420,6 +422,43 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         }))).toEqual({ status: "not_empty" });
         expect((await db.automationRun.findUniqueOrThrow({ where: { id: f.runId } })).revision).toBe(0);
     });
+
+    it.each([["e2ee", "plain", "scheduled"], ["plain", "e2ee", "manual"]] as const)(
+        "turns encryption from %s to %s after a schedule kept from 0.2 ran as a Workflow (%s)", async (fromMode, toMode, originKind) => {
+            const at = new Date("2026-08-10T10:03:00.000Z").getTime();
+            const account = await db.account.create({ data: { encryptionMode: fromMode, ...createSignedAccountContentBinding() } });
+            const template = (mode: "plain" | "e2ee") => mode === "plain"
+                ? JSON.stringify({ kind: "happier_automation_template_plain_v1", payload: { directory: "/repo", prompt: "Review" } })
+                : JSON.stringify({ kind: "happier_automation_template_encrypted_v1", payloadCiphertext: "sealed-template" });
+            const input = (mode: "plain" | "e2ee") => JSON.stringify({ kind: "happier_automation_run_execution_input_v1",
+                targetType: "new_session", templateVersion: 1, templateCiphertext: template(mode),
+                origin: originKind === "scheduled" ? { kind: originKind, scheduledFor: at } : { kind: originKind, invokedAt: at } });
+            const automation = await db.automation.create({ data: { id: randomUUID(), accountId: account.id, name: "Kept from 0.2",
+                targetType: "new_session", templateVersion: 1, templateCiphertext: template(fromMode),
+                triggers: { create: { id: randomUUID(), kind: "schedule", scheduleKind: "interval", everyMs: 60_000 } } }, include: { triggers: true } });
+            const triggerId = AutomationTriggerIdSchema.parse(automation.triggers[0]!.id);
+            const runId = randomUUID();
+            await db.automationRun.create({ data: { id: runId, accountId: account.id, linkedAccountId: account.id, automationId: automation.id,
+                state: "succeeded", scheduledAt: new Date(at), dueAt: new Date(at), workflowCustodyState: "settled",
+                ...encodeAutomationRunCause(originKind === "manual" ? { kind: "manual", invokedAt: at } : { kind: "trigger", triggerId,
+                    triggerRevision: 0, triggerKind: "schedule", occurredAt: at, evidence: { scheduledFor: at },
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: "schedule", scheduledFor: at } }) }),
+                executionInputEnvelope: input(fromMode) } });
+            await withAuthenticatedTestApp(app => registerAccountEncryptionMigrateRoutes(app), async app => {
+                const response = await app.inject({ method: "GET", url: "/v1/account/encryption/migrate/automations/inventory",
+                    headers: { "x-test-user-id": account.id, ...buildAccountStoredContentCompatibilityHttpHeadersV1({ v: 1, protocolVersion: 4 }) } });
+                expect(response.statusCode).toBe(200);
+                expect(response.json().runs).toMatchObject([{ runId, executionInputEnvelope: input(fromMode) }]);
+            });
+            const migrate = (executionInputEnvelope: string) => inTx(tx => migrateAutomationAccountEncryptionInTx({ tx, accountId: account.id, toMode,
+                directive: { action: "migrate",
+                    templates: [{ automationId: automation.id, expectedTemplateVersion: 1, templateCiphertext: template(toMode), triggerDefinitionEnvelopes: [] }],
+                    runs: [{ runId, expectedRunRevision: 0, triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null,
+                        executionInputEnvelope, resultEnvelope: null, replyContextEnvelope: null, failureDetailEnvelope: null }] } }));
+            expect(await migrate(input(fromMode))).toEqual({ status: "invalid_content" });
+            expect(await migrate(input(toMode))).toEqual({ status: "applied" });
+            expect((await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).executionInputEnvelope).toBe(input(toMode));
+        });
 
     it("the active inventory pairs all retained invocation tokens and blobs and includes deleted templates", async () => {
         const f = await fixture();
