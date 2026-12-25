@@ -886,12 +886,16 @@ export async function selectServerProfileByUrl(
     && (!localUrl || (active.localServerUrl && urlsReferToSameServer(active.localServerUrl, localUrl)))) {
     const homeId = resolveSavedServerProfileHomeIdentityId(servers, activeId);
     const destination = createHomeCredentialDestinationV1(active.homeConnectionDescriptor);
-    if (homeId && destination.canonicalServerUrl === opts.serverUrl
-      && isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl: opts.serverUrl })) {
+    // The saved sign-in already goes to the entry's own addresses. A Home does not list an http one as an endpoint.
+    const isSavedAddress = opts.serverUrl === active.serverUrl || opts.serverUrl === active.localServerUrl;
+    if (homeId && (isSavedAddress || (destination.canonicalServerUrl === opts.serverUrl
+      && isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl: opts.serverUrl })))) {
       assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', opts.serverUrl);
       const { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
       const snapshot = await observeServerFeaturesSnapshot({ serverUrl: localUrl ?? opts.serverUrl });
-      if (areServerProfileIdentifiersEquivalent(homeId, readServerIdentityIdFromFeaturesSnapshot(snapshot))) {
+      // No answer at a saved address says nothing about another Home, so the entry stays; the sign-in reports it.
+      if ((isSavedAddress && snapshot.status === 'error')
+        || areServerProfileIdentifiersEquivalent(homeId, readServerIdentityIdFromFeaturesSnapshot(snapshot))) {
         return opts.use ? await useServerProfile(activeId) : active;
       }
     }

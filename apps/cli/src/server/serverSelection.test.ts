@@ -225,6 +225,72 @@ describe('server selection flags', () => {
     });
   });
 
+  // What composeHomeConnectionDescriptor (Server) publishes for a Home with an http address and a separate public
+  // one: the http address is canonical, and only the public one is an endpoint.
+  it.each([
+    { name: 'the same local address', localServerUrl: 'https://home.tailnet.example.test:19520' },
+    { name: 'no local address', localServerUrl: undefined },
+  ])('keeps the one saved http Home with $name', async ({ localServerUrl }) => {
+    const serverUrl = 'http://home-main.localhost:19500';
+    const endpoints = [{ kind: 'https' as const, url: 'https://home.tailnet.example.test:19520' }];
+    await withTempDir('happier-cli-server-select-http-home-', async (homeDir) => {
+      const newProcess = { HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined };
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, ...newProcess });
+      vi.resetModules();
+      const { reloadConfiguration } = await import('@/configuration');
+      const { adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile, listServerProfiles } = await import('./serverProfiles');
+      const { applyServerSelectionFromArgs } = await import('./serverSelection');
+      const route = localServerUrl ?? serverUrl;
+      let answeringHome: string | null = 'srv_home';
+      const requested: string[] = [];
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url) => {
+        requested.push(String(url));
+        if (!answeringHome || !String(url).startsWith(route)) throw new TypeError('fetch failed');
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: answeringHome } } });
+      }));
+      const select = async (url: string) => {
+        envScope.patch(newProcess);
+        reloadConfiguration();
+        await applyServerSelectionFromArgs(['--server-url', url,
+          ...(localServerUrl ? ['--local-server-url', localServerUrl] : []), '--persist']);
+        return (await getActiveServerProfile()).id;
+      };
+      try {
+        const first = await select(serverUrl);
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: first, observation: 'exact',
+          descriptor: { v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: serverUrl, revision: 1, endpoints } });
+
+        expect(await select(serverUrl)).toBe(first);
+        expect(await listServerProfiles()).toHaveLength(1);
+
+        // A Home that does not answer now stays the same entry, still signed in.
+        const { readStoredCredentialsForServerId, writeCredentialsTokenOnlyForServerId } = await import('@/persistence');
+        await writeCredentialsTokenOnlyForServerId(first, { token: 'fake-home-token' });
+        answeringHome = null;
+        expect(await select(serverUrl)).toBe(first);
+        expect(await listServerProfiles()).toHaveLength(1);
+        expect((await readStoredCredentialsForServerId(first))?.token).toBe('fake-home-token');
+
+        // Another Home answering at the saved address does not get this entry.
+        const { resetServerFeaturesClientForTests } = await import('@/features/serverFeaturesClient');
+        resetServerFeaturesClientForTests();
+        answeringHome = 'srv_other_home';
+        expect(await select(serverUrl)).not.toBe(first);
+
+        // Nor does an address the entry was not saved with, although the same Home would answer.
+        const { useServerProfile } = await import('./serverProfiles');
+        answeringHome = 'srv_home';
+        await useServerProfile(first);
+        requested.length = 0;
+        expect(await select('http://home-other.localhost:19500')).not.toBe(first);
+        expect(requested).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
   it('rejects --persist and --no-persist together', async () => {
     await withTempDir('happier-cli-server-select-both-', async (homeDir) => {
       envScope.patch({
