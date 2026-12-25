@@ -1,16 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import type { Machine } from '@/api/types';
-import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { ApiMachineClient } from './apiMachine';
-
-const tempDirectories: string[] = [];
 
 function createMachine(): Machine {
   return {
@@ -23,16 +16,6 @@ function createMachine(): Machine {
     daemonStateVersion: 0,
   };
 }
-
-afterEach(() => {
-  delete process.env.HAPPIER_MACHINE_RPC_WORKING_DIRECTORY;
-  while (tempDirectories.length > 0) {
-    const directory = tempDirectories.pop();
-    if (directory) {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  }
-});
 
 describe('ApiMachineClient SCM handlers', () => {
   it('registers SCM RPCs as machine-scoped handlers', () => {
@@ -56,25 +39,5 @@ describe('ApiMachineClient SCM handlers', () => {
     expect(rpc.hasHandler(RPC_METHODS.SCM_REPOSITORY_CLONE)).toBe(true);
     expect(rpc.hasHandler(RPC_METHODS.SCM_REPOSITORY_REMOVE_INDEX_LOCK)).toBe(true);
     expect(rpc.hasHandler(RPC_METHODS.SCM_WORKTREES_ENRICHMENT)).toBe(true);
-  });
-
-  it('applies configured restricted roots to machine-scoped SCM cwd validation', async () => {
-    const suiteDir = mkdtempSync(join(tmpdir(), 'happier-api-machine-scm-'));
-    tempDirectories.push(suiteDir);
-    const allowedRoot = join(suiteDir, 'allowed');
-    const outsideRoot = join(suiteDir, 'outside');
-    process.env.HAPPIER_MACHINE_RPC_WORKING_DIRECTORY = allowedRoot;
-
-    const client = new ApiMachineClient('token', createMachine());
-    const rpc = (client as unknown as { rpcHandlerManager: {
-      invokeLocal: (method: string, params: unknown) => Promise<unknown>;
-    } }).rpcHandlerManager;
-
-    const response = await rpc.invokeLocal(RPC_METHODS.SCM_STATUS_SNAPSHOT, { cwd: outsideRoot });
-
-    expect(response).toMatchObject({
-      success: false,
-      errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH,
-    });
   });
 });

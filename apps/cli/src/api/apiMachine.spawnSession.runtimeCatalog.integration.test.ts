@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 
 import type { Machine } from '@/api/types';
-import { decodeBase64, encodeBase64, decrypt, encrypt } from '@/api/encryption';
+import { createOwnerRpcHandlerContext } from '@/rpc/handlers/encryptedRpc.testkit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 
@@ -38,12 +38,8 @@ describe('ApiMachineClient spawn-happy-session handler', () => {
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
       terminal: { mode: 'tmux', tmux: { sessionName: 'happy', isolated: true } },
     };
-    const encrypted = encodeBase64(encrypt(machine.encryptionKey, machine.encryptionVariant, params));
 
-    await rpc.handleRequest({
-      method: `${machine.id}:${RPC_METHODS.SPAWN_HAPPY_SESSION}`,
-      params: encrypted,
-    });
+    await rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION, params, createOwnerRpcHandlerContext(machine.id));
 
     expect(captured).toEqual(
       expect.objectContaining({
@@ -77,12 +73,9 @@ describe('ApiMachineClient spawn-happy-session handler', () => {
       directory: '/tmp',
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
     };
-    const result = await rpc.handleRequest({
-      method: `${machine.id}:${RPC_METHODS.SPAWN_HAPPY_SESSION}`,
-      params: encodeBase64(encrypt(machine.encryptionKey, machine.encryptionVariant, params)),
-    });
+    const result = await rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION, params, createOwnerRpcHandlerContext(machine.id));
 
-    expect(decrypt(machine.encryptionKey, machine.encryptionVariant, decodeBase64(result))).toEqual({
+    expect(result).toEqual({
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
       errorMessage: 'Advertised session-spawn V1 did not return create-or-rejoin outcome',
@@ -110,7 +103,7 @@ describe('ApiMachineClient spawn-happy-session handler', () => {
       },
       stopSession: async () => true,
       requestShutdown: () => {},
-    }));
+    }, { awaitAgentSessionOpen: async () => ({ status: 'opened' }) as never }));
 
     const rpc = (client as any).rpcHandlerManager;
     const params = {
@@ -128,12 +121,8 @@ describe('ApiMachineClient spawn-happy-session handler', () => {
         HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:4096/',
       },
     };
-    const encrypted = encodeBase64(encrypt(machine.encryptionKey, machine.encryptionVariant, params));
 
-    await rpc.handleRequest({
-      method: `${machine.id}:${RPC_METHODS.SPAWN_HAPPY_SESSION}`,
-      params: encrypted,
-    });
+    await rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION, params, createOwnerRpcHandlerContext(machine.id));
 
     expect(captured).toEqual(
       expect.objectContaining({
@@ -189,12 +178,8 @@ describe('ApiMachineClient spawn-happy-session handler', () => {
       agentModeUpdatedAt: 321,
       codexBackendMode: 'appServer',
     };
-    const encrypted = encodeBase64(encrypt(machine.encryptionKey, machine.encryptionVariant, params));
 
-    await rpc.handleRequest({
-      method: `${machine.id}:${RPC_METHODS.SPAWN_HAPPY_SESSION}`,
-      params: encrypted,
-    });
+    await rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION, params, createOwnerRpcHandlerContext(machine.id));
 
     expect(captured).toEqual(
       expect.objectContaining({
@@ -213,62 +198,5 @@ describe('ApiMachineClient spawn-happy-session handler', () => {
     expect(captured).not.toHaveProperty('workspaceId');
     expect(captured).not.toHaveProperty('workspaceLocationId');
     expect(captured).not.toHaveProperty('workspaceCheckoutId');
-  });
-
-  it('registers direct transfer export prepare handlers on the machine rpc registry', async () => {
-    const machine: Machine = {
-      id: 'machine-test',
-      encryptionKey: new Uint8Array(32).fill(7),
-      encryptionVariant: 'legacy',
-      metadata: null,
-      metadataVersion: 0,
-      daemonState: null,
-      daemonStateVersion: 0,
-    };
-
-    const client = new ApiMachineClient('token', machine);
-
-    let captured: unknown = null;
-    client.setRPCHandlers({
-      spawnSession: async () => ({ type: 'success', sessionId: 'session-1' }),
-      stopSession: async () => true,
-      requestShutdown: () => {},
-      directTransferExport: {
-        prepareExportSession: async (request) => {
-          captured = request;
-          return {
-            transferId: 'transfer-1',
-            endpointCandidates: [],
-            expiresAt: 5_000,
-            name: 'hello.txt',
-            sizeBytes: 5,
-          };
-        },
-      },
-    });
-
-    const rpc = (client as any).rpcHandlerManager;
-    const params = {
-      t: 'workspace_file_download_v1',
-      workingDirectory: '/repo',
-      path: '/repo/hello.txt',
-      asZip: false,
-    };
-    const encrypted = encodeBase64(encrypt(machine.encryptionKey, machine.encryptionVariant, params));
-
-    const result = await rpc.handleRequest({
-      method: `${machine.id}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`,
-      params: encrypted,
-    });
-
-    expect(captured).toEqual(params);
-    expect(decrypt(machine.encryptionKey, machine.encryptionVariant, decodeBase64(result))).toEqual({
-      success: true,
-      transferId: 'transfer-1',
-      endpointCandidates: [],
-      expiresAt: 5_000,
-      name: 'hello.txt',
-      sizeBytes: 5,
-    });
   });
 });

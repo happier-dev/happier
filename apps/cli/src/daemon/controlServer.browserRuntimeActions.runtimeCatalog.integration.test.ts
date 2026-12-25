@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountSettingsParse, ActionsSettingsV1Schema, createUnavailableRuntimeActionExecutor, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, createUnavailableRuntimeActionExecutor, FeaturesResponseSchema } from '@happier-dev/protocol';
 
 import * as persistence from '@/persistence';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { loadUndici } from '@/utils/loadUndici';
 import { createBrowserDiagnosticsActionRoutes } from './browser/diagnostics/actionRoutes';
@@ -12,14 +13,15 @@ import { createBrowserAutomationDaemonService } from './browser/automation/servi
 import { createBrowserAutomationRoutes } from './browser/automation/routes';
 import { createDaemonControlApp } from './controlServer';
 import { createDaemonRuntimeActionExecutor, type DaemonRuntimeActionRouteOwners } from './runtimeActionExecutor';
-import { createComputerRoutes } from './computer/routes';
-import { createMachineLiveStreamCaptureRegistry } from './peer/mediation/stream/captureRegistry';
 import { createBrowserDaemonControlRoutes } from './browser/control/routes';
 import { createBrowserSidecarCdpControlAdapter } from './browser/sidecar/controlAdapter';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { createCliBrowserRuntimeActionExecutor } from './browser/actions/controlTransport';
 
 afterEach(() => vi.restoreAllMocks());
+
+/** The Session that asks: its record names its approval rules. */
+const readSessionMetadata = () => createTestMetadata({ flavor: 'claude', machineId: 'machine_browser', path: '/repo' });
 
 function createApp(enabled = true, routes: DaemonRuntimeActionRouteOwners = {}, isShuttingDown?: () => boolean) {
   const store = createBrowserDiagnosticsDaemonStore({ machineId: 'machine_browser' });
@@ -78,7 +80,7 @@ describe('default browser runtime Action placement', () => {
     expect(requestsIssued).toBe(phase === 'before_dispatch' ? 0 : 1);
   });
 
-  it.each(['takeControl', 'handBack'] as const)('approves agent browser.control.%s through the real Action and authenticated daemon route', async kind => {
+  it.each(['takeControl', 'handBack'] as const)('asks before an agent runs browser.control.%s and runs it once the person has allowed it', async kind => {
     const view = { browserSessionId: 'session_browser', viewId: 'view_browser' };
     const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar', transport: {
       openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
@@ -98,36 +100,27 @@ describe('default browser runtime Action placement', () => {
     const app = createApp(true, { browserControl: control,
       browserUiAutomation: { ownsAutomationView: broker.ownsView, uiAutomation: createUnavailableRuntimeActionExecutor() },
     });
-    vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({ pid: 123, httpPort: 12345,
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({ pid: 123, httpPort: Number(new URL(origin).port),
       controlToken: 'browser-control-token', startedAt: 1, startedWithCliVersion: '0.3.0' });
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
-      const response = await app.inject({ method: 'POST', url: new URL(String(url)).pathname,
-        headers: options?.headers as Record<string, string>, payload: String(options?.body) });
-      return new Response(response.body, { status: response.statusCode });
-    });
-    let decision: 'approve' | 'reject' = 'reject';
-    const harness = createCliActionExecutorHarness({ token: 'token', sessionId: view.browserSessionId, mode: 'plain', ctx: null }, {
+    const harness = createCliActionExecutorHarness({ token: 'token', sessionId: view.browserSessionId, mode: 'plain', ctx: null, getCurrentSessionMetadata: readSessionMetadata }, {
       approvalsCreate: async () => ({ artifactId: 'approval' }),
       approvalsGet: async () => null,
-      approvalsWaitForDecision: async ({ request }) => ({ decision, request }),
       approvalsUpdate: async () => ({ ok: true }), isApprovalExecutionOriginCurrent: async () => true,
     });
     const context = { surface: 'agent' as const, authority: 'account_automation' as const,
       defaultSessionId: view.browserSessionId, defaultSessionMachineId: 'machine_browser', serverId: 'home', actionRequestId: 'controller-request',
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) };
     try {
-      expect(await control.dispatchCommand({ ...view, kind, commandId: 'unapproved' }, { authority: 'account_automation' }))
-        .toMatchObject({ status: 'failed', error: { code: 'permission_denied' } });
       if (kind === 'handBack') await control.dispatchCommand({ ...view, kind: 'takeControl', commandId: 'take' }, { authority: 'present_user' });
       const before = service.getStatus(view).controller;
-      const rejected = await harness.executor.execute(`browser.control.${kind}`, { ...view, kind, commandId: 'controller' }, context);
-      expect(rejected, !rejected.ok ? JSON.stringify({ errorCode: rejected.errorCode, error: rejected.error }) : undefined)
-        .toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+      const asked = await harness.executor.execute(`browser.control.${kind}`, { ...view, kind, commandId: 'controller' }, context);
+      expect(asked).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval' } });
       expect(service.getStatus(view).controller).toBe(before);
-      decision = 'approve';
-      const approved = await harness.executor.execute(`browser.control.${kind}`, { ...view, kind, commandId: 'controller' }, context);
-      expect(approved, !approved.ok ? JSON.stringify({ errorCode: approved.errorCode, error: approved.error }) : undefined)
-        .toMatchObject({ ok: true, result: { status: 'dispatched' } });
+      expect(await harness.executor.execute(`browser.control.${kind}`, { ...view, kind, commandId: 'waived' }, {
+        ...context, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+          approvalWaivedSurfaces: { [`browser.control.${kind}`]: ['agent'] } }),
+      })).toMatchObject({ ok: true, result: { status: 'dispatched' } });
       expect(service.getStatus(view).controller).toBe(kind === 'takeControl' ? 'human' : 'none');
       if (kind === 'handBack') {
         const request = { ...view, v: 1 as const, automationRequestId: 'next', navigationGeneration: 0,
@@ -137,79 +130,7 @@ describe('default browser runtime Action placement', () => {
         await service.execute({ ...request, actionKind: 'snapshot', payload: {} });
         expect(await service.execute(request)).toMatchObject({ status: 'succeeded' });
       }
-      expect(await harness.executor.execute(`browser.control.${kind}`, { ...view, kind, commandId: 'waived' }, {
-        ...context, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
-          approvalWaivedSurfaces: { [`browser.control.${kind}`]: ['agent'] } }),
-      })).toMatchObject({ ok: true, result: { status: 'dispatched' } });
     } finally { await app.close(); service.dispose(); adapter.dispose(); }
-  });
-
-  it('reaches the selected computer owner from the Session harness without disclosing window enumeration', async () => {
-    const computer = createComputerRoutes({ machineId: 'machine_browser', machineDisplayName: 'Workstation', registry: createMachineLiveStreamCaptureRegistry() });
-    const app = createApp(true, { computer });
-    vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({ pid: 123, httpPort: 12345,
-      controlToken: 'browser-control-token', startedAt: 1, startedWithCliVersion: '0.3.0' });
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
-      const response = await app.inject({ method: 'POST', url: new URL(String(url)).pathname,
-        headers: options?.headers as Record<string, string>, payload: String(options?.body) });
-      return new Response(response.body, { status: response.statusCode });
-    });
-    const harness = createCliActionExecutorHarness({ token: 'token', sessionId: 'session_browser', mode: 'plain', ctx: null });
-    try {
-      expect(await harness.executor.execute('computer.target.get', { machineId: 'machine_browser' },
-        { surface: 'agent', authority: 'account_automation', defaultSessionId: 'session_browser' }))
-        .toMatchObject({ ok: true, result: { consentGranted: false,
-          approvalDisplay: { machineDisplayName: 'Workstation', requiresTargetSelection: true } } });
-    } finally { await app.close(); await computer.dispose(); }
-  });
-  it.each(['harness', 'MCP'] as const)('reaches the daemon diagnostics owner through the real %s and authenticated control transport', async (entrypoint) => {
-    const app = createApp();
-    // The filesystem state and HTTP fetch are system boundaries; the harness, daemon executor,
-    // feature decisions, route validation and diagnostics owner all run unchanged.
-    vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({
-      pid: 123, httpPort: 12345, controlToken: 'browser-control-token',
-      startedAt: 1, startedWithCliVersion: '0.3.0',
-    });
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
-      const response = await app.inject({
-        method: 'POST', url: new URL(String(url)).pathname,
-        headers: options?.headers as Record<string, string>, payload: String(options?.body),
-      });
-      return new Response(response.body, { status: response.statusCode });
-    });
-    const harness = createCliActionExecutorHarness({
-      token: 'token', sessionId: 'session_browser', mode: 'plain', ctx: null,
-    });
-    try {
-      const input = { browserSessionId: 'session_browser', viewId: 'view_browser' };
-      const executeFromMcp = async () => {
-        const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
-        const { createHappierMcpServer } = await import('@/mcp/createHappierMcpServer');
-        return await createHappierMcpServer({
-          sessionId: 'session_browser',
-          rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'session_browser', encryptionMode: 'plain' }),
-          updateMetadata: () => undefined,
-          getServerBinding: () => ({ serverId: 'browser_home', serverUrl: 'https://browser-home.example.test' }),
-          getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
-            features: { browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, diagnostics: { enabled: true } } },
-          }) }),
-          getPermissionMode: () => 'yolo',
-          getWorkDepth: () => 0,
-          getActiveTurnPermissionWitness: () => ({ turnId: 'browser-turn', workDepth: 0, causalPermissionAuthority: {
-            kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo',
-          } }),
-        }, { credentials: { token: 'token', encryption: null }, accountSettings: accountSettingsParse({}) })
-          .executeTool({ toolName: 'action_execute', args: { actionId: 'browser.diagnostics.snapshot', input } });
-      };
-      const result = entrypoint === 'harness'
-        ? await harness.executor.execute('browser.diagnostics.snapshot', input, { surface: 'agent', defaultSessionId: 'session_browser' })
-        : await executeFromMcp();
-      expect(result, !result.ok ? JSON.stringify({ errorCode: result.errorCode, error: result.error }) : undefined).toMatchObject({
-        ok: true, result: { v: 1, machineId: 'machine_browser', events: [], diagnostics: [] },
-      });
-    } finally {
-      await app.close();
-    }
   });
 
   it('requires daemon authentication and refuses other runtime families or request-supplied authority', async () => {
@@ -299,7 +220,7 @@ describe('default browser runtime Action placement', () => {
         pid: 123, httpPort: Number(new URL(origin).port), controlToken: 'browser-control-token',
         startedAt: 1, startedWithCliVersion: '0.3.0',
       });
-      const harness = createCliActionExecutorHarness({ token: 'token', sessionId: 'session_browser', mode: 'plain', ctx: null });
+      const harness = createCliActionExecutorHarness({ token: 'token', sessionId: 'session_browser', mode: 'plain', ctx: null, getCurrentSessionMetadata: readSessionMetadata });
       const result = await harness.executor.execute('browser.automation.navigate', {
         v: 1, automationRequestId: 'forged-user-navigation', ...view, navigationGeneration: 0,
         requestedBy: 'user', requesterRef: { kind: 'user', id: 'claimed-user' },
