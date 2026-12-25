@@ -16843,6 +16843,7 @@ const scmComparisonTranslations = { ca: {
             changeCount: ({ count }) => `${count} ${count === 1 ? 'canvi' : 'canvis'}`,
             changedFiles: 'Fitxers modificats',
             startReview: 'Inicia la revisió',
+            reviewFromRemoteSession: 'Revisa un espai de treball remot des d’una sessió que hi treballi',
             proposeCommits: 'Proposa commits',
             explain: 'Explica',
             explainA11y: 'Explica: mostra les notes del recorregut al costat dels canvis',

@@ -331,6 +331,9 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
     const pendingComparison = comparison.kind === 'workingTree';
     const reviewDisabled = Boolean(props.workspace) || !bound.scope || !bound.machine || !bound.canControl
         || ((comparison.kind === 'session' || comparison.kind === 'turnCheckpoint') && !props.host.sessionId);
+    // A Review started here runs without a Session, and such a Run has no address for a folder in a remote workspace.
+    const reviewDisabledReason = !reviewDisabled ? null : props.workspace ? t('scmComparison.reviewFromRemoteSession')
+        : reachability.unreachable ? t('walkthrough.notice.offlineA11y') : t('common.unavailable');
     const commitPlan = useScmWalkthrough(props.host.sessionId ? { sessionId: props.host.sessionId }
         : { machineId: props.machineId, cwd: props.rootPath }, pendingComparison && !props.workspace ? comparison : null, 'commitPlan', props.serverId, bound.restoration);
     const startedReviewRunIds = Array.isArray(persistedReviewTabState?.reviewRunIds)
@@ -449,7 +452,7 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                 views={props.workspace ? MANAGED_REVIEW_VIEWS : pendingComparison ? PENDING_REVIEW_VIEWS : CAPTURED_REVIEW_VIEWS}
                 commitsCount={commitPlan?.outputs?.commitPlan?.value?.groups.length ?? null}
                 onStartReview={startReview} reviewDisabled={reviewDisabled}
-                reviewDisabledReason={reviewDisabled ? t('common.unavailable') : null}
+                reviewDisabledReason={reviewDisabledReason}
                 onProposeCommits={!props.workspace && pendingComparison ? onProposeCommits : undefined}
                 proposeCommits={proposeCommits}
                 renderCommits={({ layout, renderBar }) => <WorkspaceCommitsView scope={scope} scopeId={props.scopeId}

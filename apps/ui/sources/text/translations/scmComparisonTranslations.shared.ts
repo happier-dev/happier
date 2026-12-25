@@ -56,6 +56,7 @@ export const en = {
     changeCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'change' : 'changes'}`,
     changedFiles: 'Changed files',
     startReview: 'Start review',
+    reviewFromRemoteSession: 'Review a remote workspace from a Session in it',
     proposeCommits: 'Propose commits',
     explain: 'Explain',
     explainA11y: 'Explain: show the walkthrough’s notes beside the changes',

@@ -16732,6 +16732,7 @@ const scmComparisonTranslations = { 'zh-Hans': {
             changeCount: ({ count }) => `${count} 处更改`,
             changedFiles: '已更改的文件',
             startReview: '开始审查',
+            reviewFromRemoteSession: '请从远程工作区中的会话开始审查',
             proposeCommits: '建议提交',
             explain: '说明',
             explainA11y: '说明：在更改旁显示导读的注释',

@@ -16837,6 +16837,7 @@ const scmComparisonTranslations = { pt: {
             changeCount: ({ count }) => `${count} ${count === 1 ? 'alteração' : 'alterações'}`,
             changedFiles: 'Arquivos alterados',
             startReview: 'Iniciar revisão',
+            reviewFromRemoteSession: 'Reveja um workspace remoto a partir de uma sessão nele',
             proposeCommits: 'Propor commits',
             explain: 'Explicar',
             explainA11y: 'Explicar: mostrar as notas do roteiro ao lado das alterações',

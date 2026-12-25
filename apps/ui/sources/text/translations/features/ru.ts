@@ -16884,6 +16884,7 @@ const scmComparisonTranslations = { ru: {
             changeCount: ({ count }) => `Изменений: ${count}`,
             changedFiles: 'Изменённые файлы',
             startReview: 'Начать ревью',
+            reviewFromRemoteSession: 'Ревью удалённого рабочего пространства запускается из сессии в нём',
             proposeCommits: 'Предложить коммиты',
             explain: 'Объяснить',
             explainA11y: 'Объяснить: показать заметки разбора рядом с изменениями',

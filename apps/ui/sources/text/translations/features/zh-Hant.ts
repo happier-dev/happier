@@ -16752,6 +16752,7 @@ const scmComparisonTranslations = { 'zh-Hant': {
             changeCount: ({ count }) => `${count} 處變更`,
             changedFiles: '已變更的檔案',
             startReview: '開始審查',
+            reviewFromRemoteSession: '請從遠端工作區中的工作階段開始審查',
             proposeCommits: '建議提交',
             explain: '說明',
             explainA11y: '說明：在變更旁顯示導讀的註解',

@@ -16792,6 +16792,7 @@ const scmComparisonTranslations = { ja: {
             changeCount: ({ count }) => `${count} 件の変更`,
             changedFiles: '変更されたファイル',
             startReview: 'レビューを開始',
+            reviewFromRemoteSession: 'リモートワークスペースは、その中のセッションからレビューします',
             proposeCommits: 'コミットを提案',
             explain: '説明',
             explainA11y: '説明: 変更の横にウォークスルーのメモを表示',

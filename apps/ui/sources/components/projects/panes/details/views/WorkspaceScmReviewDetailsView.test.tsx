@@ -410,6 +410,21 @@ describe('WorkspaceScmReviewDetailsView', () => {
         expect(opened?.resource).toHaveProperty('sessionId', null);
         expect(fixture.requests.some(request => request.targetId === 's1')).toBe(false);
     });
+    it('says a remote workspace is reviewed from a Session in it instead of a bare refusal', async () => {
+        const rootPath = '/home/member/review-remote';
+        const serverUrl = 'https://managed-review-start.test';
+        const serverId = `srv_${Buffer.from(serverUrl).toString('base64url')}`;
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'review-remote',
+            managedId: 'review-remote', controller: { machineId: 'm1', installationId: 'test-installation' }, rootPath } as const;
+        fixture = await createSessionFilesViewFixture({ rootPath, serverUrl, rpc: request => request.method === 'scm.status.snapshot'
+            ? { success: true, snapshot: fileViewSnapshot({ rootPath, entries: CHANGED_ENTRIES }) } : undefined });
+        fixture.storage.setState({ sessions: {} });
+        const screen = await renderMeasuredReview(<WorkspaceScmReviewDetailsView scopeId="project:workspace-remote"
+            machineId="m1" serverId={fixture.home.id} rootPath={rootPath} workspace={workspace} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('scm-comparison-review-reason')).toBeTruthy());
+        expect(screen.getTextContent()).toContain(t('scmComparison.reviewFromRemoteSession'));
+        expect(screen.getTextContent()).not.toContain(t('common.unavailable'));
+    });
     it('offers no review or commit proposal for a checkout with no changes', async () => {
         fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request =>
             request.method === 'scm.status.snapshot' ? { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) } : undefined });
