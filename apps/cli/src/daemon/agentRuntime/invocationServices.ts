@@ -19,7 +19,7 @@ import { createRunnerIsolationIdentity } from '@/daemon/agentRuntime/runnerIsola
 import { createRunnerAgentProjectLaunchInvocation } from "@/daemon/agentRuntime/runnerAgentProjectLaunch";
 import { createRunSetupQuestion } from "@/agent/runtime/bridges/executionRun/executionRunProjectSetup";
 import type { ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
-import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { readRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from "@happier-dev/protocol/execution/runs/responseSchemas";
 import { getActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { SESSION_RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
@@ -1577,7 +1577,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   // requester or already-qualified installed Account Home and
                   // encryption owner. No Run lifecycle decision is copied here.
                   return await runWithServerHttpBaseUrl(account.serverHttpBaseUrl, async () => {
-                    const controlSignal = shutdownCancellationDomains.daemonWorkSignal;
+                    const daemonSignal = shutdownCancellationDomains.daemonWorkSignal;
+                    const controlSignal = runSnapshot ? AbortSignal.any([daemonSignal, runSnapshot.runnerEnded.signal]) : daemonSignal;
                     return await callSessionRpc({ token: credentials.token, sessionId, method: `${sessionId}:${method}`,
                       request: { runId: correlationId }, signal: controlSignal, timeoutMs: null,
                       ...deferSessionRpcEncryption({ reason: 'session-control', credentials, idOrPrefix: sessionId, signal: controlSignal,
@@ -1585,10 +1586,24 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                           code: 'execution_run_target_unavailable', message: 'Run controller transport is unavailable' }) }) });
                   });
                 };
+                // Once the Run's process has ended, its kept record says how the Run ended.
+                const readRun = async () => {
+                  const ended = runSnapshot?.runnerEnded.signal;
+                  try {
+                    ended?.throwIfAborted();
+                    return ExecutionRunGetResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run;
+                  } catch (error) {
+                    const kept = ended?.aborted ? await reconcileRetainedExecutionRunRecord(correlationId, { nowMs: Date.now() }) : null;
+                    if (!kept || kept === 'unavailable') throw error;
+                    return kept.state;
+                  }
+                };
                 projectLaunchInvocation ??= createRunnerAgentProjectLaunchInvocation({
-                  cwd: invocationContext.cwd, signal, sessionId, setupAnswers,
+                  cwd: invocationContext.cwd, sessionId, setupAnswers,
+                  // A question about the setup steps ends with the process that asked it.
+                  signal: runSnapshot ? AbortSignal.any([signal, runSnapshot.runnerEnded.signal]) : signal,
                   ...(runSnapshot ? { executionRun: { runId: correlationId,
-                    read: async () => ExecutionRunGetResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run,
+                    read: readRun,
                     stop: async () => ExecutionRunStopResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)),
                     ...(setupQuestion ? { onSetupQuestion: setupQuestion.set } : {}),
                   },
@@ -1646,6 +1661,11 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                     return await machine.resolveProjectFiniteRuntime(ingress);
                   },
                 });
+                runSnapshot?.runnerEnded.signal.addEventListener('abort', () => {
+                  void projectLaunchInvocation?.disposeProjectAgentLaunch().catch(error => {
+                    logger.debug('[DAEMON RUN] Project launch cleanup after the runner ended failed', error);
+                  });
+                }, { once: true });
               } finally {
                 await releaseSessionAccountContext(requester ?? null);
               }

@@ -17,7 +17,6 @@ import { readSavedSecretRevisionsFromSnapshotV1 } from '@/settings/secrets/saved
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { createExecutionRunProjectSetupProjection, createExecutionRunProjectSetupProjectionOwner, projectExecutionRunSetupBase } from '@/agent/runtime/bridges/executionRun/executionRunProjectSetup';
-import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { logger } from '@/utils/logger';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -85,7 +84,7 @@ function retainRunSetup(input: Readonly<{
 }
 
 export type RetainedExecutionRunControl = Readonly<{
-    read(): Promise<ExecutionRunPublicState>;
+    read(): Promise<Parameters<typeof projectExecutionRunSetupBase>[0]>;
     stop(): Promise<{ ok: boolean }>;
     /** Told when this Run starts and stops waiting for a person's answer about the setup steps. */
     onSetupQuestion?(open: boolean): void;

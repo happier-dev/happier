@@ -41,6 +41,8 @@ type Held = Readonly<{ context: Context;
   backendTarget?: ExecutionRunProviderLaunchRequest['backendTarget'];
   nativeRequester?: ExecutionRunNativeRequesterIdentity | null;
   pickedSecretNames?: readonly string[];
+  /** Aborts when the runner's process ended: nothing asks it anything any more. */
+  runnerEnded: AbortController;
   provider: { resources: ReturnType<typeof createProviderLaunchResourceScope>; retired: boolean;
     request?: ExecutionRunProviderLaunchRequest;
     preparation?: Promise<RunnerPreparedExecutionRunProviderLaunch & { voiceStreamingEndpoint?: BackgroundTaskStreamingEndpoint }> };
@@ -121,6 +123,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
           held.set(projection.snapshotId, { context, snapshot, projection,
             ...(operation.backendTarget ? { backendTarget: operation.backendTarget } : {}),
             nativeRequester: operation.nativeRequester, pickedSecretNames: operation.pickedSecretNames,
+            runnerEnded: new AbortController(),
             provider: { resources: createProviderLaunchResourceScope(), retired: false } });
           return { ok: true as const, result: projection };
         } catch (error) {
@@ -281,7 +284,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
     },
     async releaseForRunnerExit(tracked: TrackedSession) {
       await Promise.all([...held].filter(([, value]) => value.context.trackedSession === tracked)
-        .map(([snapshotId]) => release(snapshotId)));
+        .map(([snapshotId, value]) => { value.runnerEnded.abort(); return release(snapshotId); }));
     },
     async dispose() { await Promise.all([...held.keys()].map(release)); },
   });

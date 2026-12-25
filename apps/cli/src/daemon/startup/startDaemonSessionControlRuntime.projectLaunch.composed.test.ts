@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { spawn as observedSpawn } from 'node:child_process';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1929,6 +1931,73 @@ it('lists an ordinary owner Session Run through Account operations without priva
   expect(await launching).toMatchObject({ ok: false });
 }, 120_000);
 
+it.each([
+  { before: 'was at work', ended: undefined, ownerLives: false, told: 'failed' },
+  { before: 'had just ended well', ended: 'succeeded' as const, ownerLives: false, told: 'succeeded' },
+  { before: 'goes on in another process', ended: undefined, ownerLives: true, told: 'running' },
+])('ends the setup entry with its Session process: a Run that $before is told as $told', async ({ ended, ownerLives, told: expected }) => {
+  const home = 'srv_died_with_setup';
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined, {
+    externalActionAccountId: 'requester', ordinaryAccountSession: true, homeServerIdentityId: home,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+  });
+  await h.requireSetup('printf died-with-setup');
+  const acquired = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1',
+    backendTarget: { kind: 'backend', backendId: h.retainedAgent.agentId } });
+  if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Missing actual Run snapshot');
+  const runId = randomUUID();
+  const run = { runId, callId: runId, sidechainId: runId, intent: 'delegate' as const,
+    backendTarget: { kind: 'builtInAgent' as const, agentId: h.retainedAgent.agentId }, permissionMode: 'read_only' as const,
+    retentionPolicy: 'ephemeral' as const, runClass: 'long_lived' as const, ioMode: 'request_response' as const,
+    status: 'running' as const, startedAtMs: Date.now() };
+  const kept = { ...run, sessionId: h.sessionId, depth: 0, backendId: h.retainedAgent.agentId, instructions: '' };
+  await retainExecutionRunState(kept);
+  let died = false;
+  // The Session's process is outside the daemon. Once it has died, nothing answers a call to it.
+  vi.spyOn(sessionRpc, 'callSessionRpc').mockImplementation(async request => {
+    if (died) return await new Promise((_, reject) => {
+      const stopped = () => reject(request.signal?.reason);
+      if (request.signal?.aborted) stopped(); else request.signal?.addEventListener('abort', stopped, { once: true });
+    });
+    return ExecutionRunGetResponseSchema.parse({ run });
+  });
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(runId), executionRunCwd: h.cwd },
+    acquired.result.snapshotId)).toMatchObject({ ok: true });
+  // The process holds this call's connection, which closes with it.
+  const connection = new AbortController();
+  const launching = Promise.allSettled([h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', agentLaunchKind: 'exec', ...h.operationBase(runId),
+    launch: { command: '/installed/agent', args: ['--owner-run'], cwd: h.cwd, env: {} } }, acquired.result.snapshotId, connection.signal)]);
+  const rpcContext = { callerAuthority: 'present_user' as const,
+    machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
+      installationId: h.f.installation.installationId, role: 'manage' as const, encryptionMode: 'plain' as const },
+    verifyMachineAdmissionCurrent: h.f.isHomeCurrent };
+  const list = async () => ActionOperationListV1ResponseSchema.parse(await h.machine.invokeLocalMachineAction(
+    ACTION_OPERATION_RPC_METHODS_V2.list, {}, { signal: h.signal, rpcContext })).items.filter(item => item.operationId === runId);
+  await vi.waitFor(async () => expect(await list()).toMatchObject([{ state: 'running', setupReview: { code: 'project_setup_consent_required' } }]));
+  const { store } = Reflect.get(h.machine, 'actionOperationRuntime') as HostActionOperationRuntime;
+  const told: string[] = [];
+  onTestFinished(store.subscribe(() => {
+    const entry = store.get({ accountId: 'requester', machineId: 'machine' }, runId);
+    if (entry) told.push(entry.state);
+  }));
+  // A read that was under way when the process died must not hold the entry.
+  died = true;
+  const pendingRead = list();
+  if (ended) await retainExecutionRunState({ ...kept, status: ended, finishedAtMs: Date.now() });
+  const kill = process.kill.bind(process);
+  vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (!ownerLives && pid === process.pid && signal === 0) throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+    return kill(pid, signal);
+  });
+  connection.abort();
+  await h.daemon.onChildExited(h.tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGKILL' });
+  await vi.waitFor(() => expect(told.at(-1)).toBe(expected));
+  await vi.waitFor(async () => expect(await list()).toEqual([]));
+  await Promise.all([pendingRead, launching]);
+  expect(told).not.toContain(expected === 'failed' ? 'succeeded' : 'failed');
+}, 120_000);
+
 it('recovers the captured Session requester before Project preparation and projects the original Session-hosted Run through startup and Account Action', async () => {
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined, {
     externalActionAccountId: 'requester', resolveCurrentMachineExecutionOriginContext: async () => ({
@@ -2200,7 +2269,8 @@ it('recovers the captured Session requester before Project preparation and proje
     else expect(completion?.reviewedEffectDigest).toBe(digest);
     await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(preparedInvocationId) }, snapshotId);
     expect(h.admission.dependencies()).toHaveLength(0);
-    expect(await read()).toEqual({ kind: 'not_found' });
+    // The App is told how the Run ended first; the close itself doesn't wait for that.
+    await vi.waitFor(async () => expect(await read()).toEqual({ kind: 'not_found' }));
   }
   // Recovery must still refuse a requester whose real Machine admission retired.
   h.tracked.runnerAgentInvocationContext = { ...h.tracked.runnerAgentInvocationContext!, cwd };
