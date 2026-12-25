@@ -35,7 +35,7 @@ export function SettingsConversationsSection(props: Readonly<{
   presentations: readonly Readonly<{ binding: ChannelsBinding }>[];
   connections: readonly ChannelsConnection[];
   /** A link step is open below: the line that nothing is linked waits until it closes. */
-  linking: boolean;
+  linking?: boolean;
   sectionState: BindingsSectionState;
   onOpen: (subPath: string) => void;
   /** The link journey, after the rows. */
