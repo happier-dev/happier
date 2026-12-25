@@ -17,6 +17,7 @@ import { updateMachineInstallationIdentityInTx } from '@/app/machines/installati
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { markMachinePresenceInactive, persistMachinePresence } from '@/app/presence/persistMachinePresence';
+import { recordMachineAliveInTx } from '@/app/presence/presenceRecorder';
 import { createMachinePresenceDeadlineOwner, createSessionPresenceDeadlineOwner, startLocalMachinePresenceTimeout, stopLocalMachinePresenceTimeout } from '@/app/presence/timeout';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { db } from '@/storage/db';
@@ -702,6 +703,50 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             heldUp.resolve();
             await older;
             expect(await stored()).toMatchObject({ managedActivityKind: 'idle' });
+        } finally { unsubscribe(); }
+    });
+
+    it.each(['its status', 'its connection'] as const)('calls once for waiting work when %s is the first the Home hears of a returning computer', async first => {
+        const owner = await db.account.create({ data: { publicKey: `presence-return-${randomUUID()}`, encryptionMode: 'plain' } });
+        const machine = await createMachine(owner.id);
+        const socket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } });
+        writeAccountStoredContentCompatibilityForSocket(socket as unknown as Socket, evaluateAccountStoredContentSocketCompatibility({
+            accountStoredContentCompatibility: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION }));
+        machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: {
+            ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+        const status = async () => {
+            const answer = vi.fn();
+            await getSocketHandler(socket, 'machine-update-state')({ machineId: machine.id, expectedVersion: machine.daemonStateVersion,
+                daemonState: encodePlainMachineStoredContent({ status: 'running', httpPort: 4321 }), expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, answer);
+            await vi.waitFor(() => expect(answer).toHaveBeenCalledWith(expect.objectContaining({ result: 'success' })));
+        };
+        const connection = () => observeMachineAliveFromSocket({ userId: owner.id, socket: socket as unknown as Socket,
+            timestamp: Date.now(), continuingBeat: false });
+        const wakes = vi.fn();
+        const unsubscribe = subscribeHostedPresetWake(wakes);
+        try {
+            for (const message of first === 'its status' ? [status, connection] : [connection, status]) {
+                await message();
+                expect(wakes.mock.calls).toEqual([[{ kind: 'machine', machineId: machine.id }]]);
+            }
+        } finally { unsubscribe(); }
+    });
+
+    it('does not call for waiting work when the computer\'s return was not stored', async () => {
+        const owner = await db.account.create({ data: { publicKey: `presence-undone-${randomUUID()}`, encryptionMode: 'plain' } });
+        const machine = await createMachine(owner.id);
+        const wakes = vi.fn();
+        const unsubscribe = subscribeHostedPresetWake(wakes);
+        try {
+            await expect(inTx(async tx => {
+                expect(await recordMachineAliveInTx(tx, { accountId: owner.id, machineId: machine.id, timestamp: Date.now() },
+                    async (_tx, row) => ({ recipientAccountIds: [owner.id], wasOffline: !row.active, lastActiveAt: row.lastActiveAt })))
+                    .toMatchObject({ wasOffline: true });
+                throw new Error('undone');
+            })).rejects.toThrow('undone');
+            expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).active).toBe(false);
+            expect(wakes).not.toHaveBeenCalled();
         } finally { unsubscribe(); }
     });
 

@@ -159,10 +159,10 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
             publishManagedGuestActivityAvailable({ accountId: userId, machineId, installationId: activityInstallation }),
         ]);
         for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
-        emitHostedPresetWake({ kind: 'machine', machineId });
+        // A Machine that came back already called when its return was stored.
+        if (!presence.wasOffline) emitHostedPresetWake({ kind: 'machine', machineId });
     } else {
         await publication;
-        if (presence.wasOffline) emitHostedPresetWake({ kind: 'machine', machineId });
     }
     // A Machine the Home gave up on can come back on the same connection.
     if (!input.continuingBeat || presence.wasOffline) {

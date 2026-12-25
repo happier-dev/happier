@@ -5,6 +5,7 @@ import { resolvePresenceTimeoutConfig, renewLocalMachinePresenceDeadline } from 
 import { publishPresenceDeadline } from './presenceRedisQueue';
 import { retainMachinePresenceTransitionInTx } from './machinePresenceTransitions';
 import { db } from '@/storage/db';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
 
 export interface MachineAliveAdmission {
@@ -51,8 +52,11 @@ export async function recordMachineAliveInTx(
     });
     afterTx(tx, () => {
         renewLocalMachinePresenceDeadline({ ...params, lastActiveAt: new Date(params.timestamp) });
-        if (current.wasOffline) void publishPresenceDeadline({ kind: 'machine', accountId: params.accountId,
+        if (!current.wasOffline) return;
+        void publishPresenceDeadline({ kind: 'machine', accountId: params.accountId,
             id: params.machineId, activeAt: params.timestamp });
+        // Whichever of its messages arrives first, waiting work for this Machine can go to it now.
+        emitHostedPresetWake({ kind: 'machine', machineId: params.machineId });
     });
     return current;
 }
