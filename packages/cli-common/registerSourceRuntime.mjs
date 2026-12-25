@@ -150,13 +150,10 @@ const isRevisionCli = isCliEntrypoint && existsSync(join(repoDir, SOURCE_REVISIO
 const isDaemonHostedCli = isCliEntrypoint && !isRevisionCli && (await import(
   new URL('../../apps/cli/src/cli/readStartedByArg.mjs', import.meta.url)
 )).isDaemonHostedCliInvocation(process.argv.slice(2));
-// A reload starts the checkout's Server anew: with kept transforms it loads in a third of the time.
-const isServerEntrypoint = ['main.ts', 'main.light.ts']
-  .some(entry => entrypoint === join(repoDir, 'apps', 'server', 'sources', entry));
 // Scope the index for long-lived hosts. Revision trees already own their
 // cache directory and retirement, and mutable checkouts use ignored state.
 const oneShot = process.env.HAPPIER_SOURCE_RUNTIME_ONE_SHOT === '1';
-const useScopedCache = !oneShot && (isRevisionCli || isDaemonHostedCli || isServerEntrypoint);
+const useScopedCache = !oneShot && (isRevisionCli || isDaemonHostedCli);
 // Plugin publication starts many isolated inspectors in one disposable tree.
 // Only its owner supplies a directory retired with that publication.
 let scopedCacheRoot = oneShot ? process.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR || undefined : undefined;
