@@ -107,7 +107,7 @@ describe('Action arguments read by meaning', () => {
       },
     });
     expect(presentation.rows.find((row) => row.path === 'configuration')).toMatchObject({ technical: true });
-    expect(presentation.rows.find((row) => row.path === 'directory')).toMatchObject({ value: 'Managed' });
+    expect(presentation.rows.find((row) => row.path === 'directory')).toMatchObject({ technical: true });
   });
   it('keeps private connected-account selections out of Session approval review', () => {
     const presentation = describeApprovalActionFields({
@@ -246,7 +246,7 @@ describe('Action arguments read by meaning', () => {
     expect(rows).toContainEqual(expect.objectContaining({ path: 'input.engines', technical: true, value: JSON.stringify([engine('flash'), engine('pro')]) }));
   });
 
-  it('names every match of a declared path, and falls back to the exact values when one has no name', () => {
+  it('names every match of a declared path, and shows every part of one that has no name', () => {
     const read = (refs: readonly unknown[]) => describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [],
       input: { variants: refs.map(ref => ({ ref })) }, inputFields: [{ path: 'variants.[].ref', title: 'With parts from' }] }).rows[0];
     const design = (artifactId: string) => ({ serverId: 'home', artifactId });
@@ -254,8 +254,8 @@ describe('Action arguments read by meaning', () => {
       ({ label: String(index + 1), value: id, reference: { kind: 'artifact', id } })) });
     expect(read([design('calm')])).toMatchObject({ reference: { kind: 'artifact', id: 'calm' } });
     const unnamed = read([design('calm'), { ...design('bold'), draft: true }]);
-    expect(unnamed).not.toHaveProperty('entries');
-    expect(unnamed).toMatchObject({ value: expect.stringContaining('draft') });
+    expect(unnamed).toMatchObject({ entries: expect.arrayContaining([
+      expect.objectContaining({ label: 'Artifact id', value: 'calm' }), expect.objectContaining({ label: 'Draft', value: 'true' })]) });
   });
 
   it('names the saved content an Agent changes, and leaves the version it read and its retry key to the details', () => {
