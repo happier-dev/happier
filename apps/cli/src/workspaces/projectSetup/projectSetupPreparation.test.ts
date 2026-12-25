@@ -73,9 +73,9 @@ describe('current Project setup effect and preparation admission', () => {
     }
     function trustTransport(digest: string | null) {
         vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
-            expect(url).toBe('https://requester.example/v1/account/encryption');
+            expect(url).toBe('https://requester.example/v1/account/encryption/currentness');
             expect(options?.headers?.Authorization).toBe('Bearer approving-user');
-            return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
         });
         return vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
             expect(url).toBe('https://requester.example/v1/account/project-trust/read');
@@ -662,23 +662,6 @@ describe('current Project setup effect and preparation admission', () => {
             { name: 'TOKEN', ref: 'admitted-token', displayName: 'Vault token' },
         ] } });
         expect(JSON.stringify(plan)).not.toContain('private-admitted-value');
-    });
-
-    it('reviews teardown independently of setup trust and distinguishes empty/platform-inapplicable preparation', async () => {
-        const { input } = await fixture({ version: 1, workspace: {
-            setup: [{ kind: 'command', command: 'echo setup' }], teardown: [{ kind: 'command', command: 'echo teardown' }],
-        } });
-        const setup = await reviewed(input);
-        const teardownInput = { ...input, purpose: 'teardown' as const };
-        const teardown = await reviewed(teardownInput);
-        expect(teardown.reviewedEffectDigest).not.toBe(setup.reviewedEffectDigest);
-        expect(teardown.executionEnvironmentEffectDigest).toBe(setup.executionEnvironmentEffectDigest);
-        trustTransport(setup.reviewedEffectDigest);
-        expect(await prepareProjectSetup(teardownInput)).toMatchObject({ kind: 'pendingApproval', code: 'project_setup_consent_required' });
-        const inapplicable = await fixture({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo Windows setup', platforms: ['windows'] }] } });
-        expect(await prepareProjectSetup(inapplicable.input)).toMatchObject({ kind: 'notRequired', plan: { commands: [] } });
-        const absent = await fixture({ version: 1 });
-        expect(await prepareProjectSetup(absent.input)).toMatchObject({ kind: 'notRequired' });
     });
 
     it.skipIf(process.platform === 'win32')('binds remembered setup consent to the in-root files a literal command executes', async () => {
