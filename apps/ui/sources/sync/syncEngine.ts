@@ -559,6 +559,7 @@ import {
     type ExternalSessionTranscriptAuthority,
 } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
 import { filterExternalSessionTranscriptAuthorityMessages } from '@/sync/runtime/external/filterExternalSessionTranscriptAuthorityMessages';
+import { placeLiveAgentAnswers } from '@/sync/runtime/external/placeLiveAgentAnswers';
 import { isMachineReachable, captureMachinePresenceObservation, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { canOwnerStartSession, isSessionSubmitMachineReachable } from '@/sync/domains/session/input/syncBackedSubmitPort';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -16916,12 +16917,11 @@ class Sync {
         const session = storage.getState().sessions[sessionId] ?? null;
         const notificationAddress = normalizeSessionAddress(session?.serverId, sessionId);
         const externalSessionLink = readExternalSessionLinkFromSession(session);
-        const authorityFilteredMessages = session && externalSessionLink
-            ? filterExternalSessionTranscriptAuthorityMessages(
-                messages,
-                this.resolveTranscriptAuthority(session, externalSessionLink),
-            )
-            : messages;
+        const transcriptAuthority = session && externalSessionLink ? this.resolveTranscriptAuthority(session, externalSessionLink) : null;
+        const admittedMessages = transcriptAuthority ? filterExternalSessionTranscriptAuthorityMessages(messages, transcriptAuthority) : messages;
+        const authorityFilteredMessages = transcriptAuthority?.kind === 'live_agent' && options?.replaceExisting !== true
+            ? placeLiveAgentAnswers(admittedMessages, storage.getState().sessionMessages[sessionId])
+            : admittedMessages;
         const result = options?.replaceExisting === true
             ? storage.getState().replaceSessionMessages(sessionId, authorityFilteredMessages)
             : storage.getState().applyMessages(sessionId, authorityFilteredMessages);

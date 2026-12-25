@@ -441,6 +441,66 @@ describe('§13 catch-up-newer signal brackets the on-open catch-up', () => {
         expect(texts()).toEqual(['Because.']);
     });
 
+    it('shows a running answer piece by piece and lets the finished one from the Agent take its place', async () => {
+        const { sync } = await import('./sync');
+        const t = sync as unknown as SyncCatchUpTestAccess;
+        storage.getState().applyMachines([createMachineFixture({
+            id: 'machine-1', active: true, activeAt: Date.now(), storageMode: 'plain',
+        })]);
+        observeMachinePresenceForTest({ serverId: account!.serverId, accountId: 'transcript-account' }, ['machine-1']);
+        storage.getState().applySessions([createExternalSession('machine_only')]);
+        t.activeServerSessionIds = new Set([SESSION_ID]);
+        t.hasFetchedSessionsSnapshotForActiveServer = true;
+        t.isForeground = true;
+        markSessionSurfaceVisible(SESSION_ID);
+        const native = (id: string, createdAtMs: number, role: 'user' | 'agent', text: string) => ({ id, createdAtMs, messageRole: role,
+            raw: role === 'user' ? { role, content: { type: 'text', text } }
+                : { role, content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: text } } } });
+        const live = (localId: string, createdAt: number, updatedAtMs: number, text: string) => sync.consumeSessionRealtimeEphemeralForHome({
+            serverId: account!.serverId, encryption: null, isCurrent: () => true,
+            update: { type: 'transcript-stream-segment', sessionId: SESSION_ID, message: { localId, createdAt, updatedAt: updatedAtMs, messageRole: 'agent',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: text } },
+                    meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: localId, segmentState: 'streaming', updatedAtMs } } } } } },
+        } as unknown as Parameters<typeof sync.consumeSessionRealtimeEphemeralForHome>[0]);
+        const shown = () => {
+            const transcript = storage.getState().sessionMessages[SESSION_ID];
+            return (transcript?.messageIdsOldestFirst ?? []).flatMap(id => {
+                const message = transcript!.messagesMap[id];
+                return message?.kind === 'agent-text' || message?.kind === 'user-text' ? [message.text] : [];
+            });
+        };
+        externalTranscriptPageMock.mockResolvedValue({ ok: true, nextCursor: null, tailCursor: 'one', hasMore: false,
+            items: [native('q1', 1, 'user', 'First?'), native('a1', 2, 'agent', 'Done.'), native('q2', 3, 'user', 'Second?')] });
+        await sync.refreshSessionMessages(SESSION_ID);
+
+        // The same words as an earlier answer are still a new answer.
+        await live('live-1', 4, 10, 'Done.');
+        await vi.waitFor(() => expect(shown()).toEqual(['First?', 'Done.', 'Second?', 'Done.']));
+        await live('live-1', 4, 11, 'Done. All');
+        await vi.waitFor(() => expect(shown()).toEqual(['First?', 'Done.', 'Second?', 'Done. All']));
+
+        externalTranscriptReadAfterMock.mockResolvedValueOnce({ ok: true, nextCursor: 'two', truncated: false,
+            items: [native('a2', 5, 'agent', 'Done. All of it.')] });
+        await sync.refreshSessionMessages(SESSION_ID);
+        expect(shown()).toEqual(['First?', 'Done.', 'Second?', 'Done. All of it.']);
+        // A piece sent before the finished answer was read arrives late.
+        await live('live-1', 4, 12, 'Done. All of');
+
+        // The Agent already keeps the beginning of the next answer when its first piece arrives here.
+        externalTranscriptReadAfterMock.mockResolvedValueOnce({ ok: true, nextCursor: 'three', truncated: false,
+            items: [native('q3', 20, 'user', 'Third?'), native('a3', 21, 'agent', 'Beca')] });
+        await sync.refreshSessionMessages(SESSION_ID);
+        await live('live-2', 22, 30, 'Because it');
+        await vi.waitFor(() => expect(shown()).toEqual(['First?', 'Done.', 'Second?', 'Done. All of it.', 'Third?', 'Because it']));
+        externalTranscriptReadAfterMock.mockResolvedValueOnce({ ok: true, nextCursor: 'four', truncated: false,
+            items: [native('a3', 21, 'agent', 'Because it is.')] });
+        await sync.refreshSessionMessages(SESSION_ID);
+        await live('live-2', 22, 31, 'Because it is');
+        // Another answer in the same turn.
+        await live('live-3', 40, 32, 'Next');
+        await vi.waitFor(() => expect(shown()).toEqual(['First?', 'Done.', 'Second?', 'Done. All of it.', 'Third?', 'Because it is.', 'Next']));
+    });
+
     it('flips the signal while a loaded empty external transcript recovers from its server snapshot', async () => {
         const { sync } = await import('./sync');
         const t = sync as unknown as SyncCatchUpTestAccess;

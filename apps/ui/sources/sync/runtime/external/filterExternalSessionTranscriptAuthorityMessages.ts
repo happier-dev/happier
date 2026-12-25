@@ -3,6 +3,7 @@ import { EXTERNAL_SESSION_HISTORICAL_IMPORT_LOCAL_ID_PREFIX } from '@happier-dev
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 
 import type { ExternalSessionTranscriptAuthority } from './externalSessionTranscriptAuthority';
+import { isLiveAgentAnswer } from './placeLiveAgentAnswers';
 import { readVoiceContinuationProvenance } from '@/voice/transcript/voiceTranscriptNoteMeta';
 
 function hasHistoricalImportIdentity(value: unknown): value is string {
@@ -34,8 +35,9 @@ export function filterExternalSessionTranscriptAuthorityMessages<T extends Trans
         // Persisted rows keep their server id even when their localId records the
         // imported identity. Only Agent normalization emits that identity as id.
         // A connected-device note is Account-authored conversation metadata,
-        // not a competing persisted copy of the Agent's native transcript.
-        return messages.filter((message) => hasHistoricalImportIdentity(message.id) || isAcknowledgedHostContinuation(message));
+        // not a competing persisted copy of the Agent's native transcript. A live
+        // answer is not stored either; the Agent's own message takes its place.
+        return messages.filter((message) => hasHistoricalImportIdentity(message.id) || isAcknowledgedHostContinuation(message) || isLiveAgentAnswer(message));
     }
 
     return messages
