@@ -4651,9 +4651,10 @@ export function useSessionComposerController({
         ref: PersonalSessionModelRef | null,
         effort?: string,
         modelOptionsContext?: SessionModelOptionsContext,
+        binding?: QualifiedConnectedAccountPurposeBindingV1,
     ) => {
         hapticsLight();
-        if (!await publishModelSelection(ref, modelOptionsContext)) return false;
+        if (!await publishModelSelection(ref, modelOptionsContext, binding)) return false;
         return effort === undefined || await publishAcpConfigOptionOverride(PROVIDER_REASONING_EFFORT_OPTION_ID, effort);
     }, [publishAcpConfigOptionOverride, publishModelSelection]);
     const existingSessionModelPicker = React.useMemo(() => {
@@ -4696,11 +4697,12 @@ export function useSessionComposerController({
                     existingSessionNativeModels,
                     existingSessionSelectedModelRef,
                 );
-                const selectModel = (ref: PersonalSessionModelRef | null, effort?: string) => (
+                const selectModel = (ref: PersonalSessionModelRef | null, effort?: string, binding?: QualifiedConnectedAccountPurposeBindingV1) => (
                     publishFavoriteModelSelection(
                         resolveCanonicalNativeModelSelectionRef(existingSessionNativeModels, ref),
                         effort,
                         modelOptionsContext,
+                        binding,
                     )
                 );
                 return (

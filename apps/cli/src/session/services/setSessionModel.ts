@@ -470,10 +470,8 @@ export async function setSessionModel(params: Readonly<{
         resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
       }),
     updateInactiveIntent: async () => {
-      if (params.connectedAccountBinding) {
-        return { ok: false as const, status: 'unsupported' as const, sessionId: sessionTarget.sessionId,
-          activeSelection: request.currentSelection, requestedSelection, reason: 'exact_binding_requires_active_session' };
-      }
+      // Only its owner's accounts are saved in a Session.
+      if (params.connectedAccountBinding && !ownsSession(sessionTarget)) return modelNotSaved(sessionTarget);
       if (params.expected?.owner === 'active') return { ok: false as const, status: 'superseded' as const,
         sessionId: sessionTarget.sessionId, activeSelection: request.currentSelection,
         requestedSelection, reason: 'model_mutation_owner_changed' };
@@ -487,7 +485,8 @@ export async function setSessionModel(params: Readonly<{
       }
       const qualifiedSelection = 'source' in request.selection
         ? { v: 2 as const, ref: request.selection, updatedAt: 0 } : null;
-      const candidate: ReturnType<typeof createModelIntentMetadataCasCandidate> = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({ selection: qualifiedSelection })
+      const candidate: ReturnType<typeof createModelIntentMetadataCasCandidate> = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({
+        selection: qualifiedSelection, connectedAccountBinding: params.connectedAccountBinding })
         : createModelIntentMetadataCasCandidate({
         selection: requestedSelection,
         captureBefore: params.captureBefore,
@@ -578,6 +577,7 @@ export async function setSessionModel(params: Readonly<{
         credentials: params.credentials,
         sessionTarget: refreshedTarget,
         selection: refreshedRequest.selection,
+        connectedAccountBinding: params.connectedAccountBinding,
         currentSelection: refreshedRequest.currentSelection,
         metadata: refreshedMetadata,
         applyTiming: params.applyTiming,

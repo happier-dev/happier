@@ -6028,10 +6028,8 @@ function deferActionPort<T>(create: () => T): () => T {
         invokeObservedActiveOwner: async () =>
           await invokeActiveOwner(initialRequest.request),
         updateInactiveIntent: async () => {
-          if (connectedAccountBinding) {
-            return { ok: false, errorCode: 'unsupported', error: 'unsupported',
-              details: { reason: 'exact_binding_requires_active_session' } };
-          }
+          // Only its owner's accounts are saved in a Session.
+          if (connectedAccountBinding && !ownsSession(normalizedSessionId)) return modelNotSaved;
           if (args.expected?.owner === 'active') {
             return { ok: false, errorCode: 'superseded', error: 'superseded' };
           }
@@ -6046,7 +6044,8 @@ function deferActionPort<T>(create: () => T): () => T {
               activeSelection: initialRequest.currentIntent?.selection ?? requestedSelection, requestedSelection });
           }
           const qualifiedSelection = 'source' in initialSelection ? { v: 2 as const, ref: initialSelection, updatedAt: 0 } : null;
-          const candidate = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({ selection: qualifiedSelection })
+          const candidate = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({
+            selection: qualifiedSelection, connectedAccountBinding })
             : createModelIntentMetadataCasCandidate({
             selection: requestedSelection,
             captureBefore: args.captureBefore,

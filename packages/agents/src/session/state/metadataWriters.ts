@@ -5,7 +5,10 @@ import { AgentNativeResumeIdentityV1Schema } from '@happier-dev/protocol/agents/
 import { SessionIdentityAdditionsV1Schema, type SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionAttestedContextV1';
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
-import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionPromptStackV1Schema, type SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { SessionManagerV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { PluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1 } from '@happier-dev/protocol/plugins/ui/newSessionSeedOrigin';
@@ -15,7 +18,7 @@ import { AcpConfigOptionOverridesV1Schema, AcpSessionModeOverrideV1Schema, build
 import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
-import type { SessionOwnerMetadataV1, SessionCreationCorrespondenceV1, MachinePoolSelectionOriginV1, ConnectedServiceMaterializationIdentityV1, SessionRolesV1, SessionCapabilitySelectionV1, AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
+import type { ConnectedServiceBindingsV2, SessionOwnerMetadataV1, SessionCreationCorrespondenceV1, MachinePoolSelectionOriginV1, ConnectedServiceMaterializationIdentityV1, SessionRolesV1, SessionCapabilitySelectionV1, AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import type {
   RuntimeDescriptorV1,
@@ -273,6 +276,15 @@ export function createModelIntentMetadataCasCandidate(input: Readonly<{
   });
 }
 
+/** The account picked with a model joins the Session's saved accounts, where every later start finds it. */
+export function withPickedModelAccount(saved: ConnectedServiceBindingsV2 | null, { target }: QualifiedConnectedAccountPurposeBindingV1): ConnectedServiceBindingsV2 {
+  const service = buildQualifiedPluginContributionKey(target.kind === 'group' ? target.service : target.account.service);
+  return ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: { ...saved?.bindingsByServiceId,
+    [service]: target.kind === 'group'
+      ? { source: 'connected', selection: 'group', groupId: target.groupId }
+      : { source: 'connected', selection: 'profile', profileId: target.account.accountId } } });
+}
+
 /**
  * V2 companion of the existing model-intent CAS owner. Team selections cannot
  * be projected onto the V1 Provider-connection tuple without changing their
@@ -281,6 +293,8 @@ export function createModelIntentMetadataCasCandidate(input: Readonly<{
  */
 export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
   selection: SessionModelSelectionV2;
+  /** The exact account picked with the model. The model choice itself names no account. */
+  connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
   nowMs?: () => number;
 }>): Readonly<{
   update<TMetadata extends SessionMetadata>(metadata: TMetadata): TMetadata;
@@ -304,6 +318,12 @@ export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
         ...record,
         modelSelectionIntentV2: persisted,
       };
+      if (input.connectedAccountBinding) {
+        const saved = createStoredReadSchema(ConnectedServiceBindingsV2IngressSchema).safeParse(record.connectedServices);
+        next.connectedServices = withPickedModelAccount(saved.success ? saved.data : null, input.connectedAccountBinding);
+        next.connectedServicesUpdatedAt = Math.max(updatedAt,
+          typeof record.connectedServicesUpdatedAt === 'number' ? record.connectedServicesUpdatedAt + 1 : 0);
+      }
       delete next.modelSelectionIntentV1;
       delete next.modelOverrideV1;
       accepted = true;

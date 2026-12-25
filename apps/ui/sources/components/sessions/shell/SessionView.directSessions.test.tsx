@@ -26,6 +26,7 @@ import {
 import {
   SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
 import {
+  SessionMetadataInactiveModelIntentOwnerPatchV1Schema,
   SessionMetadataTuplePatchV1Schema,
   SessionMetadataTuplePatchSuccessV1Schema,
   SessionMetadataVersionConflictV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -7043,6 +7044,57 @@ describe('SessionView (direct sessions)', () => {
     else expect(sendActions).toContainEqual([
       'session.message.send', expect.objectContaining({ sessionId: 's1', message: 'Continue on this route' }), expect.anything(),
     ]);
+  });
+
+  it.each([
+    ['a favorite', true], ['a favorite', false], ['a row', true], ['a row', false],
+  ] as const)('keeps the exact account of %s, running: %s', async (pick, running) => {
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const purpose = { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' };
+    const ref = { source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey, modelId: 'gpt-5.6-luna' };
+    const binding = { purpose, target: { kind: 'account' as const, account: {
+      service: { pluginId: 'acme.gateway', localId: 'accounts' }, accountId: 'work' } } };
+    featureEnabledState.providers = true;
+    const saved: unknown[] = [];
+    // The Session already runs this model on the other account of the same service.
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: running, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
+      metadata: { ...metadata, modelSelectionIntentV2: { v: 2, updatedAt: 17, ref },
+        connectedServices: { v: 2, bindingsByServiceId: {
+          'acme.gateway/accounts': { source: 'connected', selection: 'profile', profileId: 'personal' } } } } };
+    const transitions: Extract<SessionModelTransitionRequestV1, { selection: unknown }>[] = [];
+    modelTransitionReply = request => {
+      transitions.push(request);
+      const selection = { agentTargetKey, providerConnectionId: null, modelId: ref.modelId };
+      return { ok: false, status: 'restart_required', reason: 'provider_binding_changed', activeSelection: selection, requestedSelection: selection };
+    };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    if (!running) {
+      await act(async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        await sync.migrateSessionMetadataOwnerLayout('s1', { serverId: canonicalDraftScope.serverId });
+        storage.getState().applySessions([{ ...storage.getState().sessions.s1, active: false }]);
+      });
+      homes.answer(canonicalDraftScope.serverId, 'PATCH /v2/sessions/s1', { select: (input) => {
+        const patch = SessionMetadataInactiveModelIntentOwnerPatchV1Schema.parse(input);
+        saved.push(patch.ownerMetadata.t === 'plain' ? patch.ownerMetadata.v : null);
+        return { body: { success: true, metadataLayoutVersion: 1,
+          sharedMetadata: { version: patch.sharedMetadata.expectedVersion + 1 }, agentState: { version: patch.agentState.expectedVersion + 1 } } };
+      } });
+      await settleDirectSessionView();
+    }
+    const picker = await mountSessionModelPicker(screen);
+    await act(async () => {
+      expect(await (pick === 'a favorite' ? picker.props.onSelectFavoriteModel(ref, undefined, binding)
+        : picker.props.onSelect(ref, binding))).toBe(true);
+    });
+    await settleDirectSessionView();
+    expect(transitions).toEqual(running ? [expect.objectContaining({ selection: ref, connectedAccountBinding: binding })] : []);
+    expect(saved).toEqual(running ? [] : [expect.objectContaining({
+      runtime: expect.objectContaining({ modelSelectionIntentV2: expect.objectContaining({ ref }) }),
+      connectedServices: expect.objectContaining({ connectedServices: { v: 2, bindingsByServiceId: {
+        'acme.gateway/accounts': { source: 'connected', selection: 'profile', profileId: 'work' } } } }) })]);
+    expect(modalAlertSpy).not.toHaveBeenCalled();
   });
 
   function installBlockedProviderBindingFixture(latestTurnStatus: 'failed' | 'in_progress') {

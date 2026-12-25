@@ -6,7 +6,7 @@ import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } fr
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import type { ConnectedServiceBindingsV2, PluginExecutionScopeV1, SessionEnvOverlayV1 } from '@happier-dev/protocol';
-import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { withPickedModelAccount } from '@happier-dev/agents/session/state/metadataWriters';
 import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -103,15 +103,6 @@ export type PreparedManagedPurposeLaunch = Readonly<{
   backgroundTaskRoute: ReturnType<typeof readProviderBrokerGenerationRouteV1>;
   prepareBackgroundTask(scope: ManagedPurposeScope, configOptions?: AcpConfigOptionOverridesV1): Promise<BackgroundManagedPurposeLaunch | ManagedPurposeRefusal>;
 }>;
-
-/** An account picked for a running Session joins its saved accounts, so a later start finds it. */
-function withPickedModelAccount(saved: ConnectedServiceBindingsV2 | null, { target }: QualifiedConnectedAccountPurposeBindingV1): ConnectedServiceBindingsV2 {
-  const service = buildQualifiedPluginContributionKey(target.kind === 'group' ? target.service : target.account.service);
-  return ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: { ...saved?.bindingsByServiceId,
-    [service]: target.kind === 'group'
-      ? { source: 'connected', selection: 'group', groupId: target.groupId }
-      : { source: 'connected', selection: 'profile', profileId: target.account.accountId } } });
-}
 
 /** Admits the selected Provider source through the shared catalog, purpose and broker custody. */
 export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchContext & Readonly<{

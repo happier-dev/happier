@@ -69,7 +69,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { createMachineFixture, createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1604,6 +1604,29 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const left = serveSession(seedSession(false, metadata));
         expect(await executeModel(modelInput('next-model', null))).toMatchObject({ ok: true });
         expect(left.readMetadata().modelSelectionIntentV1?.selection).toEqual(selection('next-model'));
+    });
+
+    it('saves the picked account of a stopped Session with its model, and only for its owner', async () => {
+        const purpose = { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' };
+        const ref = { source: 'connected_account' as const, agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'one-model', purpose, endpointTemplateId: 'api' };
+        const target = { kind: 'account' as const, account: { service: { pluginId: 'acme.gateway', localId: 'accounts' }, accountId: 'work' } };
+        const profile = (profileId: string) => ({ source: 'connected' as const, selection: 'profile' as const, profileId });
+        const session = seedSession(false, { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref }, connectedServicesUpdatedAt: 10,
+            connectedServices: { v: 2, bindingsByServiceId: { 'acme.gateway/accounts': profile('personal'), 'acme.other/accounts': profile('other') } } });
+        const remote = serveSession(session);
+        const pick = () => createDefaultActionExecutor().execute('session.model.set', { sessionId: 'session_1', modelSelection: ref,
+            connectedAccountBinding: { purpose, target } }, { serverId, surface: 'ui' });
+        expect(await pick()).toMatchObject({ ok: true, result: { status: 'intent_updated' } });
+        const saved = remote.readMetadata();
+        expect(saved.connectedServices).toEqual({ v: 2, bindingsByServiceId: {
+            'acme.gateway/accounts': profile('work'), 'acme.other/accounts': profile('other') } });
+        expect(saved.connectedServicesUpdatedAt).toBeGreaterThan(10);
+
+        // A collaborator's account is not the owner's.
+        storage.getState().applySessions([{ ...session, accessLevel: 'edit', access: createSessionAccessFixture('edit') }]);
+        const writes = remote.writes.length;
+        expect(await pick()).toMatchObject({ ok: false, errorCode: 'session_model_not_saved' });
+        expect(remote.writes).toHaveLength(writes);
     });
 
     it('rejects a Team model for a different Agent without mutating the Session', async () => {
