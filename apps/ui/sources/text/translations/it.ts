@@ -1491,6 +1491,7 @@ export const it: TranslationStructure = {
         slotTitle: "Titolo",
         slotStatus: "Stato",
         slotEngine: "Motore e modello",
+        slotAgents: "Agenti al lavoro",
         slotSpacer: "Spazio",
         default: "Predefinito",
         hideAge: "Nascondi il tempo",

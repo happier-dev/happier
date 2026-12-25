@@ -66,6 +66,17 @@ describe('SessionRowLayoutBody', () => {
     expect(insideTrailing(screen, 'count')).toBe(true);
   });
 
+  it('gives a count of working Agents no line of its own either, alone or beside the progress count', async () => {
+    const layout = { ...CALM, middle: ['currentWork', 'spacer', 'agents', 'progress'] as const satisfies readonly string[],
+      hidden: CALM.hidden.filter((slot) => slot !== 'agents') };
+    const agents = <Text testID="agents">2 agents</Text>;
+    const alone = await renderRow({ agents }, { layout: { ...layout, middle: [...layout.middle] } });
+    expect(insideTrailing(alone, 'agents')).toBe(true);
+    const both = await renderRow({ agents, progress: <Text testID="count">2/6</Text> }, { layout: { ...layout, middle: [...layout.middle] } });
+    expect(insideTrailing(both, 'agents')).toBe(true);
+    expect(insideTrailing(both, 'count')).toBe(true);
+  });
+
   it('keeps the count at the end of its line when the line also says what the work is doing', async () => {
     const screen = await renderRow({
       progress: <Text testID="count">2/6</Text>,

@@ -59,6 +59,7 @@ export function resolveSessionRowPreviewSamples(): readonly SessionRowPreviewSam
         machine: { text: 'MacBook Pro' },
         branch: { text: 'fix/settings-remount', icon: 'git-branch' },
         engine: { text: 'opus-5.5' },
+        agents: { text: t('sessionCompanion.sections.agentsCount', { count: 3 }), icon: 'robot' },
         latestMessage: { text: t('sessionRowLayout.sampleWorkingMessage') },
       },
     },

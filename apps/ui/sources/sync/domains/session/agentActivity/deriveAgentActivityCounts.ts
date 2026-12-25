@@ -1,6 +1,8 @@
 import { isInProgressAgentActivityStatus, type AgentActivityStatusV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 
+import type { SessionAgentActivityHeadlineV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { collectAgentActivityGroupingIds } from './agentActivityGrouping';
+import { deriveAgentActivityEntries } from './deriveAgentActivityEntries';
 import type { AgentActivityEntry } from './types';
 
 /**
@@ -180,4 +182,17 @@ export function deriveAgentActivityCounts(
     }
 
     return { live, total };
+}
+
+/**
+ * The live count of a Session known only from its published headline, as a list row knows it: the same merge and the
+ * same arithmetic as an opened Session, with no transcript behind it. A lost runtime has nothing at work.
+ */
+export function countHeadlineLiveAgents(
+    headline: SessionAgentActivityHeadlineV1 | null | undefined,
+    runtimeLostSinceMs: () => number | null,
+): number {
+    if (!headline || headline.activeEntries.length === 0) return 0;
+    const { entries } = deriveAgentActivityEntries({ headline, local: [], runtimeLostSinceMs: runtimeLostSinceMs() });
+    return deriveAgentActivityCounts(entries.map(toAgentActivityCountable)).live;
 }

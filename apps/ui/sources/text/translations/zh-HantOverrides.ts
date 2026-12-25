@@ -1474,6 +1474,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         slotTitle: "標題",
         slotStatus: "狀態",
         slotEngine: "引擎和模型",
+        slotAgents: "工作中的代理",
         slotSpacer: "間隔",
         default: "預設",
         hideAge: "隱藏時間",

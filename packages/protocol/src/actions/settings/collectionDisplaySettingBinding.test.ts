@@ -86,6 +86,21 @@ describe('session row presets', () => {
   });
 });
 
+describe('the count of working Agents as a row part', () => {
+  it.each(['compact', 'calm', 'detailed'] as const)('stays hidden in %s', (preset) => {
+    expect(resolveSessionRowLayout({ preset }).hidden).toContain('agents');
+  });
+
+  it('stays hidden in a custom layout saved before it existed, and shows where a person placed it', () => {
+    const { hidden, ...lanes } = resolveSessionRowLayout({ preset: 'calm' });
+    const older = hidden.filter((slot) => slot !== 'agents');
+    expect(resolveSessionRowLayout({ preset: 'custom', custom: { ...lanes, hidden: older } }).hidden).toContain('agents');
+    const placed = resolveSessionRowLayout({ preset: 'custom', custom: { ...lanes, middle: ['currentWork', 'spacer', 'agents', 'progress'], hidden: older } });
+    expect(placed.middle).toContain('agents');
+    expect(placed.hidden).not.toContain('agents');
+  });
+});
+
 describe('Artifact view Action address', () => {
   it('reads an unchosen view as unset, never as a value its own write refuses', () => {
     const binding = artifactCollectionDisplayStorageBinding;

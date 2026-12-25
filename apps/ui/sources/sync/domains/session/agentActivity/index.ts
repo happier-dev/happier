@@ -17,6 +17,7 @@ export {
 } from './deriveAgentActivityEntries';
 export {
     EMPTY_AGENT_ACTIVITY_COUNTS,
+    countHeadlineLiveAgents,
     deriveAgentActivityCounts,
     toAgentActivityCountable,
     type AgentActivityCountKind,

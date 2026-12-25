@@ -964,7 +964,7 @@ export const SESSION_ROW_LAYOUT_STATUS_FORMS = ['default', 'hideAge', 'hideDecor
 export const SESSION_ROW_LAYOUT_LANES = ['top', 'middle', 'bottom', 'hidden'] as const;
 export const SESSION_ROW_LAYOUT_SLOTS = [
     'title', 'status', 'currentWork', 'progress', 'project', 'machine', 'branch',
-    'engine', 'pullRequest', 'changes', 'latestMessage', 'tags', 'spacer',
+    'engine', 'agents', 'pullRequest', 'changes', 'latestMessage', 'tags', 'spacer',
 ] as const;
 export type SessionRowLayoutSlot = typeof SESSION_ROW_LAYOUT_SLOTS[number];
 export const SessionRowLayoutPresetSchema = lazyZodSchema(() => z.enum([...SESSION_ROW_LAYOUT_PRESETS, 'custom']));

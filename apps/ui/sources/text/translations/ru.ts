@@ -1506,6 +1506,7 @@ export const ru: TranslationStructure = {
         slotTitle: "Заголовок",
         slotStatus: "Статус",
         slotEngine: "Движок и модель",
+        slotAgents: "Работающие агенты",
         slotSpacer: "Пробел",
         default: "По умолчанию",
         hideAge: "Скрыть время",

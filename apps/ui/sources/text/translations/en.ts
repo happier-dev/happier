@@ -27133,6 +27133,7 @@ const enSessionRowLayout = {
     slotTitle: "Title",
     slotStatus: "Status",
     slotEngine: "Engine and model",
+    slotAgents: "Working agents",
     slotSpacer: "Spacer",
     default: "Default",
     hideAge: "Hide age",

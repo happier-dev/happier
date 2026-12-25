@@ -1458,6 +1458,7 @@ export const ca: TranslationStructure = {
         slotTitle: "Títol",
         slotStatus: "Estat",
         slotEngine: "Motor i model",
+        slotAgents: "Agents treballant",
         slotSpacer: "Separador",
         default: "Per defecte",
         hideAge: "Amaga el temps",

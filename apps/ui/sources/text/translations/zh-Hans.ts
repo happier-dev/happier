@@ -1492,6 +1492,7 @@ export const zhHans: TranslationStructure = {
         slotTitle: "标题",
         slotStatus: "状态",
         slotEngine: "引擎和模型",
+        slotAgents: "正在工作的智能体",
         slotSpacer: "间隔",
         default: "默认",
         hideAge: "隐藏时间",

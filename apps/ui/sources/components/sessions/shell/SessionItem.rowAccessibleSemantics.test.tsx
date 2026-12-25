@@ -370,6 +370,34 @@ describe('SessionItem outer row accessible semantics', () => {
         expect(label).toContain(`Updated ${noteTime}`);
     });
 
+    it('counts the working Agents of a Session that was never opened, only where a layout places the count', async () => {
+        const headline = (statuses: readonly string[], seenAt = NOW_MS) => ({ sessionAgentActivityHeadlineV1: { v: 1, backendId: 'claude', updatedAt: NOW_MS,
+            activeEntries: statuses.map((status, index) => ({ entryId: `agent-${index}`, kind: 'workflow_agent', title: 'Reviewer', status, updatedAt: seenAt })) } });
+        const calm = resolveSessionRowLayout({ preset: 'calm' });
+        const placed = { ...calm, middle: ['currentWork', 'spacer', 'agents', 'progress'] as typeof calm.middle,
+            hidden: calm.hidden.filter(slot => slot !== 'agents') };
+        const renderListed = async (id: string, metadata: object, layout: typeof calm, overrides: Partial<Session> = {}) => {
+            const base = createRowSession(overrides, id);
+            const session = buildSessionListRenderableFromSession({ ...base, metadata: { ...base.metadata!, ...metadata } });
+            const screen = await renderScreen(<SessionItem session={session} rowViewModel={createSessionItemRowViewModel({ session })} rowLayout={layout} />);
+            return { text: screen.getTextContent(), label: String(readOuterRow(screen, id).props.accessibilityLabel),
+                hosts: screen.root.findAll(node => typeof node.type === 'string').length };
+        };
+        const two = await renderListed('agents-two', headline(['running', 'waiting', 'completed']), placed);
+        expect(two.text).toContain('2 agents');
+        expect(two.label).toContain('Working agents: 2');
+        const done = await renderListed('agents-done', headline(['completed']), placed);
+        expect(done.text).not.toContain('agent');
+        expect(done.label).not.toContain('Working agents');
+        // A Session whose computer went away after the last sign of its Agent has none at work.
+        const lost = await renderListed('agents-lost', headline(['running'], NOW_MS - 7_200_000), placed, { active: false, presence: NOW_MS - 3_600_000, activeAt: NOW_MS - 3_600_000 });
+        expect(lost.label).not.toContain('Working agents');
+        // Hidden, as in every preset, a row with Agents at work draws exactly what a row without them draws.
+        const hidden = await renderListed('agents-hidden', headline(['running', 'running']), calm);
+        expect(hidden.label).not.toContain('Working agents');
+        expect(hidden.hosts).toBe((await renderListed('agents-none', {}, calm)).hosts);
+    });
+
     it.each(['default', 'minimal'] as const)('shows and announces background work plus unread across every preference in %s density', async (density) => {
         for (const mode of ['keepWorking', 'keepWorkingUnread', 'showUnread'] as const) {
             rowPreferences.backgroundWorkAttentionMode = mode;

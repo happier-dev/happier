@@ -58,11 +58,11 @@ type CollectionDisplaySettings = Pick<AccountSettings,
 const DEFAULT_SESSION_ROW_LAYOUT: SessionRowLayout = { preset: 'calm' };
 const PRESETS = {
     compact: { top: ['title', 'spacer', 'progress', 'status'], middle: [], bottom: [],
-        hidden: ['currentWork', 'project', 'machine', 'branch', 'engine', 'pullRequest', 'changes', 'latestMessage', 'tags'], keepLines: false },
+        hidden: ['currentWork', 'project', 'machine', 'branch', 'engine', 'agents', 'pullRequest', 'changes', 'latestMessage', 'tags'], keepLines: false },
     calm: { top: ['title', 'status'], middle: ['currentWork', 'spacer', 'progress'], bottom: [],
-        hidden: ['project', 'machine', 'branch', 'engine', 'pullRequest', 'changes', 'latestMessage', 'tags'], keepLines: false },
+        hidden: ['project', 'machine', 'branch', 'engine', 'agents', 'pullRequest', 'changes', 'latestMessage', 'tags'], keepLines: false },
     detailed: { top: ['title', 'status'], middle: ['currentWork', 'spacer', 'progress'], bottom: ['branch', 'spacer', 'pullRequest', 'changes'],
-        hidden: ['project', 'machine', 'engine', 'latestMessage', 'tags'], keepLines: false },
+        hidden: ['project', 'machine', 'engine', 'agents', 'latestMessage', 'tags'], keepLines: false },
 } satisfies Record<SessionRowLayoutPreset, SessionRowCustomLayout>;
 
 export function readSessionRowLayout(preferences: CollectionDisplaySettings['collectionDisplayPreferencesV1']): SessionRowLayout {

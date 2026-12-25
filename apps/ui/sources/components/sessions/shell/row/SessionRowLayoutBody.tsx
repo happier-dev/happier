@@ -4,6 +4,9 @@ import type { SessionRowCustomLayout, SessionRowLayoutSlot } from '@happier-dev/
 import { CollectionRowBadges, CollectionRowContent } from '@/components/ui/lists/collection/CollectionRowContent';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 
+/** The slots that only count: neither ever takes a line of its own. */
+const isCountSlot = (slot: SessionRowLayoutSlot) => slot === 'agents' || slot === 'progress';
+
 export function projectSessionRowStatus(
     layout: SessionRowCustomLayout | undefined,
     status: WorkStatusPresentation,
@@ -48,23 +51,24 @@ export function SessionRowLayoutBody({
             : slot === 'status' ? status : parts?.[slot];
         return node == null ? null : <React.Fragment key={slot === 'spacer' ? `spacer-${index}` : slot}>{node}</React.Fragment>;
     };
-    // The count never takes a line of its own: a line whose only present part is the count would wrap it under the
-    // title, so it ends the title row instead (owner 2026-12-10: a single-line title row, the count in the trailing slot).
+    // A count never takes a line of its own: a line whose only present parts are counts would wrap them under the
+    // title, so they end the title row instead (owner 2026-12-10: a single-line title row, the count in the trailing slot).
     // A layout that keeps its lines (`keepLines`) holds the line anyway, so the count stays on it.
-    const countAlone = (lane: 'middle' | 'bottom') => !layout.keepLines && parts?.progress != null && lane !== detailEndLane
-        && layout[lane].every((slot) => slot === 'spacer' || slot === 'progress' || renderSlot(slot, 0) === null)
-        && layout[lane].includes('progress');
+    const countsAlone = (lane: 'middle' | 'bottom') => {
+        if (layout.keepLines || lane === detailEndLane) return [];
+        return layout[lane].every((slot) => slot === 'spacer' || isCountSlot(slot) || renderSlot(slot, 0) === null)
+            ? layout[lane].filter(isCountSlot).map(renderSlot).filter(Boolean) : [];
+    };
     // At larger text a count on the title line gives way whole, before it squeezes the title until a word breaks.
     const countYields = (chrome.textScale ?? 1) > 1.1;
-    const liftedCount = countAlone('middle') || countAlone('bottom') ? parts?.progress : null;
+    const liftedCounts = [...countsAlone('middle'), ...countsAlone('bottom')];
     // A spacer only aligns the parts beside it; a line with no other part present stays empty.
     const renderLine = (lane: 'middle' | 'bottom') => {
         const slots = layout[lane];
-        if (liftedCount && slots.includes('progress')) return [];
         const nodes = slots.map(renderSlot);
         const present = nodes.filter(Boolean);
         if (lane === detailEndLane) return [...present, <React.Fragment key="detail-end">{detailEnd}</React.Fragment>];
-        return slots.some((slot, index) => slot !== 'spacer' && nodes[index] !== null) ? present : [];
+        return slots.some((slot, index) => slot !== 'spacer' && (layout.keepLines || !isCountSlot(slot)) && nodes[index] !== null) ? present : [];
     };
     const middle = renderLine('middle');
     const bottom = renderLine('bottom');
@@ -79,11 +83,11 @@ export function SessionRowLayoutBody({
         sidebar={sidebar && lines.length === 0}
         title={<>
             {layout.top.map((slot, index) => statusAtEnd && slot === 'status' ? null
-                : countYields && slot === 'progress' && parts?.progress ? <CollectionRowBadges key={slot}>{parts.progress}</CollectionRowBadges>
+                : countYields && isCountSlot(slot) && renderSlot(slot, index) ? <CollectionRowBadges key={slot}>{renderSlot(slot, index)}</CollectionRowBadges>
                 : renderSlot(slot, index))}
-            {countYields && liftedCount ? <CollectionRowBadges>{liftedCount}</CollectionRowBadges> : null}
+            {countYields && liftedCounts.length ? <CollectionRowBadges>{liftedCounts}</CollectionRowBadges> : null}
         </>}
-        trailing={<>{countYields ? null : liftedCount}{statusAtEnd ? status : null}{trailing}</>}
+        trailing={<>{countYields ? null : liftedCounts}{statusAtEnd ? status : null}{trailing}</>}
         lines={lines}
     />;
 }

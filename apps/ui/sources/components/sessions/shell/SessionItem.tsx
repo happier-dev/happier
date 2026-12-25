@@ -88,6 +88,9 @@ import { WorkStatusRowMark, WorkStatusRowWord } from '@/components/work/status/W
 import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
 import { SessionRowProgressChip, SessionRowReportsDisclosure, describeSessionRowProgress, hasSessionRowProgressChip } from './row/SessionRowReportsChip';
 import { SessionRowLineText } from './row/SessionRowLineText';
+import { countHeadlineLiveAgents } from '@/sync/domains/session/agentActivity/deriveAgentActivityCounts';
+import { readSessionRuntimeLostSinceMs } from '@/sync/domains/session/attention/runtimePresentation';
+import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionRowChangesStat, SessionRowPullRequestChip, describeSessionRowScm } from './row/SessionRowScmDetails';
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
 import { CollectionRowBadge, CollectionRowBadges, CollectionRowLine, CollectionRowTitle, useTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
@@ -1382,6 +1385,11 @@ const SessionItemContent = React.memo(
         const noteSetAt = nowLine && nowLineIsNote ? sessionStatus.awareness.statusReasonSetAt ?? null : null;
         const rowProgress = workflowOccurrence || rowContext?.progress === false ? null : sessionStatus.awareness.progress ?? null;
         const runningWorkCount = workflowOccurrence ? undefined : sessionStatus.awareness.runningWorkCount;
+        // The working Agents are counted only where the layout places them, from the headline the list already holds.
+        const workingAgentCount = !rowLayout || rowLayout.hidden.includes('agents') || workflowOccurrence ? 0
+            : countHeadlineLiveAgents('agentState' in resolvedSession
+                ? readSessionAgentActivityHeadlineFromMetadata(resolvedSessionMetadata) : resolvedSession.agentActivityHeadline,
+            () => readSessionRuntimeLostSinceMs(resolvedSession, Date.now()));
         const rowPresentation = resolveSessionRowPresentation({
             status: workStatus,
             endReason: endReasonKey ? t(endReasonKey) : null,
@@ -1458,6 +1466,7 @@ const SessionItemContent = React.memo(
             nowLine ? [nowLine, noteTimeLabel].filter(Boolean).join(', ') : null,
             (rowLayout ? !rowLayout.hidden.includes('latestMessage') : rowLines > 1) ? latestMessage : null,
             !progressChip && runningWorkCount ? t('sessionWork.strip.stillWorking', { count: runningWorkCount }) : null,
+            workingAgentCount > 0 ? `${t('sessionRowLayout.slotAgents')}: ${workingAgentCount}` : null,
             rowProgress ? describeSessionRowProgress(rowProgress) : null,
             isSessionIdentityLoading ? null : describeSessionRowScm(rowContext?.pullRequest ?? null, rowContext?.changes ?? null),
             isSessionIdentityLoading ? null : rowContext?.pluginContext ?? null,
@@ -1853,6 +1862,8 @@ const SessionItemContent = React.memo(
                     branch: branchSlot,
                     machine: machineSlot,
                     engine: modelId ? <SessionRowLineText tone="quiet">{modelId}</SessionRowLineText> : null,
+                    agents: workingAgentCount > 0 ? <SessionRowLineText testID={`session-list-agents-${occurrenceTestId}`} tone="quiet" icon="robot">
+                        {t('sessionCompanion.sections.agentsCount', { count: workingAgentCount })}</SessionRowLineText> : null,
                     pullRequest: pullRequestChip,
                     changes: changesStat,
                     latestMessage: latestMessageText,

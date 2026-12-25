@@ -1476,6 +1476,7 @@ export const ja: TranslationStructure = {
         slotTitle: "タイトル",
         slotStatus: "状態",
         slotEngine: "エンジンとモデル",
+        slotAgents: "作業中のエージェント",
         slotSpacer: "スペーサー",
         default: "既定",
         hideAge: "経過時間を非表示",

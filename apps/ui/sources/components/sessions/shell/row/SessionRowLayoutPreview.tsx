@@ -29,6 +29,7 @@ export const SESSION_ROW_SLOT_LABELS = {
     machine: 'newSession.wizardSection.machine',
     branch: 'settingsSession.sessionList.detailBranch',
     engine: 'sessionRowLayout.slotEngine',
+    agents: 'sessionRowLayout.slotAgents',
     pullRequest: 'files.sourceControlOperations.update.pullRequest.title',
     changes: 'settingsSession.sessionList.detailChanges',
     latestMessage: 'settingsSession.sessionList.detailLatestMessage',
@@ -46,6 +47,7 @@ export const SESSION_ROW_SLOT_ICONS = {
     machine: 'laptop',
     branch: 'git-branch',
     engine: 'cpu',
+    agents: 'robot',
     pullRequest: 'git-pull-request',
     changes: 'git-diff',
     latestMessage: 'chat-circle',
@@ -120,7 +122,7 @@ export const SessionRowLayoutPreview = React.memo(function SessionRowLayoutPrevi
             {showAge ? <SessionRowLineText tone="quiet">{sample.age!}</SessionRowLineText> : null}
         </View> : null}
         parts={{ currentWork: part('currentWork'), progress, project: part('project'), machine: part('machine'),
-            branch: part('branch'), engine: part('engine'), pullRequest, changes,
+            branch: part('branch'), engine: part('engine'), agents: part('agents'), pullRequest, changes,
             latestMessage: part('latestMessage'), tags: part('tags') }}
     />;
 });
