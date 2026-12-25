@@ -72,18 +72,13 @@ it.each(['controlsWithoutCatalog', 'emptyControls'] as const)('reads the Codex A
 
 afterEach(() => vi.unstubAllEnvs());
 
-function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'cursorModels' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow' | 'grokWorkflow' | 'grokWithoutSetter' | 'antigravityModels', agentVersion?: string) {
+function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow' | 'grokWorkflow' | 'grokWithoutSetter' | 'antigravityModels', agentVersion?: string) {
   const evidencePath = join(dir, 'requests.jsonl');
   const script = writeAcpTestAgentScript({ dir, fileName: 'catalog-agent.mjs', source: `
     import { appendFileSync } from 'node:fs';
     const scenario = ${JSON.stringify(scenario)};
-    if (scenario === 'ohmypi' && JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['--mode', 'acp'])) process.exit(2);
+    if (scenario === 'ohmypi' && JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['acp'])) process.exit(2);
     if (scenario === 'cursor' && JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['-e', 'https://cursor.fixture.invalid', 'acp'])) process.exit(2);
-    if (scenario === 'cursorModels') {
-      if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['-e', 'https://cursor.fixture.invalid', 'models'])) process.exit(2);
-      process.stdout.write('fixture-cursor-model - Selected Endpoint Model\\n');
-      process.exit(0);
-    }
     const record = (method, params) => appendFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({ method, params }) + '\\n');
     const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
     const publish = (sessionId, availableCommands) => send({ method: 'session/update', params: {
@@ -148,6 +143,8 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
               { id: 'allow_all', name: 'Permissions', category: 'permissions', type: 'select', currentValue: 'off',
                 options: [{ value: 'off', name: 'Manual' }, { value: 'on', name: 'Allow All' }] },
             ],
+          } : scenario === 'cursor' ? {
+            models: { currentModelId: 'fixture-cursor-model', availableModels: [{ modelId: 'fixture-cursor-model', name: 'Selected Endpoint Model' }] },
           } : scenario === 'controlsWithoutCatalog' ? {
             models: { currentModelId: 'selected-model', availableModels: [{ modelId: 'selected-model', name: 'Selected native model' }] },
             modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan', description: 'Native planning mode' }] },
@@ -359,10 +356,9 @@ describe('Cursor daemon-selected preflight ACP launch', () => {
         expect(adapter?.probeCatalogsRaw).toBeTypeOf('function');
         await expect(adapter?.probeCatalogsRaw?.({ cwd: dir, timeoutMs: 10_000 })).resolves.toEqual({ commands, skills: null });
         expect(readFileSync(fixture.evidencePath, 'utf8')).toContain('"method":"authenticate","params":{"methodId":"cursor_login"}');
-        writeFixture(dir, 'cursorModels');
-        await expect(adapter?.probeModelsRaw?.({ cwd: dir, timeoutMs: 10_000, pluginSettings: await projected.resolveProbePluginSettings?.() ?? undefined })).resolves.toEqual([
-          { id: 'fixture-cursor-model', name: 'Selected Endpoint Model' },
-        ]);
+        await expect(adapter?.probeModelsRaw?.({ cwd: dir, timeoutMs: 10_000, pluginSettings: await projected.resolveProbePluginSettings?.() ?? undefined })).resolves.toContainEqual(
+          expect.objectContaining({ id: 'fixture-cursor-model', name: 'Selected Endpoint Model' }),
+        );
       });
     } finally { await plugin.dispose(); }
   });

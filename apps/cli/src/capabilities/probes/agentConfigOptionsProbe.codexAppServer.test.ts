@@ -89,6 +89,10 @@ describe('probeAgentConfigOptionsBestEffort (codex app-server)', () => {
       agentId: 'codex',
       configOptions: [],
       source: 'unavailable',
+      failureCause: expect.objectContaining({
+        phase: 'client_start',
+        actionCause: expect.objectContaining({ phase: 'capabilities.preflight.config' }),
+      }),
     });
     expect(probeConfigOptionsRawMock).toHaveBeenCalledTimes(2);
   });

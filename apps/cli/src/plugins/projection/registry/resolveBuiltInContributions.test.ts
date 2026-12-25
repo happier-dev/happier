@@ -831,7 +831,7 @@ describe('resolveBuiltInContributions', () => {
     });
     expect(handler).toBeTypeOf('function');
     expect(authSpec?.binaryNames).toEqual(['kiro-cli']);
-    expect(authSpec?.detectAuthStatus).toBeUndefined();
+    expect(authSpec?.detectAuthStatus).toBeTypeOf('function');
 
     await handler?.({
       args: ['kiro', '--model', 'default'],
@@ -1200,7 +1200,7 @@ describe('resolveBuiltInContributions', () => {
     // installed Agents alike.
     expect(projected).toEqual({
       antigravity: { binaryNames: ['agy'], hasProbe: false },
-      auggie: { binaryNames: ['auggie'], hasProbe: false },
+      auggie: { binaryNames: ['auggie'], hasProbe: true },
       claude: { binaryNames: ['claude'], hasProbe: true },
       clawpatch: null,
       codebuddy: { binaryNames: ['codebuddy'], hasProbe: true },
@@ -1214,8 +1214,8 @@ describe('resolveBuiltInContributions', () => {
       'custom-acp': null,
       deepsec: { binaryNames: ['deepsec'], hasProbe: true },
       devin: { binaryNames: ['devin'], hasProbe: false },
-      // Droid declares `FACTORY_API_KEY`, so the host-owned static credential
-      // probe exists at cold discovery; FX declares no credential source.
+      // Auggie, Droid and Kiro declare a sign-in variable, so the host-owned static
+      // credential probe exists at cold discovery; FX declares no credential source.
       droid: { binaryNames: ['droid'], hasProbe: true },
       fx: { binaryNames: ['fx'], hasProbe: false },
       gemini: { binaryNames: ['gemini'], hasProbe: true },
@@ -1224,7 +1224,7 @@ describe('resolveBuiltInContributions', () => {
       kimi: { binaryNames: ['kimi'], hasProbe: false },
       kiro: {
         binaryNames: ['kiro-cli'],
-        hasProbe: false,
+        hasProbe: true,
       },
       muse: { binaryNames: ['muse'], hasProbe: true },
       ohMyPi: { binaryNames: ['omp'], hasProbe: true },

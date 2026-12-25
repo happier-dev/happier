@@ -18,11 +18,14 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 
 describe('on-demand native sign-in status', () => {
   const directories: string[] = [];
+  // Every admitted Machine request carries its admission check, and the daemon knows its own Home.
+  const requestIngress = { callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true } as const;
+  const resolveHostHomeServerIdentityId = async () => 'home';
   const probeAgentSignInStatus = async (agentId: string, context?: RpcHandlerContext) => {
     const handlers = new Map<string, RpcHandler>();
     registerMachineAgentSignInRpcHandlers({ rpcHandlerManager: {
       registerHandler: (method, handler) => { handlers.set(method, handler); },
-    } });
+    }, deps: { resolveHostHomeServerIdentityId } });
     const handler = handlers.get('daemon.agents.signIn.status');
     expect(handler, 'the native on-demand status operation must be registered').toBeTypeOf('function');
     return AgentSignInStatusResponseSchema.parse(await handler!({ agentId }, context));
@@ -53,14 +56,14 @@ describe('on-demand native sign-in status', () => {
       expect(await probeAgentSignInStatus('cursor')).toMatchObject({ status: 'signedIn', accountLabel: 'fixture@example.invalid', credentialSource: 'machineLogin' });
       const admission = { actorAccountId: 'guest', custodianAccountId: 'owner', machineId: 'machine',
         installationId: 'installation', role: 'use', encryptionMode: 'plain' } as const;
-      const guestContext = { signal: new AbortController().signal, machineAdmission: admission };
+      const guestContext = { ...requestIngress, signal: new AbortController().signal, machineAdmission: admission };
       const guest = await probeAgentSignInStatus('cursor', guestContext);
       expect(guest).toMatchObject({ status: 'signedIn', signInScope: 'machineOwner', credentialSource: 'machineLogin' });
       expect(guest).not.toHaveProperty('accountLabel');
       // Start at the real Action dispatcher, retaining its admitted root across
       // the local Machine transport and native probe rather than supplying a reply.
       const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {} });
-      registerMachineAgentSignInRpcHandlers({ rpcHandlerManager: rpc });
+      registerMachineAgentSignInRpcHandlers({ rpcHandlerManager: rpc, deps: { resolveHostHomeServerIdentityId } });
       const actionId = 'machines.agents.signIn.status';
       const target = { kind: 'machine' as const, machineId: 'machine' };
       const executor = createActionExecutor(createCliActionDeps({ token: '', sessionId: '', mode: 'plain', ctx: null,
@@ -74,7 +77,8 @@ describe('on-demand native sign-in status', () => {
           accountEncryptionMode: 'plain', serverIdentityId: 'home', actionId, requestId: 'status-read',
           machineId: 'machine', installationId: 'installation', target, requestEnvelopeDigest: 'a'.repeat(43),
         } });
-        const context = { surface: 'cli', authority: 'present_user', serverId: 'home', actionRequestId: 'status-read',
+        const context = { surface: 'cli', authority: 'present_user',
+          verifyMachineAdmissionCurrent: requestIngress.verifyMachineAdmissionCurrent, serverId: 'home', actionRequestId: 'status-read',
           machineAdmission: { ...admission, actorAccountId, role }, externalActionExecutionAuthorization: authorization,
           externalActionTarget: target } satisfies RpcActionExecutorContext;
         const result = await executor.execute(actionId, { machineId: 'machine', agentId: 'cursor' }, context);
@@ -84,16 +88,14 @@ describe('on-demand native sign-in status', () => {
           expect(result.result).not.toHaveProperty('accountLabel');
           expect(result.result).toMatchObject({ signInScope: 'machineOwner' });
         } else {
-          expect(result.result).toMatchObject({ accountLabel: 'fixture@example.invalid' });
-          expect(result.result).not.toHaveProperty('signInScope');
+          expect(result.result).toMatchObject({ accountLabel: 'fixture@example.invalid', signInScope: 'machineOwner' });
         }
       }
       for (const actorAccountId of ['owner', 'manager']) {
         const full = await probeAgentSignInStatus('cursor', { ...guestContext,
           machineAdmission: { ...admission, actorAccountId, role: 'manage' },
         });
-        expect(full).toMatchObject({ status: 'signedIn', accountLabel: 'fixture@example.invalid' });
-        expect(full).not.toHaveProperty('signInScope');
+        expect(full).toMatchObject({ status: 'signedIn', accountLabel: 'fixture@example.invalid', signInScope: 'machineOwner' });
       }
       write('{}');
       expect(await probeAgentSignInStatus('cursor')).toMatchObject({ status: 'signedOut', credentialSource: 'none' });
@@ -138,11 +140,11 @@ describe('on-demand native sign-in status', () => {
       value: { v: 1 as const, bindings: [{ purpose: { consumer, purpose: 'auth' },
         target: { kind: 'account' as const, account: { service, accountId: 'unavailable-private-account' } } }] } } };
     registerMachineAgentSignInRpcHandlers({ rpcHandlerManager: { registerHandler: (method, handler) => handlers.set(method, handler) },
-      deps: { readSignInConnectedDefaultSelection: async agentId => resolveCliConnectedDefaultSelection({
+      deps: { resolveHostHomeServerIdentityId, readSignInConnectedDefaultSelection: async agentId => resolveCliConnectedDefaultSelection({
         agentId, contributions, purposeCatalog,
       }) } });
     const result = AgentSignInStatusResponseSchema.parse(await handlers.get('daemon.agents.signIn.status')!({ agentId: id }, {
-      signal: new AbortController().signal, machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner',
+      ...requestIngress, signal: new AbortController().signal, machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner',
         machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' },
     }));
     expect(result).toMatchObject({ status: 'unknown', credentialSource: 'connectedAccount', signInScope: 'machineOwner' });
@@ -155,7 +157,7 @@ describe('on-demand native sign-in status', () => {
       runtimeOptions: { pluginIds: ['happier.agent.codex'] },
     });
     try {
-      const admission = (role: 'use' | 'manage') => ({ signal: new AbortController().signal, machineAdmission: {
+      const admission = (role: 'use' | 'manage') => ({ ...requestIngress, signal: new AbortController().signal, machineAdmission: {
         actorAccountId: 'guest', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
         role, encryptionMode: 'plain' as const } });
       const isolationPolicies = [undefined, { enabled: false }, { enabled: true },
@@ -164,7 +166,7 @@ describe('on-demand native sign-in status', () => {
       for (const policy of isolationPolicies) {
         const handlers = new Map<string, RpcHandler>();
         registerMachineAgentSignInRpcHandlers({ rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
-          ...(policy ? { deps: { agentIsolation: { read: () => policy } as never } } : {}) });
+          deps: { resolveHostHomeServerIdentityId, ...(policy ? { agentIsolation: { read: () => policy } as never } : {}) } });
         for (const context of [undefined, admission('use'), admission('manage')]) {
           const status = AgentSignInStatusResponseSchema.parse(await handlers.get('daemon.agents.signIn.status')!({ agentId: 'codex' }, context));
           const prepared = AgentSignInPrepareResponseSchema.parse(await handlers.get('daemon.agents.signIn.prepare')!(

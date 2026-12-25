@@ -946,7 +946,8 @@ describe('agentPreflight probeModels lazy preparation & coalescing cost contract
                         agentRuntimeCacheKey: runtime.registry.readPluginOccurrenceId?.('acme.foreground') ?? undefined,
                     },
                     {
-                        machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', role: 'manage' },
+                        // The computer's own person: anybody else needs a vault sign-in of their own.
+                        machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', role: 'manage' },
                         ...(input.signal ? { signal: input.signal } : {}),
                     },
                 ));

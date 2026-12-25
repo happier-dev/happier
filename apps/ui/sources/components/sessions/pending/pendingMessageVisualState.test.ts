@@ -105,6 +105,11 @@ describe('getPendingMessageVisualState', () => {
         // The banner says it once; the row's line says only "Blocked", and its own reader hears the banner's words.
         expect(pendingMessageStatesBlockedReason(state)).toBe(false);
         expect(state.deliveryBlockedPresentation?.message).toBe(t('session.startFailure.queuedInputCause.team_credential_binding_not_current'));
+        // An Agent's own refusal of the start is that cause too, not "provider unavailable".
+        const untrusted = getPendingMessageVisualState(blocked, { session: { ...session, lastRuntimeIssue: { ...session.lastRuntimeIssue,
+            code: 'gemini_workspace_trust_required' } } });
+        expect(pendingMessageStatesBlockedReason(untrusted)).toBe(false);
+        expect(untrusted.deliveryBlockedPresentation?.message).toBe(t('session.startFailure.cause.gemini_workspace_trust_required'));
         // A person no longer entitled reads the access-removed cause from that same one notice.
         const removed = getPendingMessageVisualState(blocked, { session: { ...session, lastRuntimeIssue: { ...session.lastRuntimeIssue,
             code: 'session_team_credential_binding_rejected', failureCause: { phase: 'client_start' as const, failureReason: 'unknown' as const, providerErrorCode: 'access_removed' } } } });
