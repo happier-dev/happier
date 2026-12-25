@@ -53,6 +53,8 @@ export function resolveRequesterCustodyMachineRpcMethodV1(
 export const REQUESTER_CUSTODY_MACHINE_RPC_METHODS_V1: ReadonlySet<string> = new Set([
   ...Object.values(REQUESTER_CUSTODY_BOOTSTRAP_SCOPE_RPC_METHOD_V1),
   ...Object.values(REQUESTER_CUSTODY_NON_BOOTSTRAP_KIND_RPC_METHOD_V1),
+  // A handoff's first question to the target, before the Session stops: its other steps there need the requester's sign-in.
+  RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
 ]);
 
 export function isRequesterCustodyMachineRpcMethodV1(method: string): boolean {

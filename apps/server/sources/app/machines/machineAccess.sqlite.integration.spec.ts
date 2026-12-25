@@ -155,6 +155,7 @@ describe('Machine current access (real SQLite)', () => {
         }
         const rpcMethods = [RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
             RPC_METHODS.SESSION_SPAWN_NEW, 'session.spawn_new', RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,
+            RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
             RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3, RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3,
             RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY, SESSION_RPC_METHODS.EXECUTION_RUN_START];
         await db.machine.update({ where: { id: machine.id }, data: { active: true } });
@@ -211,6 +212,23 @@ describe('Machine current access (real SQLite)', () => {
                 machineId: machine.id, purpose: 'workflow' })))
                 .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
         } });
+    });
+
+    it('lets a handoff ask an encrypted Account’s own computer, and a plain Account’s shared one, whether they can take it', async () => {
+        const rpcMethod = RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET;
+        const encrypted = await fixture('e2ee');
+        await db.machine.update({ where: { id: encrypted.machine.id }, data: { active: true } });
+        const asksOwn = () => access.resolveMachineAdmission({ actorAccountId: encrypted.owner.id, machineId: encrypted.machine.id, rpcMethod });
+        expect(await asksOwn()).toMatchObject({ kind: 'admitted', custodianAccountId: encrypted.owner.id });
+        await createRotatedE2eeAccount({ existingAccountId: encrypted.owner.id, seed: 106, beforeRotation: async () => {
+            expect(await asksOwn()).toMatchObject({ kind: 'admitted', custodianAccountId: encrypted.owner.id });
+        } });
+        const plain = await fixture();
+        await db.machine.update({ where: { id: plain.machine.id }, data: { active: true } });
+        const guest = await account();
+        await grant(plain.owner.id, plain.machine.id, guest.id);
+        expect(await access.resolveMachineAdmission({ actorAccountId: guest.id, machineId: plain.machine.id, rpcMethod }))
+            .toMatchObject({ kind: 'admitted', role: 'use', custodianAccountId: plain.owner.id });
     });
 
     it('refuses PQ Session custody reached through Team grants', async () => {
