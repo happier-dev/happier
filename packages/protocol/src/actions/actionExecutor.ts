@@ -12,6 +12,7 @@ import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, MCP_APP_RESOURCE_READ_ACTION_ID
 import { MACHINE_DETAIL_ACTION_ID_V1, SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
 import type { McpAppResourceReadInputV1, McpAppToolCallInputV1 } from '../mcp/apps/mcpAppSessionV1.js';
 import { MachineDetailInputSchema } from './specs/machine/discovery.js';
+import { isInstalledPluginUpdate } from './specs/pluginDevelopment.js';
 import { createAutomaticApprovalContinuation, createApprovalAutomaticChecksV1, answerApprovalAutomaticConsentV1, restoreApprovalAutomaticContextV1, canAuthorApprovalAutomaticConsentV1, hasApprovalAutomaticConsentPersonAuthorityV1, readApprovalAutomaticActionIdV1 } from './executor/automaticApprovalContinuation.js';
 import { ApprovalRequestDecideInputSchema } from './specs/approvals.js';
 import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
@@ -5353,6 +5354,21 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const failure = readActionFailureEnvelope(current);
         if (failure) return failure;
         contextualUiConfirmation = machineAccessGrantSetRequiresUiConfirmation(admittedInput, current);
+      }
+    }
+    if (!existingAdmission && actionId === 'plugins.install' && isInstalledPluginUpdate(admittedInput)
+      && ctx.surface === 'ui' && resolveHostStampedAuthority(ctx) === 'present_user'
+      && !ctx.presentUserConfirmation && !ctx.approvedActionReplay && !options?.approvalReplay && deps.buildApprovalPreview) {
+      // Only the computer that prepares the update knows whether it adds access. The App's own preview names no change.
+      const preview = await deps.buildApprovalPreview({ actionId, input: admittedInput, context: ctx,
+        defaultPreview: { actionId, actionArgs: admittedInput, summary: buildApprovalPreviewSummary(spec, admittedInput) } });
+      const failure = readActionFailureEnvelope(preview);
+      if (failure) return failure;
+      const prepared = readPluginInstallApprovalPendingReview(preview);
+      if (prepared) {
+        contextualUiConfirmation = prepared.reason !== 'authorityExpansion' || prepared.authorityExpansion.length > 0;
+        // Apply exactly the change that was read, never a later one.
+        ctx = { ...ctx, approvedActionReplay: { pluginInstallReview: prepared } };
       }
     }
     // An installed Settings declaration's operation is classified like the built-ins (specs/settings.ts).

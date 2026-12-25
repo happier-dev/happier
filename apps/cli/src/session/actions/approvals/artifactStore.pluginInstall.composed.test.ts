@@ -495,7 +495,8 @@ describe('plugin install approval Artifact rejoin', () => {
   });
 
 
-  it.each(['approve', 'changed-review'] as const)('rejoins an installed update review after native Install confirmation: %s', async outcome => {
+  it.each(['same-access', 'same-access-asked', 'approve', 'changed-review', 'added-access-not-asked', 'unmatched-confirmation'] as const)('asks about an installed update only for added access or a saved Ask: %s', async outcome => {
+    const addsAccess = outcome !== 'same-access' && outcome !== 'same-access-asked';
     const root = await mkdtemp(join(tmpdir(), 'happier-installed-update-confirmation-'));
     const happyHomeDir = join(root, 'home');
     const source = join(root, 'plugin.tgz');
@@ -507,6 +508,8 @@ describe('plugin install approval Artifact rejoin', () => {
         keywords: ['happier-plugin'], files: ['.happier-plugin'], happier: { manifest: '.happier-plugin/plugin.json' } }) },
       { name: 'package/.happier-plugin/plugin.json', body: JSON.stringify(createPluginManifestV2Fixture({
         id: pluginId, version, entrypoints: undefined, engines: undefined,
+        ...(addsAccess && version !== '1.0.0' ? { hostAccess: { optional: [], required: [{ id: 'project-sessions',
+          capability: 'sessions', reason: 'Read project sessions', scope: { access: ['read'], projectIds: ['project-a'] } }] } } : {}),
       })) },
     ]));
     const reloadController = createPluginReloadController({ happyHomeDir });
@@ -541,18 +544,28 @@ describe('plugin install approval Artifact rejoin', () => {
       const input = { machineId: 'machine-1', source: { kind: 'installed', pluginId } };
       const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
         serverId: 'home-1', serverIdentityId: 'srv_plugin_approval', runtimeAccountId: 'account-1',
-        actionRequestId: 'installed-update', interactivePresentation: 'unavailable' as const };
+        actionRequestId: 'installed-update', interactivePresentation: 'unavailable' as const,
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+          ...(outcome === 'same-access-asked' ? { actions: { 'plugins.install': { approvalRequiredSurfaces: ['ui'] } } } : {}),
+          ...(outcome === 'added-access-not-asked' ? { approvalWaivedSurfaces: { 'plugins.install': ['ui'] } } : {}) }) };
       const review = await executor.execute('plugins.install', input, context);
-      expect(review).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+      if (outcome === 'same-access' || outcome === 'added-access-not-asked') {
+        expect(review, JSON.stringify(review)).toMatchObject({ ok: true, result: { ok: true, outcome: 'applied' } });
+        expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins[pluginId]?.install.manifestVersion).toBe('1.1.0');
+        expect(await owner.changeService.listPendingPluginChanges()).toEqual({ changes: [] });
+        return;
+      }
+      expect(review, JSON.stringify(review)).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
       if (review.ok || !review.details || typeof review.details !== 'object'
         || !('reviewDigest' in review.details) || typeof review.details.reviewDigest !== 'string') throw new Error(JSON.stringify(review));
       expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins[pluginId]?.install.manifestVersion).toBe('1.0.0');
       const confirmed = await executor.execute('plugins.install', input, { ...context,
         presentUserConfirmation: { actionId: 'plugins.install', accountId: 'account-1', serverId: 'srv_plugin_approval',
-          requestId: context.actionRequestId, inputDigest: computeActionInputApprovalDigestV1('plugins.install', input),
-          reviewDigest: outcome === 'approve' ? review.details.reviewDigest : '0'.repeat(64) },
+          requestId: outcome === 'unmatched-confirmation' ? 'another-request' : context.actionRequestId,
+          inputDigest: computeActionInputApprovalDigestV1('plugins.install', input),
+          reviewDigest: outcome !== 'changed-review' ? review.details.reviewDigest : '0'.repeat(64) },
       });
-      if (outcome === 'approve') {
+      if (outcome === 'same-access-asked' || outcome === 'approve') {
         expect(confirmed, JSON.stringify(confirmed)).toMatchObject({ ok: true, result: { ok: true, outcome: 'applied' } });
         expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins[pluginId]?.install.manifestVersion).toBe('1.1.0');
         expect(await owner.changeService.listPendingPluginChanges()).toEqual({ changes: [] });

@@ -433,6 +433,12 @@ function isPluginInstallPreview(input: unknown): boolean {
   return typeof input === 'object' && input !== null && 'dryRun' in input && input.dryRun === true;
 }
 
+export function isInstalledPluginUpdate(input: unknown): boolean {
+  if (typeof input !== 'object' || input === null || !('source' in input)) return false;
+  const source = input.source;
+  return typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'installed';
+}
+
 export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1): PreNormalizedActionSpec {
   const describeApproval = PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES[actionId];
   const isRead = actionId === 'plugins.list' || actionId === 'plugins.change.status' || actionId === 'plugins.logs.read' || actionId === 'plugins.git.preview'
