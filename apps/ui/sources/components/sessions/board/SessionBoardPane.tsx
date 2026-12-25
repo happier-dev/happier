@@ -187,6 +187,10 @@ export function SessionBoardPane(props: SessionBoardPaneProps): React.ReactEleme
         sessionId: props.sessionId,
         enabled: binding?.status === 'ready'
             && binding.snapshot.reachability === 'reachable',
+        isFromAnotherPerson: itemId => {
+            const state = binding?.status === 'ready' ? binding.snapshot.itemsById.get(itemId)?.state : undefined;
+            return state?.kind === 'ready' && state.item.fromAnotherPerson === true;
+        },
     });
 
     if (!binding || !controller || binding.status === 'unavailable') {

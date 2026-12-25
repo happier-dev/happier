@@ -88,7 +88,8 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       const { readSessionBoardItemTabPresentation } = await import('@/components/sessions/board/useSessionBoardItemTitles');
       const name = readSessionBoardItemTabPresentation({ serverId: accountContext.serverId, sessionId: boardItem.data.sessionId ?? '',
         itemId: boardItem.data.itemId })?.title ?? t('sessionBoard.item.untitled');
-      const confirmed = await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'),
+      const confirmed = await Modal.confirm(t('artifacts.deleteConfirm', { name }),
+        [context.contentFromAnotherPerson ? t('actionConfirmation.buttonFromAnotherPerson') : null, t('approvals.irreversibleNote')].filter(Boolean).join('\n\n'),
         { confirmText: t('sessionBoard.item.actions.remove'), destructive: true, signal: context.signal });
       if (context.signal?.aborted) return false;
       accountContext.assertCurrent();
@@ -166,7 +167,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const title = creationReview ? resolvePluginConfirmationText(creationReview.title) : presentation.title;
     const confirmLabel = creationReview ? title : presentation.confirmLabel;
     const authoredBody = creationReview ? resolvePluginConfirmationText(creationReview.body) : null;
-    const confirmationSummary = [authoredBody, reading.explained ? reading.text : null, presentation.summary, ...removalNotices].filter(Boolean).join('\n\n');
+    const confirmationSummary = [context.contentFromAnotherPerson ? t('actionConfirmation.buttonFromAnotherPerson') : null, authoredBody, reading.explained ? reading.text : null, presentation.summary, ...removalNotices].filter(Boolean).join('\n\n');
     // A receiving executor's carried review with host-discovered facts (the command a Service starts, a deploy's
     // effect, its included steps) reads through the approval family presenters, not as a bare sentence.
     const reviewFacts = preview !== undefined || reviewRecovery

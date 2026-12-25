@@ -32,5 +32,10 @@ export function isSessionBoardUpsertIntentCommitted(input: Readonly<{
     // Reparse both semantic bodies through the same strict owner before comparing.
     const canonicalObserved = SessionSurfaceItemV1Schema.safeParse(observed.data);
     return expected.success && canonicalObserved.success
-        && sameStrictJsonValue(canonicalObserved.data, expected.data, { omitUndefinedObjectMembers: true });
+        && isSameSessionBoardItemContent(canonicalObserved.data, expected.data);
+}
+
+/** Whose content it is comes from the host that stores the item, so a submitted item can't say it. */
+export function isSameSessionBoardItemContent(left: SessionSurfaceItemV1, right: SessionSurfaceItemV1): boolean {
+    return sameStrictJsonValue({ ...left, fromAnotherPerson: undefined }, { ...right, fromAnotherPerson: undefined }, { omitUndefinedObjectMembers: true });
 }

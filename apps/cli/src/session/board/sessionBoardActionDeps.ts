@@ -3,6 +3,7 @@ import { isWidgetSessionBoardRootActionIdV1 } from '@happier-dev/protocol/widget
 import axios from '@/api/client/credentialAxios';
 import { applySessionBoardItemPlacementV1, applySessionBoardLayoutOperationV1, resolveSessionBoardItemPlacementDestinationV1, removeSessionBoardItemPlacementsV1 } from '@happier-dev/protocol/sessions/board/layoutOperations';
 import { isSessionSurfaceItemSourceCompatible, SessionSurfaceItemV1Schema, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
+import { withSessionSurfaceItemPersonV1 } from '@happier-dev/protocol/sessions/board/itemFromAnotherPersonV1';
 import { bindSessionBoardMutationRequestV1, classifySessionBoardMutationTransportResultV1, createSessionBoardFailureV1, createSessionBoardOutcomeUnknownFailureV1, projectSessionBoardActionFailureV1, projectSessionBoardAdapterFailureV1, SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1, SessionBoardGetInputV1Schema, SessionBoardItemRemoveInputV1Schema, SessionBoardLayoutUpdateInputV1Schema, SessionBoardItemUpsertInputV1Schema, SessionBoardMutationActionResultV1Schema, SessionBoardActionFailureV1Schema, projectSessionBoardGetResultV1, sessionBoardActionUsesLayoutV1 } from '@happier-dev/protocol/sessions/board/actions';
 import { projectSessionBoardFeatureDecisionFailureV1 } from '@happier-dev/protocol/sessions/board/errors';
 import { countSessionBoardPlacedItemsV1, SessionBoardLayoutV1Schema } from '@happier-dev/protocol/sessions/board/layout';
@@ -309,8 +310,9 @@ export function createSessionBoardActionDeps(options: Readonly<{
     if (!('item' in prepared)) return createSessionBoardFailureV1('session_board_invalid');
     const authoredItem: SessionSurfaceItemV1 = SessionSurfaceItemV1Schema.parse(prepared.item);
     let itemDestination = args.destination;
+    let previous: SessionSurfaceItemV1 | null = null;
     if (current) {
-      const previous = SessionSurfaceItemV1StoredSchema.parse(openSessionSystemRecord(crypto, current).content);
+      previous = SessionSurfaceItemV1StoredSchema.parse(openSessionSystemRecord(crypto, current).content);
       itemDestination = previous.destination;
       if (!isSessionSurfaceItemSourceCompatible(previous, { ...authoredItem, destination: itemDestination })) return createSessionBoardFailureV1('session_board_source_conflict');
     }
@@ -327,7 +329,8 @@ export function createSessionBoardActionDeps(options: Readonly<{
       if (!edited.ok) return createSessionBoardFailureV1(edited.error);
       layout = edited.layout;
     }
-    const item = { ...authoredItem, destination: itemDestination };
+    const item = withSessionSurfaceItemPersonV1({ item: { ...authoredItem, destination: itemDestination }, previous, context,
+      ownsSession: rawSession.effectiveAccess?.level === 'owner' });
     const itemContent = sealSessionSystemRecordContent(crypto, validateSessionSystemRecordOpenedContent(itemAddress, item, 'plugin_session_record_invalid_request'));
     const request = SessionBoardMutationV1Schema.parse({ operation: 'upsert_item', itemId: args.itemId, expectedItemRevision: args.expectedItemRevision, itemContent,
       destination: itemDestination,

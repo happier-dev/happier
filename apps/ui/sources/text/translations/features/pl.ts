@@ -3646,6 +3646,7 @@ const actionConfirmationTranslations = { pl: {
             nativeCredentialDelivery: "Dostarczanie natywne może ujawnić wybrany klucz warstwie sterującej dostawcy niezależnie od tokenu aprowizacji. Nadal ufasz opiekunowi klucza i dostawcy. Zainstalowane żądania omijają autoryzację poszczególnych żądań, reguły treści i modeli oraz limity żądań, tokenów i kosztów Happier. Reguły dostawcy ograniczają podstawianie kluczy. Nie sprawdzają JSON modelu i nie blokują niedopasowanych żądań. Ustaw budżety i ograniczenia kluczy w bramie lub u dostawcy. Tutaj nie można sprawdzić ich zakresu. Zainstalowane reguły mogą działać po odłączeniu kontrolera, gdy modyfikacja lub usunięcie nie są gwarantowane. Zmień lub unieważnij klucz źródłowy, aby zatrzymać użycie. Ujawnionych kluczy nie można odzyskać. Przypisanie opiera się na obserwacjach i nie uwierzytelnia członków ani nie rozlicza ich kosztów. Osoby korzystające z tego samego konta systemowego mogą odczytywać i ponownie używać swoich znaczników zastępczych.",
         },
         requestedByAgent: 'Działanie żądane przez agenta sesji',
+        buttonFromAnotherPerson: 'Ten przycisk pochodzi od innej osoby.',
         homeTarget: ({ serverId }) => `Home: ${serverId}`,
         sessionTarget: ({ sessionId }) => `Sesja docelowa: ${sessionId}`,
         oneShotConsequence: 'Zatwierdzenie dotyczy tylko tego żądania. Nie przyznaje przyszłych uprawnień Action ani uprawnień natywnych.',

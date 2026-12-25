@@ -1,4 +1,3 @@
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
 
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -45,6 +44,7 @@ import {
 } from '@/sync/domains/session/board';
 import {
     classifySessionBoardMutationApprovalFailure,
+    isSameSessionBoardItemContent,
     type SessionBoardMutationApprovalRequest,
 } from './sessionBoardMutationApproval';
 import { resolveSessionBoardFailurePresentation } from './sessionBoardFailurePresentation';
@@ -441,7 +441,7 @@ function canonicalItemsEqual(left: SessionSurfaceItemV1, right: SessionSurfaceIt
     const rightParsed = SessionSurfaceItemV1Schema.safeParse(right);
     return leftParsed.success
         && rightParsed.success
-        && sameStrictJsonValue(leftParsed.data, rightParsed.data, { omitUndefinedObjectMembers: true });
+        && isSameSessionBoardItemContent(leftParsed.data, rightParsed.data);
 }
 
 /**

@@ -27,6 +27,8 @@ export type ActionConfirmationTranslations = Readonly<{
         nativeCredentialDelivery: string;
     }>;
     requestedByAgent: string;
+    /** The person pressed a button in a Session's Board that someone else, or their Agent, wrote. */
+    buttonFromAnotherPerson: string;
     homeTarget: (params: Readonly<{ serverId: string }>) => string;
     sessionTarget: (params: Readonly<{ sessionId: string }>) => string;
     oneShotConsequence: string;
@@ -116,6 +118,7 @@ export const actionConfirmationTranslationsEnglish = { en: {
             nativeCredentialDelivery: "Native delivery may disclose the selected credential key to the vendor’s control plane, separate from the provisioning token. The source custodian and vendor remain trusted. Installed requests bypass Happier’s per-request authorization, body and model policy, and request, token or cost limits. Vendor matchers narrow key substitution. They do not inspect model JSON or deny unmatched requests. Configure budgets and key restrictions at the gateway or vendor. This review cannot verify that coverage. Installed rules may continue while the controller is offline, when changes and removal cannot be guaranteed. Rotate or revoke the upstream key to stop use independently. Previously disclosed keys cannot be recalled. Attribution is observational and does not authenticate member identity or support chargeback. Members sharing an OS user can read and reuse each other’s placeholders.",
         },
         requestedByAgent: 'Action requested by the session Agent',
+        buttonFromAnotherPerson: 'This button comes from another person.',
         homeTarget: ({ serverId }) => `Home: ${serverId}`,
         sessionTarget: ({ sessionId }) => `Target session: ${sessionId}`,
         oneShotConsequence: 'Approval applies only to this request. It does not grant future Action or native permissions.',

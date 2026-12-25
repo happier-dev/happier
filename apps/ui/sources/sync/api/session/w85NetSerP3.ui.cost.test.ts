@@ -231,7 +231,7 @@ describe('W85 UI serial network and decryption cost contracts', () => {
 
     const scope = { serverId: 'home-a', accountId: 'alice' };
     const session = { serverId: 'home-a', sessionId: 'session-1' };
-    const execute = createSessionBoardActionAdapter({
+    const execute = createSessionBoardActionAdapter({ ownsSession: true,
       scope,
       session,
       boardEnabled: true,

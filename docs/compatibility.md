@@ -1,5 +1,12 @@
 # Compatibility and version skew
 
+## Whose content a Board item holds (unreleased 0.3)
+
+A stored Board item carries an optional `fromAnotherPerson`. In a Session without
+end-to-end encryption an older Home refuses to store an item with that field, so
+load the matching Home before the App and the CLI. Older Apps and CLIs drop the
+field when they read an item. Items stored earlier don't have it.
+
 ## Published in Store cards (unreleased 0.3)
 
 The owner read `account.public_profile.get` carries an optional `storePublished`

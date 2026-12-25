@@ -1209,7 +1209,10 @@ function requiresContributedActionCurrentIntent(
     declarationAuthority = invocationAuthority,
 ): boolean {
     try {
-        const declarationDefault = pluginActionRequiresPresentUserIntent(action, invocationSurface, normalizedInput, declarationAuthority);
+        // A button another person wrote asks where their Agent would be asked.
+        const declarationDefault = context?.contentFromAnotherPerson === true
+            ? pluginActionRequiresPresentUserIntent(action, 'agent', normalizedInput, 'account_automation')
+            : pluginActionRequiresPresentUserIntent(action, invocationSurface, normalizedInput, declarationAuthority);
         const routing = resolveActionApprovalRouting({
             actionId: 'action.invoke',
             profileActionId: formatQualifiedPluginActionId(identity),
@@ -1386,6 +1389,7 @@ function resolveCurrentIntentPresenter(
         pluginUiProjection: input.pluginUiProjection,
         // The person pressed the button of the form they wrote it in.
         composedByPerson: isPresentedPluginSurfaceActionControl(input),
+        fromAnotherPerson: input.hostAction?.context?.contentFromAnotherPerson === true,
     });
 }
 

@@ -6,15 +6,25 @@ import { readsAccountContentV1 } from './accountReads.js';
 import { isScmHostingCredentialRpcMethod } from '../scmGitActionSpecs.js';
 import { isScmHostingOperationRootActionV1 } from '../scmHostingActionIdsV1.js';
 
+/** Why another person's work is refused this Action: it signs in at a hosting service, writes a name into a commit, or changes the Account. */
+function readOtherPersonLimitV1(actionId: ActionId, input: unknown): typeof readAccountChangeRefusalV1 | null {
+  if (isScmHostingCredentialRpcMethod(actionId) || isScmHostingOperationRootActionV1(actionId)) return readHostingAccountRefusalV1;
+  if (writesScmPersonNameV1(actionId, input)) return readCommitNameRefusalV1;
+  const { changesAccount } = getActionSpec(actionId);
+  return (typeof changesAccount === 'function' ? changesAccount(input) : changesAccount) ? readAccountChangeRefusalV1 : null;
+}
+
+/** Whether another person's work is refused this Action. */
+export function isRefusedForAnotherPersonV1(actionId: ActionId, input: unknown): boolean {
+  return readOtherPersonLimitV1(actionId, input) !== null;
+}
+
 /** The refusal another person's work gets for this Action: it would sign in at a hosting service, sign a commit, or its own `changesAccount` answer. */
 export function readActionAccountChangeRefusalV1(actionId: ActionId, input: unknown,
   context: (Parameters<typeof readAccountChangeRefusalV1>[0] & Pick<ActionExecutorContext, 'admittedWorkflowStepStart'>) | undefined): ReturnType<typeof readAccountChangeRefusalV1> {
   // The Run already fixed what this step starts with; its author, not whoever ran it, chose that.
   if (context?.admittedWorkflowStepStart === actionId) return null;
-  if (isScmHostingCredentialRpcMethod(actionId) || isScmHostingOperationRootActionV1(actionId)) return readHostingAccountRefusalV1(context);
-  if (writesScmPersonNameV1(actionId, input)) return readCommitNameRefusalV1(context);
-  const { changesAccount } = getActionSpec(actionId);
-  return (typeof changesAccount === 'function' ? changesAccount(input) : changesAccount) ? readAccountChangeRefusalV1(context) : null;
+  return readOtherPersonLimitV1(actionId, input)?.(context) ?? null;
 }
 
 /** Another person's commit from their turn: the request says which message of whom asked, the Machine opens its name. Null: this Action doesn't take one. */

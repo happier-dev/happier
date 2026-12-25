@@ -278,6 +278,8 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
     /** The mounted surface that asks showed the person the full content. */
     composedByPerson?: boolean;
+    /** Another person wrote the button that was pressed. */
+    fromAnotherPerson?: boolean;
 }>): (
     request: PluginActionCurrentIntentRequest<PluginProjectedActionV2>,
 ) => Promise<PluginActionCurrentIntentResult> {
@@ -295,7 +297,9 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
         }
         const presentation = await preparePluginActionConfirmation(input, request);
         if (!presentation) return { status: 'unavailable', code: 'plugin_action_generation_retired' };
-        const { title, message, confirmLabel, destructive } = presentation;
+        const { title, confirmLabel, destructive } = presentation;
+        const message = input.fromAnotherPerson
+            ? [t('actionConfirmation.buttonFromAnotherPerson'), presentation.message].join('\n\n') : presentation.message;
         const outcome = await interactions.confirm({
             kind: 'confirmation',
             title,

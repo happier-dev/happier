@@ -44,6 +44,19 @@ describe('useSessionBoardHostActionBindings', () => {
         await hook.unmount();
     });
 
+    it('says which presses are on an item that another person wrote', async () => {
+        storage.setState({ sessions: { 'session-a': createSessionFixture({ id: 'session-a', serverId: 'server-a', accessLevel: 'owner' }) } });
+        const execute = vi.fn(async (..._call: unknown[]) => ({ ok: true as const, result: null }));
+        const hook = await renderHook(() => useSessionBoardHostActionBindings({ serverId: 'server-a', sessionId: 'session-a',
+            enabled: true, execute, isFromAnotherPerson: itemId => itemId === 'theirs' }));
+        for (const itemId of ['theirs', 'own']) {
+            await act(async () => { hook.getCurrent()(itemId).invoke({ actionId: 'session.stop' }); });
+            await vi.waitFor(() => expect(hook.getCurrent()(itemId).pending).toBe(false));
+        }
+        expect(execute.mock.calls.map(call => (call[2] as { contentFromAnotherPerson?: true }).contentFromAnotherPerson)).toEqual([true, undefined]);
+        await hook.unmount();
+    });
+
     it('keeps Actions disabled offline and maps transport failure to the Board offline notice', async () => {
         retirePresentationNotice();
         const offline = await renderHook(() => useSessionBoardHostActionBindings({

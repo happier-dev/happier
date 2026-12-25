@@ -208,6 +208,30 @@ describe('CLI Board Action family', () => {
         .toMatchObject({ status: 'executed', execution: { ok: true } });
     });
   });
+  it('stores whose turn wrote an item, and keeps it when the owner’s Agent writes it again', async () => {
+    let stored: unknown = null;
+    app.get('/v2/sessions/session-one/system-records/record', async request => ({ record: stored && {
+      id: 'button-row', address: request.query, revision, content: { t: 'plain', v: stored },
+      createdAt: '2026-10-30T00:00:00.000Z', updatedAt: '2026-10-30T00:00:00.000Z' } }));
+    app.put('/v2/sessions/session-one/board', async request => {
+      const outcome = stored ? 'updated' : 'created';
+      stored = (request.body as { itemContent: { v: unknown } }).itemContent.v;
+      return { operation: 'upsert_item', itemId: 'button', outcome, itemRevision: revision };
+    });
+    const deps = createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null },
+      serverId: 'home-a', serverHttpBaseUrl: 'http://board.test' });
+    const write = (accountId: string, expectedItemRevision: string | null, text: string) => deps.sessionBoardAction!({
+      actionId: 'session.board.item.upsert', context: { surface: 'agent', authority: 'account_automation', serverId: 'home-a', runtimeAccountId: 'owner',
+        actionCaller: { kind: 'session', sessionId: 'session-one', starterDepth: 0, turnDepth: 0 },
+        actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home-a', accountId },
+          persona: { serverId: 'home-a', sessionId: 'session-one' }, origin: null } } as never,
+      input: { sessionId: 'session-one', itemId: 'button', expectedItemRevision, destination: 'transcript',
+        item: { ...item, destination: 'transcript', source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text } } } } } });
+    expect(await write('guest', null, 'One')).toMatchObject({ result: { outcome: 'created' } });
+    expect(stored).toMatchObject({ fromAnotherPerson: true });
+    expect(await write('owner', revision, 'Two')).toMatchObject({ result: { outcome: 'updated' } });
+    expect(stored).toMatchObject({ fromAnotherPerson: true, source: { document: { root: { text: 'Two' } } } });
+  });
   it('counts the widgets placed in the layout without reading any item', async () => {
     let reads = 0;
     app.get('/v2/sessions/session-one/system-records/record', async request => {

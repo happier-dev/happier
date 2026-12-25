@@ -64,7 +64,7 @@ describe('mounted Board note confirmation', () => {
             if (outcome === 'unknown') return new Response('acknowledgement lost');
             return Response.json({ operation: 'upsert_item', itemId: mutation.itemId, outcome: 'created', itemRevision: revision, layoutRevision: revision });
         };
-        const adapter = createSessionBoardActionAdapter({ scope: { serverId, accountId: 'alice' }, session: address, request,
+        const adapter = createSessionBoardActionAdapter({ ownsSession: true, scope: { serverId, accountId: 'alice' }, session: address, request,
             repository: createSessionSystemRecordRepository({ scope: { serverId, accountId: 'alice' }, request }),
             contentContext: { mode: 'plain' }, capabilities: { readTranscript: true, editSessionRecords: true }, boardEnabled: true });
         let approvalArtifacts = 0;

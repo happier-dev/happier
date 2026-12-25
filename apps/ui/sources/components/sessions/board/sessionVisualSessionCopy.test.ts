@@ -45,7 +45,7 @@ describe('copySessionVisualToSession', () => {
             presentUserActionConfirmation: async () => true,
             sessionBoardAction: args => {
                 const { sessionId } = SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1[args.actionId].parse(args.input);
-                return createSessionBoardActionAdapter({ scope, request, repository,
+                return createSessionBoardActionAdapter({ ownsSession: true, scope, request, repository,
                     session: { serverId: scope.serverId, sessionId: sessionId! }, contentContext: { mode: 'plain' },
                     boardEnabled: true, capabilities: { readTranscript: true, editSessionRecords: sessionId === 'session-b' },
                 })(args);

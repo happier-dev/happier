@@ -13862,7 +13862,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
         expect((await admit('another person\'s computer', 'approved')).asked).toBe(1);
     });
 
-    // A person's press on their own Board is their decision, whoever last edited the Board (Board items record no author):
+    // A person's press on their own Board is their decision, except on an item that another person wrote:
     // it follows the person's policy, so the declared `presentUserUi` exemption applies and nothing asks again. A viewer
     // pressing a Board in a Session someone else owns follows their own "HTML others can change" policy. Session HTML an
     // agent runs, and an agent caller, keep the automation policy; Actions that never ask keep working from a document.
@@ -13870,6 +13870,9 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['board_button', 'channels', 'binding/update-v1', 'runs', ''],
         ['board_button', 'scm-github', 'github/releases/draft-edit', 'runs', ''],
         ['board_button', 'channels', 'binding/read-v1', 'runs', ''],
+        // A button that another person wrote asks where their Agent would be asked.
+        ['board_button_other_person', 'channels', 'binding/update-v1', 'asks', ''],
+        ['board_button_other_person', 'channels', 'binding/read-v1', 'runs', ''],
         ['board_button_agent_caller', 'channels', 'binding/update-v1', 'asks', ''],
         ['board_button_agent_caller', 'scm-github', 'github/releases/draft-edit', 'asks', ''],
         ['board_button_viewer_off', 'channels', 'binding/update-v1', 'refused', ''],
@@ -14056,7 +14059,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             let button: ReturnType<ReturnType<typeof createSessionBoardHostActionResolver>> = null;
             const Button = () => {
                 const binding = useSessionBoardHostActionBindings({ serverId: home.id, sessionId: 'session-1', enabled: true,
-                    ...(execute ? { execute } : {}) })('item-1');
+                    isFromAnotherPerson: () => from === 'board_button_other_person', ...(execute ? { execute } : {}) })('item-1');
                 button = createSessionBoardHostActionResolver(binding)({ kind: 'action', hostAction: 'action.invoke', input: { action: identity, input } });
                 return null;
             };

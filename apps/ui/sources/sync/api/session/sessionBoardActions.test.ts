@@ -21,8 +21,8 @@ const installed = { ...item, source: { kind: 'widget', instance: {
     v: 1, id: 'status', definition: { kind: 'installed', surface: { pluginId: 'acme.widgets', localId: 'status' } }, bindings: {},
 } } } as const;
 
-function createSessionBoardActionAdapter(options: Omit<Parameters<typeof createAdapter>[0], 'repository'>) {
-    return createAdapter({ boardEnabled: true, ...options, repository: createSessionSystemRecordRepository(options) });
+function createSessionBoardActionAdapter(options: Omit<Parameters<typeof createAdapter>[0], 'repository' | 'ownsSession'> & { ownsSession?: boolean }) {
+    return createAdapter({ boardEnabled: true, ownsSession: true, ...options, repository: createSessionSystemRecordRepository(options) });
 }
 
 describe('Session Board Action adapter', () => {
@@ -85,6 +85,18 @@ describe('Session Board Action adapter', () => {
         await expect(execute({ actionId: 'session.board.get', context: {}, input: {
             sessionId: session.sessionId, itemIds: ['note'],
         } })).resolves.toMatchObject({ layout: null, items: [{ itemId: 'note', item: { destination: 'transcript' } }] });
+    });
+    it.each([[true, undefined], [false, true]] as const)('stores whose item it is when the writer owns the Session: %s', async (ownsSession, fromAnotherPerson) => {
+        const writes: { itemContent: { v: { fromAnotherPerson?: boolean } } }[] = [];
+        const execute = createSessionBoardActionAdapter({ scope, session, contentContext: { mode: 'plain' }, ownsSession,
+            capabilities: { readTranscript: true, editSessionRecords: true }, request: async (_path, init) => {
+                if (init?.method !== 'PUT') return new Response(JSON.stringify({ record: null }));
+                writes.push(JSON.parse(String(init.body)));
+                return new Response(JSON.stringify({ operation: 'upsert_item', itemId: 'note', outcome: 'created', itemRevision: revision }));
+            } });
+        await execute({ actionId: 'session.board.item.upsert', context: { surface: 'ui', authority: 'present_user' }, input: {
+            sessionId: session.sessionId, itemId: 'note', expectedItemRevision: null, item: { ...item, destination: 'transcript' } } });
+        expect(writes.map(write => write.itemContent.v.fromAnotherPerson)).toEqual([fromAnotherPerson]);
     });
     it('creates and removes a transcript visual without reading or writing Board layout', async () => {
         const writes: unknown[] = [];

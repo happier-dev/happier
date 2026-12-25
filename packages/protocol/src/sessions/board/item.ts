@@ -53,6 +53,8 @@ export const SessionSurfaceItemV1Schema = lazyZodSchema(() => z.strictObject({
   ]),
   input: zMini.optional(PluginUiLaunchInputV1Schema),
   snapshot: zMini.optional(WidgetSnapshotMetadataV1Schema),
+  /** The host that stores the item sets it: another person than the Session's owner wrote this content. */
+  fromAnotherPerson: zMini.optional(z.literal(true)),
 }).check(z.superRefine((item, context) => {
   if (item.snapshot !== undefined && (item.input !== undefined || item.source.kind !== 'declarative'
     || !WidgetSnapshotDocumentV1Schema.safeParse(item.source.document).success)) {

@@ -3277,6 +3277,7 @@ function deferActionPort<T>(create: () => T): () => T {
           request: (path, init, options) => runtime.request(path, init, options),
           contentContext: runtime.contentContext,
           boardEnabled: decision?.state === 'enabled',
+          ownsSession: access.role === 'owner',
           onMutationPrepared: (details) => {
             recoveryDetails = details;
           },

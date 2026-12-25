@@ -57,7 +57,7 @@ describe('missing-reference recovery through the real Board Actions', () => {
             return new Response(JSON.stringify({ operation: 'update_layout', outcome: 'updated', layoutRevision: nextRevision }));
         };
         const scope = { serverId: session.serverId, accountId: 'alice' };
-        const adapter = createSessionBoardActionAdapter({ scope, session, request,
+        const adapter = createSessionBoardActionAdapter({ ownsSession: true, scope, session, request,
             repository: createSessionSystemRecordRepository({ scope, request }), contentContext: { mode: 'plain' },
             capabilities: { readTranscript: true, editSessionRecords: true }, boardEnabled: true,
         });
@@ -112,7 +112,7 @@ describe('missing-reference recovery through the real Board Actions', () => {
             return new Response(JSON.stringify({ operation: 'update_layout', outcome: 'updated', layoutRevision: nextRevision }));
         };
         const scope = { serverId: session.serverId, accountId: 'alice' };
-        const adapter = createSessionBoardActionAdapter({
+        const adapter = createSessionBoardActionAdapter({ ownsSession: true,
             scope, session, request, repository: createSessionSystemRecordRepository({ scope, request }),
             contentContext: { mode: 'plain' }, capabilities: { readTranscript: true, editSessionRecords: true }, boardEnabled: true,
         });

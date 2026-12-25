@@ -3634,6 +3634,7 @@ const actionConfirmationTranslations = { ca: {
             nativeCredentialDelivery: "El lliurament natiu pot revelar la clau seleccionada al pla de control del proveïdor, separadament del testimoni de proveïment. El custodi i el proveïdor continuen sent de confiança. Les sol·licituds instal·lades eludeixen l’autorització per sol·licitud de Happier, les polítiques de contingut i de models i els límits de sol·licituds, testimonis o costos. Els filtres del proveïdor limiten la substitució de claus. No inspeccionen el JSON del model ni bloquegen les sol·licituds sense coincidència. Configura pressupostos i restriccions de claus a la passarel·la o al proveïdor. Aquí no se’n pot verificar la cobertura. Les regles poden continuar actives amb el controlador desconnectat, quan no es poden garantir canvis ni supressions. Rota o revoca la clau original per aturar-ne l’ús. Les claus ja revelades no es poden recuperar. L’atribució es basa en observacions i no autentica els membres ni serveix per imputar-los despeses. Els membres amb el mateix compte de sistema poden llegir i reutilitzar els substituts dels altres.",
         },
         requestedByAgent: 'Acció sol·licitada per l’agent de la sessió',
+        buttonFromAnotherPerson: 'Aquest botó és d’una altra persona.',
         homeTarget: ({ serverId }) => `Home: ${serverId}`,
         sessionTarget: ({ sessionId }) => `Sessió de destinació: ${sessionId}`,
         oneShotConsequence: 'L’aprovació només s’aplica a aquesta sol·licitud. No concedeix permisos futurs d’Action ni permisos natius.',

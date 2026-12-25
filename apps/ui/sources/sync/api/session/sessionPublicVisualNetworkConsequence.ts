@@ -114,7 +114,7 @@ export async function readSessionPublicVisualNetworkConsequence(options: Readonl
             try {
                 const board = createSessionBoardActionAdapter({ scope: authority.scope,
                     session: { serverId: authority.scope.serverId, sessionId: options.sessionId }, request: authority.request,
-                    repository, contentContext, capabilities: { readTranscript: true, editSessionRecords: false }, boardEnabled: false });
+                    repository, contentContext, capabilities: { readTranscript: true, editSessionRecords: false }, ownsSession: false, boardEnabled: false });
                 const policies: UiSurfaceNetworkPolicyV1[] = [];
                 let networkVisualCount = 0;
                 const referencedItems = [...items.values()];

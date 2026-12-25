@@ -3641,6 +3641,7 @@ const actionConfirmationTranslations = { it: {
             nativeCredentialDelivery: "La consegna nativa può esporre la chiave selezionata al piano di controllo del fornitore separatamente dal token di provisioning. Il custode e il fornitore restano attendibili. Le richieste installate aggirano l’autorizzazione per richiesta di Happier, i criteri su contenuto e modelli e i limiti di richieste, token o costi. I filtri del fornitore limitano la sostituzione delle chiavi. Non controllano il JSON del modello e non bloccano le richieste senza corrispondenza. Imposta budget e restrizioni delle chiavi presso il gateway o il fornitore. La copertura non è verificabile qui. Le regole installate possono funzionare con il controller offline, quando le modifiche e la rimozione non sono garantite. Ruota o revoca la chiave originale per interromperne l’uso. Le chiavi già esposte non possono essere recuperate. L’attribuzione si basa su osservazioni e non autentica i membri né consente di addebitare loro dei costi. I membri che condividono un account di sistema possono leggere e riusare i segnaposto degli altri.",
         },
         requestedByAgent: 'Azione richiesta dall’agente della sessione',
+        buttonFromAnotherPerson: 'Questo pulsante viene da un’altra persona.',
         homeTarget: ({ serverId }) => `Home: ${serverId}`,
         sessionTarget: ({ sessionId }) => `Sessione di destinazione: ${sessionId}`,
         oneShotConsequence: 'L’approvazione vale solo per questa richiesta. Non concede autorizzazioni future per Action né permessi nativi.',

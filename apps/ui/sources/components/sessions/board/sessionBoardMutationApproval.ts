@@ -15,7 +15,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
-export { isSessionBoardUpsertIntentCommitted } from './sessionBoardUpsertRecovery';
+export { isSameSessionBoardItemContent, isSessionBoardUpsertIntentCommitted } from './sessionBoardUpsertRecovery';
 
 export type SessionBoardMutationActionId = Exclude<SessionBoardActionIdV1, 'session.board.get'>;
 

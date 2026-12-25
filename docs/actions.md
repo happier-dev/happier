@@ -861,7 +861,12 @@ the viewer's own surfaces that nobody else can edit keep their ordinary policy,
 except that no document an agent wrote can answer an approval or permission
 request (see "Documents an agent wrote never answer for the person"). For the
 Session owner, Board buttons keep the ordinary policy even when others can
-edit the Session. When a button in someone else's Session names a plugin Action,
+edit the Session, except a button that another person or their Agent wrote. The
+host that stores a Board item marks it `fromAnotherPerson` when another person's
+change set its content, and only the owner's own change of that content removes
+the mark. The owner's press on such a button asks once, and says that the button
+comes from another person, for each Action whose question that person's Agent
+would get or that is refused to them. Other Actions run on the press. When a button in someone else's Session names a plugin Action,
 the viewer's setting for that exact Action applies. The generic `action.invoke`
 setting applies to buttons that name no plugin Action. The existing per-target
 Settings control and

@@ -55,6 +55,12 @@ describe('Session Board upsert acknowledgement-loss reconciliation', () => {
         expect(isSessionBoardUpsertIntentCommitted({ intent, revision: afterRevision, item: { ...item, destination: 'both', title: 'Other content' } })).toBe(false);
     });
 
+    it.each(items)('recognizes a saved $source.kind that the host marked as another person’s', (item) => {
+        const intent: SessionBoardItemUpsertInputV1 = { itemId: 'item-1', expectedItemRevision: beforeRevision, item };
+        expect(isSessionBoardUpsertIntentCommitted({ intent, revision: afterRevision,
+            item: { ...item, destination: 'board', fromAnotherPerson: true } })).toBe(true);
+    });
+
     it('refuses an invalid Action intent even when its item matches the observed row', () => {
         const item = { ...items[0], destination: 'both' as const };
         const intent: SessionBoardItemUpsertInputV1 = { itemId: '', expectedItemRevision: beforeRevision, item };

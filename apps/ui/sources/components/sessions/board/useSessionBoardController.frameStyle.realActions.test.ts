@@ -39,7 +39,7 @@ describe('Board frame styles through the real Board Actions', () => {
             if (frameStyle === 'plain' && writes === 1) return new Response('{}');
             return new Response(JSON.stringify({ operation: 'update_layout', outcome: 'updated', layoutRevision: nextRevision }));
         };
-        const adapter = createSessionBoardActionAdapter({ scope, session, request,
+        const adapter = createSessionBoardActionAdapter({ ownsSession: true, scope, session, request,
             repository: createSessionSystemRecordRepository({ scope, request }), contentContext: { mode: 'plain' },
             boardEnabled: true,
             capabilities: { readTranscript: true, editSessionRecords: true },
@@ -107,7 +107,7 @@ describe('Board frame styles through the real Board Actions', () => {
         await act(async () => { await readOnlyHook.getCurrent().run({ kind: 'item.frameStyle', itemId: 'note', frameStyle }); });
         expect(writes).toBe(2);
 
-        const readOnlyAdapter = createSessionBoardActionAdapter({ scope, session, request,
+        const readOnlyAdapter = createSessionBoardActionAdapter({ ownsSession: true, scope, session, request,
             repository: createSessionSystemRecordRepository({ scope, request }), contentContext: { mode: 'plain' },
             capabilities: { readTranscript: true, editSessionRecords: false },
         });

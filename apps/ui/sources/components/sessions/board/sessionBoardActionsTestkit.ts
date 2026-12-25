@@ -14,7 +14,7 @@ export function realBoardActions(
     session: SessionAddress = { serverId: 'home-a', sessionId: 'session-one' },
 ) {
     const scope = { serverId: session.serverId, accountId: 'alice' };
-    const adapter = createSessionBoardActionAdapter({
+    const adapter = createSessionBoardActionAdapter({ ownsSession: true,
         scope,
         session,
         request,

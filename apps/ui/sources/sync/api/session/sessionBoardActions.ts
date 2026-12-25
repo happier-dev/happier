@@ -14,8 +14,9 @@ import {
     SessionSurfaceItemDestinationV1Schema,
     SessionBoardActionFailureV1Schema,
     type SessionBoardGetResultV1, type SessionBoardItemPlacementParticipantV1,
-    type SessionBoardLayoutV1, type SessionBoardReadProjectionEntryV1,
+    type SessionBoardLayoutV1, type SessionBoardReadProjectionEntryV1, type SessionSurfaceItemV1,
 } from '@happier-dev/protocol/sessions/board';
+import { withSessionSurfaceItemPersonV1 } from '@happier-dev/protocol/sessions/board/itemFromAnotherPersonV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type {
@@ -57,6 +58,8 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
     contentContext: SessionStoredContentContext | null;
     capabilities: SessionBoardGetResultV1['capabilities'];
     boardEnabled?: boolean;
+    /** Whether this Account owns the Session: what somebody else writes here is marked as theirs. */
+    ownsSession: boolean;
     /** Retain the exact sealed request before dispatch for post-dispatch scope-retirement recovery. */
     onMutationPrepared?: (details: ReturnType<typeof createSessionBoardOutcomeUnknownFailureV1>['details']) => void;
     /** Observe the canonical HTTP issue boundary; preparation alone is not dispatch. */
@@ -289,9 +292,11 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
             });
         }
         let itemDestination = args.destination;
+        let previous: SessionSurfaceItemV1 | null = null;
         if (current.status === 'ok') {
             const opened = await open(current.value, { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: args.itemId }, SessionSurfaceItemV1StoredSchema);
             if (opened.status !== 'ready') return createSessionBoardFailureV1(opened.status);
+            previous = opened.value;
             itemDestination = opened.value.destination;
             if (!isSessionSurfaceItemSourceCompatible(opened.value, { ...authoredItem, destination: itemDestination })) return createSessionBoardFailureV1('session_board_source_conflict');
         }
@@ -309,7 +314,9 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
             if (!edited.ok) return createSessionBoardFailureV1(edited.error);
             layout = edited.layout;
         }
-        const item = { ...authoredItem, destination: SessionSurfaceItemDestinationV1Schema.parse(itemDestination) };
+        const item = withSessionSurfaceItemPersonV1({
+            item: { ...authoredItem, destination: SessionSurfaceItemDestinationV1Schema.parse(itemDestination) }, previous,
+            context: { ...context, runtimeAccountId: options.scope.accountId }, ownsSession: options.ownsSession });
         const itemContent = await sealSessionStoredContent(options.contentContext, item);
         if (itemContent.status !== 'ready') return createSessionBoardFailureV1(itemContent.status);
         const layoutContent = layout ? await sealSessionStoredContent(options.contentContext, layout) : null;

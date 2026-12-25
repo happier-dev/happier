@@ -1,6 +1,7 @@
 import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
+import { isRefusedForAnotherPersonV1 } from './executor/accountChangeRefusal.js';
 import { isOwnWorkflowStartV1, isOwnWorkflowStepV1 } from './invocationAuthority.js';
 import { matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRoundBindingV1.js';
 import { publishesReviewDecisionV1 } from '../reviews/comments/v1.js';
@@ -103,7 +104,7 @@ export function consumeApprovedEnvironmentApprovalScopeV1(
 type ApprovalInvocationContext = Pick<ActionExecutorContext,
   'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
   | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'
-  | 'mountedHostedUiEffect' | 'sideChatUiRouteV1' | 'actionRequestAttributionV1' | 'runtimeAccountId' | 'typedTerminalCommand'>;
+  | 'mountedHostedUiEffect' | 'sideChatUiRouteV1' | 'actionRequestAttributionV1' | 'runtimeAccountId' | 'typedTerminalCommand' | 'contentFromAnotherPerson'>;
 
 /**
  * Who already said yes to this call. `named_token`: it is made with a token that names this Action, or the Action whose
@@ -652,6 +653,20 @@ function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRouti
     || readExplicitActionApprovalPreferenceV1(actionId, args.settings, args.context, args.approvalScope) !== false || credentialRequiresApproval));
 }
 
+/** The owner pressed a button that another person wrote: it asks where that person's own Agent would be asked or refused. */
+function asksForAnotherPersonsButton(args: ResolveActionApprovalRoutingArgs, settings: ActionsSettingsV1 | null | undefined): boolean {
+  const actionId = args.profileActionId ?? args.actionId;
+  if (args.context?.contentFromAnotherPerson !== true
+    || args.profileActionId === undefined && delegatesApprovalClassificationToResolvedAction(args.actionId)) return false;
+  const builtIn = asBuiltInActionId(actionId);
+  const spec = builtIn === null ? null : getActionSpec(builtIn);
+  // What no Agent can call at all has no question of its own to copy.
+  return builtIn !== null && isRefusedForAnotherPersonV1(builtIn, args.input)
+    || spec?.safety === 'danger' && spec.surfaces.agent !== true
+    || isApprovalRequiredByActionsSettings(actionId, settings ?? { v: 1, actions: {} }, { surface: 'agent', authority: 'account_automation' },
+      args.defaultSafety, args.defaultConfirmation, args.input, undefined, undefined, undefined, args.approvalScope);
+}
+
 export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingArgs): ActionApprovalRoutingDecision {
   const policy = args.spec.approvalPolicy;
   const approvalControl = policy?.control === true;
@@ -748,6 +763,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && (args.requiredByPolicy === true || args.childReviewRequired || profileControlRequired
       || args.externalRequesterPolicy?.approvalRequired === true || explicitPreference === true
       // A legacy marker answers only the default; exact admitted consent answers Ask above.
+      || args.context?.presentUserConfirmation?.actionId !== args.actionId && asksForAnotherPersonsButton(args, settings)
       || explicitPreference !== false && args.context?.presentUserConfirmation?.actionId !== args.actionId
       && (args.defaultUiConfirmation ?? policy?.uiConfirmationForInput?.(args.input)
         ?? (policy?.uiConfirmation === 'policy'

@@ -50,6 +50,7 @@ vi.mock('./SessionBoardControllerProvider', () => ({
                         kind: 'ready',
                         item: {
                             itemId: 'item-1',
+                            fromAnotherPerson: true,
                             source: { kind: 'widget', instance: { v: 1, id: 'instance-1', definition: { kind: 'installed', surface: { pluginId: 'acme.board', localId: 'status' } }, bindings: {} } },
                         },
                     },
@@ -145,6 +146,8 @@ describe('SessionBoardPane placement composition', () => {
             />,
         );
 
+        const isFromAnotherPerson = harness.hostActionInput?.isFromAnotherPerson as (itemId: string) => boolean;
+        expect([isFromAnotherPerson('item-1'), isFromAnotherPerson('missing')]).toEqual([true, false]);
         expect(harness.hostActionInput).toEqual(expect.objectContaining({
             serverId: harness.homeId,
             sessionId: 'session-1',

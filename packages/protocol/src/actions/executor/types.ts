@@ -761,6 +761,9 @@ export type ActionExecutorContext = Readonly<{
   /** Host-stamped when a document an agent wrote chose this Action and its input, even if a person clicked inside it.
    * It only refuses approval decisions and never grants anything. Not Action/RPC input. */
   agentAuthoredContent?: true;
+  /** Host-stamped with `agentAuthoredContent` on the owner's press in a document that another person wrote. What their
+   * Agent would be asked for, or refused, takes the owner's answer first. Not Action/RPC input. */
+  contentFromAnotherPerson?: true;
   /** Exact dependency census retained from this host's reviewed Delete click; never Action input or execution authority. */
   reviewedMachineReferences?: import('../../machines/machineReferenceCensusV1.js').MachineReferenceCensusV1;
   /** Host-private custody restored only from a validated, human-approved native review. */

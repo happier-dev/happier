@@ -14,7 +14,7 @@ type Execute = (
     actionId: ActionId,
     input: unknown,
     context: Readonly<{ serverId: string; defaultSessionId: string; surface: 'ui'; agentAuthoredContent: true;
-        callerSurface?: 'foreign_session_html' }>,
+        contentFromAnotherPerson?: true; callerSurface?: 'foreign_session_html' }>,
 ) => Promise<ActionExecuteResult>;
 
 /**
@@ -26,6 +26,8 @@ export function useSessionBoardHostActionBindings(input: Readonly<{
     serverId: string | null;
     sessionId: string;
     enabled: boolean;
+    /** Another person than the Session's owner wrote this item. */
+    isFromAnotherPerson?: (itemId: string) => boolean;
     execute?: Execute;
 }>): (itemId: string) => SessionBoardHostActionBinding {
     const execute = React.useMemo<Execute>(() => input.execute ?? (async (actionId, actionInput, context) => {
@@ -57,7 +59,8 @@ export function useSessionBoardHostActionBindings(input: Readonly<{
                     surface: 'ui',
                     // The document chose this Action and its input; the click alone cannot answer an approval.
                     agentAuthoredContent: true,
-                    ...(ownedRef.current ? {} : { callerSurface: 'foreign_session_html' as const }),
+                    ...(!ownedRef.current ? { callerSurface: 'foreign_session_html' as const }
+                        : latest.current.isFromAnotherPerson?.(itemId) ? { contentFromAnotherPerson: true as const } : {}),
                 }).then((result) => {
                     if (result.ok) return;
                     publishPresentationNotice({
