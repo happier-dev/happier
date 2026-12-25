@@ -359,7 +359,7 @@ function createHappierMcpToolRuntime(
   });
   const sessionActionSettings = createSessionActionSettingsView(actionSettingsProvider,
     () => client.getMetadataSnapshot?.(), toolSurface, client.readCodingPromptBehavior);
-  const readActionsSettings = () => (toolSurface === 'voice' ? sessionActionSettings : actionSettingsProvider).getActionsSettings();
+  const readActionsSettings = sessionActionSettings.getActionsSettings;
   const readAgentStartPolicy = async (signal?: AbortSignal) => {
     if (credentials) return { sessionAgentSpawnPolicyV1: actionSettingsProvider.getAccountSettings?.()?.sessionAgentSpawnPolicyV1 };
     const executionSignal = readExecutionSignal();

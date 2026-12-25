@@ -15,6 +15,8 @@ import {
   buildSessionApprovalConsentsHeaderV1,
   SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1,
 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { refreshActiveApprovalProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -44,7 +46,8 @@ async function withRunnerPluginHost(
     host: Readonly<{
       actionId: string;
       seedRows: (boundSessionId: string, mode: 'allowed' | 'ask_first') => void;
-      call: (sessionId: string, readOnly?: true) => Promise<Outcome>;
+      seedProfile: (profileId: string, row: object) => Promise<void>;
+      call: (sessionId: string, approvalProfileId?: string) => Promise<Outcome>;
     }>,
   ) => Promise<void>,
 ) {
@@ -112,12 +115,21 @@ async function withRunnerPluginHost(
           }),
         );
       },
-      call: async (sessionId, readOnly) => {
+      seedProfile: async (profileId, row) => {
+        const profile = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+          profile: { name: 'Plugin work', actions: { [actionId]: row } } });
+        authored.artifacts.seed(profileId, encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(profile)),
+          encodePlainArtifactStoredContent({ body: JSON.stringify(profile) }));
+        // A Session loads its profiles before its first tool list.
+        await runWithServerHttpBaseUrl(serverUrl, () => refreshActiveApprovalProfileCatalog({ credentials }));
+      },
+      call: async (sessionId, approvalProfileId) => {
+        const readOnly = approvalProfileId === 'builtin:read_only';
         const turn = new AbortController();
         const client = Object.assign(
           createMutableApiSessionClientFixture({
             sessionId,
-            metadata: { ...createTestMetadata(), ...(readOnly ? { approvalProfileId: 'builtin:read_only' } : {}) },
+            metadata: { ...createTestMetadata(), ...(approvalProfileId ? { approvalProfileId } : {}) },
             overrides: {
               getServerBinding: () => ({ serverId, serverUrl }),
               getServerFeaturesSnapshot: () => ({
@@ -237,10 +249,20 @@ it('applies the calling Session\'s "Allowed" over the Account "Ask first", and o
   );
 });
 
+it("runs an Action the Account has Off when the Session's own approval profile turns it On", async () => {
+  await withRunnerPluginHost(normalizeActionsSettingsV1({ v: 1,
+    actions: { 'acme.account-actions/actions/echo': { disabledSurfaces: ['agent'] } } }), async host => {
+    const profileId = '00000000-0000-4000-8000-000000000022';
+    await host.seedProfile(profileId, { disabledSurfaces: [] });
+    expect(await host.call('account-off')).toBe('refused');
+    expect(await host.call('profile-on', profileId)).toBe('ran');
+  });
+});
+
 it('runs a direct metadata tool and refuses an undeclared plugin Action under a Read-only Session', async () => {
   await withRunnerPluginHost(normalizeActionsSettingsV1({ v: 1 }), async host => {
     expect(await host.call('read-only-session-control')).toBe('ran');
     host.seedRows('read-only-session', 'allowed');
-    expect(await host.call('read-only-session', true)).toBe('refused');
+    expect(await host.call('read-only-session', 'builtin:read_only')).toBe('refused');
   });
 });
