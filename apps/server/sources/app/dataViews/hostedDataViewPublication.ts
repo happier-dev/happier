@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { Prisma } from '@prisma/client';
 import { computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
@@ -172,17 +173,15 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
     });
 }
 
-type PersistedSourceRef = Awaited<ReturnType<typeof db.dataView.findUniqueOrThrow>>['sourceRef'];
-
-function withoutHostedSavedQueryConsentMetadata(sourceRef: PersistedSourceRef) {
+function withoutHostedSavedQueryConsentMetadata(sourceRef: Prisma.JsonValue) {
     if (!sourceRef || typeof sourceRef !== 'object' || Array.isArray(sourceRef)) return sourceRef;
     const { [hostedSavedQueryPublicationKey]: _consentMetadata, ...withoutConsentMetadata } = sourceRef;
     return withoutConsentMetadata;
 }
 
-function publicHostedDataViewSourceRef(sourceRef: PersistedSourceRef) {
+function publicHostedDataViewSourceRef(sourceRef: Prisma.JsonValue) {
     const recordedSource = withoutHostedSavedQueryConsentMetadata(sourceRef);
-    if (!recordedSource || typeof recordedSource !== 'object' || !('deliveryBinding' in recordedSource)) return recordedSource;
+    if (!recordedSource || typeof recordedSource !== 'object' || Array.isArray(recordedSource) || !('deliveryBinding' in recordedSource)) return recordedSource;
     const { deliveryBinding: _deliveryBinding, deliveryIntent: _deliveryIntent, ...publicSourceRef } = recordedSource;
     return publicSourceRef;
 }
