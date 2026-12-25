@@ -83,7 +83,8 @@ export async function navigateToSession(sessionId: string, opts: NavigateToSessi
     // same-Home opens retain the caller's tab and its local history.
     const router = crossedHome ? rootRouter : owner.router;
     // The destination renders at transition priority; its first transcript read leaves now.
-    sync.onSessionOpenRequested(normalizedSessionId);
+    // While the Home is unresolved, that read is the route's.
+    if (targetServerId) sync.onSessionOpenRequested(normalizedSessionId, targetServerId);
     await router.navigate(buildScopedSessionRouteHref({
         sessionId: normalizedSessionId,
         serverId: targetServerId || null,

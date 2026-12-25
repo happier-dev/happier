@@ -4379,9 +4379,14 @@ class Sync {
          * catch-up policy reads again only for a newer known seq (`decideMessageCatchUpPolicy`).
          * A transcript already in memory is left to the visibility path.
          */
-        onSessionOpenRequested = (sessionId: string) => {
+        onSessionOpenRequested = (sessionId: string, serverId?: string) => {
             if (this.embedSessionScope) return;
-            if (storage.getState().sessionMessages[sessionId]?.isLoaded === true) return;
+            const state = storage.getState();
+            // This read goes to the held Session's Home, or to the active one for a row not held yet.
+            // When that isn't the Home being opened, the route's own read fetches the transcript.
+            const readsFrom = state.sessions[sessionId]?.serverId ?? getActiveServerSnapshot().serverId;
+            if (serverId && !areServerProfileIdentifiersEquivalent(readsFrom, serverId)) return;
+            if (state.sessionMessages[sessionId]?.isLoaded === true) return;
             this.ensureInitialSessionMessages(sessionId);
         };
 

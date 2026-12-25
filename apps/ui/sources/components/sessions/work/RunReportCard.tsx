@@ -81,8 +81,8 @@ export function RunReportCard(
     sessionMessages: [sessionId],
   });
   React.useEffect(() => {
-    if (sameHome && !loaded) sync.onSessionOpenRequested(sessionId);
-  }, [loaded, sameHome, sessionId]);
+    if (sameHome && !loaded) sync.onSessionOpenRequested(sessionId, props.serverId);
+  }, [loaded, sameHome, sessionId, props.serverId]);
   if (!report) return <>{props.fallback ?? null}</>;
   return (
     <AppSessionTranscriptSourceProvider

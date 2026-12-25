@@ -34,6 +34,7 @@ let otherHome: Awaited<ReturnType<typeof import('@/sync/domains/server/serverPro
 let navigate: Navigate;
 let NavigationProbe: React.FC;
 let telemetryEnabled = false;
+let readSession: ((...args: Parameters<typeof import('@/utils/system/runtimeFetch').runtimeFetch>) => Promise<Response | null | undefined>) | undefined;
 let rollbackOtherHomeCredentials: (() => Promise<boolean>) | undefined;
 
 beforeEach(async () => {
@@ -49,11 +50,13 @@ beforeEach(async () => {
     // Two real saved Homes share this synthetic plain Account. HTTP is the
     // external boundary; connection selection and Account admission remain real.
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-    setRuntimeFetch(async (url) => {
+    setRuntimeFetch(async (url, init) => {
         const request = new URL(String(url));
         if (!['https://session-pane.test', otherHome.serverUrl].includes(request.origin)) {
             throw new Error('Unexpected navigation test origin');
         }
+        const sessionResponse = await readSession?.(url, init);
+        if (sessionResponse) return sessionResponse;
         const json = (value: unknown) => new Response(JSON.stringify(value));
         if (request.pathname === '/v1/auth/ping') return json({});
         if (request.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
@@ -70,6 +73,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    readSession = undefined;
     vi.restoreAllMocks();
     await rollbackOtherHomeCredentials?.();
     rollbackOtherHomeCredentials = undefined;
@@ -227,20 +231,66 @@ describe('useNavigateToSession (multi-server)', () => {
         } finally { release(); await navigation; routerNavigate.mockReset(); await settleSwitches(); }
     });
 
-    it('keeps the exact target recovery route after an active-Home switch fails', async () => {
+    it('keeps the exact target recovery route without fetching another Home’s same-id transcript', async () => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const credentials = await TokenStorage.getCredentialsForServerUrl('https://session-pane.test');
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url) => {
-            if (url === otherHome.serverUrl) throw new Error('credential storage unavailable');
-            return credentials;
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+        const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { sync } = await import('@/sync/sync');
+        const focusedUrl = 'https://session-pane.test';
+        const sessionId = 'same-session';
+        const targetCredentials = { token: createAccountTokenForTests('navigation-account-b') };
+        expect(await TokenStorage.setCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id }, targetCredentials)).toBe(true);
+        seedPreferredHome(sessionId, runtime.serverId);
+        storage.setState({ ordinarySessionListMembershipByServerId: {
+            ...storage.getState().ordinarySessionListMembershipByServerId,
+            [otherHome.id]: [sessionId],
+        } });
+        const transcriptReads: string[] = [];
+        readSession = createSessionReadBatchFetchBoundary(async (input, init) => {
+            const url = new URL(String(input));
+            const isTarget = url.origin === otherHome.serverUrl;
+            const serverId = isTarget ? otherHome.id : runtime.serverId;
+            const transcriptPath = '/v1/sessions/' + sessionId + '/messages';
+            if (url.pathname === transcriptPath) transcriptReads.push(url.origin);
+            const token = isTarget ? targetCredentials.token : runtime.credentials.token;
+            if (new Headers(init?.headers).get('authorization') !== 'Bearer ' + token) return;
+            if (url.pathname === '/v2/sessions/' + sessionId) {
+                return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, serverId })));
+            }
+            if (url.pathname !== transcriptPath) return;
+            return Response.json({ messages: [{
+                id: isTarget ? 'message-b' : 'message-a', seq: 1, localId: null, createdAt: 1, updatedAt: 1,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: isTarget ? 'Transcript B' : 'Transcript A' } } },
+            }], hasMore: false, nextBeforeSeq: null });
         });
+        expect(await sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false, includeTurnsProjection: false,
+        })).toMatchObject({ kind: 'available', serverId: runtime.serverId });
+        const setItem = browser.window.Storage.prototype.setItem;
+        vi.spyOn(browser.window.Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+            if (this === browser.window.sessionStorage && key === 'activeServerId' && value === otherHome.id) {
+                throw new Error('tab storage unavailable');
+            }
+            setItem.call(this, key, value);
+        });
+
         await renderProbe();
-        await act(async () => { await navigate('same-session', { serverId: otherHome.id }); });
-        await settleSwitches();
+        await act(async () => { await navigate(sessionId, { serverId: otherHome.id }); });
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         expect(getActiveServerSnapshot().serverId).toBe(runtime.serverId);
-        expectRoute('/session/same-session?serverId=' + otherHome.id);
+        expectRoute('/session/' + sessionId + '?serverId=' + otherHome.id);
         expect(routerNavigate).toHaveBeenCalledTimes(1);
+
+        expect(await sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId: otherHome.id, awaitMessageHydration: true, includeTurnsProjection: false,
+        })).toMatchObject({ kind: 'available', serverId: otherHome.id });
+        expect(transcriptReads).toEqual([otherHome.serverUrl]);
+        const transcript = storage.getState().sessionMessages[sessionId];
+        expect(transcript?.messageIdsOldestFirst.map(id => transcript.messagesById[id])).toEqual([
+            expect.objectContaining({ kind: 'user-text', text: 'Transcript B' }),
+        ]);
+        expect(getActiveServerSnapshot().serverUrl).toBe(focusedUrl);
     });
 
     it('selects a saved target Home when serverId is provided', async () => {

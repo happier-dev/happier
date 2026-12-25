@@ -138,7 +138,7 @@ const LeavingSessionPreview = React.memo(function LeavingSessionPreview({ sessio
         fireAndForget((async () => {
             const { sync } = await import('@/sync/sync');
             const result = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, hydrateMessages: false });
-            if (result.kind === 'available') sync.onSessionOpenRequested(sessionId);
+            if (result.kind === 'available') sync.onSessionOpenRequested(sessionId, serverId);
         })(), { tag: 'KeepOrLetGoSheet.hydratePreview' });
     }, [loaded, serverId, sessionId]);
     return <KeepOrLetGoPreviewLine text={quote} testID={`keep-or-let-go-preview-${sessionId}`} />;
