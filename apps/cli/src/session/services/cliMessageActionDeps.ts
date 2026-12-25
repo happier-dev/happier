@@ -635,6 +635,7 @@ export function createCliMessageActionDeps(
       const workflowLocalId = workflow ? deriveWorkflowSessionInputLocalIdV2(workflow) : undefined;
       const protectedInputAdmission = pluginInputAdmission ?? causalSessionInputAdmission ?? workflowInputAdmission;
       const replyCredentials = params.credentials;
+      const sentAtMs = Date.now();
       let resolvedSendSessionTarget: import('@/session/services/sendSessionMessage').ResolvedSessionTransportTarget | undefined;
       const settleCanonicalReply = async (sent: Extract<SendSessionMessageResult, { ok: true }>, admission: SessionMessageSendResultV1) => {
         if ((reply !== 'wait' && reply !== 'return') || (admission.status !== 'accepted' && admission.status !== 'alreadyAccepted')) return admission;
@@ -742,7 +743,13 @@ export function createCliMessageActionDeps(
           if (outcome.kind === 'failed') {
             return projectTurnFailureSettlement(outcome, admission.localId);
           }
-          return { status: 'replied', localId: admission.localId, outcome,
+          const outsideText = outcome.kind === 'terminal_no_result' && recipient?.kind !== 'execution_run'
+            && resolvedSendSessionTarget?.rawSession.currentStorageState === 'machine_only'
+            ? await import('@/session/services/readOutsideReplyText').then(({ readOutsideReplyText }) => readOutsideReplyText({
+              token: replyCredentials.token, target: resolvedSendSessionTarget!, localId: admission.localId, sentAtMs,
+              ...(observationSignal ? { signal: observationSignal } : {}) })) : null;
+          return { status: 'replied', localId: admission.localId,
+            outcome: outsideText === null ? outcome : { kind: 'answer', text: outsideText },
             ...(observed.inputMessageRef ? { inputMessageRef: observed.inputMessageRef } : {}) };
         } catch {
           return await failObservation(observationSignal?.aborted ? 'cancelled' : 'session_reply_unavailable');

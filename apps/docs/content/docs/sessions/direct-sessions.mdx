@@ -53,7 +53,7 @@ In 0.3 development, **Direct** works with Claude, Codex and OpenCode. Choose it 
 - **On a computer someone shared with you:** only the running session can show you the conversation. While it is stopped, Happier keeps showing what you already have open; anything else appears again after your next message starts the session. If you lose access to that computer, you can't start it yourself. If its owner lets agents run as a separate user there, New Session offers you only **Happier**.
 - **Not in the cloud:** a cloud or temporary computer goes away, and the conversation with it. New Session offers **Happier** there.
 - **Saved defaults:** a saved **Direct** default counts again. Where **Direct** isn't available, New Session starts the session as **Happier** and says so before you send. A preset's saved **Direct** works the same when the CLI, a workflow or an agent starts it. A start that asks for **Direct** itself, such as `--transcript-storage direct`, is refused there instead.
-- **When another agent asks:** an agent that sends a direct session a message and waits for the reply learns that the turn ended, but not what the reply said. The reply stays on the computer.
+- **When another agent asks:** an agent that sends a direct session a message and waits for the reply gets it from the running session, with Claude, Codex and OpenCode. Your Home doesn't store it. If the session can't be read at that moment, the agent learns only that the turn ended.
 - **After a stop:** send a message and Happier starts the agent again. There is nothing to take over.
 
 ## Delete the messages released 0.2 stored on your Home

@@ -120,6 +120,8 @@ describe('a Session whose conversation is kept outside the Home', () => {
         });
         const [answer] = await Promise.all([cli(`send-${step}`, ['session', 'send', sessionId, words, ...(waits ? ['--wait', '--timeout', '180'] : []), '--json']), settled]);
         expect(answer.ok, JSON.stringify(answer)).toBe(true);
+        // The sender gets what the Agent said, from the computer: the Home holds none of it.
+        if (waits) expect(JSON.stringify(answer), JSON.stringify(answer)).toMatch(/"outcome":\{"kind":"answer","text":"[^"]/);
         expect(facts()).toMatchObject({ state: 'machine_only', turn: 'completed', issue: null, waiting: 0, rows: before.rows, seq: before.seq });
         expect(await delivered(words)).toBe(1);
         const segments = live.getEvents().filter(event => event.kind === 'ephemeral' && event.at >= from && event.payload.sessionId === sessionId

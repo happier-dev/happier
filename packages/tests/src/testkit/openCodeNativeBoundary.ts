@@ -14,6 +14,8 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   echo?: boolean;
   /** With `echo`: a message containing `words` is answered after `ms`. */
   slowAnswer?: { words: string; ms: number };
+  /** With `echo`: a message containing `words` makes the Agent ask this question and answer with the chosen option. */
+  asks?: { words: string; question: string; options: readonly string[] };
   /** Keeps the conversations in a file across restarts, as `echo` does. */
   keepConversations?: boolean;
 }): Promise<void> {
@@ -34,9 +36,17 @@ const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
 const echo = ${options?.echo === true};
 const keeps = echo || ${options?.keepConversations === true};
 const store = new URL('./native-opencode-store.json', import.meta.url);
-const sessions = new Map(keeps && existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : []);
+const sessions = new Map();
+// Conversations this process is writing to. As with OpenCode's database, every process sees what another one kept.
+const writing = new Map();
+const load = () => {
+  if (!keeps || !existsSync(store)) return;
+  for (const [id, kept] of JSON.parse(readFileSync(store, 'utf8'))) if (!writing.get(id)) sessions.set(id, kept);
+};
+load();
 const save = () => {
   if (!keeps) return;
+  load();
   const next = new URL('./native-opencode-store.' + process.pid + '.json', import.meta.url);
   writeFileSync(next, JSON.stringify([...sessions]));
   renameSync(next, store);
@@ -56,6 +66,27 @@ const nativeModelId = declaredModel?.slice(nativeModelSeparator + 1);
 const providerCredentialKeys = ${JSON.stringify(OPENCODE_PROVIDER_OWNED_ENV_KEYS.filter(key => key !== OPENCODE_CONFIG_CONTENT_ENV_KEY))};
 const expandEnvironment = value => value?.replace(/\{env:([^}]+)\}/g, (_match, key) => process.env[key] ?? '');
 const slowAnswer = ${JSON.stringify(options?.slowAnswer ?? null)};
+const asks = ${JSON.stringify(options?.asks ?? null)};
+const questions = new Map();
+// As OpenCode does: its question tool runs in the conversation until somebody answers.
+const ask = async (sessionID, opened) => {
+  const input = { questions: [{ question: asks.question, header: 'Choice', options: asks.options.map(label => ({ label, description: 'Use ' + label })) }] };
+  const start = Date.now();
+  const part = { id: 'prt_' + randomUUID(), sessionID, messageID: opened.info.id, type: 'tool', tool: 'question', callID: 'call_' + randomUUID(),
+    state: { status: 'running', input, time: { start } } };
+  const tell = () => { save(); publish('message.part.updated', { part }); };
+  opened.parts.push(part);
+  publish('message.updated', { info: opened.info });
+  tell();
+  const request = { id: 'que_' + randomUUID(), sessionID, questions: input.questions, tool: { messageID: opened.info.id, callID: part.callID } };
+  const answers = await new Promise(resolve => {
+    questions.set(request.id, { request, resolve });
+    publish('question.asked', request);
+  });
+  part.state = { status: 'completed', input, output: 'Answered', title: 'Asked 1 question', metadata: { answers }, time: { start, end: Date.now() } };
+  tell();
+  return { providerId: 'fixture', model: 'echo', text: 'Chosen ' + (answers[0]?.[0] ?? 'nothing') };
+};
 const vendorReply = async (input, requestedModel) => {
   if (slowAnswer && input.includes(slowAnswer.words)) await new Promise(resolve => setTimeout(resolve, slowAnswer.ms));
   if (echo) return { providerId: 'fixture', model: 'echo', text: 'Answer to ' + input };
@@ -89,6 +120,7 @@ const vendorReply = async (input, requestedModel) => {
 };
 createServer(async (request, response) => {
   const path = new URL(request.url, 'http://localhost').pathname;
+  if (path.startsWith('/session')) load();
   const reply = (value, status = 200) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
   const payload = async () => {
     let body = '';
@@ -130,7 +162,18 @@ createServer(async (request, response) => {
   if (path === '/session') return reply([...sessions.values()].map(item => item.session));
   if (path === '/mcp' && request.method === 'POST') return reply({ [(await payload()).name]: { status: 'connected' } });
   if (path.endsWith('/disconnect') || path.endsWith('/abort')) return reply(true);
-  if (['/agent', '/command', '/skill', '/permission', '/question'].includes(path)) return reply([]);
+  if (path === '/question') return reply([...questions.values()].map(open => open.request));
+  if (['/agent', '/command', '/skill', '/permission'].includes(path)) return reply([]);
+  const [, questionId, decision] = /^\/question\/([^/]+)\/(reply|reject)$/.exec(path) ?? [];
+  if (questionId) {
+    const open = questions.get(questionId);
+    if (!open) return reply({}, 404);
+    const answers = decision === 'reply' ? (await payload()).answers : [];
+    questions.delete(questionId);
+    publish(decision === 'reply' ? 'question.replied' : 'question.rejected', { sessionID: open.request.sessionID, requestID: questionId, answers });
+    open.resolve(answers);
+    return reply(true);
+  }
   const [, sessionId, operation] = /^\/session\/([^/]+)(?:\/([^/]+))?$/.exec(path) ?? [];
   const active = sessions.get(sessionId);
   if (!active) return reply({}, 404);
@@ -138,6 +181,7 @@ createServer(async (request, response) => {
   if (operation === 'todo' || operation === 'children') return reply([]);
   if (operation === 'message' && request.method === 'GET') return reply(active.messages);
   if (operation !== 'message') return reply({}, 404);
+  writing.set(sessionId, (writing.get(sessionId) ?? 0) + 1);
   const prompt = await payload();
   const text = prompt.parts.filter(part => part.type === 'text').map(part => part.text).join('\n');
   // As OpenCode does: the question and the still empty answer are in the conversation from the start.
@@ -161,6 +205,7 @@ createServer(async (request, response) => {
       && (rateLimitedPrompt === null || text.includes(rateLimitedPrompt));
     const answer = rateLimited
       ? { providerId: nativeProviderId, model: nativeModelId, text: '' }
+      : opened && asks && text.includes(asks.words) ? await ask(sessionId, opened)
       : await vendorReply(text, prompt.model);
     const { info } = opened ?? begin(answer.providerId, answer.model);
     const { id: messageId, parentID: userId } = info;
@@ -171,7 +216,7 @@ createServer(async (request, response) => {
       mode: 'build', path: { cwd: process.cwd(), root: process.cwd() }, cost: 0,
       tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
       ...(rateLimited ? { error } : { finish: 'stop' }) },
-      parts: rateLimited ? [] : [{ id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: messageId, type: 'text', text: answer.text }] };
+      parts: rateLimited ? [] : [...(opened?.parts ?? []), { id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: messageId, type: 'text', text: answer.text }] };
     active.messages[active.messages.findIndex(message => message.info.id === messageId)] = assistant;
     save();
     if (echo) {
@@ -179,7 +224,7 @@ createServer(async (request, response) => {
       save();
       publish('message.updated', { info: active.messages.find(message => message.info.id === userId).info });
       publish('message.updated', { info: { ...assistant.info, finish: undefined, time: { created: info.time.created } } });
-      publish('message.part.updated', { part: assistant.parts[0] });
+      publish('message.part.updated', { part: assistant.parts.at(-1) });
       publish('message.updated', { info: assistant.info });
       publish('session.idle', { sessionID: sessionId });
     }
@@ -196,6 +241,8 @@ createServer(async (request, response) => {
       : error.message === 'fetch failed' ? 'fetch_failed' : 'provider_response_unavailable';
     appendFileSync(new URL('./native-opencode-failures.log', import.meta.url), reason + '\n');
     return reply({ error: error.message }, 502);
+  } finally {
+    writing.set(sessionId, writing.get(sessionId) - 1);
   }
 }).listen(port, '127.0.0.1');
 `);

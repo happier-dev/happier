@@ -65,6 +65,8 @@ export type SessionPendingSendToolOutcomeV1 = z.infer<typeof SessionPendingSendT
 /** Authorized inline projection; text never enters original-input progress. */
 export const SessionMessageReplyResolvedOutcomeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('answer'), text: z.string(), messageRef: SessionMessageRefV1Schema }),
+  // The Session's messages stay with its Agent, so there is no stored message to point at.
+  z.strictObject({ kind: z.literal('answer'), text: z.string() }),
   z.strictObject({ kind: z.literal('answer'), publicationRef: CoordinationMessageRefV1Schema }),
   z.strictObject({ kind: z.literal('cancelled'), partialText: z.string(), messageRef: SessionMessageRefV1Schema }),
   // The accepted turn's typed cause; persisted reply custody stays code-only.
