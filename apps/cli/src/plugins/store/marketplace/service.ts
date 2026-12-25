@@ -1,7 +1,7 @@
 import { MarketplaceIndexQueryResultV1Schema } from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
 import type { MarketplaceIndexQueryResultV1, MarketplaceIndexSourceKindV1 } from '@happier-dev/protocol';
 import { PUBLIC_NPM_REGISTRY_ORIGIN_V1 } from '@happier-dev/protocol/marketplace/communityNpmDiscoveryV1';
-import { RegistryFetchErrorV1, registryMarketplaceSourceV1, registrySourceSupportsKindV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
+import { RegistryFetchErrorV1, registryMarketplaceSourceV1, registrySourceSupportsKindV1, type RegistrySourceDescriptorV1, type RegistrySourceStatusV1 } from '@happier-dev/protocol/registries';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { readStoredCredentials } from '@/persistence';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
@@ -133,6 +133,25 @@ type ExactMarketplaceQueryResult =
   | Readonly<{ ok: true; source: MarketplaceIndexSourceConfig; result: MarketplaceIndexQueryResultV1 }>
   | Readonly<{ ok: false; code: 'install_unavailable' | 'source_changed'; message: string }>;
 
+/** The person's reason why one listing could not be read from its source. */
+function marketplaceListingFailureMessage(status: RegistrySourceStatusV1 | null, source: string, listing: string): string {
+  switch (status?.state) {
+    // One state covers both an unreadable catalog and a listing or version it does not have.
+    case 'invalid_source':
+    case 'not_found': return `${source} has no readable listing for ${listing}.`;
+    case 'unreachable': return `${source} could not be reached. Try again later.`;
+    case 'rate_limited': return `${source} received too many requests. Try again ${status.retryAt === undefined ? 'in a moment'
+      : `after ${new Date(status.retryAt).toLocaleTimeString()}`}.`;
+    case 'auth_failed': return `${source} refused the sign-in. Check the sign-in for this marketplace source.`;
+    case 'github_account_required': return `${source} needs a connected GitHub account.`;
+    case 'restricted': return status.reason;
+    case 'needs_machine': return `${source} can only be read by a connected computer.`;
+    case 'machine_update_required': return `${source} can only be read after Happier is updated on this computer.`;
+    case 'newer_format': return `${source} uses a newer format. Update Happier to read it.`;
+    default: return 'The exact marketplace source facts are currently unavailable.';
+  }
+}
+
 export function createMarketplaceIndexService(params?: Readonly<{
   happyHomeDir?: string;
   registryHost?: MarketplaceRegistryHostV1;
@@ -162,23 +181,34 @@ export function createMarketplaceIndexService(params?: Readonly<{
       const sourceId = exact.sourceId.trim(), pluginId = exact.pluginId.trim();
       if (!sourceId || !pluginId) return { ok: false, code: 'install_unavailable',
         message: 'An Account marketplace source identity and plugin ID are required.' };
+      const listingName = exact.version === undefined ? pluginId : `${pluginId} ${exact.version}`;
+      let sourceTitle: string | null = null;
+      const refuse = (status: RegistrySourceStatusV1 | null): ExactMarketplaceQueryResult => ({ ok: false, code: 'install_unavailable',
+        // Without a title the Account's own list of sources did not name this one, or could not be read.
+        message: sourceTitle !== null ? marketplaceListingFailureMessage(status, sourceTitle, listingName)
+          : status?.state === 'invalid_source' ? 'This marketplace source is not set up for this Account.'
+            : 'The marketplace sources of this Account could not be read. Try again later.' });
       try {
         return await (await registryHost()).withSource(sourceId, async (descriptor, fetchRequest): Promise<ExactMarketplaceQueryResult> => {
+          sourceTitle = descriptor.title;
           const source = projectMarketplaceInstallSource(descriptor);
           if (!source) return { ok: false, code: 'install_unavailable', message: 'No Account marketplace source is configured for this Install and trust action.' };
+          if (!source.enabled) return { ok: false, code: 'install_unavailable', message: `The marketplace source ${source.title} is turned off.` };
           const kind = registrySourceSupportsKindV1(source.registrySource, 'plugin') ? 'plugin' : 'agent';
           let itemId = source.origin === 'community-npm' ? exact.packageName : pluginId;
           // Plugin-id-only callers discover the package through the same
           // admitted source. Clicked listings already carry the exact package.
           if (!itemId) {
             const listed = await fetchRequest({ op: 'list', kind, query: pluginId });
+            if (listed.op === 'error') return refuse(listed.status);
             itemId = listed.op === 'list' ? listed.page.items.find(item => item.pluginListing?.pluginId === pluginId)?.itemId : undefined;
           }
           if (!itemId) return { ok: false, code: 'install_unavailable', message: 'No exact marketplace package was found.' };
           const acquired = await fetchRequest({ op: 'read', kind, itemId,
             ...(exact.version !== undefined ? { version: exact.version } : {}) });
+          if (acquired.op === 'error') return refuse(acquired.status);
           if (acquired.op !== 'read' || acquired.item.payload.kind !== 'plugin' || !('listing' in acquired.item.payload)) {
-            return { ok: false, code: 'install_unavailable', message: 'The exact marketplace source facts are currently unavailable.' };
+            return refuse(null);
           }
           const profileState = await registryProfiles.snapshot().catch(() => ({ revision: -1, profiles: [] }));
           const { listing, source: listingSource } = acquired.item.payload;
@@ -194,7 +224,7 @@ export function createMarketplaceIndexService(params?: Readonly<{
             }, profileState.profiles, source)],
           }) };
         });
-      } catch { return { ok: false, code: 'install_unavailable', message: 'The exact marketplace source facts are currently unavailable.' }; }
+      } catch (error) { return refuse(error instanceof RegistryFetchErrorV1 ? error.status : null); }
     },
   };
 }

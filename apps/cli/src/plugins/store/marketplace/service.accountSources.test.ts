@@ -156,6 +156,27 @@ describe('Account marketplace sources and exact install seam', () => {
         .resolves.toMatchObject({ ok: false, code: 'registry_profile_required' });
     } finally { Object.assign(configuration, { organizationPolicy: installedPolicy }); }
   });
+  it('says why a listing cannot be read', async () => {
+    const home = await createTempDir('happier-marketplace-reason-'); homes.push(home);
+    const service = createMarketplaceIndexService({ happyHomeDir: home });
+    const reason = async (answer: () => undici.Response, version?: string) => {
+      vi.mocked(undici.fetch).mockImplementation(async () => answer());
+      const exact = await service.queryExactListing({ sourceId, pluginId: 'acme.plugin', ...(version ? { version } : {}) });
+      if (exact.ok) throw new Error('Expected a refusal');
+      expect(exact.code).toBe('install_unavailable');
+      return exact.message;
+    };
+    const listed = () => new undici.Response(JSON.stringify(catalog()));
+    accountSources([]);
+    expect(await reason(listed)).toMatch(/not set up/);
+    accountSources([{ enabled: false }]);
+    expect(await reason(listed)).toMatch(/turned off/);
+    accountSources([{ enabled: true }]);
+    expect(await reason(listed, '9.9.9')).toMatch(/acme\.plugin 9\.9\.9/);
+    expect(await reason(() => new undici.Response(null, { status: 503 }), '1.0.0')).toMatch(/could not be reached/);
+    expect(await reason(() => new undici.Response(null, { status: 429 }), '1.0.0')).toMatch(/too many requests/);
+    expect(await reason(() => new undici.Response(null, { status: 401 }), '1.0.0')).toMatch(/sign-in/);
+  });
   it('admits a source once per lookup and observes removal on the next lookup', async () => {
     const home = await createTempDir('happier-marketplace-account-race-u3-'); homes.push(home);
     accountSources([{ enabled: true }]);
