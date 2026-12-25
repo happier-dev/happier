@@ -40,13 +40,14 @@ import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deploymen
 import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
+import { usesManagedControllerExternalActionCodecV1, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
     type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { joinExternalActionInvocationContentV1, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
@@ -182,6 +183,8 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             invocation?: ExternalActionRequesterInvocationV1;
             /** The same verified Home binding exposed by the required-invocation boundary. */
             authorization?: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
+            /** The rows of the one Sync link the request names, brought by an encrypted person's own device. */
+            workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
             envelope: ExternalActionRequestEnvelope;
             requestId?: string;
             /** Actual network headers, for policy assertions at the HTTP boundary. */
@@ -387,12 +390,15 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             const binding = { serverIdentityId: params.serverIdentityId, accountId: params.accountId,
                 authentication: { kind: 'account' as const, tokenEpoch: params.tokenEpoch },
                 actionId: params.actionId, target };
-            const controllerCodec = requesterOperationRead
+            // Another person's computer opens these requests with its own key only, e.g. a change to a Sync link.
+            const usesControllerCodec = requesterOperationRead || (params.encryption !== undefined && request?.executionAuthorization !== undefined
+                && !request.executionAuthorization.invocationTransportKey && usesManagedControllerExternalActionCodecV1(request.executionAuthorization.binding));
+            const controllerCodec = usesControllerCodec
                 ? openManagedControllerActionCodecV1({ authorization: request?.executionAuthorization,
                     machineId: machine.id, installationId: machine.installationId!, serverIdentityId: params.serverIdentityId,
                     installationPrivateKey: installation.privateKey, includeInvocation: true })
                 : null;
-            const material = requesterOperationRead ? controllerCodec?.material
+            const material = usesControllerCodec ? controllerCodec?.material
                 // An encrypted guest seals its request under a one-request key only this installation can open.
                 : request?.executionAuthorization?.invocationTransportKey ? openExternalActionInvocationTransportKeyV1({
                     authorization: request.executionAuthorization, machineId: machine.id, installationId: machine.installationId!,
@@ -404,9 +410,10 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             if (input === undefined) throw new Error('Invalid encrypted external Action fixture request');
             const requestHeaders = new Headers(init?.headers);
             let result: unknown;
-            if (params.requesterInvocation === 'optional' && requesterOperationRead) {
+            if (params.requesterInvocation === 'optional' && usesControllerCodec) {
                 if (!controllerCodec || !request?.executionAuthorization) throw new Error('Invalid requester operation carrier');
                 result = await params.execute(input, { target: machineTarget, invocation: controllerCodec.invocation,
+                    ...(controllerCodec.workspaceSyncRows ? { workspaceSyncRows: controllerCodec.workspaceSyncRows } : {}),
                     authorization: request.executionAuthorization, envelope, requestId: envelope.requestId,
                     signal: init?.signal, requestHeaders });
             } else if (params.requesterInvocation === 'optional' && !request?.executionAuthorization?.requesterAccountContext) {

@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto';
-import { createProjectServiceDeclarationTargetIdV1, isLocalServiceActionConfirmationNonceV1,
+import { isLocalServiceActionConfirmationNonceV1,
     LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { ProjectServiceRelocateInputV1Schema, type ProjectServiceRelocateInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
+import { ProjectServiceRelocateInputV1Schema, projectServiceMoveInspectionInput, projectServiceMoveSnapshotInput,
+    projectServiceMoveStartInput, projectServiceMoveStatusInput, projectServiceMoveStopInput, type ProjectServiceRelocateInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
+import type { ProjectServiceMoveChildActionId } from '@happier-dev/protocol/workspaces/projectServiceRelocationCoordinatorV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { ProjectDefinitionInspectInputSchema, ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
@@ -15,48 +16,10 @@ import type { StoredCredentials } from '@/persistence';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readWorkspaceSyncWorkerTargetSnapshot, resolveWorkspaceSyncWorkerTarget } from '@/workspaces/sync/workspaceSyncPreparation';
 
-/** One producer for the operands reviewed at SOURCE and later executed by Move. */
-export function projectServiceMoveStatusInput(request: ProjectServiceRelocateInputV1, machineId: string) {
-    return { workspace: request.workspace, destination: { kind: 'machine' as const, machineId }, purpose: 'service-start' as const };
-}
-
-export function projectServiceMoveSnapshotInput(request: ProjectServiceRelocateInputV1, workspace: WorkspaceRefV1) {
-    return { machineId: request.currentTarget.machineId, projection: 'managed_bindings' as const,
-        scope: 'workspace' as const, workspaceRoot: workspace.rootPath };
-}
-
-export function projectServiceMoveStopInput(request: ProjectServiceRelocateInputV1) {
-    // Parent ids permit 2,000 characters; native control ids permit 256.
-    return { requestId: createHash('sha256').update(request.requestId).digest('hex'),
-        action: 'stop_managed' as const, force: false, target: request.currentTarget };
-}
-
-export function projectServiceMoveInspectionInput(workspace: WorkspaceRefV1, reviewSetupConsent?: true) {
-    return { workspace: workspaceAddressFromRefV1(workspace), read: { kind: 'setup' as const },
-        ...(reviewSetupConsent ? { reviewSetupConsent } : {}) };
-}
-
-export function projectServiceMoveStartInput(request: ProjectServiceRelocateInputV1, destination: WorkspaceRefV1) {
-    const selection = request.currentTarget.declaration!.selection;
-    return { machineId: destination.machineId,
-        targetId: createProjectServiceDeclarationTargetIdV1(destination, selection), workspaceId: destination.id,
-        workspace: { serverId: destination.serverId, machineId: destination.machineId,
-            workspaceId: destination.id, rootPath: destination.rootPath },
-        declaration: { workspaceRefId: destination.id, selection },
-        ...(request.setupReview ? { setupReview: request.setupReview } : {}),
-        choice: request.destination.kind === 'primary' ? { kind: 'primary' as const }
-            : { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: destination.machineId } } };
-}
+export { projectServiceMoveInspectionInput, projectServiceMoveSnapshotInput, projectServiceMoveStartInput,
+    projectServiceMoveStatusInput, projectServiceMoveStopInput };
 
 type ProjectServiceMoveChild = HostReviewedChildrenPlanV1['children'][number];
-
-export type ProjectServiceMoveChildActionId =
-    | 'localServices.launcher.snapshot'
-    | 'localServices.launcher.start'
-    | 'localServices.actions.stopManaged'
-    | 'projects.service.placement.set'
-    | 'projects.worker.status'
-    | 'projects.inspect';
 
 function projectServiceMoveChildInputSchema(action: ProjectServiceMoveChildActionId) {
     switch (action) {

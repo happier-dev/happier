@@ -618,6 +618,15 @@ describe('Service Runs on through the placement and relocation Actions', () => {
       expect(h.screen.getTextContent()).not.toContain('projectServices.moveRefused');
     } finally { await h.screen.unmount(); }
   });
+  it('says that the service stopped, and why it did not start on the other machine', async () => {
+    const h = await setup({ running: true, onMove: () => {}, moveReply: { ok: false, errorCode: 'native_check_unavailable',
+      error: 'native_check_unavailable', details: { serviceStopped: true } } });
+    try {
+      await h.choose('hz-build-1');
+      await vi.waitFor(() => expect(h.screen.getTextContent()).toContain('projectServices.moveFailedStopped'));
+      expect(h.screen.getTextContent()).toContain('errors.machineNativeCheckUnavailable');
+    } finally { await h.screen.unmount(); }
+  });
   it('SV-C08 presents a thrown typed relocation failure without foreign prose in Details', async () => {
     const addressed = createFrontDoorRuntimeActionExecutor();
     const failure = Object.assign(new Error('foreign relocation diagnostic prose'), { code: 'native_check_unavailable',
@@ -1310,9 +1319,12 @@ describe('Service Runs on through the placement and relocation Actions', () => {
         workspace: { serverId: h.serverId, machineId: 'devbox', workspaceId: 'checkout', rootPath: '/src/happier' },
         declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'server' } } },
       ...(state === 'new-native-lifetime' ? { progress: { kind: 'phase', phase: 'stopped', label: 'Service stopped' } } : {}),
-      error: { errorCode: 'project_setup_consent_required', error: 'Review destination setup with projects.prepare' } });
+      error: { errorCode: 'native_check_unavailable', error: 'The other machine could not check it' } });
     await act(async () => publishActionOperationObservation({ serverId: h.serverId, machineId: 'devbox', observation: 'available', snapshots: [operation] }));
-    if (state === 'before-stop') await vi.waitFor(() => expect(h.screen.getTextContent()).toContain('projectServices.moveRefused'));
+    if (state === 'before-stop') await vi.waitFor(() => {
+      expect(h.screen.getTextContent()).toContain('projectServices.moveRefused');
+      expect(h.screen.getTextContent()).toContain('errors.machineNativeCheckUnavailable');
+    });
     else await vi.waitFor(() => expect(h.screen.findByTestId('placement.move.inspect')).toBeNull());
     expect(h.screen.findByTestId('service-row-status-running')).toBeTruthy();
     expect(h.runsOn().props.disabled).toBe(false);

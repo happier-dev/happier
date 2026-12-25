@@ -11,7 +11,7 @@ import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLaunch
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { parseLocalServiceDomainActionRpcRequest, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import type { RuntimeActionExecute, RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
-import { ProjectServiceRelocateInputV1Schema, ProjectServiceRelocateResultV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
+import { ProjectServiceRelocateInputV1Schema, ProjectServiceRelocateResultV1Schema, type ProjectServiceRelocateInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
@@ -76,6 +76,8 @@ export type CreateLocalServicesRuntimeActionExecutorInput = Readonly<{
     catalogBinding?: Readonly<{ lifetime: ServerAccountScopeLifetime; credentialKey: string }>;
     executeOnMachine?: RuntimeActionExecute;
     isForeignMachine?: (machineId: string) => boolean;
+    /** Null when a computer hosts this Move, as it does everywhere but on somebody else's with an encrypted Account. */
+    moveServiceFromDevice?: (move: ProjectServiceRelocateInputV1, context: RuntimeActionExecuteArgs['context']) => Promise<unknown>;
     resolveMachineId?: (args: RuntimeActionExecuteArgs) => string | null | undefined;
     readWorkspaceRefs?: () => Readonly<{ serverId: string; accountId: string; refs: readonly WorkspaceRefV1[] }> | null;
     request?: LocalServiceInventorySnapshotRequest
@@ -363,7 +365,7 @@ export function createLocalServicesRuntimeActionExecutor(
                 return refuse('target_unavailable');
             }
             if (!input.executeOnMachine) return disabledResult('local_services_runtime_action_unbacked');
-            const result = await input.executeOnMachine({ ...args, input: request, context: {
+            const result = await input.moveServiceFromDevice?.(request, args.context) ?? await input.executeOnMachine({ ...args, input: request, context: {
                 ...args.context,
                 externalActionTarget: target ?? { kind: 'machine', machineId: sourceMachineId },
             } });

@@ -5827,6 +5827,15 @@ Approval replay retains the exact original envelope only while needed; terminal
 settlement removes it through the existing approval owner. Package and loaded
 Move validation remain integration obligations, not a release claim.
 
+An encrypted person's Move that touches another person's Machine runs in their App
+(`moveServiceFromDevice`), because no Machine can read the links between their
+folders. The App saves the place, then sends the Stop, the copy and the Start that
+exist already, each as its own signed request with only that Machine's folder rows.
+Both roads use one coordinator, `createProjectServiceRelocation` in Protocol. A
+failure after Stop carries `details.serviceStopped`, and the page then offers Start.
+Leaving the page ends a Move only before Stop. Closing the App between Stop and
+Start leaves the service stopped; Start repairs it.
+
 Development UI launcher snapshot Actions carry the requested Workspace scope and
 root through the existing client and scoped subscription store. A qualified Start
 receipt updates that request's Workspace feed, not another Workspace on the same

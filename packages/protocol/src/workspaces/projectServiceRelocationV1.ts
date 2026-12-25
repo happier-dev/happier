@@ -15,6 +15,9 @@ import { ProjectDefinitionInspectInputSchema } from '../actions/projectDefinitio
 import { ProjectSetupReviewV1Schema } from '../actions/projectSetupConsentFailure.js';
 import { PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 } from '../actions/actionIds.js';
 import type { HostReviewedParentV1 } from '../actions/executor/deploymentRoleChild.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { workspaceAddressFromRefV1 } from './workspaceRefResolutionV1.js';
+import type { WorkspaceRefV1 } from './workspaceRefV1.js';
 
 /** Reuses Local Services' exact managed identity; input never establishes control authority. */
 export const ProjectServiceRelocateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProjectServicePlacementGetV1Schema, {
@@ -31,6 +34,39 @@ export const ProjectServiceRelocateInputV1Schema = lazyZodSchema(() => (<T exten
   setupReview: z.optional(ProjectSetupReviewV1Schema),
 })));
 export type ProjectServiceRelocateInputV1 = z.infer<typeof ProjectServiceRelocateInputV1Schema>;
+
+/** One producer for the operands reviewed at SOURCE and later executed by Move. */
+export function projectServiceMoveStatusInput(request: ProjectServiceRelocateInputV1, machineId: string) {
+  return { workspace: request.workspace, destination: { kind: 'machine' as const, machineId }, purpose: 'service-start' as const };
+}
+
+export function projectServiceMoveSnapshotInput(request: ProjectServiceRelocateInputV1, workspace: WorkspaceRefV1) {
+  return { machineId: request.currentTarget.machineId, projection: 'managed_bindings' as const,
+    scope: 'workspace' as const, workspaceRoot: workspace.rootPath };
+}
+
+export function projectServiceMoveStopInput(request: ProjectServiceRelocateInputV1) {
+  // Parent ids permit 2,000 characters; native control ids permit 256.
+  return { requestId: computeSha256HexDigest(request.requestId),
+    action: 'stop_managed' as const, force: false, target: request.currentTarget };
+}
+
+export function projectServiceMoveInspectionInput(workspace: WorkspaceRefV1, reviewSetupConsent?: true) {
+  return { workspace: workspaceAddressFromRefV1(workspace), read: { kind: 'setup' as const },
+    ...(reviewSetupConsent ? { reviewSetupConsent } : {}) };
+}
+
+export function projectServiceMoveStartInput(request: ProjectServiceRelocateInputV1, destination: WorkspaceRefV1) {
+  const selection = request.currentTarget.declaration!.selection;
+  return { machineId: destination.machineId,
+    targetId: createProjectServiceDeclarationTargetIdV1(destination, selection), workspaceId: destination.id,
+    workspace: { serverId: destination.serverId, machineId: destination.machineId,
+      workspaceId: destination.id, rootPath: destination.rootPath },
+    declaration: { workspaceRefId: destination.id, selection },
+    ...(request.setupReview ? { setupReview: request.setupReview } : {}),
+    choice: request.destination.kind === 'primary' ? { kind: 'primary' as const }
+      : { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: destination.machineId } } };
+}
 
 /** The private issuer retains the schema-admitted operand in its generic JSON parent projection. */
 export function readProjectServiceMoveFromAdmittedRootV1(parent: HostReviewedParentV1 | null): ProjectServiceRelocateInputV1 | null {

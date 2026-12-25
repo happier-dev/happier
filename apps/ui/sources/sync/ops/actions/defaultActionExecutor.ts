@@ -1166,7 +1166,11 @@ function deferActionPort<T>(create: () => T): () => T {
     localServices: { ...opts?.runtimeActions?.localServices,
       ...(accountContext ? { catalogBinding: { lifetime: accountContext.accountLifetime,
         credentialKey: resolveAuthCredentialsScopeKey(accountContext.credentials) },
-        isForeignMachine: (machineId: string) => isUiAccountActionForeignMachine(accountContext, machineId) } : {}),
+        isForeignMachine: (machineId: string) => isUiAccountActionForeignMachine(accountContext, machineId),
+        moveServiceFromDevice: async (move, context) => {
+          const device = await import('./moveServiceFromDevice');
+          return await device.movesServiceFromDevice(accountContext, move, context) ? device.moveServiceFromDevice(accountContext, move, context) : null;
+        } } : {}),
     },
   }, accountContext?.accountLifetime, async (args) => {
     if ((isComputerRuntimeActionId(args.actionId) || Object.hasOwn(LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION, args.actionId)
@@ -6978,6 +6982,11 @@ function deferActionPort<T>(create: () => T): () => T {
       && actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== SESSION_ROLLBACK_ACTION_ID_V1) return null;
     if (isMachineOwnedAdmissionAction(actionId, input, context)) {
       if (isAnsweredByLiveSession(actionId, input, context)) return null;
+      if (actionId === PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 && accountContext) {
+        const move = ProjectServiceRelocateInputV1Schema.safeParse(input);
+        const { movesServiceFromDevice } = await import('./moveServiceFromDevice');
+        if (move.success && await movesServiceFromDevice(accountContext, move.data, context)) return null;
+      }
       // A start on another person's Machine is confirmed here first (P03 12-10 Option 1): the core review
       // carries the requester disclosure, and only the confirmed relay mints and seals requester material.
       if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return context;

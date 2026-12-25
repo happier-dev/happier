@@ -10,7 +10,7 @@ import type {
   ProjectServicePlacementGetResultV1,
   ProjectServicePlacementV1,
 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
-import { readLocalServiceActionOutcome, readLocalServiceFailureOutcome, describeLocalServiceActionFailure } from '@/components/sessions/localServices/localServiceActionOutcome';
+import { readLocalServiceActionOutcome, readLocalServiceFailureOutcome, describeLocalServiceActionFailure, type LocalServiceActionOutcome } from '@/components/sessions/localServices/localServiceActionOutcome';
 import { executeServiceRelocationAction, type ServiceRelocationOutcome } from './serviceRelocationAction';
 import { ProjectServicePlacementObservationProvider, useProjectServicePlacementObservation, useProjectServicePlacementValueObservation } from './projectServicePlacementObservation';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -426,6 +426,8 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
   const toName = pendingMachineId
     ? (pendingMachineFacts.name ?? pendingMachineId)
     : pendingLabel.name ?? (pendingDestination?.kind === 'primary' ? sourceName : '');
+  const operationFailure = operationError ? describeLocalServiceActionFailure({ reasonCode: operationError.errorCode,
+    failure: { ...operationError, ok: false } }) : null;
   const operationBanner = move?.phase === 'operation' ? (
     <AttentionBanner
       testID={`${testID}.move.operation`}
@@ -443,9 +445,10 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
       description={!terminal && !outcomeUncertain && !(stop?.pending || stop?.stopRequested)
         && observation.progressText !== t('projectServices.moving', { service: props.serviceName, to: toName })
         && observation.progressText !== t('projectServices.moveUnknown')
-        ? observation.progressText ?? undefined : undefined}
-      details={operationError ? describeLocalServiceActionFailure({ reasonCode: operationError.errorCode,
-        failure: { ...operationError, ok: false } }).details : undefined}
+        ? observation.progressText ?? undefined
+        // A Move that ended before or after the Stop says why.
+        : operationState === 'failed' && !outcomeUncertain && (stoppedBeforeStart || observation.failedBeforeStop) ? operationFailure?.body : undefined}
+      details={operationFailure?.details}
       action={{ label: t('projectServices.inspect'), testID: `${testID}.move.inspect`,
         onPress: () => openActionOperationDetail({ serverId: props.source.serverId, operationId: move.operationId }) }}
       secondaryAction={stoppedBeforeStart ? { label: t('common.retry'), testID: `${testID}.move.retry`,
@@ -586,6 +589,16 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
     }
   }
 
+  function showMoveFailure(outcome: LocalServiceActionOutcome, code: string | null) {
+    const known = outcome.kind === 'failed' || outcome.kind === 'outcome_unknown' ? outcome : { reasonCode: 'action_outcome_unknown' };
+    const failure = describeLocalServiceActionFailure(known);
+    const details = 'failure' in known ? known.failure?.details : undefined;
+    const stopped = details !== null && typeof details === 'object' && 'serviceStopped' in details && details.serviceStopped === true;
+    setMove({ phase: 'refused', details: failure.details, ...(code ? { code } : {}),
+      ...(stopped ? { text: t('projectServices.moveFailedStopped'), description: failure.body } : { text: failure.body }) });
+    if (stopped) refresh();
+  }
+
   async function confirmMove(destination: ProjectExecutionChoiceV1, selectedMachineId: string, setupReview?: ProjectSetupReviewV1, confirmed?: true) {
     if (!actual || !placement.canMove || !portable || !binding?.isCurrent() || observation.requestPending) return;
     if (!ready) {
@@ -618,18 +631,12 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
         refresh();
         return;
       }
-      const outcome = readLocalServiceActionOutcome(result);
-      const failure = describeLocalServiceActionFailure(outcome.kind === 'failed' || outcome.kind === 'outcome_unknown'
-        ? outcome : { reasonCode: 'action_outcome_unknown' });
-      setMove({ phase: 'refused', text: failure.body, details: failure.details,
-        ...('reasonCode' in result ? { code: result.reasonCode } : 'errorCode' in result ? { code: result.errorCode } : {}) });
+      showMoveFailure(readLocalServiceActionOutcome(result),
+        'reasonCode' in result ? result.reasonCode : 'errorCode' in result ? result.errorCode : null);
     } catch (error) {
       if (!binding.isCurrent()) return;
       const outcome = readLocalServiceFailureOutcome(error);
-      const failure = describeLocalServiceActionFailure(outcome.kind === 'failed' || outcome.kind === 'outcome_unknown'
-        ? outcome : { reasonCode: 'action_outcome_unknown' });
-      setMove({ phase: 'refused', text: failure.body, details: failure.details,
-        ...(outcome.kind !== 'cancelled' && outcome.reasonCode ? { code: outcome.reasonCode } : {}) });
+      showMoveFailure(outcome, outcome.kind === 'cancelled' ? null : outcome.reasonCode);
     }
   }
 
