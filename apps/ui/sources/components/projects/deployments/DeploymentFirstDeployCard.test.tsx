@@ -425,7 +425,11 @@ describe('Deploy an app hand-off card (R10)', () => {
     }
   });
 
-  it('provider-side build after push shows the provider build runCaption (f-e7)', async () => {
+  it.each([
+    { sourceMethod: 'gitIntegration' as const, caption: 'Pushed to Vercel. Vercel builds it on its side; each push to main deploys again.' },
+    // An upload sends this version only: no push reaches the platform by itself.
+    { sourceMethod: 'upload' as const, caption: 'Pushed to Vercel. Vercel builds it on its side.' },
+  ])('provider-side build after push shows the provider build runCaption (f-e7) ($sourceMethod)', async ({ sourceMethod, caption }) => {
     const header = createDeploymentReceiptHeaderV1({
       id: 'running-provider',
       state: 'running',
@@ -436,7 +440,7 @@ describe('Deploy an app hand-off card (R10)', () => {
       deployment: { ...base.deployment, ...header, contentArtifactId: 'running-provider-content' },
       content: {
         sourceIntent,
-        sourceMethod: 'upload',
+        sourceMethod,
         machines: [],
         images: [],
         machineResults: [],
@@ -477,7 +481,8 @@ describe('Deploy an app hand-off card (R10)', () => {
         );
       });
       const text = screen.getTextContent();
-      expect(text).toContain('Pushed to Vercel. Vercel builds it on its side; each push to main deploys again.');
+      expect(text).toContain(caption);
+      if (sourceMethod === 'upload') expect(text).not.toContain('deploys again');
       expect(text).toContain('Open on Vercel');
       expect(screen.findByTestId('newApp.deploy.live.openProvider')).not.toBeNull();
       // Fix 6: 4-step platform strip (Push / Build on Vercel / Promote / Route).

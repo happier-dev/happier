@@ -292,7 +292,8 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     if (isProviderBuild && props.platformTitle) {
       const providerUrl = platformObs?.urls?.[0] ?? null;
       return {
-        text: subject.what
+        // Only a platform that reads the repository itself deploys again on a push.
+        text: subject.what && runningReceipt?.content?.sourceMethod !== 'upload'
           ? t('projects.deployments.receipt.providerBuildCaption', { platform: props.platformTitle, branch: subject.what })
           : t('newApp.deploy.liveProviderBuildCaption', { platform: props.platformTitle }),
         ...(providerUrl ? {
