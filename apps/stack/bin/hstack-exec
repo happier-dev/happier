@@ -8,6 +8,7 @@
 #   hstack-exec --script=NAME [ARG...]                                          `pnpm run NAME` in this package
 #
 # A run on a worker that names its tests, or runs a patch, gets 8 GB of memory, any other 16. --large gives it 16 too.
+# --queue-first takes the next place on a worker before all runs of its size that wait without it.
 # --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
@@ -17,7 +18,7 @@
 say() { printf '[hstack-exec] %s\n' "$*" >&2; }
 
 parse() {
-  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large=''
+  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
   root=$(cd "$root/../../.." && pwd -P) || exit 1
   # Until the exact-tree runner and the Stack builds are converted, their options still go to the old launcher.
@@ -38,13 +39,14 @@ parse() {
         patches="$patches$one
 " base=${base:-HEAD} ;;
       --large) large=1 ;;
+      --queue-first) first=1 ;;
       --workers=?*) config=${1#--workers=} ;;
       --cwd=?*) cwd=${1#--cwd=} ;;
       --env=?*=*) one=${1#--env=}; export "${one?}"; env_names="$env_names ${one%%=*}" ;;
       --repo=?*) root=$(cd "${1#--repo=}" && pwd -P) || exit 1; cwd=${cwd:-.} ;;
       --script=?*) script=${1#--script=}; shift; [ "${1-}" != -- ] || shift; break ;;
       --local|--local-reason=*) local=1 ;;
-      --allow-target|--queue-first|--required-tools=*) ;;
+      --allow-target|--required-tools=*) ;;
       -*) say "unknown option $1; the command goes after --"; exit 64 ;;
       *) break ;;
     esac
@@ -265,6 +267,13 @@ default_places() { # size
 # What has to be free, in GB, before a run starts.
 needed_memory() { [ "$1" = small ] && echo 12 || echo 24; }
 
+# A run with --queue-first leaves a mark at each try. While the mark is fresh, the others leave it the next place.
+gives_way() { # size
+  mark=$HOME/.happier-stack/run/places/$1.first
+  if [ -n "$first" ]; then touch "$mark"; return 1; fi
+  [ -n "$(find "$mark" -mmin -0.5 2>/dev/null)" ]
+}
+
 # Prints how much room this worker has when it can take a run now: a place, enough memory, 15 GB of disk. The worker with
 # the highest number gets the run. It is the free memory in GB, or four times the disk above those 15 GB if that is less:
 # a run takes up to 3 GB of disk where it takes 12 GB of memory. When it cannot take one, it prints the reason.
@@ -277,6 +286,7 @@ probe_worker() { # caller size docker|- places
   memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB of memory free, needs $(needed_memory "$2")"; return; }
   [ "$3" = - ] || docker info >/dev/null 2>&1 || { echo 'Docker does not answer, a journey test needs it'; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
+  if gives_way "$2"; then echo 'a run with --queue-first is next'; return; fi
   for place in $(seq "${4:-$(default_places "$2")}"); do
     if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then
       room=$(( (disk - 15) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
@@ -313,7 +323,7 @@ serve() { # checkout-id folder wait size places command...
   said=''
   while :; do
     memory=$(memory_gb MemAvailable)
-    if [ "${memory:-$needed}" -ge "$needed" ]; then
+    if ! gives_way "$size" && [ "${memory:-$needed}" -ge "$needed" ]; then
       for place in $(seq "$places"); do
         place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
         # Counted at once, so that runs that start together see each other; what is kept for this one doesn't count against it.
@@ -328,6 +338,7 @@ serve() { # checkout-id folder wait size places command...
     # At the end of the input, read returns at once; the exit code differs between versions of bash.
     said=1 before=$SECONDS; read -r -t 3 _; [ $((SECONDS - before)) -ge 2 ] || exit 1
   done
+  [ -z "$first" ] || rm -f "places/$size.first"
   exec 6>"$mirror/lock"; lock 6
   # The caller names every file with a mark of its content. It has to send those whose mark differs from what was
   # sent last, and those that are no longer here as they were left.
@@ -465,7 +476,7 @@ run_there() {
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard link_modules lock free_disk_mb disk_left_mb memory_gb default_places needed_memory probe_worker list_files list_mirror names run_scoped build_native serve)
+  functions=$(declare -f say discard link_modules lock free_disk_mb disk_left_mb memory_gb default_places needed_memory gives_way probe_worker list_files list_mirror names run_scoped build_native serve)
   while :; do
     # name, ssh host, ssh config, places for large and for small runs, PATH, and whether it takes part in the automatic choice. Read again at each
     # try: a worker may be taken off the list while a run waits.
@@ -506,7 +517,7 @@ run_there() {
 # What every script on a worker starts with.
 prelude() {
   [ "$path" = - ] || printf 'export PATH=%q\n' "$path:/usr/bin:/bin"
-  printf 'export PATH="$HOME/.local/bin:$PATH"\n'
+  printf 'export PATH="$HOME/.local/bin:$PATH" first=%s\n' "$first"
   # The pnpm set up for this worker comes first: the one of the system may be a dead link.
   printf 'for bin in "$HOME"/.happier/dev-targets/%q{,/*}/cache/pnpm-toolchain/bin; do [ ! -x "$bin/pnpm" ] || PATH=$bin:$PATH; done\n' "$name"
   printf '%s\n' "$functions"

@@ -389,6 +389,24 @@ test('a named test that needs more memory than a small run gets a large place wi
   assert.equal(place('--large'), 'large');
 });
 
+test('a run with --queue-first gets the next place, also before one that asks more often', { skip, timeout: 60_000 }, async t => {
+  const { start, worker } = checkout(t);
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  const holder = spawn('flock', ['-F', join(worker, '.happier-stack/run/places/large-1'), 'sleep', '50'], { stdio: 'ignore' });
+  t.after(() => holder.kill());
+  const order = [];
+  const runs = [['--worker', '--queue-first', '--', 'echo', 'first'], ['--target=w', '--', 'echo', 'other']].map(options => {
+    const child = start(...options);
+    t.after(() => child.kill());
+    child.stdout.on('data', data => order.push(String(data).trim()));
+    return new Promise(resolve => child.once('close', resolve));
+  });
+  await sleep(4000);
+  holder.kill();
+  assert.deepEqual(await Promise.all(runs), [0, 0]);
+  assert.deepEqual(order, ['first', 'other']);
+});
+
 test('a worker keeps disk free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
   const { base, start, run } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
