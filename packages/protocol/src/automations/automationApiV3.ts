@@ -1554,7 +1554,7 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
   }
   const snapshot = value.workflowSnapshot;
   const restricted = value.restrictedRunGrant;
-  if (restricted && (value.teamArmedStart || snapshot || !value.run || value.run.workflowAcceptedSnapshotEnvelope
+  if (restricted && (value.teamArmedStart || snapshot || !value.run
     || value.run.id !== restricted.runId || restricted.automationRunId !== restricted.runId
     || value.run.automationId !== restricted.automationId)) {
     context.addIssue({ code: 'custom', path: ['restrictedRunGrant'], message: 'Restricted delivery must match the admitted Run' });

@@ -281,7 +281,8 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
         retryAfterLease = false;
         return;
       }
-      settled = result.state !== 'waiting_for_review';
+      // The person's answer or Continue brings this Run back to this computer.
+      settled = result.state !== 'waiting_for_review' && result.state !== 'paused';
       input.reportResult(result);
     }).catch(error => {
       if (!signal.aborted) {
