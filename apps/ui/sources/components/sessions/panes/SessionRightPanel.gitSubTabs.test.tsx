@@ -77,9 +77,9 @@ beforeEach(() => {
     rpc.mockClear();
     storage.getState().updateSessionProjectScmSnapshot('s1', snapshot, runtime.serverId);
 });
-async function renderPanel() {
+async function renderPanel(sessionId = 's1') {
     const { SessionRightPanel } = await import('./SessionRightPanel');
-    return renderScreen(<runtime.Wrapper><SessionRightPanel sessionId="s1" scopeId="session:s1" /></runtime.Wrapper>);
+    return renderScreen(<runtime.Wrapper><SessionRightPanel sessionId={sessionId} scopeId={`session:${sessionId}`} /></runtime.Wrapper>);
 }
 describe('SessionRightPanel git sub-tabs', () => {
     it('refreshes the exact Home snapshot on mount without preloading history', async () => {
@@ -90,8 +90,8 @@ describe('SessionRightPanel git sub-tabs', () => {
     });
 
     it('keeps a missing workspace in recovery without issuing an unscoped SCM request', async () => {
-        storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: runtime.serverId, active: true, metadata: { path: '', machineId: 'm1', host: 'test-machine' } })]);
-        const screen = await renderPanel();
+        storage.getState().applySessions([createSessionFixture({ id: 'no-folder', serverId: runtime.serverId, active: true, metadata: { path: '', machineId: 'm1', host: 'test-machine' } })]);
+        const screen = await renderPanel('no-folder');
         // Settle effects as the positive sibling does, so a late unscoped refresh would be seen.
         await flushHookEffects({ cycles: 3, turns: 3 });
         expect(screen.findHostByTestId('session-rightpanel-surface-git')).not.toBeNull();

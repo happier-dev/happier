@@ -853,7 +853,8 @@ describe('session browser recording runtime', () => {
             await entered.promise;
         });
         await hook.rerender({ sessionId: 'session_2' });
-        expect((await entered.promise).aborted).toBe(true);
+        // A start already sent keeps its own request; only its late answer must not reach the new Session.
+        expect((await entered.promise).aborted).toBe(false);
         await act(async () => {
             lateResponse.resolve({ ok: true, result: { status: 'started', recording: recording() } });
             await pending;

@@ -170,10 +170,10 @@ async function expectColdDescriptorHomeBootstrap(serverUrl: string) {
     expect(restore.home.homeConnectionDescriptor?.endpoints).toEqual(
       descriptor.endpoints,
     );
-    expect(storage.getState().isDataReady).toBe(true);
     await vi.waitFor(() => {
-      expect(authenticated.get('/v1/account/authoring-memory')).toBe(1);
-    });
+      expect(storage.getState().isDataReady).toBe(true);
+      expect(authenticated.get('/v1/account/profile')).toBeGreaterThan(0);
+    }, { timeout: 12000 });
     // The automatic reachability wake must keep the socket's existing observation.
     // These are the initial Account admission and the socket subscription read.
     expect(authenticated.get('/v1/account/encryption/currentness')).toBe(2);

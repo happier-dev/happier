@@ -1,3 +1,4 @@
+import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -5,7 +6,6 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { t } from '@/text';
 import { createSessionItemRowViewModel } from './sessionItemRowViewModelTestFixture';
-import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
