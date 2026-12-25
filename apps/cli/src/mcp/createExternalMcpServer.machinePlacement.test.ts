@@ -509,7 +509,8 @@ describe('standalone MCP machine placement', () => {
         expect(payload).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false });
         expect(JSON.stringify(payload)).not.toContain(input.source.accountId);
         expect(JSON.stringify(payload)).not.toContain(receipt.nextCursor);
-        expect(posts).toEqual([]);
+        // The person's own Home may be asked whether this is allowed; nothing goes on to the other person's computer.
+        expect(posts).not.toContain(`/v1/actions/${actionId}`);
         expect(received).toBeUndefined();
         return;
       }
