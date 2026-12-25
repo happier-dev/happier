@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { bindTransferEnvelope } from '@happier-dev/transfers';
 import { createFiniteTransferRecipient } from '@happier-dev/transfers/node';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -23,6 +24,7 @@ describe('workspace file export custody', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-export-exact-source-'));
     const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     let handle: Awaited<ReturnType<typeof open>> | undefined;
+    let proxy: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>> | undefined;
     try {
       const bytes = Buffer.from([0, 255, 128, 10]);
       const sha256 = createHash('sha256').update(bytes).digest('hex');
@@ -57,15 +59,22 @@ describe('workspace file export custody', () => {
       const prepared = await prepare();
       const blob = prepared.entryTree.blobs[0];
       if (!blob) throw new Error('Missing admitted source blob');
+      // The admitted machine connection carries the file's bytes; HTTP, custody and acceptance stay real.
+      const carrierAdmission = { homeId: 'home', accountId: 'requester', grantId: blob.transferId };
+      proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(
+        carrierAdmission.grantId, new AbortController().signal, carrierAdmission));
+      const { localPort } = proxy;
       const endpointCandidates = prepared.prepared.endpointCandidates.map(candidate => {
         const url = new URL(candidate.url);
         url.pathname = buildDirectPeerTransferEndpointPath(blob.transferId);
+        url.port = String(localPort);
         return { ...candidate, url: url.toString() };
       });
       const destinationPath = join(root, 'received');
-      await requestDirectPeerTransferToFile({ transferId: blob.transferId, endpointCandidates, destinationPath });
+      await requestDirectPeerTransferToFile({ transferId: blob.transferId, endpointCandidates, destinationPath,
+        envelope: bindTransferEnvelope(carrierAdmission) });
       expect((await readFile(destinationPath)).equals(bytes)).toBe(true);
-    } finally { await lifecycle.stop(); await handle?.close(); await rm(root, { recursive: true, force: true }); }
+    } finally { await proxy?.close(); await lifecycle.stop(); await handle?.close(); await rm(root, { recursive: true, force: true }); }
   });
 
   it('preserves missing source identity through prepared download RPC', async () => {

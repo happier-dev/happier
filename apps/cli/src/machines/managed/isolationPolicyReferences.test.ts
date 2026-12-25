@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AxiosHeaders } from 'axios';
 import axios from '@/api/client/credentialAxios';
 import { createDeferred } from '@/testkit/async/deferred';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -64,6 +65,7 @@ describe('local isolation saved preset reference', () => {
     // HTTP is the genuine boundary; the admitted registry, content opener and placement decision stay real.
     const network = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
       data: { kind: 'found', preset } });
+    const currentness = vi.spyOn(axios, 'get');
     const local = { provisioner: identity, presetId: 'preset' };
     const validate = (entries: Record<string, typeof local> = { local }) => validateMachineIsolationConfiguredSandboxes({ entries, target,
       runtime: { serverId: 'home', machineId: 'host', accountId: 'requester', serverHttpBaseUrl: 'https://home.test',
@@ -117,12 +119,15 @@ describe('local isolation saved preset reference', () => {
           contentEncryptionMode: 'e2ee', content: { t: 'encrypted', c: Buffer.alloc(40, 7).toString('base64') } } } });
       if (scenario === 'network-unavailable') network.mockRejectedValue(new Error('HTTP transport unavailable'));
       if (scenario === 'owner-e2ee-locked') {
+        // The Home confirms the encrypted Account; this computer holds none of its keys.
+        currentness.mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
+          data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) });
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`;
         expect(await validateMachineIsolationConfiguredSandboxes({ entries: { local: { provisioner: identity, presetId: 'preset' } }, target,
           runtime: { serverId: 'home', machineId: 'host', accountId: 'requester', serverHttpBaseUrl: 'https://home.test',
             credentials: { token, encryption: null }, isCurrent: async () => true }, provisioners: [{ identity, definition: descriptor }],
           signal: new AbortController().signal })).toBe('locked');
       } else expect(await validate()).toBe(scenario === 'plain' ? 'valid' : 'unavailable');
-    } finally { network.mockRestore(); }
+    } finally { network.mockRestore(); currentness.mockRestore(); }
   });
 });

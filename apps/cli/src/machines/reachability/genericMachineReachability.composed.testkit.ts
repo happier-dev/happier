@@ -1356,7 +1356,7 @@ export function createGenericHostNativeBoundary(params: Readonly<{
       return { code: names.every(name => installed.has(name)) ? 0 : 1, stdout: rows, stderr: '' };
     }
     if (command.executable === 'systemctl' || command.executable === '/usr/bin/systemctl') {
-      if (args.join(' ') === '--user show --property=ControlGroup') {
+      if (args.join(' ') === '--user show --property=ControlGroup --property=Version') {
         return { code: 1, stdout: '', stderr: 'No fixture user manager' };
       }
       if (args.join(' ') === '--user show happier-jobs.slice --property=LoadState --property=CPUWeight --property=IOWeight --property=MemoryHigh') {

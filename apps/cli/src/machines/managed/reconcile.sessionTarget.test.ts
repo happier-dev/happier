@@ -1233,7 +1233,7 @@ describe('Session placement on a managed target (driver)', () => {
             : ['holder digest', 'helper digest', 'guest file changed'].includes(change) ? 1 : 0);
         if (change === 'same placement') expect(h.calls).toEqual(['bootstrap', 'exec']);
         expect(admissions).toEqual([
-            { requesterAccountId: 'owner', committedSessionId: 'session' },
+            { requesterAccountId: 'owner', committedSessionId: 'session', includePresetContent: true },
             { requesterAccountId: 'denied', includePresetContent: true },
             { requesterAccountId: 'project-requester', includePresetContent: true },
         ]);
@@ -1505,7 +1505,8 @@ describe('Session placement on a managed target (driver)', () => {
             return { status: 200, data: { machine: row } };
         });
         onTestFinished(() => post.mockRestore());
-        const driver = createManagedMachineAcquisitionDriver({ ...h.input, token, credentials: { token, encryption: null }, readTargetCurrent: async () => ({ machine: row, admitted: true }) });
+        const driver = createManagedMachineAcquisitionDriver({ ...h.input, token, credentials: { token, encryption: null },
+            readTargetCurrent: async () => ({ machine: row, admitted: true, presetContent: { content, recipients: [] } }) });
         const target = await driver.openSessionTarget({ managedId: row.id, sessionId: 'holder-nonce', committedSessionId: 'committed-session',
             requesterAccountId: 'owner', lifetime: new AbortController().signal, holder,
             operation: { actionRequestId: 'startup-operation', signal: new AbortController().signal,
@@ -1607,7 +1608,9 @@ describe('Session placement on a managed target (driver)', () => {
                 }] } }, externalActionMachineRequestPrivateKey: keys.secretKey,
             readTargetCurrent: async () => ({ machine: retained, admitted: true }) });
         const operations = createHostActionOperationRuntime({ machineId: target.machineId, resolveAccountId: async () => 'owner', generateOperationId: () => 'startup-operation' });
-        const outcome = await operations.observeExecution({ actionId: 'session.spawn_new', input: {}, execute: async operation => {
+        const outcome = await operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'manual:setup',
+            executionTarget: { serverId: homeId, machineId: target.machineId }, directory: { kind: 'path', path: '/repo' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }, execute: async operation => {
             const request = { managedId: machine.id, sessionId: 'holder-nonce', committedSessionId: 'committed-session', requesterAccountId: 'owner',
                 lifetime: new AbortController().signal, holder, operation: { ...operation, externalActionExecutionAuthorization: authorization, externalActionTarget: target } };
             await expect(driver.openSessionTarget(request)).rejects.toMatchObject({ code: 'machine_setup_setup_failed' });
@@ -1673,7 +1676,8 @@ describe('Session placement on a managed target (driver)', () => {
         const fetch = vi.fn(async () => { throw new Error('Scripts do not use the CLI interpreter'); });
         vi.stubGlobal('fetch', fetch);
         onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-        const driver = createManagedMachineAcquisitionDriver({ ...h.input, token, credentials: { token, encryption: null }, readTargetCurrent: async () => ({ machine: row, admitted: true }) });
+        const driver = createManagedMachineAcquisitionDriver({ ...h.input, token, credentials: { token, encryption: null },
+            readTargetCurrent: async () => ({ machine: row, admitted: true, presetContent: { content, recipients: [] } }) });
         const request = { managedId: row.id, sessionId: 'holder-nonce', committedSessionId: 'committed-session', requesterAccountId: 'owner',
             lifetime: new AbortController().signal, holder, operation: { actionRequestId: 'setup-operation',
                 signal: new AbortController().signal, operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } } };

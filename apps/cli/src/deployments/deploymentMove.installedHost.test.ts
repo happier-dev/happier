@@ -23,6 +23,7 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import type { StoredCredentials } from '@/persistence';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { ScmBackendRegistry } from '@/scm/registry';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import {
   createBareGitRemoteFixture,
@@ -217,7 +218,7 @@ async function createInstalledMoveHost(
             revision: 2,
             name: 'App',
             audience: [],
-            createdByAccountId: 'account',
+            owner: { kind: 'account', accountId: 'account' }, createdByAccountId: 'account',
             repository: {
               protocol: 'https',
               provider: {
@@ -593,6 +594,7 @@ it.each([false, true])('previews, opens the pull request and switches after merg
       });
       const executor = createActionExecutor({
         ...deps,
+        actionAutomations: createEmptyActionAutomationPort(),
         prepareHostReviewedChildren: deps.prepareHostReviewedChildren as ActionExecutorDeps['prepareHostReviewedChildren'],
       });
       const result = await executor.execute('deployments.environments.moveToRepository',
