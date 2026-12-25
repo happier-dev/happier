@@ -1832,6 +1832,12 @@ explicit resource-census read combines opened provenance with the Home's current
 Deployment reference state; ordinary material reads do not query Environments.
 The older two-argument Settings projection remains a cleanup-candidate projection,
 not independent authority to delete a resource.
+
+The App marks the entry it creates for an Allow. When the Allow ends, by Withdraw,
+by removing the connection or, on an encrypted Account, by a changed sign-in, the
+Home deletes that entry too. It keeps one the person made or renamed, and one that
+still carries another permission, is shared, or is named by a computer or an
+Environment.
 Genuine Team-qualified credential operations retain their feature and authentication checks;
 their composed product activation remains unverified. Brokered Team
 credential use does not publish usable credential bytes to the recipient. Direct delivery does:

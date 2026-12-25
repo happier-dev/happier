@@ -1184,7 +1184,7 @@ function redactHomeCloudCredentialCopy(content: SavedSecretResourceStoredContent
 }
 
 function removeHomeCloudCredentialConsent(content: SavedSecretResourceStoredContentV1 | null) {
-    if (content?.t !== 'plain' || content.v.v !== 3 || !content.v.cloudSessionCredential) return null;
+    if (content?.t !== 'plain' || content.v.v !== 3) return null;
     const { cloudSessionCredential, ...value } = content.v;
     return { ...content, v: { ...value, hostedWorkerConsents: value.hostedWorkerConsents.filter(grant => !isHomeCloudSessionConsent(grant)) } };
 }
@@ -1198,11 +1198,42 @@ async function isHomeCloudCredentialCopyCurrentInTx(tx: Tx, input: OwnedHomeClou
     return copyRevision !== undefined && copyRevision === await readHomeCloudCredentialCopyBasisInTx(tx, input);
 }
 
+/**
+ * The mark comes from the entry the Home already holds and ends with its name, so an edit can neither add nor revive it.
+ * An entry that was encrypted meanwhile loses it too: the Home can't tell whether the person renamed it.
+ */
+function keepCloudSessionEntryMark(content: SavedSecretResourceStoredContentV1, previous: SavedSecretResourceStoredContentV1 | null) {
+    if (content.t !== 'plain' || content.v.v !== 3) return content;
+    const { createdForCloudSession, ...value } = content.v;
+    const kept = previous?.t === 'plain' && previous.v.v === 3 && previous.v.createdForCloudSession && previous.v.name === value.name;
+    return { ...content, v: { ...value, ...(kept ? { createdForCloudSession: true as const } : {}) } };
+}
+
+/**
+ * The entry Happier made for a Cloud Session Allow goes with that Allow. It stays while it carries another permission,
+ * is shared, or a computer or an Environment still names it.
+ */
+async function deleteSpentCloudSessionEntryInTx(tx: Tx, input: Readonly<{
+    resourceId: string; ownerAccountId: string; revision: number; content: SavedSecretResourceStoredContentV1;
+}>): Promise<boolean> {
+    const { content, resourceId } = input;
+    if (content.t !== 'plain' || content.v.v !== 3 || !content.v.createdForCloudSession || content.v.hostedWorkerConsents.length > 0) return false;
+    if ((await readManagedResourceDependenciesInTx(tx, { kind: 'saved-secret', resourceId })).length > 0
+        || (await readDeploymentSavedSecretReferenceStatesInTx(tx, [resourceId])).get(resourceId) !== 'unreferenced') return false;
+    const deleted = await tx.savedSecretResource.deleteMany({ where: {
+        id: resourceId, ownerAccountId: input.ownerAccountId, revision: input.revision,
+        accountGrants: { none: {} }, teamGrants: { none: {} }, groupGrants: { none: {} }, machineSecretGrants: { none: {} },
+    } });
+    return deleted.count === 1;
+}
+
 /** Credential or Account custody changed under the existing Account write fence. */
 export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string;
     ref?: QualifiedConnectedAccountRef;
     heldSecretResourceId?: string;
+    /** The connection itself is gone: its Allow ends on a plain Account too, where no key copy exists. */
+    connectionRemoved?: true;
 }>): Promise<void> {
     const rows = await tx.savedSecretResource.findMany({
         where: {
@@ -1215,6 +1246,7 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
         const content = readStoredContent(row.id, row.storedContent);
         const ref = readHomeCloudConsentRef(content);
         if (!ref || (input.ref && !sameQualifiedConnectedAccountRef(input.ref, ref))) return [];
+        if (!input.connectionRemoved && !readHomeCloudCredentialCopy(content)) return [];
         const withdrawn = removeHomeCloudCredentialConsent(content);
         return withdrawn ? [{ row, ref, withdrawn }] : [];
     });
@@ -1225,10 +1257,13 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
     for (const { row, ref, withdrawn } of copies) {
         if (holders && !holders.some(holder => sameQualifiedConnectedAccountRef(holder, ref))) continue;
         const revision = row.revision + 1;
-        await tx.savedSecretResource.update({
-            where: { id: row.id, revision: row.revision },
-            data: { revision, storedContent: storeContent(row.id, withdrawn) },
-        });
+        if (!await deleteSpentCloudSessionEntryInTx(tx, { resourceId: row.id, ownerAccountId: input.ownerAccountId,
+            revision: row.revision, content: withdrawn })) {
+            await tx.savedSecretResource.update({
+                where: { id: row.id, revision: row.revision },
+                data: { revision, storedContent: storeContent(row.id, withdrawn) },
+            });
+        }
         await markResourceChangedForAccounts(tx, row.id, revision, [input.ownerAccountId]);
     }
 }
@@ -2702,9 +2737,10 @@ export async function updateSavedSecretResourceInTx(
     const nextRef = readHomeCloudConsentRef(input.storedContent);
     // The client reads a redacted record. A metadata edit keeps the previously
     // admitted copy, and removing the grant removes it in the same write.
+    const nextContent = keepCloudSessionEntryMark(input.storedContent, previousContent);
     const storedContent = previousCopy && previousRef && nextRef && sameQualifiedConnectedAccountRef(previousRef, nextRef)
-        && input.storedContent.t === 'plain' && input.storedContent.v.v === 3 && !input.storedContent.v.cloudSessionCredential
-        ? { ...input.storedContent, v: { ...input.storedContent.v, cloudSessionCredential: previousCopy } } : input.storedContent;
+        && nextContent.t === 'plain' && nextContent.v.v === 3 && !nextContent.v.cloudSessionCredential
+        ? { ...nextContent, v: { ...nextContent.v, cloudSessionCredential: previousCopy } } : nextContent;
     // Account.encryptionMode is the authority: on an E2EE Account a rename or
     // rotation never lands Plain, including on a shared resource a Plain-to-E2EE
     // switch left Plain; the client re-seals it to E2EE or the write is refused.
@@ -2780,7 +2816,10 @@ export async function updateSavedSecretResourceInTx(
         }, previousContent);
         if (consentRefusal) return { ok: false, error: consentRefusal };
     }
-    const updated = await tx.savedSecretResource.updateMany({
+    // The same receipt answers both: a withdrawn Allow also takes the entry Happier made for it.
+    const updated = !transition && await deleteSpentCloudSessionEntryInTx(tx, { resourceId: input.resourceId,
+        ownerAccountId: input.accountId, revision: input.expectedRevision, content: storedContent })
+        ? { count: 1 } : await tx.savedSecretResource.updateMany({
         where: { id: input.resourceId, ownerAccountId: input.accountId, revision: input.expectedRevision },
         data: {
             displayName: input.displayName.trim(),

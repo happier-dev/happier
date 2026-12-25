@@ -179,6 +179,11 @@ export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
     source: z.strictObject({ kind: z.literal('qualified-connected-account'), ref: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
     hostedWorkerConsents: z.array(HostedWorkerSecretConsentV1Schema),
     cloudSessionCredential: z.optional(HomeCloudSessionCredentialCopyV1Schema),
+    /**
+     * Happier made this entry itself to hold the person's Allow for Cloud Sessions, so the Home removes it with that
+     * Allow. The Home drops the mark when the person renames the entry; no one can add it to an existing one.
+     */
+    createdForCloudSession: z.optional(z.literal(true)),
     createdByPlugin: CreatedByPluginSchema }),
 ]).check(z.superRefine((content, context) => {
   if ((content.v === 1 || content.v === 3) && content.hostedWorkerConsents?.some(

@@ -141,7 +141,7 @@ export function useHomeCloudConsent(
                     ...mutation, name: t('connectedServicesSettings.homeCloudConsentTitle'), kind: 'token',
                     source: { kind: 'qualified-connected-account', ref: account },
                     accountGrants: [], teamGrants: [], groupGrants: [],
-                    hostedWorkerConsents: [HOME_CLOUD_SESSION_CONSENT],
+                    hostedWorkerConsents: [HOME_CLOUD_SESSION_CONSENT], createdForCloudSession: true,
                     cloudSessionCredential: copy?.ok ? copy.credentialCopy : undefined,
                 });
             };

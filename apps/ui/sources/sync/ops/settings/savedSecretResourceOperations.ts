@@ -526,7 +526,8 @@ export async function prepareSavedSecretResourceCreateInContext(
     input: Readonly<{ resourceId: string; displayName: string; kind: SavedSecret['kind']; value?: string; source?: SavedSecretResourceSourceV1 | ConnectedAccountSavedSecret['source'];
         accountGrants: readonly string[]; teamGrants: readonly string[]; groupGrants: readonly string[];
         hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[];
-        cloudSessionCredential?: HomeCloudSessionCredentialCopy }>,
+        cloudSessionCredential?: HomeCloudSessionCredentialCopy;
+        createdForCloudSession?: ConnectedAccountSavedSecret['createdForCloudSession'] }>,
 ): Promise<Readonly<{ input: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
     resourceDataKey: Uint8Array | null; dispose(): void }>> {
     const hostedWorkerConsents = input.hostedWorkerConsents?.length ? [...input.hostedWorkerConsents] : undefined;
@@ -546,7 +547,8 @@ export async function prepareSavedSecretResourceCreateInContext(
         const source = input.source;
         const content = SavedSecretResourceContentV1Schema.parse(source?.kind === 'qualified-connected-account'
             ? { v: 3, name, kind, source, ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}),
-                ...(input.cloudSessionCredential ? { cloudSessionCredential: input.cloudSessionCredential } : {}) }
+                ...(input.cloudSessionCredential ? { cloudSessionCredential: input.cloudSessionCredential } : {}),
+                ...(input.createdForCloudSession ? { createdForCloudSession: input.createdForCloudSession } : {}) }
             : source
                 ? { v: 2, name, kind, source }
                 : { v: 1, name, kind, value: input.value, ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}) });
@@ -1153,6 +1155,8 @@ export async function createSavedSecretResource(params: Readonly<{
     /** The person's explicit consent for their Home to read and use this value (see the preparation owner). */
     hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[];
     cloudSessionCredential?: HomeCloudSessionCredentialCopy;
+    /** Happier makes this entry for the person's Allow; the Home removes it when that Allow ends. */
+    createdForCloudSession?: true;
     termsAcceptance?: HostedTermsAcceptance;
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
     signal?: AbortSignal;
@@ -1169,7 +1173,7 @@ export async function createSavedSecretResource(params: Readonly<{
             const prepared = await prepareSavedSecretResourceCreateInContext(context, mode, {
                 resourceId, displayName: params.name, kind: params.kind, value: params.value, source: params.source,
                 accountGrants: params.accountGrants, teamGrants: params.teamGrants, groupGrants: params.groupGrants,
-                cloudSessionCredential: params.cloudSessionCredential,
+                cloudSessionCredential: params.cloudSessionCredential, createdForCloudSession: params.createdForCloudSession,
                 ...(params.hostedWorkerConsents ? { hostedWorkerConsents: params.hostedWorkerConsents } : {}),
             });
             const resourceDataKey = prepared.resourceDataKey;

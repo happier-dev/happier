@@ -3557,7 +3557,7 @@ export async function deleteQualifiedConnectedServiceCredential(
                 }
             }
 
-            if (accountMode === 'e2ee') await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref });
+            await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref, connectionRemoved: true });
             await recheckAdmission();
             if (memberships.length > 0) {
                 const groups = new Map<

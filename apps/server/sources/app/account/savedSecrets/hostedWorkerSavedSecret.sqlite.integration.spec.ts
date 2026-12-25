@@ -768,6 +768,128 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         }
     });
 
+    describe.each(['plain', 'e2ee'] as const)('the entry Happier made for a Cloud Session Allow on a %s Account', mode => {
+        const cloudConsent = { service: 'always_on', purpose: 'cloud_session' } as const;
+        const otherConsent = { service: 'always_on', purpose: 'growth_x_publish' } as const;
+
+        async function openAllowedConnection(options: Readonly<{ madeByPerson?: true; consents?: readonly HostedWorkerSecretConsentV1[] }> = {}) {
+            const signing = tweetnacl.sign.keyPair();
+            const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+            const owner = await db.account.create({ data: mode === 'plain' ? { encryptionMode: 'plain' } : {
+                publicKey: Buffer.from(signing.publicKey).toString('hex'), encryptionMode: 'e2ee', contentPublicKey,
+                contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }),
+            } });
+            const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: `allowed-${randomUUID()}` };
+            const material = (byte: number) => mode === 'plain'
+                ? { t: 'plain' as const, v: { v: 1 as const, values: { apiKey: `fixture-key-${byte}` } } }
+                : { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(64).fill(byte), 'base64') };
+            const written = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref, expectedCredentialRevision: null,
+                authenticationModeId: 'api-key', content: material(13), metadata: { kind: 'token', scopes: [] } });
+            if (written.status !== 'written') throw new Error(`Fixture could not write credential: ${written.status}`);
+            const app = createAuthenticatedTestApp();
+            registerSavedSecretResourceRoutes(app);
+            vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+            vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+            const post = (actionId: 'secrets.shared.create' | 'secrets.shared.update', payload: Record<string, unknown>) => app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod(actionId, 'POST'), headers: { 'x-test-user-id': owner.id }, payload,
+            });
+            const content = (name: string, hostedWorkerConsents: readonly HostedWorkerSecretConsentV1[]) => ({
+                v: 3, name, kind: 'token', source: { kind: 'qualified-connected-account', ref }, hostedWorkerConsents,
+                ...(options.madeByPerson ? {} : { createdForCloudSession: true }),
+            });
+            const consents = options.consents ?? [cloudConsent];
+            const allow = async () => {
+                const resourceId = randomUUID();
+                const created = await post('secrets.shared.create', { resourceId, displayName: 'Cloud Sessions', kind: 'token',
+                    encryptionMode: 'plain', termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                    storedContent: { t: 'plain', v: { ...content('Cloud Sessions', consents), ...(mode === 'plain' ? {} : {
+                        cloudSessionCredential: { credentialRevision: written.credentialRevision, values: { apiKey: 'fixture-key' } },
+                    }) } } });
+                expect(created.statusCode, created.body).toBe(200);
+                return resourceId;
+            };
+            const write = (resourceId: string, expectedRevision: number, name: string, next: readonly HostedWorkerSecretConsentV1[]) =>
+                post('secrets.shared.update', { resourceId, expectedRevision, displayName: name, kind: 'token',
+                    ...(mode === 'plain' ? {} : { toMode: 'plain' }), storedContent: { t: 'plain', v: content(name, next) } });
+            const entries = async () => (await db.savedSecretResource.findMany({ where: { ownerAccountId: owner.id }, orderBy: { id: 'asc' } }))
+                .map(row => {
+                    const stored = decodeSensitiveContentFromAtRestStorage({ value: row.storedContent,
+                        keyPath: ['storage', 'saved_secret_resource', row.id, 'v1'], contentSchema: SavedSecretResourceStoredContentV1Schema });
+                    return { id: row.id, name: row.displayName,
+                        consents: stored.t === 'plain' && stored.v.v === 3 ? stored.v.hostedWorkerConsents : null };
+                });
+            return { owner, ref, allow, write, entries, consents,
+                withdraw: (resourceId: string, revision = 1) =>
+                    write(resourceId, revision, 'Cloud Sessions', consents.filter(consent => consent !== cloudConsent)),
+                async disconnect() {
+                    expect(await deleteQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
+                        expectedCredentialRevision: written.credentialRevision, cleanupGroupReferences: true })).toMatchObject({ status: 'deleted' });
+                },
+                async close() { vi.unstubAllEnvs(); await app.close(); } };
+        }
+
+        it('goes with the Allow, so a new Allow leaves one entry and removing the connection none', async () => {
+            const connection = await openAllowedConnection();
+            try {
+                const first = await connection.allow();
+                const withdrawn = await connection.withdraw(first);
+                expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                expect(withdrawn.json()).toEqual({ resourceId: first, revision: 2 });
+                expect(await connection.entries()).toEqual([]);
+
+                const second = await connection.allow();
+                expect(await connection.entries()).toEqual([{ id: second, name: 'Cloud Sessions', consents: [cloudConsent] }]);
+                await connection.disconnect();
+                expect(await connection.entries()).toEqual([]);
+            } finally {
+                await connection.close();
+            }
+        });
+
+        it.each(['withdrawing', 'removing the connection'] as const)('%s keeps an entry the person made, renamed or uses elsewhere', async ending => {
+            for (const reason of ['made by the person', 'renamed', 'another permission',
+                ...(mode === 'plain' ? ['shared', 'bootstraps a computer'] as const : [])] as const) {
+                const connection = await openAllowedConnection({
+                    ...(reason === 'made by the person' ? { madeByPerson: true } : {}),
+                    ...(reason === 'another permission' ? { consents: [cloudConsent, otherConsent] } : {}),
+                });
+                try {
+                    const id = await connection.allow();
+                    let revision = 1;
+                    if (reason === 'renamed') {
+                        // Taking the old name back doesn't make it Happier's entry again: the name decides nothing.
+                        for (const name of ['My own name', 'Cloud Sessions']) {
+                            const renamed = await connection.write(id, revision, name, connection.consents);
+                            expect(renamed.statusCode, renamed.body).toBe(200);
+                            revision += 1;
+                        }
+                    }
+                    if (reason === 'shared') {
+                        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+                        await db.savedSecretAccountGrant.create({ data: { resourceId: id, accountId: recipient.id, createdByAccountId: connection.owner.id } });
+                    }
+                    if (reason === 'bootstraps a computer') {
+                        await db.managedMachine.create({ data: { homeId: 'home-1', custodianAccountId: connection.owner.id,
+                            admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'may-exist', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                            launch: { provider: { pluginId: 'fixture.setup', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                            bootstrapCredentialRef: { kind: 'shared_resource', resourceId: id } } });
+                    }
+                    if (ending === 'withdrawing') {
+                        const withdrawn = await connection.withdraw(id, revision);
+                        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                    } else {
+                        await connection.disconnect();
+                    }
+                    expect(await connection.entries(), reason).toEqual([
+                        { id, name: 'Cloud Sessions', consents: reason === 'another permission' ? [otherConsent] : [] },
+                    ]);
+                } finally {
+                    await connection.close();
+                }
+            }
+        });
+    });
+
     it('opens only consented requester-scoped Social material and never treats a Connected Account reference as a token', async () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
         const member = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
