@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from './actionExecutor.js';
 import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '../reviews/reviewArtifactV1.js';
 import { prepareReviewRoundV1 } from '../reviews/prepareReviewRoundV1.js';
-import { ReviewPrepareRoundInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
+import { ReviewNativeNewRoundInputV1Schema, ReviewPrepareRoundInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { ReviewCommentActionInputSchemasV1 } from '../reviews/comments/actions.js';
 import { matchesReviewCommentListFilters } from '../reviews/comments/queries.js';
@@ -19,7 +19,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { readWorkflowActionFieldTextEncodingV1 } from '../workflows/workflowActionTextV1.js';
 import { resolveActionCurrentSessionScopeFailure } from './executor/sessionListAccess.js';
 import { AutomationActionRunEvidenceV1Schema } from '../automations/automationActionOccurrenceV1.js';
-import type { ActionExecutorDeps } from './executor/types.js';
+import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types.js';
 
 describe('committed Review source admission', () => {
   it('links each prepared round to the Workflow that admitted it', async () => {
@@ -649,6 +649,29 @@ describe('Review round preparation', () => {
       : { runId: 'previous-native-run', sessionId: 'actual-session', actionId: 'review.new_round', input: { fresh: true } };
     await expect(executor.execute(actionId, input,
       { surface: 'ui', serverId: 'home' })).resolves.toEqual({ ok: true, result: receipt });
+  });
+
+  it("sends the person's own choice about paid work with a new round, where the Review runs may not know it", async () => {
+    const consents: unknown[] = [];
+    const executor = createActionExecutor({
+      resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
+      executionRunAction: async (_sessionId, request) => {
+        consents.push(ReviewNativeNewRoundInputV1Schema.parse(request.input).costConsent);
+        return { ok: true, result: { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain',
+          reviewRound: { reviewId: 'same-review', roundOrdinal: 2 } } };
+      },
+    });
+    const start = (paidAutomaticWorkV1: ActionExecutorContext['paidAutomaticWorkV1'], input: object = {},
+      authority: ActionExecutorContext['authority'] = 'present_user') => executor.execute('review.new_round',
+      { runId: 'previous-native-run', sessionId: 'actual-session', ...input }, { surface: 'cli', authority, serverId: 'home', paidAutomaticWorkV1 });
+    const unlimited = { mode: 'unlimited' } as const;
+    await expect(start(unlimited)).resolves.toMatchObject({ ok: true });
+    await expect(start(unlimited, { costConsent: false })).resolves.toMatchObject({ ok: true });
+    await expect(start({ mode: 'ask' })).resolves.toMatchObject({ ok: true });
+    await expect(start(undefined)).resolves.toMatchObject({ ok: true });
+    // Work nobody asked for in person keeps being decided where the Review runs.
+    await expect(start(unlimited, {}, 'account_automation')).resolves.toMatchObject({ ok: true });
+    expect(consents).toEqual([true, false, undefined, undefined, undefined]);
   });
 
   it('carries another Agent and model for a reviewer to the owner of its next round', async () => {

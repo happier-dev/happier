@@ -17,6 +17,7 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automatio
 import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
 import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
+import { resolveReviewCostConsentDefaultV1 } from '../../../reviews/reviewEngines.js';
 import { reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
 import { StrictJsonValueSchema, type JsonObject } from '../../../json/strictJsonValue.js';
@@ -249,10 +250,13 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       const sessionId = detached ? null : resolveSessionIdFromInput(input, inv.ctx);
       if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
       const context = detached ? { ...inv.ctx, executionRunTargetMachineId: resolveDetachedRunTargetMachineId(inv.ctx) } : inv.ctx;
+      // The person's choice about paid work goes along: the computer the Review runs on may not know it.
+      const costConsent = input.costConsent
+        ?? (inv.ctx.authority === 'present_user' && resolveReviewCostConsentDefaultV1(undefined, inv.ctx.paidAutomaticWorkV1) ? true : undefined);
       const response = await inv.executeHostChild('execution.run.action', { sessionId, runId: input.runId,
         actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { ...(input.fresh === undefined ? {} : { fresh: input.fresh }),
           ...(input.reviewer === undefined ? {} : { reviewer: input.reviewer }),
-          ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),
+          ...(costConsent === undefined ? {} : { costConsent }),
           ...(input.scope === undefined ? {} : { scope: input.scope }),
           ...(input.continuedReviewId === undefined ? {} : { continuedReviewId: input.continuedReviewId }) } }, context);
       if (!response.ok) return response;
