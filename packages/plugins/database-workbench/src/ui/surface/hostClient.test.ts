@@ -125,7 +125,7 @@ it('opens the connection again for the next read once its computer is back', asy
   try {
     await list();
     online = false;
-    deliver({ kind: 'error', code: 'expired_resource', diagnostics: [] });
+    deliver({ version: 1, subscriptionId: 'watch-1', kind: 'error', code: 'expired_resource', diagnostics: [] });
     await new Promise<void>(resolve => setImmediate(resolve));
     online = true;
     await list();

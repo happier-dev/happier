@@ -207,7 +207,7 @@ describe('saved database query read Action', () => {
             }, { requesterAccount: { accountId: 'owner' }, agentCaller: true, authority: 'present_user' }))
                 .rejects.toMatchObject({ code: 'database_saved_query_share_separately' });
             expect(setGrant).not.toHaveBeenCalled();
-            await expect(collection.query({ index: 'by-row' })).resolves.toMatchObject({ rows: [] });
+            await expect(collection.query({ index: 'by-row', order: 'asc' })).resolves.toMatchObject({ rows: [] });
         } finally {
             await kit.dispose();
         }
