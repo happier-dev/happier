@@ -49,21 +49,26 @@ export async function inspectLocalActV1(input: unknown, context: PluginInvocatio
   if (project.definition.document?.status === 'invalid') throw new PluginError({ code: 'invalid_manifest' });
   const secretRequirements = project.definition.document?.status === 'valid'
     ? (project.definition.document.manifest.environmentVariables ?? []).filter(requirement => requirement.kind === 'secret') : [];
+  // The host settles a refused file read as a rejected Action. Only the workflow is unreadable then.
+  const unreadable = (error: unknown): null => {
+    if (context.signal.aborted || !(error instanceof PluginError)) throw error;
+    return null;
+  };
   const base = { workspace, tool, preferenceAddress, preference, secretRequirements };
   if (admitted.workflowPath === undefined) {
     const listing = await context.services.actions.execute('daemon.filesystem.listDirectory', {
       rootPath: workspace.rootPath, path: '.github/workflows',
-    }, { signal: context.signal });
+    }, { signal: context.signal }).catch(unreadable);
     if (isPluginActionApprovalRequestCreated(listing)) return listing;
-    if (!listing.success) return { ...base, workflows: [], workflowError: 'workflow_listing_unavailable' };
+    if (!listing?.success) return { ...base, workflows: [], workflowError: 'workflow_listing_unavailable' };
     return { ...base, workflows: listing.entries.filter(entry => entry.type === 'file' && /^[^/\\]+\.ya?ml$/u.test(entry.name))
       .map(entry => `.github/workflows/${entry.name}`), ...(listing.truncated ? { workflowError: 'workflow_listing_incomplete' } : {}) };
   }
   const result = await context.services.actions.execute('daemon.filesystem.readFile', {
     rootPath: workspace.rootPath, path: admitted.workflowPath,
-  }, { signal: context.signal });
+  }, { signal: context.signal }).catch(unreadable);
   if (isPluginActionApprovalRequestCreated(result)) return result;
-  if (!result.success || result.eof === false) {
+  if (!result?.success || result.eof === false) {
     return { ...base, workflows: [admitted.workflowPath], workflowPath: admitted.workflowPath, workflowError: 'workflow_read_unavailable' };
   }
   try {

@@ -81,6 +81,18 @@ describe('local act invocation', () => {
     });
     expect(h.calls.some(call => call.id === 'projects.compute.exec')).toBe(false);
   });
+  it.each([[undefined, 'workflow_listing_unavailable'], [selected.workflowPath, 'workflow_read_unavailable']])(
+    'keeps the inspection when the Project has no readable workflow at %s', async (workflowPath, workflowError) => {
+    const h = boundary();
+    const execute = h.context.services.actions.execute;
+    // The host settles a refused file read as a rejected Action.
+    h.context.services.actions.execute = vi.fn(async (id: string, input: unknown) => {
+      if (id.startsWith('daemon.filesystem.')) throw new PluginError({ code: 'ENOENT' });
+      return await execute(id, input);
+    }) as ActionsService['execute'];
+    expect(await inspectLocalActV1({ workspace, ...(workflowPath ? { workflowPath } : {}) }, h.context)).toMatchObject({
+      tool: { kind: 'ready' }, preference: { status: 'ready' }, workflows: workflowPath ? [workflowPath] : [], workflowError });
+  });
   it.each(['system_tool_missing', 'plugin_permission_denied'])('preserves %s without another detector or executor fallback', async code => {
     const h = boundary(); h.resolve.mockRejectedValueOnce(new PluginError({ code }));
     const result = await inspectLocalActV1({ workspace, workflowPath: selected.workflowPath }, h.context);
