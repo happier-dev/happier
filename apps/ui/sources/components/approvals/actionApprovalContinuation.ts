@@ -380,8 +380,8 @@ function inspectActionApprovalRequest(input: Readonly<{
     // A directly returned receipt already names the admitted request. Its exact
     // Artifact, Action, Account and Home identify the execution independently of
     // renderer input that admission may have normalized.
-    const requestBoundReceipt = (input.expectedRequestId !== undefined || input.expectedPluginId !== undefined)
-        && input.expectedInputCanonical === undefined;
+    // When the caller knows the input as well, it is compared on its own below.
+    const requestBoundReceipt = input.expectedRequestId !== undefined || input.expectedPluginId !== undefined;
     if (
         (input.expectedExecutionOriginCanonical === undefined && !requestBoundReceipt && (
             (origin.authority !== 'present_user' && !signedAccountUiOrigin)

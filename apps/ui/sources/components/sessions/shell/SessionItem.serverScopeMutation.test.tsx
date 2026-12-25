@@ -206,7 +206,7 @@ async function expectStopRequest(sessionId: string) {
         requests: network.requests.filter((request) => request.method === RPC_METHODS.STOP_SESSION),
         alerts: modalAlertSpy.mock.calls,
     }, JSON.stringify(modalAlertSpy.mock.calls)).toEqual({
-        requests: [expect.objectContaining({ serverUrl: account!.home.serverUrl, targetId: 'machine-row', payload: { sessionId }, token: account!.credentials.token })],
+        requests: [expect.objectContaining({ serverUrl: account!.home.serverUrl, targetId: 'machine-row', payload: { sessionId, stopIntent: 'explicit_stop' }, token: account!.credentials.token })],
         alerts: [],
     }));
 }

@@ -1014,11 +1014,9 @@ describe('switchConnectionToActiveServer', () => {
             secret: encodeBase64(new Uint8Array(32).fill(17)),
         };
         const successor = createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'exchanged' });
-        const serverId = await homes.addHome({
-            name: 'Mounted legacy Home', serverUrl, serverIdentityId, accountId, credentials, active: false, accountEncryptionMode: 'e2ee',
-        });
-        homes.answer(serverId, '/v1/account/encryption/currentness', {
-            body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { serverId } = await addSealingAccountHomeForTests(homes, {
+            name: 'Mounted legacy Home', serverUrl, serverIdentityId, accountId, credentials, active: false,
         });
         homes.answer(serverId, '/v1/features', { body: createRootLayoutFeaturesResponse({
             capabilities: { serverIdentity: { serverIdentityId }, auth: { keyChallenge: { v2: options.keyChallenge !== false } } },
@@ -1561,20 +1559,19 @@ describe('switchConnectionToActiveServer', () => {
                 .filter(request => request.serverId === home.serverId && request.method === 'GET')
                 .map(request => request.path);
             const counts = endpoints.map(endpoint => paths.filter(path => path === endpoint).length);
-            // Disconnected bootstrap: one currentness read per later consumer (settings, syncEngine.ts:11831, :11710), each after
-            // the previous settled, so 3; every other step is 1.
-            expect(counts, paths.join(', ')).toEqual([3, 1, 1, 1, 1, 1]);
+            // Later consumers reuse the mode the bootstrap admitted, so every step reads once.
+            expect(counts, paths.join(', ')).toEqual([1, 1, 1, 1, 1, 1]);
         });
         expect((await outcomes).map(outcome => outcome.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
     });
 
-    // Disconnected socket: the cold-read discovery wait applies, so nothing is read until discovery resolves; then one currentness
-    // read per consumer (settings, syncEngine.ts:11831, :11710) = [3,1,1,1].
+    // Disconnected socket: the cold-read discovery wait applies, so nothing is read until discovery resolves; then each read
+    // is made once, and later consumers reuse the admitted mode.
     // Connected socket: the Home was admitted on that socket, so the discovery wait does not apply and step 0 makes one currentness
     // read. COLD-HOME's identity check gates signed requests before a carrier exists; it does not apply to a connected socket.
     it.each([
-        ['revision update', 'disconnected', [0, 0, 0, 0], [3, 1, 1, 1]],
-        ['first adoption', 'disconnected', [0, 0, 0, 0], [3, 1, 1, 1]],
+        ['revision update', 'disconnected', [0, 0, 0, 0], [1, 1, 1, 1]],
+        ['first adoption', 'disconnected', [0, 0, 0, 0], [1, 1, 1, 1]],
         ['revision update', 'connected', [1, 1, 1, 1], [1, 1, 1, 1]],
         ['first adoption', 'connected', [1, 1, 1, 1], [1, 1, 1, 1]],
     ] as const)(

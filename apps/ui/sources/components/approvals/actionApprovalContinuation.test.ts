@@ -691,6 +691,30 @@ describe('createHomeActionApprovalContinuation', () => {
         expect(onFailed).toHaveBeenCalledWith('approval_binding_mismatch');
     });
 
+    it('settles the exact request a page made without the person', async () => {
+        // An embedded page asks through its mounted view with its own request id; it is never the present person.
+        const onSucceeded = vi.fn();
+        const onFailed = vi.fn();
+        const artifact = (requestId: string) => executedArtifact({ executionOrigin: { v: 1, authority: 'account_automation', surface: 'ui',
+            caller: { kind: 'host' }, serverId: 'home-1', accountId: 'account-1', actionId, requestId } });
+        const continuation = createHomeActionApprovalContinuation({
+            artifactId: 'approval-1',
+            actionId,
+            scope: { serverId: 'home-1', accountId: 'account-1' },
+            expectedInput: actionInput,
+            expectedRequestId: 'page-request',
+            onSucceeded,
+            onFailed,
+        });
+
+        await continuation.onExecuted(artifact('page-request'));
+        expect(onFailed).not.toHaveBeenCalled();
+        expect(onSucceeded).toHaveBeenCalledTimes(1);
+        await continuation.onExecuted(artifact('another-request'));
+        expect(onFailed).toHaveBeenCalledWith('approval_binding_mismatch');
+        expect(onSucceeded).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
         ['non-UI origin', executedArtifact({ surface: 'api' })],
         ['non-UI requested surface', executedArtifact({ requestedSurface: 'api' })],

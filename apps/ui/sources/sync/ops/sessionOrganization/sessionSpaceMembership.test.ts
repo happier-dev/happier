@@ -67,19 +67,22 @@ describe('Space membership through the Action front door', () => {
         const f = await fixture();
         const settings = f.read().raw;
         let release!: () => void;
-        const bothSnapshots = new Promise<void>(resolve => { release = resolve; });
+        const bothPreparing = new Promise<void>(resolve => { release = resolve; });
         let reads = 0;
         homes.answer(f.serverId, 'GET /v2/session-organization', { select: () => {
             const snapshot = { schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], orderEntries: [], labels: [],
                 tags: [...f.read().tags], tagAssignments: [{ sessionId: 's', tagIds: [...f.read().assigned] }] };
             reads++;
-            if (reads === 2) release();
-            return { body: { snapshot }, ...(reads <= 2 ? { respondAfter: bothSnapshots } : {}) };
+            return { body: { snapshot }, respondAfter: bothPreparing };
         } });
         const { ensureSessionSpaceMembershipTag } = await import('./sessionSpaceMembership');
         const ensure = () => ensureSessionSpaceMembershipTag({ spaceId: 'a', spaceSettingsTarget: f.target,
             serverId: f.serverId, expectedAccountId: f.accountId });
-        const [first, second] = await Promise.all([ensure(), ensure()]);
+        // Two preparations may share one snapshot read; neither has an answer until both are waiting.
+        const preparing = [ensure(), ensure()] as const;
+        await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+        release();
+        const [first, second] = await Promise.all(preparing);
         expect(first).toMatchObject({ ok: true });
         expect(second).toMatchObject({ ok: true });
         if (!first.ok || !second.ok) throw new Error('Missing prepared membership');
@@ -226,8 +229,9 @@ describe('Space membership through the Action front door', () => {
     it('refuses missing, foreign and cancelled destinations without changing assignments', async () => {
         const f = await fixture();
         expect(await f.execute('session.space_membership.set', f.input('deleted'), f.context)).toMatchObject({ ok: false });
-        expect(await f.execute('session.space_membership.set', f.input('a'), { ...f.context, expectedAccountId: 'foreign' }))
-            .toMatchObject({ ok: false });
+        const { ensureSessionSpaceMembershipTag } = await import('./sessionSpaceMembership');
+        expect(await ensureSessionSpaceMembershipTag({ spaceId: 'a', spaceSettingsTarget: f.target,
+            serverId: f.serverId, expectedAccountId: 'foreign' })).toMatchObject({ ok: false });
         expect(await f.execute('session.space_membership.set', { ...f.input('a'), spaceSettingsTarget: { ...f.target, accountId: 'foreign' } }, f.context))
             .toMatchObject({ ok: false });
         const controller = new AbortController(); controller.abort();
@@ -262,7 +266,7 @@ describe('Space membership through the Action front door', () => {
         expect(ensured).toMatchObject({ ok: true });
         expect(written).toMatchObject({ display: { t: 'encrypted' } });
         const { openSessionOrganizationTagDisplay } = await import('./sessionOrganizationDisplayEnvelope');
-        const opened = await openSessionOrganizationTagDisplay({ credentials, tag: written! });
+        const opened = await openSessionOrganizationTagDisplay({ credentials, serverId, serverUrl: 'https://encrypted-member.example', tag: written! });
         expect(opened.displayState).toEqual({ status: 'available', value: { kind: 'space_membership', spaceId: 'a', spaceSettingsTarget: f.target } });
         expect(f.read().raw).toEqual(settings);
         expect(f.read().assigned).toEqual(['ordinary']);
