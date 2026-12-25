@@ -287,6 +287,17 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('sets several comments on one layer side by side, so each pin can be pressed', async () => {
+    const work = createPricingHeroResult();
+    const on = (id: string, name: string) => ({ id, frameId: 'f1', nodeId: layerIdByName(work, 'f1', name), where: name, resolved: false, messages: [], parent: null });
+    const editor = await mount({ work, chrome: 'details', showLevels: true, focusNodeId: 'hero',
+      comments: [on('mine', 'Header'), on('agent', 'Header'), on('third', 'Header')] });
+    const offsets = [...editor.container.querySelectorAll<HTMLElement>('.dce-pin')].map(pin => pin.style.marginTop);
+    expect(offsets).toHaveLength(3);
+    expect(new Set(offsets).size).toBe(3);
+    await editor.unmount();
+  });
+
   it('keeps the existing Discussion pin during Details pan and zoom', async () => {
     const work = createPricingHeroResult();
     const header = layerIdByName(work, 'f1', 'Header');

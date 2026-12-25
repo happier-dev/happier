@@ -2851,10 +2851,16 @@ function Canvas(props: CanvasProps) {
     function syncOverlays() {
       if (comments !== latest.current.comments) {
         comments = latest.current.comments;
+        const onLayer = new Map<string, number>();
         pins = comments.filter(comment => !comment.resolved && !comment.unpinned).map(comment => {
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'dce-pin';
+          // Several comments on one layer stand below each other, one pin's height apart.
+          const layer = `${comment.frameId}/${comment.nodeId}`;
+          const above = onLayer.get(layer) ?? 0;
+          onLayer.set(layer, above + 1);
+          if (above) button.style.marginTop = `${above * 28}px`;
           const author = comment.messages[0]?.author;
           button.setAttribute('aria-label', say('plugins.design.ui.commentByOn', 'Comment by {someone} on {where}', { someone: author?.name ?? say('plugins.design.ui.someone', 'someone'), where: comment.where }));
           const face = document.createElement('span');
