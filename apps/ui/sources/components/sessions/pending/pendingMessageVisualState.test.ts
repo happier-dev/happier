@@ -319,6 +319,13 @@ describe('getPendingMessageVisualState', () => {
         });
     });
 
+    it('leaves a message blocked while the person is asked whether to send it again', () => {
+        const uncertain = pendingMessage({ id: 'p2', localId: 'p2', source: 'server_pending',
+            pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'delivery_outcome_uncertain' });
+        expect(getPendingMessageVisualState(uncertain, { materializingLocalIds: new Set(['p2']) }))
+            .toEqual(getPendingMessageVisualState(uncertain));
+    });
+
     it('treats server-delivering rows as delivery-owned work', () => {
         expect(getPendingMessageVisualState(pendingMessage({
             pendingDeliveryStatus: 'server_delivering',

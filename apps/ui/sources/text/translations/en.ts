@@ -11712,6 +11712,10 @@ const enSession = {
       title: 'Mark this message as handled?',
       body: 'It leaves the queue and won’t be sent again. The agent may already have received it.',
     },
+    sendAsNewConfirm: {
+      title: 'Send this message again?',
+      body: 'The agent may already have received it and started on it. If you send it again, it may do the same work twice.',
+    },
     discarded: {
       title: 'Discarded messages',
       subtitle:

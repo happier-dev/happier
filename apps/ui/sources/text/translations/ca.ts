@@ -10301,6 +10301,10 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                   title: 'Vols marcar el missatge pendent com a gestionat?',
                   body: 'Surt de la cua i no es tornarà a enviar. Pot ser que l’agent ja l’hagi rebut.',
               },
+              sendAsNewConfirm: {
+                  title: 'Vols tornar a enviar aquest missatge?',
+                  body: 'Pot ser que l’agent ja l’hagi rebut i hagi començat. Si el tornes a enviar, potser farà la mateixa feina dues vegades.',
+              },
               discarded: {
                   title: 'Missatges descartats',
                   subtitle: 'Aquests missatges ja no són a la cua. El lliurament pot ser incert; comprova la transcripció abans de tornar-los a enviar.',

@@ -481,7 +481,9 @@ export function getPendingMessageVisualState(
     options?: Readonly<{ materializingLocalIds?: ReadonlySet<string> }> & PendingMessageQueuedStateOptions,
 ): PendingMessageVisualState {
     const localId = typeof message.localId === 'string' ? message.localId : message.id;
-    if (options?.materializingLocalIds?.has(localId)) {
+    // A message whose fate only the person can decide stays as it is while they are asked, and until the Home answers.
+    const awaitsDecision = message.pendingDeliveryStatus === 'blocked' && message.pendingDeliveryBlockedReason === 'delivery_outcome_uncertain';
+    if (options?.materializingLocalIds?.has(localId) && !awaitsDecision) {
         return {
             kind: 'materializing',
             showSpinner: true,

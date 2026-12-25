@@ -11021,6 +11021,10 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           title: "Marcar mensagem pendente como resolvida?",
           body: "Ela sai da fila e não será enviada de novo. O agente talvez já a tenha recebido.",
         },
+        sendAsNewConfirm: {
+          title: "Enviar esta mensagem de novo?",
+          body: "O agente talvez já a tenha recebido e começado. Se você a enviar de novo, ele poderá fazer o mesmo trabalho duas vezes.",
+        },
         discarded: {
           title: "Mensagens descartadas",
           subtitle:

@@ -10921,6 +10921,10 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
           title: "¿Marcar mensaje pendiente como gestionado?",
           body: "Sale de la cola y no se volverá a enviar. Es posible que el agente ya lo haya recibido.",
         },
+        sendAsNewConfirm: {
+          title: "¿Enviar este mensaje de nuevo?",
+          body: "Es posible que el agente ya lo haya recibido y haya empezado. Si lo envías de nuevo, puede que haga el mismo trabajo dos veces.",
+        },
         discarded: {
           title: "Mensajes descartados",
           subtitle:

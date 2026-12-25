@@ -10765,6 +10765,10 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
           title: "Marquer le message en attente comme traité ?",
           body: "Il quitte la file d’attente et ne sera pas renvoyé. L’agent l’a peut-être déjà reçu.",
         },
+        sendAsNewConfirm: {
+          title: "Renvoyer ce message ?",
+          body: "L’agent l’a peut-être déjà reçu et a peut-être commencé. Si vous le renvoyez, il risque de faire deux fois le même travail.",
+        },
         discarded: {
           title: "Messages abandonnés",
           subtitle:

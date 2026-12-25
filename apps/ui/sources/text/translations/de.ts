@@ -10961,6 +10961,10 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 title: 'Offene Nachricht als erledigt markieren?',
                 body: 'Sie verlässt die Warteschlange und wird nicht noch einmal gesendet. Der Agent hat sie vielleicht schon erhalten.',
             },
+            sendAsNewConfirm: {
+                title: 'Diese Nachricht noch einmal senden?',
+                body: 'Der Agent hat sie vielleicht schon erhalten und damit begonnen. Wenn du sie noch einmal sendest, macht er dieselbe Arbeit vielleicht doppelt.',
+            },
             discarded: {
                 title: 'Verworfene Nachrichten',
                 subtitle:

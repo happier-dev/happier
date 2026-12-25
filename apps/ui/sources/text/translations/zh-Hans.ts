@@ -10609,6 +10609,10 @@ export const zhHans: TranslationStructure = {
           title: "将待发送消息标记为已处理？",
           body: "它会离开队列，不会再次发送。智能体可能已经收到了它。",
         },
+        sendAsNewConfirm: {
+          title: "再次发送这条消息？",
+          body: "智能体可能已经收到并开始处理。再次发送可能会让它重复做同样的工作。",
+        },
         discarded: {
           title: "已丢弃消息",
           subtitle: "这些消息已不在队列中。投递结果可能不确定；重新发送前请检查对话记录。",

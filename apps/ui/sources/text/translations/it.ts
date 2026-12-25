@@ -11153,6 +11153,10 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           title: "Segnare il messaggio in sospeso come gestito?",
           body: "Esce dalla coda e non verrà inviato di nuovo. L’agente potrebbe averlo già ricevuto.",
         },
+        sendAsNewConfirm: {
+          title: "Inviare di nuovo questo messaggio?",
+          body: "L’agente potrebbe averlo già ricevuto e aver iniziato. Se lo invii di nuovo, potrebbe fare lo stesso lavoro due volte.",
+        },
         discarded: {
           title: "Messaggi scartati",
           subtitle:

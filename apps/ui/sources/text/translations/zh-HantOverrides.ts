@@ -9267,6 +9267,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     title: '將待傳送訊息標記為已處理？',
                     body: '它會離開佇列，不會再次傳送。代理可能已經收到。',
                 },
+                sendAsNewConfirm: {
+                    title: '要再次傳送這則訊息嗎？',
+                    body: '代理可能已經收到並開始處理。再次傳送可能會讓它重複做同樣的工作。',
+                },
                 discarded: {
                     title: '已丟棄訊息',
                     subtitle: '這些訊息已不在佇列中。傳送結果可能不確定；重新傳送前請檢查對話記錄。',

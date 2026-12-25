@@ -10759,6 +10759,10 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           title: "Oznaczyć oczekującą wiadomość jako obsłużoną?",
           body: "Opuści kolejkę i nie zostanie wysłana ponownie. Agent mógł ją już otrzymać.",
         },
+        sendAsNewConfirm: {
+          title: "Wysłać tę wiadomość ponownie?",
+          body: "Agent mógł ją już otrzymać i zacząć pracę. Jeśli wyślesz ją ponownie, może wykonać tę samą pracę dwa razy.",
+        },
         discarded: {
           title: "Odrzucone wiadomości",
           subtitle:

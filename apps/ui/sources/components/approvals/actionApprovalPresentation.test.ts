@@ -920,5 +920,11 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId: 'session.pending.dismiss', kind: 'confirmation', actionArgs })).toMatchObject({
             title: t('session.pendingMessages.discardConfirm.title'), summary: t('session.pendingMessages.discardConfirm.body'),
             confirmLabel: t('common.discard') });
+        expect(presentActionApproval({ actionId: 'session.pending.sendAsNew', kind: 'confirmation', actionArgs })).toMatchObject({
+            title: t('session.pendingMessages.sendAsNewConfirm.title'), summary: t('session.pendingMessages.sendAsNewConfirm.body'),
+            confirmLabel: t('session.pendingMessages.actions.sendAgain') });
+        // The person never reads the message's id as a detail.
+        expect(describeApprovalActionFields({ actionId: 'session.pending.sendAsNew', actionArgs }).rows)
+            .toContainEqual(expect.objectContaining({ path: 'localId', technical: true }));
     });
 });

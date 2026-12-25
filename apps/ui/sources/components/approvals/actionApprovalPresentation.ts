@@ -233,6 +233,7 @@ export function readActionApprovalConfirmLabel(actionId: string, preview: unknow
     if (parsed.data === ACCOUNT_SIGN_OUT_ACTION_ID_V1) return t('settingsAccount.deviceSignIns.signOut');
     if (parsed.data === 'session.pending.markHandled') return t('session.pendingMessages.actions.markHandled');
     if (parsed.data === 'session.pending.dismiss') return t('common.discard');
+    if (parsed.data === 'session.pending.sendAsNew') return t('session.pendingMessages.actions.sendAgain');
     const verb = getActionSpec(parsed.data).confirmVerb;
     return verb === undefined ? null : resolveActionConfirmVerb(verb);
 }
@@ -472,6 +473,9 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     // What a person decides about a waiting message: whether it still goes to the agent, in the words of its row's menu.
     if (input.kind === 'confirmation' && spec.id === 'session.pending.markHandled') {
         return { title: t('session.pendingMessages.markHandledConfirm.title'), summary: t('session.pendingMessages.markHandledConfirm.body'), confirmLabel };
+    }
+    if (input.kind === 'confirmation' && spec.id === 'session.pending.sendAsNew') {
+        return { title: t('session.pendingMessages.sendAsNewConfirm.title'), summary: t('session.pendingMessages.sendAsNewConfirm.body'), confirmLabel };
     }
     if (input.kind === 'confirmation' && spec.id === 'session.pending.dismiss') {
         return { title: t('session.pendingMessages.discardConfirm.title'), summary: t('session.pendingMessages.discardConfirm.body'), confirmLabel };

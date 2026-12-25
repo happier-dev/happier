@@ -585,7 +585,7 @@ function createSessionPendingActionSpecs() {
     inputSchema: SessionPendingDeliveryRecoveryInputV1Schema, outputSchema: SessionPendingDeliveryRecoveryResultV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.pending.sendAsNew', approval: { result: 'required' }, title: 'Send pending delivery as new',
+    id: 'session.pending.sendAsNew', approval: { result: 'required' }, approvalPresentation: { technicalInputPaths: ['localId'] }, title: 'Send pending delivery as new',
     irreversible: true,
     description: 'Replace the exact uncertain input with a new server-owned Pending identity; the agent may have seen the original.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: false, executionPlacement: 'account',
