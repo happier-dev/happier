@@ -75,5 +75,8 @@ export function describeDatabaseSize(size: DeploymentDatabaseSizeV1['size'] | nu
   if (size.reason === 'active_deployment_required') {
     return labelled ? t('projects.deployments.services.sizeCellAfterDeploy') : t('projects.deployments.services.sizeAfterDeploy');
   }
+  if (size.reason === 'read_role_setup_required') {
+    return labelled ? t('projects.deployments.services.sizeCellAfterReadAccess') : t('projects.deployments.services.sizeAfterReadAccess');
+  }
   return labelled ? t('projects.deployments.services.sizeCellUnavailable') : t('projects.deployments.services.sizeUnavailable');
 }
