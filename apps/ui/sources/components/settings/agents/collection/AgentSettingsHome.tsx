@@ -38,6 +38,7 @@ import {
   useAgentCollection,
   useOpenAgentBrowse,
 } from './AgentCollectionList';
+import { openAgentRowSignIn } from './openAgentRowSignIn';
 import { resolveAgentNeedsPlaceholderCount, type AgentCollectionRow } from './agentCollectionModel';
 import {
   resolveAgentsMachineCandidateAvailability,
@@ -74,7 +75,7 @@ export const AgentSettingsHome = React.memo(function AgentSettingsHome(
   const { theme } = useUnistyles();
   const router = useRouter();
   const { catalog } = props;
-  const { collection, detecting } = useAgentCollection(catalog, '');
+  const { collection, detecting, machineAgents } = useAgentCollection(catalog, '');
   const providersEnabled = useFeatureEnabled('providers');
   const declarationMachineId = catalog.targetSelection.selectedTarget?.machineId ?? catalog.projectionScope?.machineId;
   const providerRows = React.useMemo(() => {
@@ -101,6 +102,9 @@ export const AgentSettingsHome = React.memo(function AgentSettingsHome(
     },
     [router],
   );
+  const signIn = React.useCallback((row: AgentCollectionRow) => {
+    if (!openAgentRowSignIn(row, { machineAgents, machine, serverId })) openRow(row);
+  }, [machine, machineAgents, openRow, serverId]);
   const openProviders = React.useCallback(() => {
     const result = runGuardedNavigation(() =>
       router.push(PROVIDERS_ROUTE as never),
@@ -215,6 +219,7 @@ export const AgentSettingsHome = React.memo(function AgentSettingsHome(
                 machineLabel={catalog.machineLabel}
                 mark={mark(row, 20)}
                 onOpen={openRow}
+                onSignIn={signIn}
               />
             ))}
             {pendingNeeds > 0 ? (
@@ -288,16 +293,17 @@ const AgentModelsProviderRow = React.memo(function AgentModelsProviderRow(props:
   />;
 });
 
-/** An agent signed out on the selected Machine: the status word, what it costs, and its one fix (its page's sign-in). */
+/** An agent signed out on the selected Machine: the status word, what it costs, and its one fix; the row opens its page. */
 const NeedsYouRow = React.memo(function NeedsYouRow(
   props: Readonly<{
     row: AgentCollectionRow;
     machineLabel: string | null;
     mark: React.ReactNode;
     onOpen: (row: AgentCollectionRow) => void;
+    onSignIn: (row: AgentCollectionRow) => void;
   }>,
 ) {
-  const { row, onOpen } = props;
+  const { row, onOpen, onSignIn } = props;
   const open = React.useCallback(() => onOpen(row), [onOpen, row]);
   const status = React.useMemo(() => ({ kind: 'signin' as const }), []);
   const fixLabel = presentCapabilityStatus(status, 'row').fixLabel;
@@ -322,7 +328,7 @@ const NeedsYouRow = React.memo(function NeedsYouRow(
                 size="small"
                 display="secondary"
                 title={fixLabel}
-                onPress={open}
+                onPress={() => onSignIn(row)}
               />
             ),
           }

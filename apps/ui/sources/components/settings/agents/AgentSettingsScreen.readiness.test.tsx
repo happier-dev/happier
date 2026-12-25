@@ -116,7 +116,15 @@ it.each(['codex', 'coderabbit'] as const)('keeps Overview sign-in repair without
     const row = () => screen.findAllByType(CapabilityRow).find(node => node.props.testID === `settings-agents-home.needs.${agentId}`);
     await vi.waitFor(() => expect(row()).toBeDefined());
     expect(Boolean(row()?.props.description)).toBe(agentId === 'codex');
+    // "Sign in" signs in here, without the Agent's page and its second "Sign in"; the row itself still opens that page.
+    const { Modal } = await import('@/modal');
+    const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'agent-setup');
+    navigation.push.mockClear();
     await screen.pressByTestIdAsync(`settings-agents-home.needs.${agentId}.fix`);
+    await vi.waitFor(() => expect(show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ props: { target:
+        expect.objectContaining({ agent: expect.objectContaining({ agentId }), machineId: 'overview-machine', machineName: 'Overview Machine' }) } })));
+    expect(navigation.push).not.toHaveBeenCalled();
+    await act(async () => row()!.props.onPress());
     const destination = navigation.push.mock.calls.at(-1)?.[0];
     expect(typeof destination).toBe('string');
     const opened = new URL(destination, 'https://happier.test');
