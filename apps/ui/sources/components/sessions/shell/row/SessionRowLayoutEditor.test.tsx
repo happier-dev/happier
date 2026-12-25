@@ -4,6 +4,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { act } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { storage } from '@/sync/domains/state/storageStore';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { t } from '@/text';
 import { StyleSheet } from 'react-native';
 import type { ReactTestInstance } from 'react-test-renderer';
@@ -121,6 +122,20 @@ describe('SessionRowLayoutEditor', () => {
     }
     // The picker's tiles keep naming the slots: they say where things go, not what a Session holds.
     expect(screen.getTextContent()).toContain(t(SESSION_ROW_SLOT_LABELS[shown[0] as keyof typeof SESSION_ROW_SLOT_LABELS]));
+  });
+
+  it('puts the mark and the status words back with the layout on Reset, and shows it before saving', async () => {
+    storage.setState((state) => ({ settings: { ...state.settings, sessionListIdentityDisplay: 'none',
+      sessionListStatusWords: !settingsDefaults.sessionListStatusWords,
+      collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } } } }));
+    let footerNode: React.ReactNode = null;
+    const screen = await renderScreen(<SessionRowLayoutEditor lifetime={null} onClose={vi.fn()}
+      setChrome={(chrome) => { footerNode = chrome && 'footer' in chrome ? chrome.footer : null; }} />);
+    const draft = () => screen.findAllByType(SessionRowLayoutPreview)[0]!.props;
+    expect(draft()).toMatchObject({ mark: 'none', words: !settingsDefaults.sessionListStatusWords, layout: { preset: 'detailed' } });
+    const footer = await renderScreen(<>{footerNode}</>);
+    await footer.pressByTestIdAsync('session-row-layout-reset');
+    expect(draft()).toMatchObject({ mark: settingsDefaults.sessionListIdentityDisplay, words: settingsDefaults.sessionListStatusWords, layout: { preset: 'calm' } });
   });
 
   it('draws the sample Sessions differently where they hold different things', async () => {

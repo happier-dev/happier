@@ -25,6 +25,7 @@ import { COLLECTION_DISPLAY_SETTING_ANCHOR, resolveSessionRowLayout } from '@/co
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalChromeConfig, type CustomModalInjectedProps } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { resolveSessionListIdentityItems } from '../sessionListViewOptionsPresentation';
@@ -87,7 +88,12 @@ export function SessionRowLayoutEditor(props: CustomModalInjectedProps & Readonl
             setSaving(false);
         }
     });
-    const reset = useEventCallback(() => setDraft(current => ({ ...current, preset: 'calm' })));
+    // Everything this dialog sets goes back; the person's own lanes stay behind Custom.
+    const reset = useEventCallback(() => {
+        setDraft(current => ({ ...current, preset: 'calm' }));
+        setMark(settingsDefaults.sessionListIdentityDisplay);
+        setWords(settingsDefaults.sessionListStatusWords);
+    });
     // One primary: Done closes the dialog on the card's pinned footer; Reset stays secondary on the other edge, and
     // the card's close control is the way out without saving (no third Cancel button repeating it).
     const { setChrome } = props;
