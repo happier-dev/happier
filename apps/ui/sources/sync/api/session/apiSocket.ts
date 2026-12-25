@@ -503,6 +503,15 @@ class ApiSocket {
             && areCredentialsEqual(config.credentials ?? null, recovered);
     }
 
+    /** Ask the Home again now instead of waiting for the next scheduled check, or for one it never answered. */
+    async recheckHome(): Promise<void> {
+        const config = this.config;
+        if (!config) return;
+        await invalidateServerReachabilitySupervisor({
+            serverUrl: config.endpoint, token: config.token, supersede: true, certificateEndpoint: config.certificateEndpoint,
+        });
+    }
+
     /** Read this prepared Home's credential without changing the captured sign-in or carrier. */
     getPreparedAccountCredentials(target: Pick<PreparedSocketRequestTarget, 'endpoint' | 'serverId' | 'generation'>): AuthCredentials | null | undefined {
         const config = this.config;

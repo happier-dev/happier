@@ -60,6 +60,7 @@ import { prepareThemeProfileCss } from '@/theme/css/prepareThemeCss';
 import { projectThemeSurfacePaintMap } from '@/theme/css/themeSurfacePaintMap';
 import { readThemeProfileReferenceSelection } from '@/theme/profiles/themeProfilePersistence';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { isHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { replayLiveCliApproval } from './liveCliApprovalReplay';
 import { createWidgetInputActionDepsV1 } from './widgetInputActionDeps';
 import { createUiProjectWorkerActionV1 } from './projectWorkerAction';
@@ -8000,6 +8001,11 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     if (!serverId) {
       const prepared = prepareAuthoredInput();
       return prepared.ok ? await (confirmInFlow ? ordinary().executeConfirmed : ordinary().execute)(actionId, prepared.input, actionContext) : prepared;
+    }
+    // The stored verdict may be older than the Home's return. A Send asks the Home before it is refused.
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isHomeKnownUnreachable(serverId)) {
+      await apiSocket.recheckHome();
+      if (isHomeKnownUnreachable(serverId)) return { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' };
     }
     try {
       const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(executorOpts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource,

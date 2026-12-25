@@ -1,5 +1,5 @@
 import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { afterEach, expect, it, onTestFinished } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -24,6 +24,9 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema,
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@/encryption/base64';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { invalidateServerReachabilitySupervisor } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 installApprovalCommonModuleMocks();
@@ -168,7 +171,7 @@ it.each(['power', 'send'] as const)('reviews Account %s before native work, keep
     } finally { await homes.dispose(); }
 });
 
-it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived', 'agent-send', 'person-send', 'person-send-now', 'warm-send', 'send-after-wake'] as const)(
+it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived', 'agent-send', 'person-send', 'person-send-now', 'warm-send', 'send-after-wake', 'send-after-outage', 'send-still-offline'] as const)(
     'prepares %s runtime demand through default UI admission without extra effects or passive reads', async mode => {
     // Each external Account has its own real Settings baseline; retained live Settings must not mask a new fixture document.
     const homeId = `srv_wake_${mode}`;
@@ -177,7 +180,8 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
         approvalRequired: mode === 'required' ? true : mode === 'waived' ? false : null });
     const warmSend = mode === 'warm-send';
     const sendAfterWake = mode === 'send-after-wake';
-    const deliverSend = warmSend || sendAfterWake;
+    const outageSend = mode === 'send-after-outage' || mode === 'send-still-offline';
+    const deliverSend = warmSend || sendAfterWake || outageSend;
     let machine = ManagedMachineV1Schema.parse({ id: 'managed-guest', homeId, custodianAccountId: 'owner',
         controller: { machineId: 'controller', installationId: 'installation' },
         enrolledMachineId: 'guest', allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
@@ -190,7 +194,7 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
     const queries: unknown[] = [];
     const wakeAdmissions: unknown[] = [];
     const inventoryRequests: string[] = [];
-    const managedMachineRef = warmSend || mode === 'manual' ? null : { homeId, managedId: machine.id };
+    const managedMachineRef = warmSend || outageSend || mode === 'manual' ? null : { homeId, managedId: machine.id };
     const guestMachine = createMachineFixture({
         id: 'guest', active: warmSend || mode === 'running', presenceProtocolVersion: 1, managedMachineRef,
     });
@@ -282,6 +286,38 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
         });
         const reviewedWake = { action: 'machines.managed.power.set', role: 'managed-wake',
             input: { homeId, managedId: machine.id, expectedRevision: 4, when: 'now', intent: 'start' } };
+        if (outageSend) {
+            const { serverUrl } = homes.homes.a!;
+            const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+            if (!credentials) throw new Error('Missing Home credentials');
+            await vi.waitFor(() => expect(storage.getState().endpointStatus).toBe('online'));
+            let offline = true;
+            let probes = 0;
+            setRuntimeFetch((url, init) => {
+                if (new URL(String(url)).pathname === '/v1/auth/ping') probes++;
+                if (offline) return Promise.reject(new TypeError('Failed to fetch'));
+                return homes.fetch(url, init);
+            });
+            await invalidateServerReachabilitySupervisor({ serverUrl, token: credentials.token, supersede: true });
+            expect(storage.getState().endpointStatus).toBe('offline');
+            expect(sendTrace).toEqual([]);
+
+            offline = mode === 'send-still-offline';
+            probes = 0;
+            const result = await executor.execute('session.message.send', {
+                sessionId: 'requested-session', message: 'Send after the link returns', reply: 'none', localId: 'test-send',
+            }, { surface: 'ui', serverId, expectedAccountId: 'owner', actionRequestId: 'send-after-outage',
+                externalActionTarget: { kind: 'session', sessionId: 'requested-session' } });
+            if (offline) {
+                expect(result).toMatchObject({ ok: false, errorCode: 'server_unreachable' });
+                expect(sendTrace).toEqual([]);
+            } else {
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'test-send' } });
+                expect(sendTrace).toEqual(['detail:1', 'send']);
+            }
+            expect(probes).toBe(1);
+            return;
+        }
         const prepared = await executor.prepare(actionId, send
             ? { sessionId: 'requested-session', message: 'Wake only after accepted input', reply: 'none',
                 ...(deliverSend ? { localId: 'test-send' } : {}),
