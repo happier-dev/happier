@@ -71,7 +71,7 @@ describe('action operation canonical execution observer', () => {
   it('keeps a child terminal observer attached while another observer receives its approval', async () => {
     const store = createActionOperationStore();
     const runner = createActionOperationRunner({ store, resolveAction: actionId => ({ actionId,
-      title: 'Verify source workspace', operation: { version: 1, visibility: 'activity', progress: 'reported' } }) });
+      title: 'Verify source workspace', operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } } }) });
     const approval = { kind: 'approval_request_created', artifactId: 'workspace-approval', actionId: 'action.invoke' };
     let finish!: () => void;
     const decision = new Promise<void>(resolve => { finish = resolve; });

@@ -7219,6 +7219,7 @@ describe('installed deployment storage and target composition', () => {
         const deps = createDaemonDeploymentActionDeps({
             credentials: { token, encryption: null },
             serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
             runtime: { async acquire() { acquisitions++; throw new Error('Approved replay must not re-run target.review'); } },
         });
         const input = {

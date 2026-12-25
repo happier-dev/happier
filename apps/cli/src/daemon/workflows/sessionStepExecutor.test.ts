@@ -431,10 +431,12 @@ describe('workflow Session step executor', () => {
       prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: async () => null }),
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
     });
+    const unexpected = async (): Promise<never> => { throw new Error('Inline source has no saved definition'); };
     const makeExecutor = (runStorage: typeof storage) => createActionExecutor({ actionAutomations: createEmptyActionAutomationPort('account-1'),
       projectsOpen: openProject,
       workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: makeOwner(runStorage),
-        definitions: { get: async () => { throw new Error('unexpected_definition_read'); } } }) });
+        definitions: { list: unexpected, get: unexpected, create: unexpected, update: unexpected, edit: unexpected,
+          delete: unexpected, importDocument: unexpected, exportDocument: unexpected } }) });
     const executor = makeExecutor(storage);
     const execute = (value: unknown, issued: ActionExecutorContext) => executor.execute('workflow.run.start', value, issued);
     // A serialized field and signed continuation alone do not manufacture the host issuer's private proof.
@@ -2783,7 +2785,7 @@ describe('workflow Session step executor', () => {
     const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     let existingSession: WorkflowSessionConversation = {
       sessionId: 'frozen-origin', machineId: 'machine-1', directory: '/origin/cwd', agentTarget: target,
-      runtimeSelection: { allowedTools: ['terminal'], unlistedTools: 'allow' },
+      runtimeSelection: { allowedTools: ['terminal'], unlistedTools: 'ask' },
     };
     const conversations = createProductionWorkflowConversationOwner({
       machineId: 'machine-1',
@@ -2864,7 +2866,7 @@ describe('workflow Session step executor', () => {
     await expect(conversations.prepare({
       ...profileBase, step: profileStep,
       execution: { conversation: { kind: 'origin_session' as const }, agentTarget: target },
-      origin: { actionPolicy: { authority: 'present_user', approvalProfileId: 'builtin:external_restricted' } },
+      origin: { kind: 'direct', actionPolicy: { authority: 'present_user', approvalProfileId: 'builtin:external_restricted' } },
     })).rejects.toMatchObject({
       code: 'workflow_conversation_unavailable',
       details: { code: 'workflow_conversation_unavailable', reason: 'approvalProfileId' },
@@ -4565,7 +4567,7 @@ describe('workflow Session step executor', () => {
       callMachineAction: request => readiness.callMachineRpc(request), readWorkflowDefinition: async () => null,
     });
     const defaults = { agentTarget, profileId: profile.id };
-    const definition = { version: 1, defaults, blocks: [{
+    const definition = { version: 1, inputs: [], defaults, blocks: [{
         kind: 'step', id: 'release-review', document: { text: 'Review the release.', references: [], attachments: [] },
         input: [], result: { kind: 'text' },
     }] } satisfies WorkflowDefinitionV1;

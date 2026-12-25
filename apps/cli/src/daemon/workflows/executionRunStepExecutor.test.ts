@@ -422,6 +422,7 @@ describe('workflow detached Execution Run step executor', () => {
         actionCaller: { kind: 'host' }, actionRequestId: 'retained-decision' })).toMatchObject({ ok: true });
     // The approval feed is the process boundary: it answers once the person has decided.
     const action: WorkflowActionExecutor = { executor: actionExecutor, buildContext: () => { throw new Error('no Action step runs here'); },
+        observeRun: async () => { throw new Error('no Action step runs here'); },
         observeApproval: async ({ artifactId, actionId, actionRequestId }) => {
           expect({ artifactId, actionId }).toEqual({ artifactId: 'retained-send-review', actionId: 'execution.run.send' });
           expect(actionRequestId).toMatch(/:execution-run-send$/);

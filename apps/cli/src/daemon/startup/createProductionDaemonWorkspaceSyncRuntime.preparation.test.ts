@@ -304,7 +304,7 @@ describe('signed Project clean preparation', () => {
               ...(context.workspaceSyncSourceExecution ? { workspaceSyncSourceExecution: context.workspaceSyncSourceExecution } : {}),
               workspaceSyncSourceWriterTargetRouting: { v: 1,
                 sourceWriter: { machineId: current.sourceRef.machineId, installationId: current.controller.installationId },
-                source, target: descriptor.routing },
+                source: { ...source, sourceContext: source.sourceContext }, target: descriptor.routing },
               verifyMachineAdmissionCurrent: async () => true };
         // The TARGET is a separate installed daemon: it reads its own published rows first.
         const readRows = (credentials: typeof targetCredentials) => runWithServerHttpBaseUrl('https://bind-child-home.invalid',
