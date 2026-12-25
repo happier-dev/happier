@@ -10,7 +10,7 @@ export const ANSWER_AND_REVIEW_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { kind: 'step', id: 'answer', name: 'Answer the question', document: document('Answer the supplied question.'),
       execution: { participant: { kind: 'input', name: 'answerer' } }, input: [input('question')], result: { kind: 'text' } },
     { kind: 'if', id: 'reviewed', name: 'Review the answer', when: { kind: 'compare', operator: 'neq', left: result('answer'), right: literal('') },
-      then: [{ kind: 'step', id: 'review', name: 'Review the exact answer',
+      then: [{ kind: 'step', id: 'review', name: 'Review the answer',
         discussionReplyTo: { blockId: 'answer', scope: { kind: 'outer', levels: 1 } },
         document: document('Review the exact supplied answer to the question. Explain corrections, missing evidence and disagreements.'),
         execution: { participant: { kind: 'input', name: 'reviewer' } }, input: [input('question'), result('answer', [], { kind: 'outer', levels: 1 })], result: { kind: 'text' } }],

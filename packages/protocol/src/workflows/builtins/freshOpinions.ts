@@ -46,16 +46,16 @@ export const FRESH_OPINIONS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     ] },
     // Conditions cannot quantify over a variable-size collection. This read
     // projects exact typed pass/failure outcomes for the all-pass condition and synthesis.
-    { kind: 'action', id: 'outcomes', name: 'Answer outcomes', actionId: 'workflow.discussion.round.project',
+    { kind: 'action', id: 'outcomes', name: 'Collect the answers', actionId: 'workflow.discussion.round.project',
       input: { collections: literal(['opinions']) } },
-    { kind: 'if', id: 'synthesize', name: 'A synthesis', when: { kind: 'all', conditions: [
+    { kind: 'if', id: 'synthesize', name: 'Sum up the answers', when: { kind: 'all', conditions: [
       { kind: 'compare', operator: 'eq', left: input('synthesis'), right: literal(true) },
       { kind: 'compare', operator: 'eq', left: result('outcomes', ['allPassed']), right: literal(false) },
-    ] }, then: [{ kind: 'if', id: 'choose-synthesizer', name: 'Use the chosen synthesizer', when: { kind: 'exists', value: input('synthesizer') },
-      then: [{ kind: 'step', id: 'selected-synthesis', name: 'Synthesis by your chosen participant',
+    ] }, then: [{ kind: 'if', id: 'choose-synthesizer', name: 'Who sums it up', when: { kind: 'exists', value: input('synthesizer') },
+      then: [{ kind: 'step', id: 'selected-synthesis', name: 'Sum up the answers',
         document: document('Synthesize the exact outcomes. Preserve disagreement, pass, failure and missing coverage; do not invent agreement. Write for the people in the Discussion: leave out field names, ids and message numbers.'),
         execution: { participant: { kind: 'input', name: 'synthesizer' } }, input: [input('question'), result('outcomes', [], { kind: 'outer', levels: 2 })], result: { kind: 'text' } }],
-      otherwise: [{ kind: 'step', id: 'synthesis', name: 'Synthesis by the first participant',
+      otherwise: [{ kind: 'step', id: 'synthesis', name: 'Sum up the answers',
         document: document('Synthesize the exact outcomes. Preserve disagreement, pass, failure and missing coverage; do not invent agreement. Write for the people in the Discussion: leave out field names, ids and message numbers.'),
         execution: { participant: { kind: 'input', name: 'participants', path: [0] } },
         input: [input('question'), result('outcomes', [], { kind: 'outer', levels: 2 })], result: { kind: 'text' } }],
