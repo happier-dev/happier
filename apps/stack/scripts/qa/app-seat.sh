@@ -245,7 +245,9 @@ bundle=
 if [[ $current_source == false ]]; then
   scratch=$(mktemp -d)
   trap 'rm -rf -- "$scratch"' EXIT
-  base=$(git merge-base refs/remotes/origin/v0.3 "$revision")
+  # The worker fetches the base alone, without its history. A commit made on refs/p03/generated-current, which lies beside
+  # v0.3, needs that one as its base.
+  base=$(git merge-base "$revision" refs/remotes/origin/v0.3 $(git rev-parse --verify --quiet refs/p03/generated-current))
   if [[ $base != "$revision" ]]; then
     git init --quiet --bare "$scratch/source.git"
     alternates=$(git rev-parse --path-format=absolute --git-path objects)
