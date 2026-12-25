@@ -38,7 +38,9 @@ export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_o
     /** The machine's Start waits for the person: open that exact approval. */
     | 'review_start'
     /** A refused account's recoveries (`presentSessionActivationFailure`). */
-    | 'choose_account' | 'sign_in_again' | 'new_session' | 'review_connection' | 'choose_model';
+    | 'choose_account' | 'sign_in_again' | 'new_session' | 'review_connection' | 'choose_model'
+    /** The Session has to open again first: restart it while it runs, or start it with the message it held. */
+    | 'restart' | 'deliver_and_resume';
 
 /**
  * Queued input waiting on this Session to start (`resolvePendingActivationBanner` keeps the fact; the

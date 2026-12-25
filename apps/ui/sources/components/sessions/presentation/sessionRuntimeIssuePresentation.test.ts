@@ -876,8 +876,12 @@ describe('a Session whose Agent account refused queued input: one message and on
         await useLanguage('en');
         const code = formatSessionModelTransitionFailureCode('reconciliation_required');
         const presented = presentSessionActivationFailure(null, issue({ code }));
-        expect(presented.message).toBe(t('session.modelTransitionFailure.cause.reconciliation_required'));
+        expect(presented).toEqual({ message: t('session.modelTransitionFailure.cause.reconciliation_required'), recovery: 'restart' });
         expect(presented.message).not.toContain(code);
+        // A restart can't answer these, so none is offered.
+        for (const status of ['unsupported', 'owner_unavailable'] as const) {
+            expect(presentSessionActivationFailure(null, issue({ code: formatSessionModelTransitionFailureCode(status) })).recovery).toBeNull();
+        }
     });
 
     it('is said once: the Session-level answer carries the typed cause and the blocked row paints no notice', async () => {

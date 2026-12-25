@@ -7083,6 +7083,50 @@ describe('SessionView (direct sessions)', () => {
       .toEqual([expect.objectContaining({ sessionId: 's1', localId: 'blocked-input' })]);
   });
 
+  it.each(['running', 'stopped'] as const)('gives a message blocked behind an unconfirmed model a way on (%s)', async state => {
+    installBlockedProviderBindingFixture('failed');
+    const issue = { ...storageState.sessions.s1.lastRuntimeIssue, code: 'session_model_transition_reconciliation_required' };
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: state === 'running', lastRuntimeIssue: issue,
+      ...(state === 'stopped' ? { metadata: writeSessionExplicitStopV1ToMetadata(
+        { machineId: 'machine-1', host: 'happy-host', path: '/tmp', flavor: 'codex', codexSessionId: 'native-session-1' },
+        { v: 1, cause: 'explicit_stop', requestId: 'person-stop-1', requestedAtMs: Date.now() }) } : {}) };
+    storageState.sessionPending.s1 = { messages: [], discarded: [] };
+    providerBindingStatusReply = { status: 'current' };
+    pendingRestartReceipt = createDeferred<unknown>();
+    pendingRestartReceipt.resolve({ ok: true, status: 'restarted', sessionId: 's1' });
+    getSessionRunnerRuntimeStatusSpy.mockResolvedValue({
+      state: { ...buildSessionRunnerRuntimeStatus({ sessionId: 's1', machineId: 'machine-1', versionState: 'current' }),
+        plannedRestart: { supported: true, eligible: true } },
+      runnerProcessIdentity: { pid: 123, processStartTimeMs: 1_000 },
+    });
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1', pendingRowsBySessionId: { s1: [{
+      localId: 'blocked-input', messageRole: 'user',
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Blocked input' } } },
+      status: 'queued', deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked', runtimeIssueV1: issue },
+      position: 0, createdAt: 1, updatedAt: 2,
+    }] } });
+    await act(async () => { await sync.fetchPendingMessages('s1'); });
+    await settleDirectSessionView();
+    const action = () => findAgentInput(screen).props.connectionStatus?.action;
+    if (state === 'stopped') {
+      // The next start opens the Session on the chosen model and takes the message along.
+      expect(action()?.label).toBe('session.pendingMessages.actions.deliverAndResume');
+      await act(async () => { await action().onPress(); });
+      expect(actionExecuteSpy.mock.calls.filter(([id]) => id === 'session.pending.sendNow').map(([, input]) => input))
+        .toEqual([expect.objectContaining({ sessionId: 's1', localId: 'blocked-input', deliveryIntent: 'deliver_and_resume' })]);
+      return;
+    }
+    expect(action()?.label).toBe('session.providerBinding.restartAction');
+    await act(async () => { await action().onPress(); });
+    // The running Session refuses every model until it opens again, so it isn't asked for one.
+    expect(actionExecuteSpy.mock.calls.some(([id]) => id === 'session.model.set')).toBe(false);
+    expect(actionExecuteSpy).toHaveBeenCalledWith('session.runtime.refresh', expect.objectContaining({
+      sessionId: 's1', machineId: 'machine-1', mode: 'force_current_cli',
+    }), expect.objectContaining({ surface: 'ui' }));
+    expect(actionExecuteSpy.mock.calls.filter(([id]) => id === 'session.pending.sendNow').map(([, input]) => input))
+      .toEqual([expect.objectContaining({ sessionId: 's1', localId: 'blocked-input' })]);
+  });
+
   it('asks for no restart in a stopped Session whose Provider changed: it goes on with the change', async () => {
     installBlockedProviderBindingFixture('failed');
     storageState.sessions.s1 = { ...storageState.sessions.s1, active: false };

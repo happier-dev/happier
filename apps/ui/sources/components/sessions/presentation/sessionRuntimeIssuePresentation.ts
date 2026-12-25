@@ -463,7 +463,7 @@ export function presentExecutionRunResultFailure(result: unknown): string | null
 }
 
 /** The one next step for queued input whose Session's Agent account or Provider refused it; all reuse existing recovery owners. */
-export type SessionActivationFailureRecovery = 'sign_in_again' | 'choose_account' | 'new_session' | 'review_connection' | 'choose_model';
+export type SessionActivationFailureRecovery = 'sign_in_again' | 'choose_account' | 'new_session' | 'review_connection' | 'choose_model' | 'restart';
 
 /** Refusals the person answers by turning the connection on, or by picking a model where the connection or model is gone. */
 const PROVIDER_REFUSAL_RECOVERIES: Readonly<Partial<Record<string, 'review_connection' | 'choose_model'>>> = {
@@ -534,7 +534,12 @@ export function presentSessionActivationFailure(
     if (!reason && details?.reason === 'takeover-required') return {
         message: t('session.pendingMessages.admissionRejected.takeoverRequired'), recovery: null };
     const modelTransition = readSessionModelTransitionFailureStatus(reason);
-    if (modelTransition) return { message: t(`session.modelTransitionFailure.cause.${modelTransition}`), recovery: null };
+    if (modelTransition) {
+        const refusedByAgent = presentModelChangeRefusedByAgent(modelTransition, runtimeIssue?.failureCause);
+        if (refusedByAgent) return { message: refusedByAgent, recovery: 'choose_model' };
+        return { message: t(`session.modelTransitionFailure.cause.${modelTransition}`),
+            recovery: MODEL_TRANSITIONS_SETTLED_BY_RESTART.has(modelTransition) ? 'restart' : null };
+    }
     const fallback = t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked');
     return {
         message: presentSessionStartupFailureCause(reason ?? details?.spawnErrorCode, runtimeIssue)
@@ -583,6 +588,19 @@ const MODEL_TRANSITION_FAILURE_WITHOUT_RESTART = {
     reconciliation_required: 'session.modelTransitionFailure.withoutRestart.unconfirmed',
     owner_unavailable: 'session.modelTransitionFailure.withoutRestart.machineUnreachable',
 } as const satisfies Record<SessionModelTransitionFailureStatusV1, TranslationKeyNoParams>;
+
+/** The model failures whose own words ask for a restart. */
+const MODEL_TRANSITIONS_SETTLED_BY_RESTART: ReadonlySet<SessionModelTransitionFailureStatusV1> =
+    new Set(['restart_required', 'apply_failed', 'reconciliation_required']);
+
+/** The Agent refuses this change again after a restart, so its cause names the way on instead. */
+export function presentModelChangeRefusedByAgent(
+    status: SessionModelTransitionFailureStatusV1 | null,
+    failureCause: SessionRuntimeIssueV1['failureCause'],
+): string | null {
+    return status === 'apply_failed' && failureCause?.code === 'agent_own_model_unavailable'
+        ? t('session.startFailure.cause.agent_own_model_unavailable') : null;
+}
 
 // The daemon retains its diagnostic preview for the CLI and Technical details. Session history
 // uses the typed endpoint code to say what happened and what the person can do about it.
@@ -672,13 +690,11 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const resetDate = resetAtMs == null ? null : new Date(resetAtMs);
     // A refused model change happens in a running Session, so it is never a start failure: its title, then the
     // cause with its next step. The Agent's own words stay in Details.
-    // An Agent without a model of its own refuses the switch again after a restart; its cause names the way on.
-    const noOwnModel = modelTransition === 'apply_failed' && issue?.failureCause?.code === 'agent_own_model_unavailable'
-        ? t('session.startFailure.cause.agent_own_model_unavailable') : null;
+    const refusedByAgent = presentModelChangeRefusedByAgent(modelTransition, issue?.failureCause);
     const withoutRestart = modelTransition && context?.sessionRestart === 'unavailable'
-        ? noOwnModel ?? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
+        ? refusedByAgent ?? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
     const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
-    const localized = cursorBillingCause ?? withoutRestart ?? noOwnModel ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = cursorBillingCause ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined)
             ?? presentProviderRefusal(issue));

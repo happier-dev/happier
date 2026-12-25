@@ -72,7 +72,7 @@ export async function sendPendingMessageWithIntent(opts: {
     isCurrent?: () => boolean;
     session: Session | null;
     message: PendingMessage;
-    deliveryIntent: 'steer_now' | 'interrupt_and_send';
+    deliveryIntent: 'steer_now' | 'interrupt_and_send' | 'deliver_and_resume';
 }): Promise<void> {
     const { message } = opts;
     if (opts.isCurrent?.() === false) return;

@@ -43,7 +43,7 @@ import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type Permission
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
 import { resendNewSessionFirstTurn } from '@/components/sessions/pending/resendNewSessionFirstTurn';
 import { readWaitingMessagesForNewSession } from '@/components/sessions/pending/waitingMessagesForNewSession';
-import { canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, offersPendingDeliverAndResume, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
+import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, isPendingMessageBlockedUntilRestart, offersPendingDeliverAndResume, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
 import { useComposerTextStore, type ComposerTextSource } from "@/components/sessions/agentInput/composerTextStore";
@@ -6242,6 +6242,10 @@ export function useSessionComposerController({
                     wrapAction: true,
                     ...(sessionDeliveryFailure.detail ? { detail: sessionDeliveryFailure.detail } : {}),
                     action: !hasWriteAccess ? null
+                        // A running turn is never cut for this; a closed Session opens again with the message it held.
+                        : sessionDeliveryFailure.recovery === 'restart'
+                            ? session.active === true ? isRuntimeFreshActiveTurn ? null : 'restart'
+                                : canOpenSession && (isMachineReachable || isMachineStartedByWaitingInput(sessionMachineRecord)) ? 'deliver_and_resume' : null
                         : sessionDeliveryFailure.recovery === 'new_session' || sessionDeliveryFailure.recovery === 'sign_in_again'
                             || sessionDeliveryFailure.recovery === 'review_connection' && providerLaunchBinding
                             || sessionDeliveryFailure.recovery === 'choose_model' || connectedServicesAuthRecoveryChip ? sessionDeliveryFailure.recovery : null,
@@ -6269,7 +6273,7 @@ export function useSessionComposerController({
                 color: presentation.kind === 'failed' || presentation.detailKey
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
-        }, [connectedServicesAuthRecoveryChip, hasWriteAccess, pendingActivationPresentation, pendingQueueMachineName, providerLaunchBinding, sessionDeliveryFailure, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, waitingForOwnerName]);
+        }, [canOpenSession, connectedServicesAuthRecoveryChip, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, pendingActivationPresentation, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, waitingForOwnerName]);
         // An agent exchange paused for the person (lab T1): the held input carries its exact original root.
         const exchangeCheckInRoot = React.useMemo(() => findExchangeCheckInRoot(pendingMessages), [pendingMessages]);
         // The main transcript's queue size, said once on the line instead of a header over the queue.
@@ -6327,7 +6331,7 @@ export function useSessionComposerController({
                 machine: readMachineAdministrationTargetRouteParams({ machineId: ownerMetadata?.machineId,
                     serverIdentityId: resolvePortableServerIdentityForRoutingId(session.serverId) ?? undefined }) ?? undefined } });
         }, [ownerMetadata?.machineId, providerLaunchBinding, router, session.serverId]);
-        const handlePendingQueueAction = React.useCallback(async (action: SessionViewPendingQueueAction) => {
+        const handlePendingQueueAction = React.useCallback(async (action: Exclude<SessionViewPendingQueueAction, 'restart' | 'deliver_and_resume'>) => {
             if (action === 'review_start') openSessionStartApproval();
             else if (action === 'resume' || action === 'retry') await handleResumeSession();
             else if (action === 'new_session') {
@@ -6568,7 +6572,8 @@ export function useSessionComposerController({
         ), [askHappierStatusAction, connectionStatus]);
         // Applies through the transition owner for the binding banner's explicit Restart.
         // True only once the requested selection is ready; failures are presented.
-        const restartSessionRunnerOnRequestedRoute = React.useCallback(async (): Promise<boolean> => {
+        // `reopenOnly`: the running Session refuses every model until it opens again, so it isn't asked for one.
+        const restartSessionRunnerOnRequestedRoute = React.useCallback(async (opts?: Readonly<{ reopenOnly?: boolean }>): Promise<boolean> => {
             // This operation keeps the presentation it started under: a later show must not revive it.
             const callerSignal = sessionViewCaller.signal;
             if (callerSignal.aborted) return false;
@@ -6577,7 +6582,7 @@ export function useSessionComposerController({
                 // Ask the same transition owner to apply at Send. Live model changes
                 // settle here; a restart refusal or a still-armed result needs runner restart.
                 const requested = effectiveModelTransitionActionRequired?.requestedSelection;
-                if (!exactConnectedAccountRestart && !modelPublicationRequiresRestart && requested && !isTeamCredentialProviderModelPickerValue(requested)) {
+                if (!opts?.reopenOnly && !exactConnectedAccountRestart && !modelPublicationRequiresRestart && requested && !isTeamCredentialProviderModelPickerValue(requested)) {
                     const result = await actionExecutor.execute('session.model.set', buildExistingSessionModelActionInput({
                         sessionId,
                         ...('source' in requested ? { modelSelection: requested }
@@ -6606,7 +6611,7 @@ export function useSessionComposerController({
                     ? staleSessionRunnerMachineId.trim()
                     : '';
                 if (!restartMachineId) {
-                    if (effectiveModelTransitionActionRequired) {
+                    if (opts?.reopenOnly || effectiveModelTransitionActionRequired) {
                         alertComposerRuntimeStatusUnavailable();
                     } else {
                         openSessionModelPicker();
@@ -6647,6 +6652,26 @@ export function useSessionComposerController({
             sessionId,
             staleSessionRunnerMachineId,
         ]);
+        /** Sends held messages as their row's own action would, once the Session can take them. */
+        const deliverBlockedMessages = React.useCallback(async (messages: readonly PendingMessage[],
+            deliveryIntent: Parameters<typeof sendPendingMessageWithIntent>[0]['deliveryIntent']) => {
+            if (!sessionAccountLifetime?.isCurrent()) return;
+            for (const message of messages) {
+                await sendPendingMessageWithIntent({ sessionId, serverId: sessionRouteServerId ?? undefined,
+                    session: storage.getState().sessions[sessionId] ?? session, message,
+                    executor: actionExecutor, expectedAccountId: sessionAccountLifetime.scope.accountId,
+                    deliveryIntent, isCurrent: () => sessionAccountLifetime.isCurrent() });
+            }
+        }, [actionExecutor, session, sessionAccountLifetime, sessionId, sessionRouteServerId]);
+        /** The message waits for its Session to open again: restart a running one, or start a closed one with it. */
+        const reopenForBlockedMessage = React.useCallback(async (action: 'restart' | 'deliver_and_resume') => {
+            const blocked = pendingMessages.filter(isPendingMessageBlockedUntilRestart);
+            if (action === 'restart') {
+                if (await restartSessionRunnerOnRequestedRoute({ reopenOnly: true })) await deliverBlockedMessages(blocked, 'steer_now');
+                return;
+            }
+            await deliverBlockedMessages(blocked.slice(0, 1), canDeliverHeldInputByResume(session) ? 'deliver_and_resume' : 'interrupt_and_send');
+        }, [deliverBlockedMessages, pendingMessages, restartSessionRunnerOnRequestedRoute, session]);
         const handleProviderBindingAction = React.useCallback(async () => {
             if (!providerBindingBanner) return;
             if (providerBindingBanner.action === 'retry') {
@@ -6665,18 +6690,12 @@ export function useSessionComposerController({
                 Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
                 return;
             }
-            if (!await restartSessionRunnerOnRequestedRoute() || !sessionAccountLifetime?.isCurrent()) return;
+            if (!await restartSessionRunnerOnRequestedRoute()) return;
             // The restart answers this refusal, so the message it held goes out as its row's Send now would send it.
-            for (const message of pendingMessages) {
-                if (message.pendingDeliveryStatus !== 'blocked'
-                    || message.pendingDeliveryRuntimeIssue?.code !== 'provider_binding_changed') continue;
-                await sendPendingMessageWithIntent({ sessionId, serverId: sessionRouteServerId ?? undefined,
-                    session: storage.getState().sessions[sessionId] ?? session, message,
-                    executor: actionExecutor, expectedAccountId: sessionAccountLifetime.scope.accountId,
-                    deliveryIntent: 'steer_now', isCurrent: () => sessionAccountLifetime.isCurrent() });
-            }
+            await deliverBlockedMessages(pendingMessages.filter(message => message.pendingDeliveryStatus === 'blocked'
+                && message.pendingDeliveryRuntimeIssue?.code === 'provider_binding_changed'), 'steer_now');
         }, [
-            actionExecutor,
+            deliverBlockedMessages,
             hasWriteAccess,
             openSessionModelPicker,
             openSessionProviderConnection,
@@ -6684,10 +6703,6 @@ export function useSessionComposerController({
             providerBindingBanner,
             providerBindingStatus.refresh,
             restartSessionRunnerOnRequestedRoute,
-            session,
-            sessionAccountLifetime,
-            sessionId,
-            sessionRouteServerId,
         ]);
         // One object per set of facts: the composer chrome is memoized, so a fresh line with a fresh
         // action closure on every host render would re-render all of it.
@@ -6710,8 +6725,11 @@ export function useSessionComposerController({
                                     : connectionStatus.pendingQueueAction === 'new_session' ? t('sessionInfo.newSessionSameSetup')
                                     : connectionStatus.pendingQueueAction === 'review_connection' ? t('settingsProviders.errors.actions.reviewConnection')
                                     : connectionStatus.pendingQueueAction === 'choose_model' ? t('session.providerBinding.chooseModelAction')
+                                    : connectionStatus.pendingQueueAction === 'restart' ? t('session.providerBinding.restartAction')
+                                    : connectionStatus.pendingQueueAction === 'deliver_and_resume' ? t('session.pendingMessages.actions.deliverAndResume')
                                     : t(`session.pendingActivation.actions.${connectionStatus.pendingQueueAction === 'keep_queued' ? 'keepQueued' : connectionStatus.pendingQueueAction === 'choose_account' ? 'chooseAccount' : connectionStatus.pendingQueueAction}`),
-                                onPress: () => fireAndForget(handlePendingQueueAction(connectionStatus.pendingQueueAction!), { tag: 'SessionView.pendingQueueAction' }),
+                                onPress: () => fireAndForget(connectionStatus.pendingQueueAction === 'restart' || connectionStatus.pendingQueueAction === 'deliver_and_resume'
+                                    ? reopenForBlockedMessage(connectionStatus.pendingQueueAction) : handlePendingQueueAction(connectionStatus.pendingQueueAction!), { tag: 'SessionView.pendingQueueAction' }),
                             } }
                             : connectionStatus.inactiveAction === 'stop'
                                 ? { ...connectionStatus, wrapText: true, action: {
@@ -6725,7 +6743,7 @@ export function useSessionComposerController({
                                 } }
                                 : askHappierConnectionStatus ?? connectionStatus
                 : undefined
-        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, homeNoticeActionLabel, recoverHome, machineStartLabel, startSleepingMachine, handlePendingQueueAction, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
+        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, homeNoticeActionLabel, recoverHome, machineStartLabel, startSleepingMachine, handlePendingQueueAction, reopenForBlockedMessage, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.

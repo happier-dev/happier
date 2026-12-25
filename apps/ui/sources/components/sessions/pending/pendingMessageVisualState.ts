@@ -472,6 +472,12 @@ export function resolveSessionDeliveryFailure(
     return null;
 }
 
+/** Whether opening this message's Session again is what its refusal waits for. */
+export function isPendingMessageBlockedUntilRestart(message: PendingMessage): boolean {
+    return message.pendingDeliveryStatus === 'blocked' && message.pendingDeliveryRuntimeIssue !== undefined
+        && presentSessionActivationFailure(null, message.pendingDeliveryRuntimeIssue).recovery === 'restart';
+}
+
 /**
  * Does a pending message row paint the IN-FLOW action row under its bubble?
  *
