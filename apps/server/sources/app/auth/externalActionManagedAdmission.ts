@@ -143,11 +143,11 @@ export type ManagedActionMachineAdmissionFacts = Readonly<{
     sessionPresetAcquisition?: ExternalActionExecutionAuthorizationBindingV1['sessionPresetAcquisition'];
 }>;
 
-/** The person can choose another preset when this one is gone for them; every other refusal says no more than before. */
+/** A preset that is gone for the person, or that they first sign in for, names that step; every other refusal says no more than before. */
 function denyUnavailablePreset(refused: Exclude<Awaited<ReturnType<typeof resolveMachinePresetForAcquireInTx>>, { kind: 'ready' }>):
     Extract<MachineAdmission, { kind: 'denied' }> {
     return { kind: 'denied', code: 'access_denied', ...(refused.kind === 'refused'
-        && (refused.code === 'preset_not_found' || refused.code === 'preset_archived') ? { presetRefusal: refused.code } : {}) };
+        && (refused.code === 'preset_not_found' || refused.code === 'preset_archived') ? { presetRefusal: refused.accessError ?? refused.code } : {}) };
 }
 
 /** The existing preset owner admits its Session carrier once, including hidden delegated controllers. */

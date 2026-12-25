@@ -15,7 +15,7 @@ export async function resolveMachinePresetAcquireRouting(params: Readonly<{
             ...params.input, boundController: params.input.controller, checkCapacity: false,
         }));
         if (selected.kind === 'conflict') return { kind: 'refused', code: 'request_conflict' };
-        if (selected.kind === 'refused') return selected;
+        if (selected.kind === 'refused') return { kind: 'refused', code: selected.code };
         if (!sameManagedInput(selected.preset.controller, params.input.controller)) return { kind: 'refused', code: 'controller_retired' };
         if (!selected.preset.controller || !selected.controllerAccess) return { kind: 'refused', code: 'controller_unavailable' };
         return { kind: 'resolved', controller: selected.preset.controller, controllerAccess: selected.controllerAccess };

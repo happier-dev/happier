@@ -2794,6 +2794,17 @@ describe('composed CLI managed Action origination', () => {
             expect((await start(presetId)).response.json()).toEqual(expect.objectContaining(neverAnswer));
             await db.teamMembership.create({ data: { teamId: team.id, accountId: requester.account.id, role: 'member' } });
             expect((await start(presetId)).response.json()).toMatchObject({ failureCause: { nativeErrorReason: 'preset_archived' } });
+            await db.managedMachinePreset.update({ where: { id: presetId }, data: { archivedAt: null } });
+            // The preset is there, so a member who has to sign in the Team's way first reads that, and nobody else does.
+            await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: 'restricted',
+                accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
+            expect((await start(presetId)).response.json()).toMatchObject({ code: 'target_unavailable',
+                failureCause: { nativeErrorReason: 'team_authentication_required' } });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+            await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: requester.account.id }, data: { role: 'guest' } });
+            expect((await start(presetId)).response.json()).toMatchObject({ failureCause: { nativeErrorReason: 'team_seat_required' } });
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: requester.account.id } });
+            expect((await start(presetId)).response.json()).toEqual(expect.objectContaining(neverAnswer));
             expect(delivered).toHaveLength(1);
         } finally { await instance.close(); }
     });
@@ -3152,7 +3163,7 @@ describe('composed CLI managed Action origination', () => {
             custodyBinding: { serverId: homeId, installationId: selected.controller.installationId },
             resolveAccountId: async () => selected.account.id });
         const priorSettings = await readSettings();
-        await updateSettings(current => ({ ...current, servers: { ...current.servers,
+        await updateSettings(current => ({ ...current, activeServerId: configuration.activeServerId, servers: { ...current.servers,
             [configuration.activeServerId]: { id: configuration.activeServerId, name: 'Composed controller',
                 serverUrl: serverHttpBaseUrl, webappUrl: serverHttpBaseUrl, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
                 homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverHttpBaseUrl,
@@ -3254,7 +3265,7 @@ describe('composed CLI managed Action origination', () => {
                 machineId: selected.controller.machineId })).toBeNull();
         } finally {
             restoreHttp(); resetActiveAccountSettingsSnapshotForTests(); await instance.close();
-            await updateSettings(current => ({ ...current, servers: priorSettings.servers }));
+            await updateSettings(current => ({ ...current, activeServerId: priorSettings.activeServerId, servers: priorSettings.servers }));
             reloadConfiguration();
             await native.targetActionInvocations.dispose(); await activation.dispose(); await managedServices.dispose();
         }

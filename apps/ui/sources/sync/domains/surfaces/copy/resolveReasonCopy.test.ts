@@ -45,10 +45,12 @@ describe('a preset a person cannot start', () => {
     ['when no computer manages it', { ok: false as const, errorCode: 'access_denied', error: 'access_denied',
       failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'access_denied',
         nativeErrorReason: PRESET_NEEDS_MANAGING_COMPUTER_REASON, httpStatus: null } }, 'errors.presetNeedsManagingComputer'],
-    ...(['preset_not_found', 'preset_archived'] as const).map(nativeErrorReason => [`when the Home answers ${nativeErrorReason}`,
+    ...([['preset_not_found', 'session.startFailure.cause.preset_unavailable'], ['preset_archived', 'session.startFailure.cause.preset_unavailable'],
+      ['team_authentication_required', 'session.access.authenticationRequired'],
+      ['team_authentication_unavailable', 'session.access.authenticationUnavailable']] as const).map(([nativeErrorReason, key]) => [`when the Home answers ${nativeErrorReason}`,
       { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable',
         failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'access_denied', nativeErrorReason, httpStatus: null } },
-      'session.startFailure.cause.preset_unavailable'] as const),
+      key] as const),
   ] as const)('says what to choose instead %s', (_case, failure, key) => {
     expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details')).toBe(t(key));
     expect(resolveActionExecutionFailureMessage(failure)).toBe(t(key));

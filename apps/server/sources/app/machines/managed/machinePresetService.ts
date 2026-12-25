@@ -1472,13 +1472,18 @@ export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetC
         repositoryPresentMachineIds?: ReadonlySet<string> }>;
 }>): Promise<Readonly<{ kind: "ready"; preset: ManagedMachinePresetV1; custodianAccountId: string; delegated: boolean;
     presetContent: Pick<ManagedMachinePresetV1, 'content' | 'recipients'>;
-    controllerAccess?: ManagedControllerAccessV1; poolPriorityTier?: number }> | PresetRefusal | Extract<PresetMutationResultV1, { kind: "conflict" }>> {
+    controllerAccess?: ManagedControllerAccessV1; poolPriorityTier?: number }>
+    /** `accessError`: a current Team member may read the preset again after this step. */
+    | (PresetRefusal & Readonly<{ accessError?: TeamPresetAuthenticationRefusal }>) | Extract<PresetMutationResultV1, { kind: "conflict" }>> {
     await requireHomeInTx(tx, params.homeId);
     const stored = await tx.managedMachinePreset.findFirst({ where: {
         id: params.id, homeId: params.homeId,
         ...(params.accountOwned ? { teamId: null, custodianAccountId: params.accountId } : {}),
     } });
-    const access = stored ? await resolvePresetAccessInTx(tx, params, ownerOf(stored), 'read') : null;
+    const owner = stored ? ownerOf(stored) : null;
+    const teamAccess = owner?.kind === 'team' ? await resolveTeamPresetAccessInTx(tx, params, owner.teamId, 'read') : null;
+    if (teamAccess?.error) return { kind: 'refused', code: 'preset_not_found', accessError: teamAccess.error };
+    const access = owner?.kind === 'account' ? await resolvePresetAccessInTx(tx, params, owner, 'read') : teamAccess;
     if (!stored || !access) return { kind: "refused", code: "preset_not_found" };
     const row = inheritPresetOwnerArchive(stored, access.teamArchivedAt);
     if (params.revision !== undefined && row.revision !== params.revision) return { kind: "conflict", currentRevision: row.revision };
