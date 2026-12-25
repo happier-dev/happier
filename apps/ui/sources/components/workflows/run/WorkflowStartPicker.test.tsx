@@ -569,6 +569,20 @@ describe('WorkflowStartPicker plugin workflows', () => {
     expect(builtins.options.find((option) => option.id === 'builtin:plan-with-a-panel')?.subtitle)
       .not.toBe(t('workflows.start.needsSession'));
   });
+  it('offers what fits a Discussion first there, and what cannot start here last', async () => {
+    const order = async (element: React.ReactElement) => {
+      const screen = await renderScreen(element, { wrapper: withPanes });
+      return screen.findAllByType(SelectionList)[0]!.props.rootStep.sections.find((section: { id: string }) => section.id === 'builtins')
+        .options.map((option: { id: string }) => option.id) as string[];
+    };
+    const props = { maxHeight: 600, onSelectReference: vi.fn(), onRequestClose: vi.fn() };
+    const discussion = await order(<WorkflowStartPicker {...props} forDiscussion />);
+    expect(discussion.slice(0, 2)).toEqual(['builtin:fresh-opinions', 'builtin:debate']);
+    expect(discussion.at(-1)).toBe('builtin:keep-going');
+    expect([...discussion].sort()).toEqual(BUILTIN_WORKFLOW_CATALOG_V1.map(entry => entry.id).sort());
+    const elsewhere = await order(<WorkflowStartPicker {...props} hasOriginSession />);
+    expect(elsewhere).toEqual(BUILTIN_WORKFLOW_CATALOG_V1.map(entry => entry.id));
+  });
   it('gives Your library a loading, failed-with-Retry and empty state instead of vanishing', { timeout: 60_000 }, async () => {
     const first = createDeferred<Response>();
     delayedRead = first.promise;

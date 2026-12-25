@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { resolveHappierStateAnnouncement } from '@happier-dev/plugin-ui/presentation';
-import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { BUILTIN_WORKFLOW_CATALOG_V1, type BuiltinWorkflowIdV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { SelectionList, type SelectionListDynamicSectionResolveResult, type SelectionListStep } from '@/components/ui/selectionList';
@@ -35,6 +35,8 @@ import { DetailsStartStep } from '@/components/appShell/panes/details/PhoneDetai
  * chip (`createWorkflowRunActionChip`) gives the popover the width; narrower, the list stands alone.
  */
 const PICKER_DETAIL_PANE = Object.freeze({ minListWidthPx: 560, widthPx: 320 });
+/** What people look for in a Discussion comes first there: many voices on one question, before work on code. */
+const DISCUSSION_FIRST: readonly BuiltinWorkflowIdV1[] = ['builtin:fresh-opinions', 'builtin:debate', 'builtin:answer-and-review', 'builtin:plan-with-a-panel'];
 /** The list stays mounted under its Start step (query, scroll and library pages come back with Back). */
 const HIDDEN_UNDER_STEP = Object.freeze({ display: 'none' as const });
 
@@ -123,6 +125,8 @@ type WorkflowStartPickerProps = Readonly<{
     currentUiContextCommandScope?: string;
     /** Opened inside a Session: built-ins that run in their origin Session become startable. */
     hasOriginSession?: boolean;
+    /** Opened inside a Discussion. */
+    forDiscussion?: boolean;
     accountLifetime?: ServerAccountScopeLifetime | null;
     repositoryProject?: WorkflowProjectTargetV1 | null;
     repositorySessionId?: string;
@@ -192,10 +196,18 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
         });
         return promise;
     }, [accountLifetime]);
-    const builtinSelections = React.useMemo(() => BUILTIN_WORKFLOW_CATALOG_V1.map((entry): WorkflowStartSelection => ({
-        id: entry.id, name: tLoose(entry.titleKey), description: tLoose(entry.descriptionKey),
-        definition: entry.definition, source: { kind: 'catalog', workflow: entry.id },
-    })), []);
+    const builtinSelections = React.useMemo(() => {
+        // What cannot start here waits at the end.
+        const rank = (entry: (typeof BUILTIN_WORKFLOW_CATALOG_V1)[number]) => {
+            if (entry.requiresOriginSession && props.hasOriginSession !== true) return 2 * DISCUSSION_FIRST.length;
+            const first = props.forDiscussion ? DISCUSSION_FIRST.indexOf(entry.id) : -1;
+            return first < 0 ? DISCUSSION_FIRST.length : first;
+        };
+        return [...BUILTIN_WORKFLOW_CATALOG_V1].sort((left, right) => rank(left) - rank(right)).map((entry): WorkflowStartSelection => ({
+            id: entry.id, name: tLoose(entry.titleKey), description: tLoose(entry.descriptionKey),
+            definition: entry.definition, source: { kind: 'catalog', workflow: entry.id },
+        }));
+    }, [props.forDiscussion, props.hasOriginSession]);
     const pluginSelections = React.useMemo(() => library.pluginWorkflows.map((entry): WorkflowStartSelection => ({
         id: entry.workflow, name: entry.title, description: entry.description ?? '', definition: entry.definition,
         source: { kind: 'catalog', workflow: entry.workflow, pluginVersion: entry.version },

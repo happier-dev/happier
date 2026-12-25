@@ -31,7 +31,7 @@ export function useDiscussionWorkflowRun(params: Readonly<{
         testID: 'discussion-workflow-run-chip',
         currentUiContextCommandScope: 'discussion.workflow',
         disabled: params.disabled || !scoped,
-        renderContent: ({ requestClose, maxHeight }) => <WorkflowStartPicker
+        renderContent: ({ requestClose, maxHeight }) => <WorkflowStartPicker forDiscussion
             accountLifetime={params.accountLifetime} onSelectReference={select} onRequestClose={requestClose} maxHeight={maxHeight}
             currentUiContextCommandScope="discussion.workflow" />,
     }), [params.accountLifetime, params.disabled, scoped, select]);
