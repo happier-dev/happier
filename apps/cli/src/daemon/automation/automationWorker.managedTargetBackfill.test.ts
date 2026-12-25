@@ -36,6 +36,10 @@ async function harness(hold = false, withRecovery = false) {
                     response.end(JSON.stringify({ automations: [], legacySessionLifecycleSelections: [], nextCursor: null }));
                     return;
                 }
+                if (selection.retainedPreviewEnrollments === true) {
+                    response.end(JSON.stringify({ automations: [], nextCursor: null }));
+                    return;
+                }
                 if (selection.managedTargetUnindexed === true) selections++;
                 selected = response;
                 if (!hold) response.end(JSON.stringify({ automations: [], nextCursor: null }));
