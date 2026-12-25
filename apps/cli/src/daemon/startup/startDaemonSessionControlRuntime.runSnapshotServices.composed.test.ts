@@ -93,9 +93,9 @@ it('serves live checkout facts to an attached finite Review Run requested by an 
     await writeFile(join(cwd, 'untracked.txt'), 'outside the committed comparison\n');
     await expect(preflight()).resolves.toBe('current_diff');
     await writeFile(tracked, 'dirty tracked checkout\n');
-    await expect(preflight()).rejects.toThrow('clean tracked checkout');
+    await expect(preflight()).rejects.toThrow('uncommitted changes');
     git('add', 'review.txt');
-    await expect(preflight()).rejects.toThrow('clean tracked checkout');
+    await expect(preflight()).rejects.toThrow('uncommitted changes');
     expect(await h.dispatch(commitContext, snapshotId)).toMatchObject({
       ok: true, result: { kind: 'execution_run.commit_message_context', context: { ok: true } },
     });

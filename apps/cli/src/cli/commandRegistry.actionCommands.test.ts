@@ -157,13 +157,15 @@ describe('compiled Action commands in the one command registry', () => {
       lane10ActionIds.has(command.actionId)
     ));
 
-    // Reveal and Finish sharing run in the answering app, not a Home CLI.
-    // Keep the full family above so accidental CLI exposure also fails parity.
+    // Reveal has a command too, but it never prints the value: the person's app shows it.
     expect(new Set(commands.map((command) => command.actionId))).toEqual(new Set([
       ...TEAM_CREDENTIAL_ACTION_IDS_V1,
-      ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter(isSharedSavedSecretHomeActionIdV1),
+      ...SHARED_SAVED_SECRET_ACTION_IDS_V1,
     ]));
-    expect(commands.every((command) => command.acceptsServerId && command.requiresServerId)).toBe(true);
+    // What the person's app does itself names no Home on the command line.
+    expect(commands.filter((command) => !command.actionId.startsWith('secrets.shared.')
+      || isSharedSavedSecretHomeActionIdV1(command.actionId as (typeof SHARED_SAVED_SECRET_ACTION_IDS_V1)[number]))
+      .every((command) => command.acceptsServerId && command.requiresServerId)).toBe(true);
     // Home credential operations use the friendly credentials root. Host
     // usage serialization has its own declared Team path below.
     expect(commands.filter((command) => command.actionId.startsWith('teams.credentials.')
