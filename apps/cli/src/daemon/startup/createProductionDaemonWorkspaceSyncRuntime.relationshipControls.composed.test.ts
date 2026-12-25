@@ -101,13 +101,13 @@ async function signInCustodianWithDefaultSettings(
   );
 }
 
-describe('Workspace Sync relationship control CLI/MCP parity under default unwaived approval policy', () => {
+describe('Workspace Sync relationship controls from a typed command and from MCP under the default approval policy', () => {
   it.skipIf(process.platform !== 'linux').each([
     { role: 'use' as const, surface: 'cli' as const, rewriteWorkerOnTerminate: false },
     { role: 'manage' as const, surface: 'cli' as const, rewriteWorkerOnTerminate: true },
     { role: 'use' as const, surface: 'mcp' as const, rewriteWorkerOnTerminate: false },
   ])(
-    'executes disable, enable, flush, and terminate for $role via $surface through requester-owned approval without exposing requester credentials',
+    'executes disable, enable, flush, and terminate for $role via $surface without exposing requester credentials',
     async ({ role, surface, rewriteWorkerOnTerminate }) => {
       const setup = await createRequesterWorkspaceSyncFixture({
         role,
@@ -155,7 +155,7 @@ describe('Workspace Sync relationship control CLI/MCP parity under default unwai
         }),
       });
 
-      const runDeferredControl = async <T>(
+      const runControl = async <T>(
         actionId:
           | 'workspace.sync.relationship.disable'
           | 'workspace.sync.relationship.enable'
@@ -172,59 +172,70 @@ describe('Workspace Sync relationship control CLI/MCP parity under default unwai
 
         const dispatchesBefore = setup.homeActionRequests.length;
         const asked = await executor.execute(actionId, input, { surface, authority: 'present_user' });
-        expect(
-          asked,
-          JSON.stringify({ actionId, surface, asked, routes: setup.homeActionRoutes, refusals: setup.homeActionRefusals }),
-        ).toMatchObject({
-          ok: true,
-          result: { kind: 'approval_request_created', artifactId: expect.any(String) },
-        });
-        // Zero dispatches to the foreign controller Machine before explicit approval
-        expect(setup.homeActionRequests).toHaveLength(dispatchesBefore);
-
-        if (!asked.ok || !asked.result || typeof asked.result !== 'object' || !('artifactId' in asked.result)) {
-          throw new Error(`Expected approval_request_created for ${actionId}`);
-        }
-        const artifactId = String(asked.result.artifactId);
-        const artifact = setup.approvalArtifacts.get(artifactId);
-        expect(artifact?.ownerAccountId).toBe('member-a');
-        const approval = readApprovalRequestFromArtifact(artifact);
-        expect(approval.actionId).toBe(actionId);
-        expect(approval.executionOriginV1.machineId).toBeUndefined();
-        expect(approval.executionOriginV1.target).toBeUndefined();
-        expect(approval.executionOriginV1.externalActionExecutionAuthorization).toBeUndefined();
-        expect(approval.actionArgs).toMatchObject({
-          relationshipId,
-          controllerMachineId: setup.installed.machineId,
-        });
-
-        // Approve on requester CLI executor (default policy, no waivers)
-        const decided = await executor.execute(
-          'approval.request.decide',
-          { artifactId, decision: 'approve' },
-          { surface: 'cli', authority: 'present_user' },
-        );
-        expect(
-          decided,
-          JSON.stringify({ actionId, decided, routes: setup.homeActionRoutes, refusals: setup.homeActionRefusals }),
-        ).toMatchObject({
-          ok: true,
-          result: {
+        // What the person types at their own command line is their yes. A request over MCP asks them first.
+        const result = surface === 'cli' ? readTypedResult(asked) : await approve();
+        async function approve(): Promise<unknown> {
+          expect(
+            asked,
+            JSON.stringify({ actionId, surface, asked, routes: setup.homeActionRoutes, refusals: setup.homeActionRefusals }),
+          ).toMatchObject({
             ok: true,
-            status: 'executed',
-            execution: { ok: true },
-          },
-        });
-        if (
-          !decided.ok
-          || !decided.result
-          || typeof decided.result !== 'object'
-          || !('execution' in decided.result)
-          || !decided.result.execution
-          || typeof decided.result.execution !== 'object'
-          || !('result' in decided.result.execution)
-        ) {
-          throw new Error(`Expected executed approval result for ${actionId}`);
+            result: { kind: 'approval_request_created', artifactId: expect.any(String) },
+          });
+          // Zero dispatches to the foreign controller Machine before explicit approval
+          expect(setup.homeActionRequests).toHaveLength(dispatchesBefore);
+
+          if (!asked.ok || !asked.result || typeof asked.result !== 'object' || !('artifactId' in asked.result)) {
+            throw new Error(`Expected approval_request_created for ${actionId}`);
+          }
+          const artifactId = String(asked.result.artifactId);
+          const artifact = setup.approvalArtifacts.get(artifactId);
+          expect(artifact?.ownerAccountId).toBe('member-a');
+          const approval = readApprovalRequestFromArtifact(artifact);
+          expect(approval.actionId).toBe(actionId);
+          expect(approval.executionOriginV1.machineId).toBeUndefined();
+          expect(approval.executionOriginV1.target).toBeUndefined();
+          expect(approval.executionOriginV1.externalActionExecutionAuthorization).toBeUndefined();
+          expect(approval.actionArgs).toMatchObject({
+            relationshipId,
+            controllerMachineId: setup.installed.machineId,
+          });
+
+          // Approve on requester CLI executor (default policy, no waivers)
+          const decided = await executor.execute(
+            'approval.request.decide',
+            { artifactId, decision: 'approve' },
+            { surface: 'cli', authority: 'present_user' },
+          );
+          expect(
+            decided,
+            JSON.stringify({ actionId, decided, routes: setup.homeActionRoutes, refusals: setup.homeActionRefusals }),
+          ).toMatchObject({
+            ok: true,
+            result: {
+              ok: true,
+              status: 'executed',
+              execution: { ok: true },
+            },
+          });
+          if (
+            !decided.ok
+            || !decided.result
+            || typeof decided.result !== 'object'
+            || !('execution' in decided.result)
+            || !decided.result.execution
+            || typeof decided.result.execution !== 'object'
+            || !('result' in decided.result.execution)
+          ) {
+            throw new Error(`Expected executed approval result for ${actionId}`);
+          }
+          return decided.result.execution.result;
+        }
+        function readTypedResult(answer: typeof asked): unknown {
+          expect(answer, JSON.stringify({ actionId, answer, refusals: setup.homeActionRefusals })).toMatchObject({ ok: true });
+          if (!answer.ok) throw new Error(`Expected ${actionId} to run`);
+          expect(setup.approvalArtifacts.size).toBe(0);
+          return answer.result;
         }
 
         // Exactly one dispatch reached the foreign controller Machine, using managed_controller_codec
@@ -242,38 +253,40 @@ describe('Workspace Sync relationship control CLI/MCP parity under default unwai
         };
         const openedCodec = openManagedControllerActionCodecV1({ ...opening, includeInvocation: true });
         expect(openedCodec).not.toBeNull();
-        expect(openedCodec?.invocation?.presentUserConfirmation?.actionId).toBe(actionId);
+        // Only the approved request carries a separate confirmation; a typed command says that the person typed it.
+        expect(openedCodec?.invocation).toMatchObject({ authority: 'present_user' });
+        expect(openedCodec?.invocation?.presentUserConfirmation?.actionId).toBe(surface === 'mcp' ? actionId : undefined);
         expect(openExternalActionRequesterAccountContextV1({ ...opening, purpose: { kind: 'external_action' } })).toBeNull();
         // Zero custodian-owned approval artifacts created on the foreign controller
         for (const stored of setup.approvalArtifacts.values()) {
           expect(stored.ownerAccountId).toBe('member-a');
         }
 
-        return parseOutput(decided.result.execution.result);
+        return parseOutput(result);
       };
 
-      const disabled = await runDeferredControl(
+      const disabled = await runControl(
         'workspace.sync.relationship.disable',
         { relationshipId, controllerMachineId: setup.installed.machineId },
         raw => WorkspaceSyncRelationshipDisableActionOutputV1Schema.parse(raw),
       );
       expect(disabled).toEqual({ v: 1, relationshipId, enabled: false });
 
-      const enabled = await runDeferredControl(
+      const enabled = await runControl(
         'workspace.sync.relationship.enable',
         { relationshipId, controllerMachineId: setup.installed.machineId },
         raw => WorkspaceSyncRelationshipEnableActionOutputV1Schema.parse(raw),
       );
       expect(enabled).toEqual({ v: 1, relationshipId, enabled: true });
 
-      const flushed = await runDeferredControl(
+      const flushed = await runControl(
         'workspace.sync.relationship.flush',
         { relationshipId, controllerMachineId: setup.installed.machineId },
         raw => WorkspaceSyncRelationshipFlushActionOutputV1Schema.parse(raw),
       );
       expect(flushed).toMatchObject({ v: 1, relationshipId, status: { relationshipId } });
 
-      const terminated = await runDeferredControl(
+      const terminated = await runControl(
         'workspace.sync.relationship.terminate',
         rewriteWorkerOnTerminate
           ? { relationshipId, controllerMachineId: setup.targetRef.machineId }
@@ -286,7 +299,7 @@ describe('Workspace Sync relationship control CLI/MCP parity under default unwai
   );
 
   it.skipIf(process.platform !== 'linux')(
-    'refuses to execute an unconfirmed CLI disable dispatch sent directly to the foreign controller without waivers',
+    'runs a disable that the person typed, on a computer that somebody else manages, without a second question',
     async () => {
       const setup = await createRequesterWorkspaceSyncFixture({
         role: 'use',
@@ -309,11 +322,10 @@ describe('Workspace Sync relationship control CLI/MCP parity under default unwai
       if (!created.ok) throw new Error('Expected initial Git Replica creation to succeed');
       const { relationshipId } = WorkspaceSyncRelationshipCreateResultV1Schema.parse(created.result);
 
-      const setEnabledSpy = vi.spyOn(setup.fixture.parent.workspaceSync.relationshipOwner, 'setEnabled');
       const direct = await dispatchOriginalAccountAction({
         actionId: 'workspace.sync.relationship.disable',
         input: { relationshipId, controllerMachineId: setup.installed.machineId },
-        requestId: 'unconfirmed-cli-disable-1',
+        requestId: 'typed-cli-disable-1',
         target: { kind: 'machine', machineId: setup.installed.machineId },
         credentials: setup.credentials,
         serverHttpBaseUrl: setup.installed.serverHttpBaseUrl,
@@ -325,15 +337,12 @@ describe('Workspace Sync relationship control CLI/MCP parity under default unwai
           authority: 'present_user',
         },
       });
-      // Must NOT execute the disable side effect without presentUserConfirmation or waivers,
-      // and must not merely fail due to missing custodian daemon authentication.
-      if (direct.ok) {
-        expect(direct.result).not.toMatchObject({ enabled: false });
-        expect(direct.result).toMatchObject({ kind: 'approval_request_created' });
-      } else {
-        expect(direct.errorCode).not.toBe('not_authenticated');
-      }
-      expect(setEnabledSpy).not.toHaveBeenCalled();
+      expect(direct, JSON.stringify({ direct, refusals: setup.homeActionRefusals })).toMatchObject({
+        ok: true, result: { relationshipId, enabled: false },
+      });
+      expect(setup.approvalArtifacts.size).toBe(0);
+      const { relationships } = await setup.fixture.parentManagedWorkspaceSync!.listRelationships({});
+      expect(relationships.find(value => value.definition.relationshipId === relationshipId)?.definition.enabled).toBe(false);
     },
     60_000,
   );
