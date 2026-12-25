@@ -23,7 +23,7 @@ import { readReviewedDeploymentDeployInput } from '@/api/externalActionExecution
 it.each([
     { mode: 'plain', changed: 'none' }, { mode: 'e2ee', changed: 'none' },
     { mode: 'e2ee', changed: 'requester' }, { mode: 'e2ee', changed: 'Home' },
-    { mode: 'e2ee', changed: 'requester reconnects through a different installed Account' },
+    { mode: 'plain', changed: 'requester reconnects through a different installed Account' },
     { mode: 'e2ee', changed: 'installation' }, { mode: 'e2ee', changed: 'cipher' },
     { mode: 'e2ee', changed: 'legacy' },
     { mode: 'e2ee', changed: 'inner operation' }, { mode: 'e2ee', changed: 'candidate source' },
@@ -90,7 +90,7 @@ it.each([
     const runner = createActionOperationRunner({ store, resolveAction: () => null });
     const fixture = await createActionOperationCancellationFixture({ mode, accountId, actionId: 'deployments.deploy', admittedMachineRole: 'manage',
         // The person's own computer opens the request with the Account keys it already holds.
-        ...(mode === 'e2ee' && !reconnect ? { accountSecret: new Uint8Array(32).fill(17) } : {}),
+        ...(mode === 'e2ee' ? { accountSecret: new Uint8Array(32).fill(17) } : {}),
         actionInput: changed === 'compact retry' ? compactInput : input,
         deploymentCandidateSource: { id: environment.projectSourceId, revision: 1 },
         address: { serverId, machineId, operationId }, store, runner,

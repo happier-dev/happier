@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { DeploymentDeployInputV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { environmentDeployersShareIdV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
@@ -16,6 +17,7 @@ import type { StoredCredentials } from '@/persistence';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { createEnvironmentDeployerArtifactStore } from './openEnvironmentArtifactForHost';
+import { validatePendingDeploymentInputForHost } from './pendingDeploy';
 
 const homeId = 'srv_environment_deployers';
 const environmentId = 'environment-1';
@@ -62,16 +64,17 @@ async function fixture() {
         requester: requester(id), installed, serverHttpBaseUrl: resolveServerHttpBaseUrl(), context });
     const readFor = async (id: Deployer, artifactId: string) => await deployer(id)!.read(artifactId, { prepareRecipients: false, includeSharedAudience: false,
         authorizationHeaders: authorizationHeaders(id) });
-    const saveEnvironment = async (named = environmentId) => (await createDeploymentArtifactForHost({ artifacts: device('owner'), owner, projectSourceId: 'project-1',
+    const saveEnvironment = async (named = environmentId, body = '{"secret":"kept"}') => (await createDeploymentArtifactForHost({ artifacts: device('owner'), owner, projectSourceId: 'project-1',
         environmentId: named, publication: 'create', assertCurrent: async () => {}, content: { artifactId: `content-${named}`,
-            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop' }, body: '{"secret":"kept"}' } })).artifactId;
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop' }, body } })).artifactId;
     const writeReceipt = async (id: Deployer, body: string, artifacts: AccountArtifactStore = deployer(id)!) => (await createDeploymentArtifactForHost({ artifacts, owner,
         projectSourceId: 'project-1', environmentId, receiptOf: { targetLinkArtifactId: 'link-1', projectOwner: owner }, assertCurrent: async () => {},
         content: { artifactId: publication(id).contentArtifactId, prepareRecipients: true, header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Shop' }, body,
             authorizationHeaders: authorizationHeaders(id) } })).artifactId;
-    await editItemShares({ credentials: readers.owner.credentials, serverBaseUrl: resolveServerHttpBaseUrl() }, 'artifact', document => setItemShareAudiencesV1(document,
-        [{ id: environmentDeployersShareIdV1(environmentId), audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['carol'] } }]));
-    return { homes, readers, device, deployer, admitted, readFor, saveEnvironment, writeReceipt, authorizationHeaders };
+    const chooseDeployers = (accountIds: Deployer[]) => editItemShares({ credentials: readers.owner.credentials, serverBaseUrl: resolveServerHttpBaseUrl() }, 'artifact', document =>
+        setItemShareAudiencesV1(document, [{ id: environmentDeployersShareIdV1(environmentId), audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds } }]));
+    await chooseDeployers(['carol']);
+    return { chooseDeployers, homes, readers, device, deployer, admitted, readFor, saveEnvironment, writeReceipt, authorizationHeaders };
 }
 const locked = { code: 'artifact_encryption_material_unavailable' };
 
@@ -102,6 +105,56 @@ describe('a deployment that somebody else starts on the owner\u2019s computer', 
             expect(await f.device(id).read(receipt, { includeSharedAudience: false }), id).toMatchObject({ body: '{"step":2}', header: { environmentId, targetLinkArtifactId: 'link-1' } });
         }
         await expect(f.readFor('dave', receipt)).rejects.toMatchObject(locked);
+    });
+
+    it('lets a chosen person\u2019s deployment wait for the running one, and opens it again after a restart', async () => {
+        const f = await fixture();
+        const detail = createDeploymentEnvironmentDetailV1();
+        const receipt = createDeploymentReceiptDetailV1();
+        const contentArtifactId = await f.saveEnvironment(environmentId, JSON.stringify(detail.content));
+        const candidate = await f.writeReceipt('carol', JSON.stringify(receipt.content));
+        const saved = f.homes.owner.rows.get(contentArtifactId)!;
+        const targetLink = detail.targetLinks[0]!.targetLink;
+        const current = { ok: true as const, targetLinks: [targetLink], environment: { ...detail.environment, id: environmentId, contentArtifactId,
+            contentHeaderVersion: Number(saved.headerVersion), contentBodyVersion: Number(saved.bodyVersion) } };
+        const input = DeploymentDeployInputV1Schema.parse({ serverId: detail.environment.serverId, environmentId,
+            expectedRevision: detail.environment.revision, targetLinkId: targetLink.id, expectedTargetLinkRevision: targetLink.revision,
+            requestKey: 'request', contentArtifactId: candidate, contentHeaderVersion: 1, contentBodyVersion: 1, whenBusy: 'supersede' });
+        // Each call has its own store, so the second one opens the waiting deployment as a restarted computer does.
+        const press = (id: Deployer, pressed = input) => {
+            const store = f.deployer(id)!;
+            const options = { prepareRecipients: false, includeSharedAudience: false, authorizationHeaders: f.authorizationHeaders(id) };
+            return validatePendingDeploymentInputForHost({ input: pressed, current, operationId: 'operation', context: f.admitted(id) }, {
+                open: artifactId => store.read(artifactId, options), readResource: artifactId => store.readForUpdate(artifactId, options), assertCurrent: async () => {} });
+        };
+        const waiting = await press('carol');
+        expect(waiting.intent).toMatchObject({ requestKey: 'request', actionOperationId: 'operation', sourceIntent: receipt.content.sourceIntent });
+        expect(waiting.input.pendingDeploy).toMatchObject({ t: 'encrypted' });
+        expect(await press('carol', waiting.input)).toEqual(waiting);
+        await expect(f.deployer('dave')!.readForUpdate(contentArtifactId, { prepareRecipients: false, includeSharedAudience: false,
+            authorizationHeaders: f.authorizationHeaders('dave') })).rejects.toMatchObject(locked);
+    });
+
+    it('opens no record again for a person the owner no longer chooses', async () => {
+        const f = await fixture();
+        const receipt = await f.writeReceipt('carol', '{"step":1}');
+        const options = { prepareRecipients: false, includeSharedAudience: false, authorizationHeaders: f.authorizationHeaders('carol') };
+        expect((await f.deployer('carol')!.readForUpdate(receipt, options))?.artifact).toMatchObject({ body: '{"step":1}' });
+        await f.chooseDeployers([]);
+        await expect(f.deployer('carol')!.readForUpdate(receipt, options)).rejects.toMatchObject(locked);
+    });
+
+    it('never saves the owner\u2019s Environment for that person', async () => {
+        const f = await fixture();
+        const content = await f.saveEnvironment();
+        const before = structuredClone(f.homes.owner.rows.get(content));
+        const resource = await f.deployer('carol')!.readForUpdate(content, { prepareRecipients: false, includeSharedAudience: false,
+            authorizationHeaders: f.authorizationHeaders('carol') });
+        const change = { header: resource!.artifact.header, body: '{"secret":"replaced"}' };
+        await expect(resource!.update(change)).rejects.toMatchObject(locked);
+        await expect(resource!.prepareJsonUpdate(change)).rejects.toMatchObject(locked);
+        expect(() => resource!.sealArtifactJsonBody(change.body)).toThrow(expect.objectContaining(locked));
+        expect(f.homes.owner.rows.get(content)).toEqual(before);
     });
 
     it('writes nothing but deployment records for that person', async () => {

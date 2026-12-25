@@ -76,6 +76,8 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
   mode: 'plain' | 'e2ee';
   accountId: string;
   accountSecret?: Uint8Array;
+  /** The sign-in of the computer's owner, when somebody else sends the request. `requestHttp` answers what it asks the Home. */
+  installedCredentials?: StoredCredentials;
   actionId?: 'action.operations.cancel' | 'deployments.deploy';
   actionInput?: unknown;
   deploymentCandidateSource?: Readonly<{ id: string; revision: number }>;
@@ -114,9 +116,9 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     homeId: address.serverId, accountId, accountSecret,
   }) : undefined;
   const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { ...material, publicKey } };
-  const ownCredentials: StoredCredentials | undefined = accountSecret ? {
+  const ownCredentials: StoredCredentials | undefined = input.installedCredentials ?? (accountSecret ? {
     token, encryption: { ...material, publicKey, contentRoot: deriveAccountContentRootV2(accountSecret) },
-  } : undefined;
+  } : undefined);
   const encodeSettings = (settings: Readonly<Record<string, unknown>>) => mode === 'plain'
     ? { t: 'plain' as const, v: settings }
     : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
@@ -126,6 +128,10 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
   let current = true;
   const respondHome = async (request: HomeHttpRequest): Promise<HttpReply> => {
     const { method, url } = request;
+    if (input.installedCredentials && request.options?.headers?.Authorization === `Bearer ${input.installedCredentials.token}`) {
+      const answer = await input.requestHttp?.(request);
+      if (answer) return answer;
+    }
     if (method === 'GET' && url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
     if (method === 'GET' && url.endsWith('/v2/account/settings')) return { status: 200, data: { content: settingsContent, version: settingsVersion } };
     const sealRead = url.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
@@ -239,7 +245,9 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
       return sealExternalActionRequesterAccountContextV1({ ...sender, authorization, purpose });
     }
     const sent = sealExternalActionRequesterAccountContextV1({ ...sender, authorization, purpose: { kind: 'external_action' },
-      ...(recipientTransport ? { transportMaterial: recipientTransport.material } : {}) });
+      // Another person's computer can't read the sender's Settings, so their choice for this Action travels with the request.
+      ...(recipientTransport ? { transportMaterial: recipientTransport.material, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+        requesterPolicy: { actionId: authorization.binding.actionId, requestId: authorization.binding.requestId, approvalRequired: false } } as const } : {}) });
     // A Machine RPC reseals the requester for its method and keeps the request key it arrived with.
     return purpose.kind === 'external_action' ? sent
       : sealExternalActionRequesterAccountContextV1({ ...sender, authorization: sent, purpose });

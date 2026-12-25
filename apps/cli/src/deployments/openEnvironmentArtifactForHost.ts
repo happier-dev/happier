@@ -77,24 +77,32 @@ export function createEnvironmentDeployerArtifactStore(input: Readonly<{
     const requested = createCredentialedAccountArtifactStore(requester, { serverIdentityId: binding.serverIdentityId,
         deploymentReceipts: { encryption: installed.encryption, environmentId } });
     /** The Home has just answered the person's own request for this content, so only its key is missing. */
-    const openWithOwnKeys = async (artifactId: string, locked: unknown, options?: Parameters<AccountArtifactStore['read']>[1]) => {
+    const openWithOwnKeys = async <T>(openOwn: (artifactId: string, options: Parameters<AccountArtifactStore['read']>[1]) => Promise<T | null>,
+        artifactId: string, locked: unknown, options?: Parameters<AccountArtifactStore['read']>[1]) => {
         if (!(locked instanceof ArtifactEncryptionMaterialUnavailableError)) throw locked;
-        const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => own.read(artifactId, {
+        const opened = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => openOwn(artifactId, {
             signal: options?.signal, prepareRecipients: false, includeSharedAudience: false, admitOpened,
             ...(options?.expectedOwner ? { expectedOwner: options.expectedOwner } : {}),
             authorizationHeaders: async () => ({ ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${installed.token}` }),
         }));
-        if (!artifact) throw locked;
-        return artifact;
+        if (!opened) throw locked;
+        return opened;
     };
     const read: AccountArtifactStore['read'] = async (artifactId, options) => await requested.read(artifactId, { ...options, admitOpened })
-        .catch(error => openWithOwnKeys(artifactId, error, options));
+        .catch(error => openWithOwnKeys(own.read, artifactId, error, options));
+    /** A waiting deployment is sealed with the Environment's key. This person can keep and open it here, and save nothing else. */
+    const readForUpdate: AccountArtifactStore['readForUpdate'] = async (artifactId, options) => await requested.readForUpdate(artifactId, { ...options, admitOpened })
+        .catch(async error => {
+            const refuseSave = (): never => { throw new ArtifactEncryptionMaterialUnavailableError(); };
+            return { ...await openWithOwnKeys(own.readForUpdate, artifactId, error, options),
+                prepareJsonUpdate: async () => refuseSave(), sealArtifactJsonBody: refuseSave, update: async () => refuseSave() };
+        });
     const readMany: AccountArtifactStore['readMany'] = async (artifactIds, options) => {
         const opened = await requested.readMany(artifactIds, { ...options, admitOpened });
         return await Promise.allSettled(opened.map(async (result, index) => result.status === 'fulfilled' ? result.value
-            : await openWithOwnKeys(artifactIds[index]!, result.reason, options)));
+            : await openWithOwnKeys(own.read, artifactIds[index]!, result.reason, options)));
     };
-    return { ...requested, read, readMany, readArtifactContents: readMany };
+    return { ...requested, read, readForUpdate, readMany, readArtifactContents: readMany };
 }
 
 /**
