@@ -265,7 +265,7 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     await activation.dispose();
   });
 
-  it('continues a retained task and requests its exact result only on explicit transcript observation', async () => {
+  it('continues a retained task and ends its turn with the exact result while nobody looks', async () => {
     const { activation, sessions, context, run, spawn } = await fixture();
     const receipt = { cloudAgentSessionId: taskId, messageId };
     run.mockResolvedValueOnce(cliOutput({ ...receipt, status: 'started' }))
@@ -277,6 +277,10 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     assert.ok(runtimeDescriptorV1, 'Expected a retained Kilo Cloud task descriptor');
     expect(runtimeDescriptorV1).toEqual({ v: 1, agentId: 'kilo', agent: { source: 'cloud', providerSessionId: taskId } });
     const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    // The host reads by itself only when the runtime names its interval.
+    expect(session.cloudTranscriptReadingIntervalMs).toBeGreaterThan(0);
     await expect(session.send({ inputIds: ['input'], input: { text: 'Read README.md' },
       delivery: { kind: 'newTurn', turnId: 'turn' },
     })).resolves.toEqual({ status: 'admitted' });
@@ -286,6 +290,12 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     await expect(session.readCloudTranscript!({ after: null, signal: context.signal })).resolves.toEqual({
       status: 'replay', events: [], nextCursor: null,
     });
+    expect(events.map(event => event.kind)).toEqual(['input-accepted', 'turn-start']);
+    await session.readCloudTranscript!({ after: null, signal: context.signal });
+    expect(events.slice(2)).toMatchObject([
+      { kind: 'transcript-message-committed', messageId: assistantId, text: 'Confirmed', turnId: 'turn' },
+      { kind: 'turn-complete', turnId: 'turn', agentTurnId: messageId },
+    ]);
     const first = await session.readCloudTranscript!({ after: null, signal: context.signal });
     expect(first).toMatchObject({
       status: 'replay', events: [{ kind: 'transcript-message-committed', messageId: assistantId, text: 'Confirmed' }],
@@ -299,6 +309,29 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     expect(run).toHaveBeenCalledTimes(3);
     await session.dispose();
     await activation.dispose();
+  });
+
+  it('goes on with a turn that was open when Home restarted', async () => {
+    const { activation, sessions, context, run } = await fixture();
+    const receipt = { cloudAgentSessionId: taskId, messageId };
+    run.mockResolvedValueOnce(cliOutput({ ...receipt, status: 'running' }, 2))
+      .mockResolvedValueOnce(cliOutput({ ...receipt, status: 'failed', failure: { code: 'agent_failed' } }, 3));
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
+    assert.ok(runtimeDescriptorV1);
+    const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    try {
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch(event => events.push(event));
+      session.takeUpCloudTurn!({ turnId: 'turn', agentTurnId: messageId });
+      await session.readCloudTranscript!({ after: null, signal: context.signal });
+      expect(events).toMatchObject([{ kind: 'turn-start', startedBy: 'provider', turnId: 'turn', agentTurnId: messageId }]);
+      expect(run.mock.calls[0]?.[0].args).toEqual(['--pure', 'cloud', 'result', '--session-id', taskId, '--message-id', messageId]);
+      await session.readCloudTranscript!({ after: null, signal: context.signal });
+      cloudProviderConformance.terminal(events, 'turn', 'turn-failed');
+    } finally {
+      await session.dispose();
+      await activation.dispose();
+    }
   });
 
   it.each(['create', 'resume'] as const)('reports the scope of a lost %s receipt before a new send', async (kind) => {

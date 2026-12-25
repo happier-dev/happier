@@ -337,8 +337,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
         let devinState: Readonly<Record<string, string>> = startAnswer?.answer ?? { status: 'running' };
-        const devinReplies: string[] = [];
+        const devinReplies: { message: string; createdAt: number }[] = [];
+        const devinSays = (message: string) => devinReplies.push({ message, createdAt: Math.floor(Date.now() / 1000) });
         let devinAnswers = true;
+        let devinStops = false;
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const headers = { authorization: `Bearer ${token}` };
@@ -378,11 +380,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return agent === 'devin' ? Response.json({ ...devin, ...devinState })
                     : Response.json({ sessionId: vendorId, computerId: 'factory-computer', messageId: `prompt-${i + 1}` }, { status: 202 });
             }
+            if (method === 'POST' && url.pathname === vendorPath + '/sleep') {
+                return devinStops ? Response.json({ ...devin, status: 'suspended' }) : new Response(null, { status: 403 });
+            }
             if (!devinAnswers) return new Response(null, { status: 503 });
             if ((startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({ ...devin, ...devinState });
             if ((startAnswer || sendThrows) && url.pathname === vendorPath + '/messages') return Response.json({
-                items: devinReplies.map((message, index) => ({ event_id: `late-${index}`, source: 'devin', message,
-                    created_at: Math.floor(Date.now() / 1000) + 1 })), has_next_page: false,
+                items: devinReplies.map(({ message, createdAt }, index) => ({ event_id: `late-${index}`, source: 'devin', message,
+                    created_at: createdAt })), has_next_page: false,
             });
             if (url.pathname === vendorPath) return Response.json(agent === 'devin'
                 ? { ...devin, status_detail: 'finished' }
@@ -531,7 +536,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'in_progress']), { timeout: 30_000 });
                     await refresh();
                     expect(await readTurns()).toEqual(['completed', 'in_progress']);
-                    devinReplies.push('answer to the second prompt');
+                    devinSays('answer to the second prompt');
                     await refresh();
                     await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'completed']), { timeout: 30_000 });
                     await vi.waitFor(async () => expect(await readWaiting()).toEqual([]), { timeout: 30_000 });
@@ -547,14 +552,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 if (startAnswer.ends !== 'finished') return;
                 // Nobody looks from here on: Home reads Devin by itself while a turn runs.
                 await send('fourth prompt');
-                devinReplies.push('answer to the third prompt');
+                devinSays('answer to the third prompt');
                 devinState = { status: 'running', status_detail: 'waiting_for_user' };
                 await vi.waitFor(() => expect(texts().at(-1)).toBe('fourth prompt'), { timeout: 30_000 });
                 expect((await readTurns()).at(-2)).toBe('completed');
                 const readReady = async () => (await db.sessionMessage.findMany({ where: { sessionId, messageRole: 'event' }, select: { seq: true, content: true } }))
                     .filter(({ content }) => JSON.stringify(content).includes('"type":"ready"'));
                 const readyBefore = (await readReady()).length;
-                devinReplies.push('answer to the fourth prompt');
+                devinSays('answer to the fourth prompt');
                 await vi.waitFor(async () => expect((await readTurns()).at(-1)).toBe('completed'), { timeout: 30_000 });
                 const stored = JSON.stringify(await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } }));
                 expect(stored).toContain('answer to the fourth prompt');
@@ -641,15 +646,59 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await vi.waitFor(() => expect(reads()).toBeGreaterThan(readsAfterRestart), { timeout: 30_000 });
                 expect(texts().at(-1)).toBe('sixth prompt');
                 expect(await readTurns()).toHaveLength(turnsBefore + 1);
-                devinReplies.push('answer to the sixth prompt');
+                devinSays('answer to the sixth prompt');
                 devinState = { status: 'running', status_detail: 'waiting_for_user' };
                 await vi.waitFor(() => expect(texts().at(-1)).toBe('seventh prompt'), { timeout: 60_000 });
                 expect((await readTurns()).at(-2)).toBe('completed');
                 expect(JSON.stringify(await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } })))
                     .toContain('answer to the sixth prompt');
 
-                // A stopped Session stays stopped.
+                // A follow-up starts while Devin still reports the end of the turn before. Home restarts in that moment.
+                devinSays('answer to the seventh prompt');
+                await vi.waitFor(async () => expect((await readTurns()).at(-1)).toBe('completed'), { timeout: 60_000 });
+                devinState = { status: 'running', status_detail: 'finished' };
+                await new Promise(resolve => setTimeout(resolve, 2_000));
+                await send('eighth prompt');
+                await vi.waitFor(() => expect(texts().at(-1)).toBe('eighth prompt'), { timeout: 30_000 });
+                await vi.waitFor(async () => expect((await readTurns()).at(-1)).toBe('in_progress'), { timeout: 30_000 });
+                await restart();
+                await homeCloud.takeUpRunningTurns();
+                await refresh();
+                expect((await readTurns()).at(-1)).toBe('in_progress');
+                devinState = { status: 'running', status_detail: 'working' };
+                await refresh();
+                expect((await readTurns()).at(-1)).toBe('in_progress');
+                devinSays('answer to the eighth prompt');
+                devinState = { status: 'running', status_detail: 'finished' };
+                await vi.waitFor(async () => expect((await readTurns()).at(-1)).toBe('completed'), { timeout: 60_000 });
                 expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                expect((await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers)).json()).toMatchObject({ execution: { ok: true } });
+                await refresh();
+                expect((await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } }))
+                    .filter(({ content }) => JSON.stringify(content).includes('answer to the eighth prompt'))).toHaveLength(1);
+
+                // Stop reaches Devin. When Devin refuses it, the Session still closes and says so.
+                const unconfirmedStops = async () => (await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } }))
+                    .filter(({ content }) => JSON.stringify(content).includes('Devin did not confirm the Stop')).length;
+                for (const [prompt, confirmed] of [['ninth prompt', false], ['tenth prompt', true]] as const) {
+                    if (confirmed) {
+                        expect((await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers)).json()).toMatchObject({ execution: { ok: true } });
+                    }
+                    devinStops = confirmed;
+                    const turnsBeforeStop = (await readTurns()).length;
+                    await send(prompt);
+                    await vi.waitFor(() => expect(texts().at(-1)).toBe(prompt), { timeout: 30_000 });
+                    await vi.waitFor(async () => expect((await readTurns()).slice(turnsBeforeStop)).toEqual(['in_progress']), { timeout: 30_000 });
+                    const unconfirmedBefore = await unconfirmedStops();
+                    const sleepsBefore = requests.filter(request => request === `POST ${vendorPath}/sleep`).length;
+                    expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    expect(requests.filter(request => request === `POST ${vendorPath}/sleep`)).toHaveLength(sleepsBefore + 1);
+                    // Only Devin ends a turn: unconfirmed, it may still work on it.
+                    expect((await readTurns()).at(-1)).toBe(confirmed ? 'cancelled' : 'in_progress');
+                    expect(await unconfirmedStops()).toBe(unconfirmedBefore + (confirmed ? 0 : 1));
+                }
+
+                // A stopped Session stays stopped.
                 await homeCloud.takeUpRunningTurns();
                 expect((await readSession()).active).toBe(false);
                 return;
@@ -1645,13 +1694,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await vi.waitFor(async () => {
                     const turn = await db.sessionTurn.findFirst({ where: { sessionId, agentTurnId: 'run-2' },
                         select: { status: true } });
-                    if (turn?.status !== 'failed') {
+                    // The stream closes without a result; the run itself says that it finished.
+                    if (turn?.status !== 'completed') {
                         const pending = await db.sessionPendingMessage.findMany({ where: { sessionId }, select: {
                             status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true,
                         } });
-                        expect(turn?.status, JSON.stringify({ vendorRequests, pending, hostFailures, diagnosticCodes })).toBe('failed');
+                        expect(turn?.status, JSON.stringify({ vendorRequests, pending, hostFailures, diagnosticCodes })).toBe('completed');
                     }
                 }, { timeout: 30_000 });
+                await waitForReply('reply from run-2');
                 const requestsBeforeRefresh = [...vendorRequests];
                 expect(await observeTranscript(viewer.id)).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                     ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
@@ -1660,11 +1711,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(await observeTranscript(requester.id)).toHaveBeenCalledExactlyOnceWith({
                     ok: true, result: { status: 'observed' },
                 });
-                expect(vendorRequests.slice(requestsBeforeRefresh.length)).toEqual([agentPath + '/runs/run-2']);
-                await waitForReply('reply from run-2');
+                expect(vendorRequests).toEqual(requestsBeforeRefresh);
                 const replies = await db.sessionMessage.findMany({ where: { sessionId }, select: { id: true, content: true } });
-                const recoveredReply = replies.find(message => JSON.stringify(message.content).includes('reply from run-2'));
-                expect(recoveredReply).toBeDefined();
+                const recoveredReplies = replies.filter(message => JSON.stringify(message.content).includes('reply from run-2'));
+                expect(recoveredReplies).toHaveLength(1);
+                const [recoveredReply] = recoveredReplies;
                 await vi.waitFor(() => {
                     expect(viewerSocket.emit).toHaveBeenCalledWith('update', expect.objectContaining({
                         body: expect.objectContaining({

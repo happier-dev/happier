@@ -98,14 +98,35 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
     return { message, terminal };
   }
 
+  /** Asks Kilo how the turn ended and, if it did, publishes the answer and the end. */
+  async function finish(transport: Awaited<ReturnType<typeof cli>>, observation: Observation) {
+    const result = await settle(transport, observation);
+    if (!observation.settled) return result;
+    const { message, terminal } = terminalEvents(observation, observation.settled);
+    if (message) emit(message);
+    emit(terminal);
+    return result;
+  }
+
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
     ...turn.runtime,
+    // Kilo streams only the first message of a task and documents no interval, so this one is our choice.
+    cloudTranscriptReadingIntervalMs: 10_000,
+    takeUpCloudTurn({ turnId, agentTurnId }) {
+      if (!taskId) return;
+      current = { turnId, receipt: { cloudAgentSessionId: taskId, messageId: agentTurnId } };
+      emit({ kind: 'turn-start', startedBy: 'provider', turnId, agentTurnId });
+    },
     async readCloudTranscript({ after, signal, retainedTurn }) {
       const observation: Observation | undefined = current ?? (retainedTurn && taskId ? { turnId: retainedTurn.turnId,
         receipt: { cloudAgentSessionId: taskId, messageId: retainedTurn.agentTurnId } } : undefined);
       if (!observation || observing || observation.receipt.messageId === after) return { status: 'replay', events: [], nextCursor: after };
       try {
+        if (observation === current && !observation.settled) {
+          return await finish(await cli(turn.signalFor(signal)), observation)
+            ? { status: 'replay', events: [], nextCursor: after } : { status: 'unavailable', diagnostic: observationUnavailable };
+        }
         const result = observation.settled ?? await settle(await cli(turn.signalFor(signal)), observation);
         if (!result) return { status: 'unavailable', diagnostic: observationUnavailable };
         if (!observation.settled) return { status: 'replay', events: [], nextCursor: after };
@@ -174,12 +195,7 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
             return unknown(diagnostic && { ...diagnostic, severity: 'error' });
           }
           if (started.observation === 'ended' && current && !signal.aborted) {
-            await settle(transport, current);
-            if (current.settled) {
-              const { message, terminal } = terminalEvents(current, current.settled);
-              if (message) emit(message);
-              emit(terminal);
-            }
+            await finish(transport, current);
           }
         }
       } catch (error) {

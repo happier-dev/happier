@@ -53,7 +53,8 @@ function readRefusal(
   return new PluginError({
     code: limit?.code ?? code,
     message,
-    details: { ...(isRecord(limit?.details) ? limit.details : {}), httpStatus: status, ...(vendorCode ? { vendorCode } : {}), ...(requestId ? { requestId } : {}) },
+    details: { ...(isRecord(limit?.details) ? limit.details : {}), httpStatus: status, ...(vendorCode ? { vendorCode } : {}), ...(requestId ? { requestId } : {}),
+      ...(response.headers['retry-after'] ? { retryAfter: response.headers['retry-after'] } : {}) },
     effectAttempted: method === 'POST' && status >= 500,
   });
 }

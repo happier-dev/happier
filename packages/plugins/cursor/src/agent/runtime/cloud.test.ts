@@ -25,7 +25,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
   });
 
   async function openFixture(
-    outcome: 'success' | 'stalled' | 'ambiguous' | 'refused' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
+    outcome: 'success' | 'stalled' | 'unfinished' | 'ambiguous' | 'refused' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
     { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume }:
       { modelId?: string; modelCatalogStatus?: number; modeId?: string | null; thinking?: string;
         inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
@@ -42,6 +42,8 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     let finishCancelStream = () => {};
     const cancelStreamFinished = new Promise<void>(resolve => { finishCancelStream = resolve; });
     const cancelPath = '/v1/agents/' + agentId + '/runs/run-one/cancel';
+    /** What Cursor answers about the run whose stream ended early. */
+    const vendorRun: { status: string; result?: string; refusal?: { status: number; headers: Record<string, string> } } = { status: 'RUNNING' };
     const http = {
       async request(request) {
         const path = request.url.slice(origin.length);
@@ -76,12 +78,16 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           if (outcome === 'refused' && submissions.length === 1) throw Object.assign(new Error('connect'), { code: 'ECONNREFUSED' });
         }
         const run = (id: string) => ({ id, agentId, status: 'CREATING' });
+        if (outcome === 'unfinished' && path.endsWith('/runs/run-one') && vendorRun.refusal) {
+          return { ...vendorRun.refusal, finalUrl: request.url, body: json({ error: { message: 'No answer now' } }) };
+        }
         const payload = path === '/v1/environments/saved-one' ? { id: 'saved-one', name: 'Named environment' }
           : path === '/v1/agents' ? { agent: { id: agentId, url: 'https://cursor.com/agents/fixture' }, run: run(outcome === 'invalid-run' ? '..' : 'run-one') }
           : path === '/v1/agents/' + agentId + '/runs' ? { run: run('run-two') }
           : path.endsWith('/usage?runId=run-one') ? {
             runs: [{ id: 'run-one', usage: { inputTokens: 7, outputTokens: 3, cacheWriteTokens: 0, cacheReadTokens: 0, totalTokens: 10 } }],
           } : path.endsWith('/usage?runId=run-two') ? { runs: [] }
+          : path.endsWith('/runs/run-one') && outcome === 'unfinished' ? { ...run('run-one'), status: vendorRun.status, result: vendorRun.result }
           : path.endsWith('/runs/run-one') && outcome === 'stalled' ? { ...run('run-one'), status: 'FINISHED', result: 'Recovered stalled reply' }
           : path.endsWith('/runs/run-two') ? { ...run('run-two'), status: 'FINISHED', result: 'Recovered final reply' } : undefined;
         if (!payload) throw new Error('Unexpected public vendor path ' + path);
@@ -92,7 +98,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         const after = request.headers?.['Last-Event-ID'];
         calls.push(['stream', path, after]);
         cursors.push(after ?? null);
-        if (cursors.length > 2 && outcome === 'stalled') throw new Error('Unexpected reconnect after a stalled stream');
+        if (cursors.length > 2 && (outcome === 'stalled' || outcome === 'unfinished')) throw new Error('Unexpected reconnect after a stalled stream');
         expect(request.credentialBinding).toMatchObject({ kind: 'connectedAccountPurpose', purpose: 'cloud-session', origin, method: 'GET' });
         const response = { finalUrl: request.url, headers: { 'content-type': 'text/event-stream' }, async dispose() {} };
         if (path.endsWith('/run-two/stream')) return { ...response, status: 410, chunks: [] };
@@ -105,7 +111,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
             return;
           }
           const first = frame('assistant', { text: 'Hello 🌍' }, 'opaque~first');
-          const remainder = after && outcome !== 'stalled' ? frame('assistant', { text: ' again' }, 'opaque~second')
+          const remainder = after && outcome !== 'stalled' && outcome !== 'unfinished' ? frame('assistant', { text: ' again' }, 'opaque~second')
             + frame('result', { runId: 'run-one', status: 'FINISHED', text: 'Hello 🌍 again' }, 'opaque~terminal')
             + frame('done', {}, 'opaque~terminal') : '';
           for (const byte of encoder.encode(status + first + remainder)) yield Uint8Array.of(byte);
@@ -150,7 +156,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const send = (turnId: string, text: string, structuredInput?: AgentSessionSendRequest['input']['structuredInput']) => session.send({
       inputIds: [turnId], input: { text, ...(structuredInput === undefined ? {} : { structuredInput }) }, delivery: { kind: 'newTurn', turnId },
     });
-    return { session, calls, submissions, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, cancelPath, observedModes };
+    return { session, calls, submissions, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, cancelPath, observedModes, vendorRun };
   }
 
   it('opens the Cloud runtime with the retained qualified Cursor identity', async () => {
@@ -370,23 +376,96 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       { turnId: 'first', text: 'Hello 🌍 again' }, { turnId: 'second', text: 'Recovered final reply' },
     ]);
     cloudProviderConformance.terminal(events, 'first', 'turn-complete');
-    expect(events.filter(event => event.kind === 'turn-failed')).toMatchObject([
-      { turnId: 'second', diagnostic: { code: 'cursor_cloud_observation_gap' } },
-    ]);
+    cloudProviderConformance.terminal(events, 'second', 'turn-complete');
     expect(events.filter(event => event.kind === 'usage-observed')).toMatchObject([{ turnId: 'first' }]);
     await session.dispose();
   });
-  it('reconnects after progress and stops at a repeated stream cursor', async () => {
-    const { session, cursors, events, send, signal } = await openFixture('stalled');
+  it('reconnects after progress and asks for the run when the stream ends without its result', async () => {
+    const { session, cursors, events, send } = await openFixture('stalled');
     try {
       await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
       cloudProviderConformance.reconnectAfterProgress(cursors, 'opaque~first');
+      cloudProviderConformance.terminal(events, 'first', 'turn-complete');
+      expect(events.filter(event => event.kind === 'transcript-message-committed' && event.messageId === 'run-one'))
+        .toMatchObject([{ turnId: 'first', text: 'Recovered stalled reply' }]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it.each([
+    ['FINISHED', 'turn-complete'], ['CANCELLED', 'turn-cancelled'], ['ERROR', 'turn-failed'],
+  ] as const)('keeps a run open after its stream went quiet and ends it with its own status (%s)', async (status, terminal) => {
+    const { session, events, send, signal, vendorRun, calls } = await openFixture('unfinished');
+    const ends = () => events.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled');
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      expect(session.cloudTranscriptReadingIntervalMs).toBeGreaterThan(0);
+      expect(ends()).toEqual([]);
+      await expect(send('second', 'Not yet')).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'turn_in_progress' } });
+      await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ status: 'replay', events: [] });
+
+      vendorRun.refusal = { status: 429, headers: { 'retry-after': '30' } };
+      await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ status: 'unavailable', retryAfterMs: 30_000 });
+      expect(events.at(-1)).toMatchObject({ kind: 'turn-progress', turnId: 'first', retry: { reason: 'rate_limited' } });
+      expect(ends()).toEqual([]);
+
+      // The host stops asking with a refused key until somebody looks again.
+      vendorRun.refusal = { status: 401, headers: {} };
+      await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'credential_unavailable' } });
+      expect(ends()).toEqual([]);
+
+      delete vendorRun.refusal;
+      Object.assign(vendorRun, { status, result: 'The answer after the quiet time' });
+      await session.readCloudTranscript!({ after: null, signal });
+      await session.readCloudTranscript!({ after: null, signal });
+      cloudProviderConformance.terminal(events, 'first', terminal);
+      expect(events.filter(event => event.kind === 'transcript-message-committed' && event.messageId === 'run-one'))
+        .toMatchObject([{ turnId: 'first', text: 'The answer after the quiet time' }]);
+      expect(events.filter(event => event.kind === 'usage-observed')).toMatchObject([{ turnId: 'first' }]);
+      expect(calls.filter(([method, path]) => method === 'GET' && path.endsWith('/runs/run-one'))).toHaveLength(5);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('still stops a run after its stream went quiet', async () => {
+    const { session, events, send, signal, vendorRun, calls, cancelPath } = await openFixture('unfinished');
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      await expect(session.cancel!({ turnId: 'first', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'first' });
+      expect(calls.filter(([method, path]) => method === 'POST' && path === cancelPath)).toHaveLength(1);
+      vendorRun.status = 'CANCELLED';
+      await session.readCloudTranscript!({ after: null, signal });
+      cloudProviderConformance.terminal(events, 'first', 'turn-cancelled');
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('ends a run that Cursor no longer knows', async () => {
+    const { session, events, send, signal, vendorRun } = await openFixture('unfinished');
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      vendorRun.refusal = { status: 404, headers: {} };
+      await session.readCloudTranscript!({ after: null, signal });
       cloudProviderConformance.terminal(events, 'first', 'turn-failed');
-      // A stalled run can later recover one exact result through an explicit history read.
-      const first = await session.readCloudTranscript!({ after: null, signal });
-      const replay = await session.readCloudTranscript!({ after: null, signal });
-      if (first.status !== 'replay' || replay.status !== 'replay') throw new Error('Expected the exact Cursor result');
-      cloudProviderConformance.stableReplay(first.events, replay.events, 'run-one');
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('goes on with a run that was open when Home restarted', async () => {
+    const { session, events, signal, vendorRun } = await openFixture('unfinished', { resume: true });
+    try {
+      session.takeUpCloudTurn!({ turnId: 'first', agentTurnId: 'run-one' });
+      expect(events).toMatchObject([{ kind: 'turn-start', startedBy: 'provider', turnId: 'first', agentTurnId: 'run-one' }]);
+      await session.readCloudTranscript!({ after: null, signal });
+      expect(events).toHaveLength(1);
+      Object.assign(vendorRun, { status: 'FINISHED', result: 'The answer after the restart' });
+      await session.readCloudTranscript!({ after: null, signal });
+      cloudProviderConformance.terminal(events, 'first', 'turn-complete');
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', messageId: 'run-one', text: 'The answer after the restart' }));
     } finally {
       await session.dispose();
     }

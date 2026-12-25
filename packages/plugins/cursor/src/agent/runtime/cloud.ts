@@ -23,6 +23,7 @@ import { readCursorCloudModels, type CursorCloudModelParameter } from './cloudMo
 import { readCursorCloudFrames } from './cloudStream.js';
 
 type TerminalRun = Readonly<{ status: string; text?: string; git?: unknown }>;
+type Run = { path: string; id: string; turnId: string; agentId: string; text: string; ended: boolean };
 
 const agentId = AGENT_DEFINITION.id;
 const terminalStatuses = new Set(['FINISHED', 'ERROR', 'CANCELLED', 'EXPIRED']);
@@ -120,8 +121,8 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   const { emit, stamp } = turn;
   const { explicitTurnCancellationSupported: _, ...runtime } = turn.runtime;
   let running = false;
-  let latestRun: { path: string; id: string; turnId: string; agentId: string; complete: boolean; recovered: boolean } | undefined;
-  let cancellableRun: typeof latestRun;
+  /** The newest run of this process. It stays open until Cursor itself says that it ended. */
+  let latestRun: Run | undefined;
   const initialModel = readExplicitModel(request.configuration);
   const initialParams = readModelParameters(request.configuration);
   let modelSelection = { id: initialModel, params: initialParams, admitted: initialModel === null && initialParams.length === 0 };
@@ -149,11 +150,50 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     }
     return null;
   }
+  const historyUnavailable = problem('cursor_cloud_observation_gap',
+    'Some Cursor Cloud updates are unavailable. Open the Agent in Cursor for its full history.');
+
+  function openRun(id: string, turnId: string, runAgentId: string): Run {
+    return { id, turnId, agentId: runAgentId, path: cursorCloudAgentPath(runAgentId) + '/runs/' + encodeURIComponent(id), text: '', ended: false };
+  }
+
+  /** How the run ended; null while Cursor still works on it. */
+  async function readRunEnd(run: Run, signal: AbortSignal): Promise<TerminalRun | null> {
+    const current = readCursorCloudRun(await json('GET', run.path, signal), run.agentId);
+    if (current?.id !== run.id) throw new PluginError({ code: historyUnavailable.code, message: historyUnavailable.message });
+    return readTerminalRun(current.status, current.result, current.git);
+  }
+
+  async function finishRun(run: Run, end: TerminalRun) {
+    if (run.ended) return;
+    run.ended = true;
+    const { turnId } = run;
+    const scope = { turnId, agentTurnId: run.id };
+    const result = end.text ?? run.text;
+    if (result) emit({ kind: 'transcript-message-committed', role: 'assistant', text: result, messageId: run.id, turnId });
+    const pullRequests = readPullRequests(end.git);
+    if (pullRequests.length) emit({ kind: 'transcript-message-committed', role: 'assistant',
+      messageId: run.id + ':pull-requests', text: ['Agent pull requests', ...pullRequests].join('\n'), turnId });
+    if (end.status === 'FINISHED') emit({ kind: 'turn-complete', ...scope });
+    else if (end.status === 'CANCELLED') emit({ kind: 'turn-cancelled', cause: 'providerCancelled', ...scope });
+    else emit({ kind: 'turn-failed', diagnostic: problem('cursor_cloud_run_failed', 'The Cursor Cloud run ended. Open the Agent in Cursor for details.'), ...scope });
+    // The reading that found the end stops with its turn; the usage belongs to the Session.
+    const signal = turn.signalFor();
+    try {
+      const tokens = readUsage(await json('GET', cursorCloudAgentPath(run.agentId) + '/usage?' + new URLSearchParams({ runId: run.id }), signal), run.id);
+      if (tokens) emit({ kind: 'usage-observed', source: 'provider', scope: 'turn_delta', observationId: run.id, tokens, turnId,
+        accounting: { nativeSessionId: run.agentId, inferenceId: run.id, inputIncludesCache: false } });
+    } catch {
+      if (!signal.aborted) logger?.warn('Cursor Cloud run usage is unavailable.');
+    }
+  }
   const unreadableCatalog = problem('cursor_cloud_model_catalog_unavailable', 'Could not load the Cursor Cloud model catalog.');
 
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
     ...runtime,
+    // A stream can end before its run does; readings then go on. Cursor documents no interval, so this one is our choice.
+    cloudTranscriptReadingIntervalMs: 10_000,
     async dispose() {
       runtime.dispose();
       modeListeners.clear();
@@ -187,9 +227,9 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     },
     async cancel({ turnId, reason }, options) {
       if (reason !== 'user') return { status: 'unsupported' };
-      const run = cancellableRun;
+      const run = latestRun;
       const signal = turn.signalFor(options?.signal);
-      if (!run || run.turnId !== turnId || signal.aborted) return { status: 'notRunning' };
+      if (!run || run.ended || run.turnId !== turnId || signal.aborted) return { status: 'notRunning' };
       const unconfirmed = problem('cursor_cloud_cancel_unconfirmed', 'Cursor Cloud did not confirm the Stop request. Check the run in Cursor.');
       try {
         const response = await requestJson('POST', run.path + '/cancel', signal);
@@ -201,34 +241,50 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         return { status: 'unavailable', diagnostic: diagnostic(error, unconfirmed) };
       }
     },
-    async readCloudTranscript({ after, signal, retainedTurn }) {
-      const run = latestRun ?? (retainedTurn && providerId ? { id: retainedTurn.agentTurnId, turnId: retainedTurn.turnId,
-        path: cursorCloudAgentPath(providerId) + '/runs/' + encodeURIComponent(retainedTurn.agentTurnId),
-        agentId: providerId, complete: false, recovered: false } : undefined);
-      if (!run || run.complete) return { status: 'replay', events: [], nextCursor: after };
-      if (run.recovered) return { status: 'unavailable', diagnostic: problem('cursor_cloud_observation_gap',
-        'Some Cursor Cloud updates are unavailable. Open the Agent in Cursor for its full history.') };
-      if (running) return { status: 'replay', events: [], nextCursor: after };
-      const unavailable = () => ({ status: 'unavailable' as const, diagnostic: problem('cursor_cloud_observation_gap',
-        'Some Cursor Cloud updates are unavailable. Open the Agent in Cursor for its full history.') });
+    takeUpCloudTurn({ turnId, agentTurnId }) {
+      if (!providerId) return;
+      latestRun = openRun(agentTurnId, turnId, providerId);
+      emit({ kind: 'turn-start', startedBy: 'provider', turnId, agentTurnId });
+    },
+    async readCloudTranscript({ after, signal: demand, retainedTurn }) {
+      const nothingNew = { status: 'replay', events: [], nextCursor: after } as const;
+      const signal = turn.signalFor(demand);
+      const run = latestRun;
+      if (run) {
+        if (running || run.ended) return nothingNew;
+        try {
+          const end = await readRunEnd(run, signal);
+          turn.readingAnswered();
+          if (end) await finishRun(run, end);
+          return nothingNew;
+        } catch (error) {
+          const failure = diagnostic(error, historyUnavailable);
+          if (isPluginError(error) && error.code === 'cursor_cloud_target_unavailable' && !run.ended) {
+            run.ended = true;
+            emit({ kind: 'turn-failed', turnId: run.turnId, agentTurnId: run.id, diagnostic: failure });
+          }
+          return turn.readingFailed(error, failure.code === 'provider_endpoint_auth_required'
+            ? { ...failure, code: 'credential_unavailable' } : failure, run.ended ? undefined : run.turnId, signal);
+        }
+      }
+      if (!retainedTurn || !providerId) return nothingNew;
+      // A turn that an earlier process ended without its answer: an exact GET recovers the final reply.
+      const retained = openRun(retainedTurn.agentTurnId, retainedTurn.turnId, providerId);
       try {
-        const raw = await json('GET', run.path, turn.signalFor(signal));
-        const current = readCursorCloudRun(raw, run.agentId);
-        if (!current || current.id !== run.id || !terminalStatuses.has(current.status)
-          || typeof current.result !== 'string' || !current.result) return unavailable();
-        // An exact GET recovers the final reply without claiming a vendor replay cursor.
+        const end = await readRunEnd(retained, signal);
+        if (!end?.text) return { status: 'unavailable', diagnostic: historyUnavailable };
         // Leave the record repeatable for the host's durable, message-ID keyed replay.
         return { status: 'replay', events: [stamp({ kind: 'transcript-message-committed', role: 'assistant',
-          messageId: run.id, text: current.result } as const)], nextCursor: after };
+          messageId: retained.id, text: end.text } as const)], nextCursor: after };
       } catch (error) {
-        return { status: 'unavailable', diagnostic: diagnostic(error, unavailable().diagnostic) };
+        return { status: 'unavailable', diagnostic: diagnostic(error, historyUnavailable) };
       }
     },
     async send(input, options) {
       const signal = turn.signalFor(options?.signal);
       const { turnId } = input.delivery;
       const reject = (issue: PluginDiagnosticData) => turn.reject(input, issue);
-      if (running) return reject(problem('turn_in_progress', 'Cursor Cloud is working on the previous turn.'));
+      if (running || (latestRun && !latestRun.ended)) return reject(problem('turn_in_progress', 'Cursor Cloud is working on the previous turn.'));
       const refusal = turn.readTurnRefusal(input, signal,
         problem('provider_request_rejected', 'Cursor Cloud requires an ordinary text message.'));
       if (refusal) return reject(refusal);
@@ -280,11 +336,8 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           emit({ kind: 'provider-session-id', providerSessionId: providerId });
         }
         const scope = { turnId, agentTurnId: run.id };
-        const target = cursorCloudAgentPath(retainedId);
-        const runPath = target + '/runs/' + encodeURIComponent(run.id);
-        const observation = { path: runPath, id: run.id, turnId, agentId: retainedId, complete: false, recovered: false };
-        latestRun = observation;
-        if (!terminalStatuses.has(run.status)) cancellableRun = observation;
+        const observed = openRun(run.id, turnId, retainedId);
+        latestRun = observed;
         accepted = true;
         publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
         // Cursor defaults to Agent on create and inherits the retained mode on follow-up.
@@ -298,82 +351,56 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         if (vendorLink) emit({ kind: 'transcript-message-committed', role: 'assistant',
           messageId: run.id + ':agent-link', text: vendorLink, turnId });
 
-        let text = '';
         let cursor: string | undefined;
-        let terminal: TerminalRun | null = null;
-        let historyGap = false;
-        const gap = problem('cursor_cloud_observation_gap', 'Some Cursor Cloud updates are unavailable. Open the Agent in Cursor for its full history.');
-        while (!terminal && !signal.aborted) {
+        let end: TerminalRun | null = null;
+        while (!end && !signal.aborted) {
           const before = cursor;
           let response;
           try {
             response = await http.requestStream({
-              url: CURSOR_CLOUD_ORIGIN + runPath + '/stream', method: 'GET', redirect: 'error',
+              url: CURSOR_CLOUD_ORIGIN + observed.path + '/stream', method: 'GET', redirect: 'error',
               headers: { Accept: 'text/event-stream', ...(before ? { 'Last-Event-ID': before } : {}) },
               credentialBinding: cursorCloudRequestBinding('GET'),
             }, { signal });
-            if (response.status === 410) {
-              const exact = readCursorCloudRun(await json('GET', runPath, signal), retainedId);
-              if (exact?.id === run.id) terminal = readTerminalRun(exact.status, exact.result, exact.git);
-              historyGap = true;
-              break;
-            }
             if (response.status !== 200 || !response.headers['content-type']?.toLowerCase().startsWith('text/event-stream')) break;
             for await (const frame of readCursorCloudFrames(response.chunks)) {
               if (frame.id && frame.id === before && frame.type !== 'result') continue;
               if (frame.id) cursor = frame.id;
               if (frame.type === 'assistant' && typeof frame.payload.text === 'string') {
-                text += frame.payload.text;
+                observed.text += frame.payload.text;
                 emit({ kind: 'message-delta', channel: 'assistant', text: frame.payload.text, messageId: run.id, ...scope });
               } else if (frame.type === 'result' && frame.payload.runId === run.id) {
-                terminal = readTerminalRun(frame.payload.status, frame.payload.text, frame.payload.git);
-                if (terminal) break;
+                end = readTerminalRun(frame.payload.status, frame.payload.text, frame.payload.git);
+                if (end) break;
               } else if (frame.type === 'error' || frame.type === 'done') {
                 break;
               }
             }
-          } catch (error) {
-            if (isPluginError(error) && cursor === before) throw error;
+          } catch {
+            // Losing the stream says nothing about the run, so the run itself is asked below.
           } finally {
-            if (terminal) cancellableRun = undefined;
             await response?.dispose().catch(() => logger?.warn('Cursor Cloud observer cleanup failed.'));
           }
           if (cursor === before) break;
         }
-
-        if (!terminal) {
-          emit({ kind: 'turn-failed', diagnostic: gap, ...scope });
-          return { status: 'admitted' };
+        if (!end && !signal.aborted) {
+          // Not ended, or no answer now: the host's readings go on with this run.
+          end = await readRunEnd(observed, signal).catch(() => null);
         }
-        const result = terminal.text ?? text;
-        if (result) emit({ kind: 'transcript-message-committed', role: 'assistant', text: result, messageId: run.id, turnId });
-        const pullRequests = readPullRequests(terminal.git);
-        if (pullRequests.length) emit({ kind: 'transcript-message-committed', role: 'assistant',
-          messageId: run.id + ':pull-requests', text: ['Agent pull requests', ...pullRequests].join('\n'), turnId });
-        observation.complete = !historyGap;
-        observation.recovered = historyGap;
-        if (historyGap) emit({ kind: 'turn-failed', diagnostic: gap, ...scope });
-        else if (terminal.status === 'FINISHED') emit({ kind: 'turn-complete', ...scope });
-        else if (terminal.status === 'CANCELLED') emit({ kind: 'turn-cancelled', cause: 'providerCancelled', ...scope });
-        else emit({ kind: 'turn-failed', diagnostic: problem('cursor_cloud_run_failed', 'The Cursor Cloud run ended. Open the Agent in Cursor for details.'), ...scope });
-        try {
-          const tokens = readUsage(await json('GET', target + '/usage?' + new URLSearchParams({ runId: run.id }), signal), run.id);
-          if (tokens) emit({ kind: 'usage-observed', source: 'provider', scope: 'turn_delta', observationId: run.id, tokens, turnId,
-            accounting: { nativeSessionId: retainedId, inferenceId: run.id, inputIncludesCache: false } });
-        } catch {
-          if (!signal.aborted) logger?.warn('Cursor Cloud run usage is unavailable.');
-        }
+        if (end) await finishRun(observed, end);
       } catch (error) {
         if (error instanceof AgentInputImageUnavailableError) return reject(error.toSendResult().diagnostic);
         const failure = diagnostic(error, problem('custody_unknown', 'Check the Cursor Cloud Agent before sending this message again.'));
         const unsent = turn.readUnsentPrompt(error);
-        if (accepted) emit({ kind: 'turn-failed', turnId, diagnostic: failure });
+        if (accepted) {
+          if (latestRun) latestRun.ended = true;
+          emit({ kind: 'turn-failed', turnId, diagnostic: failure });
+        }
         else if (unsent) return reject(unsent);
         else if (!submitted || (isPluginError(error) && error.data.effectAttempted === false)) return reject(failure);
         else publishAgentSessionInputCustody(input, { kind: 'unknown',
           diagnostic: describeCloudInputCustodyUnknown(failure, providerId !== null, 'the Cursor Cloud Agent') }, emit);
       } finally {
-        cancellableRun = undefined;
         running = false;
       }
       return { status: 'admitted' };

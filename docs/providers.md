@@ -496,7 +496,29 @@ Factory 5 s). `packages/agent-session-host/src/cloudTranscriptObservation.ts`
 doubles the gap while nothing new comes, up to 60 s, which is our choice.
 News, or a person opening or refreshing the Session, starts the pace anew.
 Reading ends with the turn or the Session. Without a usable sign-in it waits for
-a person's next look. A vendor that streams doesn't set the interval.
+a person's next look.
+
+A stream that ends says nothing about the run. Cursor streams a run and then
+asks for it (`GET` of that run). While the run hasn't ended, or Cursor gives no
+answer, the same readings go on. Kilo streams only the first message of a task
+and needs them for every follow-up. Neither vendor documents an interval; 10 s
+is our choice. While a stream is open, a reading calls nobody.
+
+A turn ends only with its own end:
+
+- Devin names no turn. A status it already had when it took the message, also
+  after a Home restart, doesn't end the turn until Devin shows something new.
+- Every Devin `suspended` ends the turn with Devin's reason. When Devin had
+  already answered and then fell asleep, the turn is complete.
+- Factory can show the previous turn's `idle` right after a message. Only after
+  it was seen working does `idle` without an answer end the turn as failed.
+
+Stop reaches the vendor where it documents one: Cursor's run cancel, Devin's
+`sleep` and Factory's `interrupt` (which Factory enables for some organizations
+only). The turn ends when the vendor reports it. When Devin or Factory doesn't
+confirm, the Session says so and names where to check, and closing the Session
+still works. Kilo and Codex Cloud offer no stop: closing the Session only
+disconnects Happier, and the vendor goes on.
 
 When a vendor limits an account, `readCloudTranscript` returns `retryAfterMs`:
 the vendor's `Retry-After`, or null without one. Every Session on that Connected
