@@ -298,6 +298,8 @@ function SectionToolbar({ toolbar: props, compact }: Readonly<{
     });
   const gap = HAPPIER_COLLECTION_LIST_METRICS.headerActionGap;
   const searchBelow = narrow || search?.hostToggle === true;
+  const attention = props.sectionAttention === undefined ? null
+    : <SectionAttentionControl attention={props.sectionAttention} folded={narrow} />;
   return (
     <HappierTitleRowControlContext.Provider value={sectionControls}>
       <View testID={props.testID}
@@ -310,6 +312,8 @@ function SectionToolbar({ toolbar: props, compact }: Readonly<{
         {props.sectionSwitch}
         {/* With the search on its own line nothing else fills the row, and the controls belong at its end. */}
         {searchBelow ? <View style={sectionSpacerStyle} /> : null}
+        {/* Late attention joins on the free side of the controls, so none of them moves under a finger. */}
+        {searchBelow ? attention : null}
         {/* Collection gives the search slot a horizontal flex basis at both widths. */}
         {/* A closed search stays mounted (its Find and filter anchors) but draws nothing: its row-wide frame must not
             sit over the section switch and take its clicks, so the frame leaves layout until the field is shown. */}
@@ -333,8 +337,7 @@ function SectionToolbar({ toolbar: props, compact }: Readonly<{
           {props.slots?.selection}
           {props.accessory}
           {primary}
-          {props.sectionAttention === undefined ? null
-            : <SectionAttentionControl attention={props.sectionAttention} folded={narrow} />}
+          {searchBelow ? null : attention}
         </View>
       </View>
     </HappierTitleRowControlContext.Provider>

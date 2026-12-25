@@ -109,8 +109,10 @@ it.each([1440, 390])('keeps the first PR and New task in place when source atten
         expect(create.left).toBe(before.rect(primaryId).left);
         expect(create.receivesPointer).toBe(true);
         expect(after.rect('source-attention-control').top).toBe(create.top);
-        expect(create.right).toBeLessThanOrEqual(after.rect('source-attention-control').left);
-        expect(after.rect('source-attention-control').right).toBeLessThanOrEqual(width);
+        const attention = after.rect('source-attention-control');
+        expect(create.right <= attention.left || attention.right <= create.left).toBe(true);
+        expect(attention.left).toBeGreaterThanOrEqual(0);
+        expect(attention.right).toBeLessThanOrEqual(width);
         await act(async () => { await fixture.press(await fixture.getByRole('button', { name: label })); });
         await expect(fixture.getByText('Configured sources')).resolves.toBeDefined();
         await expect(fixture.queryByRole('button', { name: label })).resolves.toBeUndefined();
