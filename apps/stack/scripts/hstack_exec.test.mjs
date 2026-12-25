@@ -297,6 +297,9 @@ test('a run that names its test files does not wait for a large one', { skip }, 
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
   const types = run('--target=w', '--base=HEAD', '--', 'sh', '-c', 'pwd; : typecheck');
   assert.match(types.stdout, /\/runs\/large-1\n/, types.stderr);
+  // A journey starts a Server, a daemon and an Agent.
+  const journey = run('--target=w', '--base=HEAD', '--', 'node', '-p', 'process.cwd()', 'suites/a.slow.e2e.test.ts');
+  assert.match(journey.stdout, /\/runs\/large-1\n/, journey.stderr);
   const marker = 300_000 + process.pid;
   const large = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${marker}`);
   await new Promise(resolve => large.stdout.once('data', resolve));

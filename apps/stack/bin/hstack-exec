@@ -434,6 +434,8 @@ run_there() {
   case "$folder $*" in
     # Builds every package before the first test.
     *apps/cli*vitest.integration.config*) size=large ;;
+    # Starts a Server, a daemon and an Agent.
+    *.slow.e2e.test.*) size=large ;;
     *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;;
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
