@@ -249,7 +249,7 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         previous = false;
         expect(await compare('events')).toMatchObject({ reasons: ['previous_deployment_required'] });
         previous = true;
-        previousAt = 1500;
+        previousAt = 2000;
         expect(await compare('events')).toMatchObject({ reasons: ['previous_window_incomplete'] });
         now = 2000;
         expect(await compare('events')).toMatchObject({ reasons: ['observation_window_empty'] });

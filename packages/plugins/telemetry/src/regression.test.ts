@@ -248,7 +248,9 @@ describe('retained regression Actions', () => {
             servingDeploymentId: 'live', windowMs: 1000, invokedAtMs: 3000,
         });
         expect(await resolve(500)).toMatchObject({ windows: [{ since: 600, until: 1600 }, { since: 2000, until: 3000 }] });
-        expect(await resolve(700)).toMatchObject({ status: 'inconclusive', reasons: ['previous_window_incomplete'] });
+        // A release that lived shorter than the time since still has an answer: equally long, shorter windows.
+        expect(await resolve(700)).toMatchObject({ windows: [{ since: 700, until: 1600 }, { since: 2100, until: 3000 }] });
+        expect(await resolve(1600)).toMatchObject({ status: 'inconclusive', reasons: ['previous_window_incomplete'] });
     });
 
     it('uses current paged deployment history and retained windows, without writing a baseline or scheduling from compare', async () => {

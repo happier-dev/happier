@@ -90,11 +90,13 @@ export async function resolveDeploymentRegression(input: {
         release = receipt;
     }
     if (!previous) return inconclusiveRegression('previous_deployment_required');
-    const duration = Math.min(windowMs, invokedAtMs - release.settledAtMs);
     const replacedAtMs = release.startedAtMs ?? release.settledAtMs;
     const basis = { liveDeploymentId: live.id, previousDeploymentId: previous.id };
-    if (duration <= 0) return { ...basis, ...inconclusiveRegression('observation_window_empty') };
-    if (replacedAtMs - duration < previous.settledAtMs) return { ...basis, ...inconclusiveRegression('previous_window_incomplete') };
+    const elapsed = Math.min(windowMs, invokedAtMs - release.settledAtMs);
+    if (elapsed <= 0) return { ...basis, ...inconclusiveRegression('observation_window_empty') };
+    // Both windows are equally long and never reach into the release before the previous one.
+    const duration = Math.min(elapsed, replacedAtMs - previous.settledAtMs);
+    if (duration <= 0) return { ...basis, ...inconclusiveRegression('previous_window_incomplete') };
     const windows = [
         { since: replacedAtMs - duration, until: replacedAtMs },
         { since: invokedAtMs - duration, until: invokedAtMs },
