@@ -836,26 +836,18 @@ describe('ACP Action inventory row authority', () => {
       .toEqual({ ok: true, result: { backend: record.definitions[0], revision: 1 } });
   });
 
-  it('retains only the original-source acknowledgement when custody refuses the authored candidate', async () => {
-    const { credentials, operationContext, writes, requests, incumbent, readRow } = await createInventory('ready', {
-      initialRowAbsent: true, retireOnWrite: true,
-    });
+  it('leaves a 0.2 catalog in Account Settings untouched until the App has turned it into a row', async () => {
+    const { credentials, operationContext, writes, requests, incumbent } = await createInventory('ready', { initialRowAbsent: true });
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
       savedSecretOperationContext: operationContext, sessionId: 'requester-session', mode: 'plain', ctx: null }));
     const result = await executor.execute('agents.acp.backends.upsert', {
-      backend: { ...record.definitions[0], title: 'Unacknowledged authored candidate' },
+      backend: { ...record.definitions[0], title: 'Authored before the upgrade' },
       expectedRevision: 'absent', sourceSettingsVersion: 7,
     }, { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'agents.acp.backends.upsert' } });
-    expect(writes).toHaveLength(1);
-    expect(writes).toEqual([expect.objectContaining({ expectedRevision: 'absent', sourceSettingsVersion: 7,
-      content: { t: 'plain', v: expect.objectContaining({ definitions: [expect.objectContaining(record.definitions[0])] }) },
-    })]);
-    expect(readRow().revision).toBe(0);
-    expect(readRow().record.definitions[0]?.title).toBe('Row Review');
-    expect(result).toEqual({ ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE', error: 'ACP_CATALOG_UNAVAILABLE',
-      details: { revision: 0, reason: 'scope-retired' } });
-    expect(operationContext.readSnapshot()).toBeNull();
-    expect(requests).not.toContain('POST /v2/account/settings');
+    expect(result).toMatchObject({ ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE',
+      details: { reason: 'source-transfer-required' } });
+    expect(writes).toEqual([]);
+    expect(requests.filter(request => request.startsWith('POST '))).toEqual([]);
     expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
   });
 });

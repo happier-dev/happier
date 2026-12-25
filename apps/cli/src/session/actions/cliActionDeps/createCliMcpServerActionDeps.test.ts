@@ -251,7 +251,9 @@ describe('MCP Machine Action transport disposition', () => {
             },
             approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
             isApprovalExecutionOriginCurrent: async () => true,
-            readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'mcp.servers.signIn.start': approvalRequired ? [] : ['cli'] } }) });
+            readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {
+              // The typed command is the person's yes unless they stored that it asks.
+              'mcp.servers.signIn.start': { approvalRequiredSurfaces: approvalRequired ? ['cli'] : [] } } }) });
           origin = executor;
           return { ...executor, execute: (id, input, context) => executor.execute(id, input, {
             ...context, authority: resolveInvocationAuthority({ credential: 'terminal', surface: 'cli' }),
