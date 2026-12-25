@@ -45,22 +45,22 @@ async function createColdAuthorBuildFixture(manifest: Readonly<Record<string, un
  */
 async function createFixturePrepublicationMaterializer(params: Readonly<{
   projectRoot: string;
-  packages: ReadonlyArray<Readonly<{ name: string; publicAuthor: boolean }>>;
+  packages: ReadonlyArray<Readonly<{ name: string; publicAuthor: boolean; entry?: string }>>;
 }>): Promise<{
   materialize: NonNullable<PluginAuthorToolchainDeps['materializeBundledPrepublicationPackages']>;
   cleanup: () => Promise<void>;
 }> {
   const fixtureRoot = await mkdtemp(join(tmpdir(), 'happier-author-prepublication-bundles-'));
   const bundles: { packageName: string; srcDir: string; destDir: string }[] = [];
-  for (const { name, publicAuthor } of params.packages) {
+  for (const { name, publicAuthor, entry = 'index' } of params.packages) {
     const srcDir = join(fixtureRoot, 'packages', ...name.split('/'));
     await mkdir(join(srcDir, 'dist'), { recursive: true });
     await writeFile(join(srcDir, 'package.json'), JSON.stringify({
-      name, version: '0.0.0', type: 'module', main: 'dist/index.js', types: 'dist/index.d.ts', files: ['dist'],
+      name, version: '0.0.0', type: 'module', main: `dist/${entry}.js`, types: `dist/${entry}.d.ts`, files: ['dist'],
       ...(publicAuthor ? { happier: { publicSdkRelease: { posture: 'developer_preview' } } } : {}),
     }), 'utf8');
-    await writeFile(join(srcDir, 'dist', 'index.js'), 'export const installed = true;\n', 'utf8');
-    await writeFile(join(srcDir, 'dist', 'index.d.ts'), 'export declare const installed: true;\n', 'utf8');
+    await writeFile(join(srcDir, 'dist', `${entry}.js`), 'export const installed = true;\n', 'utf8');
+    await writeFile(join(srcDir, 'dist', `${entry}.d.ts`), 'export declare const installed: true;\n', 'utf8');
     bundles.push({ packageName: name, srcDir, destDir: join(fixtureRoot, 'unused', ...name.split('/')) });
   }
   return {
@@ -70,6 +70,23 @@ async function createFixturePrepublicationMaterializer(params: Readonly<{
     cleanup: async () => await rm(fixtureRoot, { recursive: true, force: true }),
   };
 }
+
+describe('materializePrepublicationAuthorWorkspacePackages', () => {
+  it('accepts an author package by the entry files its manifest names', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'happier-author-named-entry-'));
+    const fixture = await createFixturePrepublicationMaterializer({
+      projectRoot, packages: [{ name: '@happier-dev/forge-ci', publicAuthor: true, entry: 'runtime' }],
+    });
+    try {
+      const materialized = await fixture.materialize(['@happier-dev/forge-ci']);
+      expect([...materialized.packageRootsByName.keys()]).toEqual(['@happier-dev/forge-ci']);
+      await materialized.cleanup();
+    } finally {
+      await fixture.cleanup();
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('resolvePluginAuthorToolchainSpawnInvocation', () => {
   it('wraps the managed Windows JavaScript runtime command shim through cmd.exe', () => {

@@ -67,6 +67,7 @@ import {
   resolvePluginAuthorSourceWorkspace,
   resolvePluginUiBuildArguments,
   type RuntimePackageJson,
+  readPackageJsonRecord,
 } from './hostSdkResolution';
 
 export type PluginAuthorToolchainOperation = 'install' | 'typecheck' | 'build' | 'test';
@@ -201,8 +202,9 @@ function resolveMaterializedPrepublicationAuthorPackageRoots(
       throw new Error(`The running Happier CLI could not materialize a complete '${packageName}' package`);
     }
     try {
-      const runtimeEntrypoint = realpathSync(join(packageRoot, 'dist', 'index.js'));
-      const declarationEntrypoint = realpathSync(join(packageRoot, 'dist', 'index.d.ts'));
+      const manifest = readPackageJsonRecord(join(packageRoot, 'package.json'), `The '${packageName}' package`);
+      const runtimeEntrypoint = realpathSync(join(packageRoot, String(manifest.main)));
+      const declarationEntrypoint = realpathSync(join(packageRoot, String(manifest.types)));
       if (
         !isCanonicalAbsolutePathInsideRoot(packageRoot, runtimeEntrypoint)
         || !isCanonicalAbsolutePathInsideRoot(packageRoot, declarationEntrypoint)
