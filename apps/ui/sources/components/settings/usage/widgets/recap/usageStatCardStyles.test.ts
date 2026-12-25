@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { fitUsageStatFigureSize, resolveUsageStatCardLayout, resolveUsageStatCardSigilArea, USAGE_STAT_CARD_SIZES, USAGE_STAT_CARD_TYPE, type UsageStatCardFit } from './usageStatCardStyles';
 
 const calm: UsageStatCardFit = {
-  hasLead: false, hasComparisons: false, hasHeadline: true, mixRowCount: 0, panel: false, wrapsLabels: false,
+  hasLead: false, hasComparisons: false, hasHeadline: true, mixes: [], panel: false, wrapsLabels: false,
 };
 
 describe('link-preview card fit', () => {
@@ -10,8 +10,20 @@ describe('link-preview card fit', () => {
     expect(resolveUsageStatCardLayout('link-preview', 0, 0, calm).headline).toBe(USAGE_STAT_CARD_TYPE.headline['link-preview']);
   });
 
+  it('names every Agent of a mix that wraps onto a second line, beside four facts', () => {
+    const fit: UsageStatCardFit = { ...calm, mixes: [['Muse 26%', 'Claude 25%', 'OpenCode 25%', 'Codex 25%']] };
+    expect(resolveUsageStatCardLayout('link-preview', 4, 1, fit).mixRows).toBeGreaterThanOrEqual(4);
+  });
+
+  it('folds the names that would need more lines than the image has', () => {
+    const long = Array.from({ length: 5 }, (_, index) => `a-model-with-a-rather-long-name-${index} 20%`);
+    const fit: UsageStatCardFit = { ...calm, hasLead: true, hasComparisons: true, mixes: [long] };
+    expect(resolveUsageStatCardLayout('link-preview', 4, 1, fit).mixRows).toBeLessThan(5);
+  });
+
   it('steps the headline and legend down as the selection grows, further in the styles that squeeze their labels', () => {
-    const everything: UsageStatCardFit = { ...calm, hasComparisons: true, mixRowCount: 6 };
+    const everything: UsageStatCardFit = { ...calm, hasComparisons: true,
+      mixes: [0, 1].map(group => Array.from({ length: 6 }, (_, index) => `Model ${group}-${index} 16%`)) };
     const plain = resolveUsageStatCardLayout('link-preview', 5, 2, everything);
     const squeezed = resolveUsageStatCardLayout('link-preview', 5, 2, { ...everything, panel: true, wrapsLabels: true });
     expect(plain.headline).toBeLessThan(USAGE_STAT_CARD_TYPE.headline['link-preview']);

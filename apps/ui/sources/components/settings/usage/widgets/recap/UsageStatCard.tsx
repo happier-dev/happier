@@ -69,7 +69,7 @@ export const UsageStatCard = React.memo(
       hasLead: model.stats.some((stat) => stat.tier === 'lead'),
       hasComparisons: model.stats.some((stat) => stat.tier === 'comparison'),
       hasHeadline: model.headline !== null,
-      mixRowCount: Math.max(0, ...drawnGroups.map((group) => group.rows.length)),
+      mixes: drawnGroups.map((group) => group.rows.map(mixEntry)),
       panel,
       wrapsLabels: panel || palette.mono,
       artReserve,
@@ -218,8 +218,12 @@ function mixCaption(group: UsageStatCardMixGroup): string {
 export function describeMixGroup(group: UsageStatCardMixGroup): string[] {
   return [
     mixCaption(group),
-    ...group.rows.map((row) => [row.label, formatHappierDataShare(row.share)].filter(Boolean).join(' ')),
+    ...group.rows.map(mixEntry),
   ];
+}
+
+function mixEntry(row: UsageStatCardMixGroup['rows'][number]): string {
+  return [row.label, formatHappierDataShare(row.share)].filter(Boolean).join(' ');
 }
 
 function describeCard(model: UsageStatCardModel): string {

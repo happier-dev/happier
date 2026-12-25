@@ -194,8 +194,8 @@ export type UsageStatCardFit = Readonly<{
   /** Money rows above the facts grid: the selected total, then its comparisons. */
   hasLead: boolean;
   hasComparisons: boolean;
-  /** The longest legend any drawn mix shows before its tail folds. */
-  mixRowCount: number;
+  /** Each drawn mix's legend entries as they read ("Muse 26%"), before a tail folds. */
+  mixes: readonly (readonly string[])[];
   hasHeadline: boolean;
   /** Panel and mono styles give each figure less room, so their labels wrap. */
   wrapsLabels: boolean;
@@ -247,13 +247,29 @@ const LINK_PREVIEW_BODY_BUDGET = 233;
 const LINK_PREVIEW_LEVELS: readonly Readonly<{ headline: number; gap: number; mixRows: number }>[] = [
   { headline: 72, gap: 12, mixRows: 5 },
   { headline: 60, gap: 12, mixRows: 5 },
-  { headline: 52, gap: 6, mixRows: 3 },
+  { headline: 52, gap: 6, mixRows: 5 },
+  { headline: 44, gap: 6, mixRows: 5 },
   { headline: 44, gap: 6, mixRows: 3 },
   { headline: 44, gap: 6, mixRows: 2 },
   { headline: 36, gap: 6, mixRows: 2 },
   { headline: 30, gap: 4, mixRows: 2 },
   { headline: 30, gap: 4, mixRows: 1 },
 ];
+
+/** The body's width beside the art: 62 % of the canvas less its padding. */
+const LINK_PREVIEW_BODY_WIDTH = 308;
+
+/** How many lines a compact legend takes in `width` once it shows `rows` entries (the last may be "+N more"). */
+function mixLegendLines(entries: readonly string[], rows: number, width: number): number {
+  const drawn = entries.length > rows ? [...entries.slice(0, rows - 1), '+0 more 00%'] : entries;
+  // Swatch, brand mark and the gaps after them, then the entry's own text.
+  const widths = drawn.map(entry => Math.min(width, 28 + entry.length * USAGE_STAT_CARD_TYPE.legend * STAT_FIGURE_ADVANCE_EM));
+  let lines = 0, used = width;
+  for (const entry of widths) {
+    if (used + 8 + entry > width) { lines += 1; used = entry; } else used += 8 + entry;
+  }
+  return lines;
+}
 
 /**
  * The short link-preview image cannot scroll, so its body is the one part the selection can overflow: it
@@ -262,7 +278,7 @@ const LINK_PREVIEW_LEVELS: readonly Readonly<{ headline: number; gap: number; mi
  */
 function resolveLinkPreviewFit(
   grid: Readonly<{ value: number; label: number; cellPadding: number }>,
-  counts: Readonly<{ facts: number; columns: number; mixGroups: number; lead: number; comparisons: number; mixRowCap: number | null }>,
+  counts: Readonly<{ facts: number; columns: number; mixGroups: number; lead: number; comparisons: number }>,
   fit: UsageStatCardFit,
 ) {
   const factRows = counts.facts > 0 ? Math.ceil(counts.facts / counts.columns) : 0;
@@ -274,9 +290,10 @@ function resolveLinkPreviewFit(
     + (fit.panel && (counts.lead + counts.comparisons + factRows) > 0 ? 10 : 0);
   const blocks = (fit.hasHeadline ? 1 : 0) + (counts.mixGroups > 0 ? 1 : 0) + (stats > 0 ? 1 : 0) + 1;
   const estimate = (level: (typeof LINK_PREVIEW_LEVELS)[number]) => {
-    const rows = counts.mixRowCap === null ? 0 : Math.min(level.mixRows, counts.mixRowCap, fit.mixRowCount);
+    const lines = Math.max(0, ...fit.mixes.map(entries => mixLegendLines(entries, level.mixRows,
+      counts.mixGroups > 1 ? (LINK_PREVIEW_BODY_WIDTH - level.gap) / 2 : LINK_PREVIEW_BODY_WIDTH)));
     return (fit.hasHeadline ? Math.max(26, level.headline * 1.02) : 0)
-      + (counts.mixGroups > 0 ? 28 + 21 * rows : 0)
+      + (counts.mixGroups > 0 ? 28 + 21 * lines : 0)
       + stats + 14 + (blocks - 1) * level.gap;
   };
   const level = LINK_PREVIEW_LEVELS.find(candidate => estimate(candidate) <= LINK_PREVIEW_BODY_BUDGET)
@@ -284,7 +301,7 @@ function resolveLinkPreviewFit(
   return {
     headline: level.headline,
     gap: level.gap,
-    mixRows: counts.mixRowCap === null ? null : Math.min(level.mixRows, counts.mixRowCap),
+    mixRows: counts.mixGroups > 0 ? level.mixRows : null,
   };
 }
 
@@ -335,9 +352,8 @@ export function resolveUsageStatCardLayout(
         : { columns: 4, value: 14, label: 9, cellPadding: 1 };
     // The facts share one row (up to five across the narrow column); each figure fits its cell.
     const columns = Math.max(1, Math.min(factCount || 1, 5));
-    const mixRowCap = mixGroupCount > 0 ? (statCount > 0 ? 3 : 5) : null;
     const fitted = resolveLinkPreviewFit(grid, {
-      facts: factCount, columns, mixGroups: mixGroupCount, mixRowCap,
+      facts: factCount, columns, mixGroups: mixGroupCount,
       lead: fit.hasLead ? 1 : 0, comparisons: fit.hasComparisons ? 1 : 0,
     }, fit);
     return { ...grid, columns, ...fitted, mixesInline: mixGroupCount > 1 };
