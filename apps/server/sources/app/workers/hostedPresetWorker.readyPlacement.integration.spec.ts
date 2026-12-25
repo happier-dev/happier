@@ -37,7 +37,7 @@ import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machine
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
-import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
@@ -99,7 +99,7 @@ import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { openHostedPresetSnapshotForTeardown } from '@/app/machines/managed/hostedMachineCleanup';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { signMachineInstallationBindingV1, signMachineInstallationBindingV2, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { signMachineInstallationBindingV1, signMachineInstallationBindingV2, signMachineInstallationBindingV3, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
@@ -1330,12 +1330,38 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             } });
             await expect(openWake()).resolves.toMatchObject({ credential: 'test-only-held-wake-token' });
             expect(JSON.stringify(allocated)).not.toContain('test-only-held-wake-token');
-            await db.savedSecretResource.update({ where: { id: pin.resourceId },
-                data: { revision: pin.resourceRevision + 1 } });
-            expect(await readWake()).toEqual({ ok: false, error: 'automation_rearm_required' });
-            await expect(openWake()).rejects.toMatchObject({ code: 'automation_rearm_required' });
-            await db.savedSecretResource.update({ where: { id: pin.resourceId },
-                data: { revision: pin.resourceRevision } });
+            process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'optional';
+            const rewriteConsent = async (name: string, ref: typeof namedLogin.ref, purpose: 'cloud_machine_wake' | 'api_deploy' = 'cloud_machine_wake') => {
+                const { revision } = await db.savedSecretResource.findUniqueOrThrow({ where: { id: consentId }, select: { revision: true } });
+                expect(await inTx(tx => updateSavedSecretResourceInTx(tx, {
+                    env: legalEnv, accountId: account.accountId, resourceId: consentId, expectedRevision: revision, termsAcceptance,
+                    displayName: name, kind: 'token', toMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 3, kind: 'token', name, source: { kind: 'qualified-connected-account', ref },
+                        hostedWorkerConsents: [{ service: 'always_on', purpose }] } },
+                }))).toMatchObject({ ok: true });
+            };
+            // Another account behind it, or no permission any more, is not what was saved.
+            for (const [ref, purpose] of [[siblingLogin.ref, 'cloud_machine_wake'], [namedLogin.ref, 'api_deploy']] as const) {
+                await rewriteConsent('Named fixture login', ref, purpose);
+                expect(await start(queued.run.id)).toEqual({ status: 'automation_rearm_required' });
+                expect(await readWake()).toMatchObject({ ok: false });
+                await expect(openWake()).rejects.toMatchObject({ code: expect.stringMatching(/^automation_(rearm|resource_consent)_required$/) });
+            }
+            // A new name for the same account changes nothing the person approved.
+            await rewriteConsent('Renamed fixture login', namedLogin.ref);
+            expect(await start(queued.run.id)).toMatchObject({ status: 'available' });
+            expect(await readWake()).toMatchObject({ ok: true, value: { secretValue: 'test-only-held-wake-token' } });
+            await expect(openWake()).resolves.toMatchObject({ credential: 'test-only-held-wake-token' });
+            // A computer made after that records the key as it is now, which tells later whether it was replaced.
+            const afterRename = await queueRun();
+            if (afterRename.kind !== 'admitted') throw new Error(`Expected admitted Run, got ${afterRename.kind}`);
+            const laterMachine = (await admitHostedPresetSandbox({ job: await issue(afterRename.run.id) })).machine;
+            const { revision } = await db.savedSecretResource.findUniqueOrThrow({ where: { id: consentId }, select: { revision: true } });
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: laterMachine.id } })).toMatchObject({
+                bootstrapCredentialRef: { resourceId: consentId, resourceRevision: revision },
+            });
+            await db.managedMachine.delete({ where: { id: laterMachine.id } });
+            await db.automationRun.delete({ where: { id: afterRename.run.id } });
             await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
             expect(await readWake()).toEqual({ ok: false, error: 'automation_rearm_required' });
             await expect(openWake()).rejects.toMatchObject({ code: 'automation_rearm_required' });
@@ -1811,19 +1837,35 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const replacement = await createXWingDraft11Recipient(randomBytes(32));
         const installationId = randomUUID();
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: account.accountId, managedId: row.id, installationId });
-        const installationBinding = await signMachineInstallationBindingV1({ payload: { v: 1, homeId, accountId: account.accountId,
-            machineId, installationId, installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
-            installationXWingPk: encodeBase64(guest.publicKey, 'base64url') }, accountMlDsa65Pk: context.accountBinding.binding.mlDsa65Pk,
-            recoverySecret: new Uint8Array(32).fill(51), randomBytes });
         guest.secretKey.fill(0);
         replacement.secretKey.fill(0);
-        if (!installationBinding) throw new Error('Expected a signed ordinary guest binding');
-        const issue = (binding: typeof installationBinding, managedId = row.id) => inTx(tx => issueRestrictedControllerMachineEnrollmentInTx(tx, {
-            homeId, accountId: account.accountId, managedId, requestId, accountBinding: context.accountBinding, installationBinding: binding,
-        }));
+        const controllerKeys = tweetnacl.sign.keyPair();
+        const pairing = await signMachineInstallationBindingV1({ payload: { v: 1, homeId, accountId: account.accountId, ...controller,
+            installationEd25519Pk: encodeBase64(controllerKeys.publicKey, 'base64url'),
+            installationXWingPk: encodeBase64(replacement.publicKey, 'base64url') }, accountMlDsa65Pk: context.accountBinding.binding.mlDsa65Pk,
+            recoverySecret: new Uint8Array(32).fill(51), randomBytes });
+        if (!pairing) throw new Error('Expected a paired controller');
+        // The paired controller signs for its guest with its own installation key.
+        const signGuest = (approverEd25519SecretKey: Uint8Array) => signMachineInstallationBindingV3({ approver: pairing, approverEd25519SecretKey,
+            payload: { v: 1, homeId, accountId: account.accountId, machineId, installationId,
+                installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+                installationXWingPk: encodeBase64(guest.publicKey, 'base64url') } });
+        const installationBinding = signGuest(controllerKeys.secretKey);
+        const issue = (binding: typeof installationBinding, changed: Readonly<{ row?: typeof row; controllerMachineId?: string }> = {}) =>
+            inTx(tx => issueRestrictedControllerMachineEnrollmentInTx(tx, {
+                homeId, accountId: account.accountId, row, requestId, controllerMachineId: controller.machineId,
+                accountBinding: context.accountBinding, installationBinding: binding,
+                installationKeySelfBindingV1: encodeBase64(randomBytes(32)), ...changed,
+            }));
+        // The Home holds no pairing for this controller yet.
+        await expect(issue(installationBinding)).rejects.toMatchObject({ code: 'controller_pairing_required' });
+        await db.machine.update({ where: { id: controller.machineId }, data: { installationBinding: pairing } });
+        await expect(issue(installationBinding, { controllerMachineId: randomUUID() })).rejects.toMatchObject({ code: 'controller_pairing_required' });
+        await expect(issue(signGuest(tweetnacl.sign.keyPair().secretKey))).rejects.toMatchObject({ code: 'permission_denied' });
         await expect(issue({ ...installationBinding, installationXWingPk: encodeBase64(replacement.publicKey, 'base64url') }))
             .rejects.toMatchObject({ code: 'permission_denied' });
-        await expect(issue(installationBinding, randomUUID())).rejects.toMatchObject({ code: 'permission_denied' });
+        await expect(issue(installationBinding, { row: { ...row, id: randomUUID() } })).rejects.toMatchObject({ code: 'permission_denied' });
+        expect(await db.accountSignIn.count({ where: { accountId: account.accountId } })).toBe(0);
         const { token } = await issue(installationBinding);
         expect((await auth.verifyToken(token))?.restrictedMachine).toEqual({ v: 1, homeId, machineId, installationId,
             managedEnrollment: { managedId: row.id, requestId } });

@@ -45,7 +45,7 @@ import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automatio
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
-import { allowHostedArmedWorkflowResourcesInTx, allowSavedSecretAutomationUsesInTx, readOwnedHostedCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { allowHostedArmedWorkflowResourcesInTx, areArmedSavedSecretsCurrentInTx, allowSavedSecretAutomationUsesInTx, readOwnedHostedCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx, readQualifiedConnectedServiceCredentialMutationBasisInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { parseHostedDataViewDeliveryBinding, readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -420,7 +420,7 @@ async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: 
     const saved = selected.filter(resource => resource.kind === 'savedSecret');
     const shared = saved.filter(resource => resource.ownerAccountId !== accountId);
     if (!await allowSavedSecretAutomationUsesInTx(tx, { accountId, resources: shared })) return { code: 'automation_resource_consent_required' };
-    if (!await areSavedSecretRevisionsCurrentInTx(tx, saved)) return { code: 'automation_rearm_required' };
+    if (!await areArmedSavedSecretsCurrentInTx(tx, selected)) return { code: 'automation_rearm_required' };
 
     const connected = selected.filter(resource => resource.kind === 'connectedService');
     const owned = connected.filter(resource => resource.teamCredentialResource === undefined);
@@ -1376,7 +1376,7 @@ async function isCurrentHostedWakeCredentialInTx(tx: Tx, accountId: string,
 
 /** Project a credential only for the exact consented linked read and arm-bound allocation. */
 export async function openHostedArmedWorkflowWakeCredentialInTx(tx: Tx, input: Readonly<{
-    accountId: string; runId: string; managedId: string; resourceId: string; revision: number; ref: QualifiedConnectedAccountRef;
+    accountId: string; runId: string; managedId: string; resourceId: string; ref: QualifiedConnectedAccountRef;
 }>) {
     const managed = await tx.managedMachine.findFirst({ where: {
         id: input.managedId, custodianAccountId: input.accountId, admittedActionRequestId: input.runId,
@@ -1396,7 +1396,7 @@ export async function openHostedArmedWorkflowWakeCredentialInTx(tx: Tx, input: R
             const wake = material.hostedWakeCredential;
             const pin = material.scopedPreset?.content.hostedProviderSecretRef;
             if (!wake || !pin || !readHostedWakeCredentialPins(material, grant) || pin.resourceId !== input.resourceId
-                || pin.resourceRevision !== input.revision || !sameQualifiedConnectedAccountRef(wake.ref, input.ref)) return null;
+                || !sameQualifiedConnectedAccountRef(wake.ref, input.ref)) return null;
             if (!await isCurrentHostedWakeCredentialInTx(tx, accountId, wake)) return null;
             return { token: wake.token, ...(wake.configuration ? { configuration: wake.configuration.values } : {}) };
         });

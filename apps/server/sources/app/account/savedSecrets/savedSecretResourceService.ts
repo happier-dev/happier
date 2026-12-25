@@ -1648,7 +1648,7 @@ export async function readHostedWorkerSavedSecretInTx(
 
     const { openHostedArmedWorkflowWakeCredentialInTx } = await import('@/app/automations/automationArmingGrant');
     const held = await openHostedArmedWorkflowWakeCredentialInTx(tx, {
-        accountId: ownerAccountId, runId: admitted.jobId, managedId: admitted.bindingId, resourceId, revision, ref,
+        accountId: ownerAccountId, runId: admitted.jobId, managedId: admitted.bindingId, resourceId, ref,
     });
     if (!held) return { ok: false, error: 'automation_rearm_required' };
     return { ok: true, value: {
@@ -1726,7 +1726,48 @@ const hostedArmedWorkflowSecretUses = [
     { service: 'hosted_home', purpose: 'hosted_home_provision' },
 ] as const satisfies readonly Pick<AdmittedSecretUse, 'service' | 'purpose'>[];
 
-/** Confirm the hosted consent on each exact resource revision and qualified login. */
+type ArmedSavedSecretRow = Readonly<{ id: string; ownerAccountId: string; revision: number; encryptionMode: string; storedContent: string }>;
+
+async function readArmedSavedSecretRowsInTx(tx: Tx, resources: Readonly<AutomationArmingGrantV1['resources']>) {
+    const ids = [...new Set(resources.flatMap(resource => resource.kind === 'savedSecret' ? [resource.resourceId] : []))];
+    const rowsById = new Map<string, ArmedSavedSecretRow>();
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.savedSecretResource.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, ownerAccountId: true, revision: true, encryptionMode: true, storedContent: true },
+        });
+        for (const row of rows) rowsById.set(row.id, row);
+    }
+    return rowsById;
+}
+
+/**
+ * Whether a Saved Secret still is what the arm was saved with. A link holds no key: the arm holds its account at that
+ * account's own revision, so a renamed link to the same account changes nothing.
+ */
+function isArmedSavedSecretCurrent(
+    row: ArmedSavedSecretRow | undefined,
+    armed: Extract<AutomationArmingGrantV1['resources'][number], { kind: 'savedSecret' }>,
+    resources: Readonly<AutomationArmingGrantV1['resources']>,
+): row is ArmedSavedSecretRow {
+    if (!row || row.ownerAccountId !== armed.ownerAccountId) return false;
+    if (row.revision === armed.resourceRevision) return true;
+    const content = row.encryptionMode === 'plain' ? readStoredContent(row.id, row.storedContent) : null;
+    if (content?.t !== 'plain' || content.v.v !== 3) return false;
+    const { ref } = content.v.source;
+    return resources.some(resource => resource.kind === 'connectedService' && !resource.teamCredentialResource
+        && resource.ownerAccountId === row.ownerAccountId && sameQualifiedConnectedAccountRef(resource.ref, ref));
+}
+
+export async function areArmedSavedSecretsCurrentInTx(
+    tx: Tx, resources: Readonly<AutomationArmingGrantV1['resources']>,
+): Promise<boolean> {
+    const rowsById = await readArmedSavedSecretRowsInTx(tx, resources);
+    return resources.every(resource => resource.kind !== 'savedSecret'
+        || isArmedSavedSecretCurrent(rowsById.get(resource.resourceId), resource, resources));
+}
+
+/** Confirm the hosted consent on each armed resource and qualified login. */
 export async function allowHostedArmedWorkflowResourcesInTx(
     tx: Tx,
     resources: Readonly<AutomationArmingGrantV1['resources']>,
@@ -1734,19 +1775,11 @@ export async function allowHostedArmedWorkflowResourcesInTx(
 ): Promise<boolean> {
     const saved = resources.filter(resource => resource.kind === 'savedSecret');
     const connected = resources.filter(resource => resource.kind === 'connectedService');
-    const rowsById = new Map<string, { id: string; ownerAccountId: string; revision: number; encryptionMode: string; storedContent: string }>();
-    const uniqueSavedIds = [...new Set(saved.map(resource => resource.resourceId))];
-    for (const ids of portableQueryChunks({ values: uniqueSavedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const fetched = await tx.savedSecretResource.findMany({
-            where: { id: { in: [...ids] } },
-            select: { id: true, ownerAccountId: true, revision: true, encryptionMode: true, storedContent: true },
-        });
-        for (const row of fetched) rowsById.set(row.id, row);
-    }
+    const rowsById = await readArmedSavedSecretRowsInTx(tx, resources);
     const links: Array<{ ownerAccountId: string; ref: QualifiedConnectedAccountRef }> = [];
     for (const resource of saved) {
         const row = rowsById.get(resource.resourceId);
-        if (!row || row.ownerAccountId !== resource.ownerAccountId || row.revision !== resource.resourceRevision) return false;
+        if (!isArmedSavedSecretCurrent(row, resource, resources)) return false;
         const admitted = readHostedWorkerConsentedContent(row, uses);
         if (!admitted.ok || (admitted.value.v === 1 && !isAutomationArmingSecretAllowedV1(admitted.value.value))) return false;
         if (admitted.value.v === 3) links.push({ ownerAccountId: resource.ownerAccountId, ref: admitted.value.source.ref });
