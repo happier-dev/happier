@@ -11,6 +11,7 @@ import { VoiceCompactTranscript } from './VoiceCompactTranscript';
 import { VoiceMark } from './VoiceMark';
 import { VOICE_PRESENCE_NO_DRAG_PROPS } from './VoicePresenceFloat';
 import { VoiceStatusLine } from './VoiceStatusLine';
+import { resolveVoiceUnnamedFailure } from './resolveVoicePresenceCaption';
 import { VoiceTransport } from './VoiceTransport';
 import { VoiceReadAloudGlyph, VoiceReadAloudStatus, VoiceReadAloudStop, type VoiceReadAloud } from './VoiceReadAloud';
 import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
@@ -101,7 +102,8 @@ export const VoiceIsland = React.memo(function VoiceIsland(props: Readonly<{
                     {reading
                         ? <VoiceReadAloudStatus phase={reading.readAloud.phase} size="island" testID={`${testID}-read-aloud-status`} />
                         : <VoiceStatusLine voice={voice} size="island" />}
-                    <VoiceCompactTranscript voice={voice} />
+                    {/* Such a failure already reads its reason over both lines. */}
+                    {!reading && resolveVoiceUnnamedFailure(voice) ? null : <VoiceCompactTranscript voice={voice} />}
                 </Pressable>}
                 transport={<CompanionNoDragRegion {...VOICE_PRESENCE_NO_DRAG_PROPS}>
                     <VoiceTransport voice={voice} readAloud={readAloud} size="island" testID={`${testID}-transport`} />

@@ -14,7 +14,7 @@ const CALL_FIRST: ReadonlySet<string> = new Set(['connecting', 'ending', 'reconn
 
 type CaptionFacts = Pick<VoiceAttemptControlProjection, 'live' | 'muted' | 'surfaceState' | 'captionLabel'>
     & Partial<Pick<VoiceAttemptControlProjection, 'statusCell' | 'canCommitInput' | 'capturing' | 'awaitingSend' | 'failureMessage'>>
-    & Readonly<{ publicPresentation?: Readonly<{ failureTitle?: string }> | null }>;
+    & Readonly<{ publicPresentation?: Readonly<{ failureTitle?: string; failureMessage?: string | null }> | null }>;
 
 /** The call does not hear the person until this reply is done. */
 const waitsForReply = (voice: CaptionFacts): boolean => voice.surfaceState === 'thinking'
@@ -50,6 +50,12 @@ export function resolveVoicePresenceCaption(voice: CaptionFacts, targetName: str
     }
     if (CAPTIONED.has(voice.surfaceState)) return t(`voicePresence.captions.${voice.surfaceState as CaptionedState}`);
     return null;
+}
+
+/** Why a call failed, when the failure has no short word of its own: in a bar it takes the place of the bare "Error". */
+export function resolveVoiceUnnamedFailure(voice: CaptionFacts): string | null {
+    const { publicPresentation } = voice;
+    return voice.surfaceState === 'error' && !publicPresentation?.failureTitle ? publicPresentation?.failureMessage?.trim() || null : null;
 }
 
 /** A bar's line for the state. A failure with its own short word already says why there; its sentence reads whole in the card. */

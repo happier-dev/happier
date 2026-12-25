@@ -321,6 +321,22 @@ describe('VoiceStatusLine', () => {
         expect(screen.getTextContent()).not.toContain(t('voicePresence.captions.connecting'));
     });
 
+    it('gives the reason the room of the bare word when a failure has no short word of its own', async () => {
+        const reason = t('settingsVoice.local.machineErrors.agent_selection_unavailable');
+        const voice = { ...projection('failed'), statusWord: t('common.error'), statusLabel: reason, captionLabel: reason,
+            publicPresentation: { failureMessage: reason } as VoiceAttemptControlProjection['publicPresentation'] };
+        const reasons = () => screen!.findAll(node => String(node.type) === 'Text' && node.props.children === reason);
+        screen = await renderScreen(<VoiceIsland voice={voice} phone width={366} anchorRef={React.createRef()} sectionOpen={false}
+            onOpenSection={() => {}} shouldSuppressPress={() => false} />);
+        expect(screen.getTextContent()).not.toContain(t('common.error'));
+        expect(reasons().map(node => node.props.numberOfLines)).toEqual([2]);
+        await screen.unmount();
+
+        screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
+        expect(screen.getTextContent()).not.toContain(t('common.error'));
+        expect(reasons()).toHaveLength(1);
+    });
+
     it('lets a failure\'s own short word stand alone on the pill, and keeps the whole reason in the card', async () => {
         const reason = t('settingsVoice.local.machineErrors.voice_in_use');
         const failureTitle = t('voice.readiness.short.voiceInUse');

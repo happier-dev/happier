@@ -10,7 +10,7 @@ import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceS
 
 import { t } from '@/text';
 
-import { resolveVoiceBarCaption } from './resolveVoicePresenceCaption';
+import { resolveVoiceBarCaption, resolveVoiceUnnamedFailure } from './resolveVoicePresenceCaption';
 import { VoiceStatusCell } from './VoiceStatusCell';
 import { VOICE_TOP_BAR_REASON_MAX_WIDTH } from './voicePresenceAnatomy';
 import { VOICE_STATUS_LINE_METRICS, type VoiceStatusLineSize } from './voiceStatusLineMetrics';
@@ -72,24 +72,27 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
     const nextStep = props.size !== 'pill' ? null
         : props.voice.awaitingSend ? t('voicePresence.captions.listeningSend')
             : props.voice.surfaceState === 'connecting' ? t('voicePresence.captions.connecting') : null;
+    const unnamedFailure = hero ? null : resolveVoiceUnnamedFailure(props.voice);
     return (
         <View testID={props.testID ?? 'voice-status-line'} style={[styles.row, { gap: metrics.gap }]}>
             <Text
                 accessibilityLabel={props.voice.statusLabel}
                 // A section's hero word wraps whole ("Machine unreachable"); a capsule's stays one line.
-                numberOfLines={hero ? undefined : 1}
+                // The island has the height of its caption line for a reason too.
+                numberOfLines={hero ? undefined : unnamedFailure && props.size === 'island' ? 2 : 1}
                 style={[
-                    hero ? styles.wordHero : styles.word,
+                    hero ? styles.wordHero : unnamedFailure ? styles.nextStep : styles.word,
+                    unnamedFailure && props.size === 'pill' ? styles.reason : null,
                     { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight, color: wordColor },
                 ]}
             >
-                {props.voice.statusWord}
+                {unnamedFailure ?? props.voice.statusWord}
             </Text>
             {cell ? <VoiceStatusCell kind={cell} size={hero ? 18 : 14} /> : null}
             {startedAt !== null && !hero ? (
                 <VoiceElapsed startedAt={startedAt} fontSize={metrics.fontSize} lineHeight={metrics.lineHeight} />
             ) : null}
-            {failureReason && failureReason !== props.voice.statusWord ? (
+            {failureReason && !unnamedFailure && failureReason !== props.voice.statusWord ? (
                 <Text numberOfLines={1} style={[styles.nextStep, styles.reason, { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight }]}>
                     {failureReason}
                 </Text>
