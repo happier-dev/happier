@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
-import type { SessionFolderWorkspaceRefV1 } from '@happier-dev/protocol/sessions/folders/folderSettings';
-import { projectSessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { projectSessionSectionV1, type SessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
 
 // Third-party rendering is outside this listing contract; its streaming renderer is unused here.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
@@ -116,7 +115,7 @@ function organizationProjection(serverId: string, params: Readonly<{
     folders?: ReadonlyArray<Readonly<{
         id: string;
         name: string;
-        workspace: SessionFolderWorkspaceRefV1;
+        workspace: SessionSectionV1['project'];
         parentId?: string | null;
         sortKey?: string | null;
     }>>;
@@ -143,7 +142,7 @@ function organizationProjection(serverId: string, params: Readonly<{
                     t: 'plain' as const,
                     v: {
                         name: folder.name,
-                        workspace: folder.workspace,
+                        ...(folder.workspace === null ? {} : { workspace: folder.workspace }),
                     },
                 },
                 displayState: { status: 'available' as const, value: null },
@@ -1569,6 +1568,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         setSessionOrganizationProjection({
             folders: [{
                 id: 'folder-a',
+                workspace: null,
                 parentId: null,
                 name: 'Planning',
             }],
@@ -1658,6 +1658,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         setSessionOrganizationProjection({
             folders: [{
                 id: 'folder-a',
+                workspace: null,
                 parentId: null,
                 name: 'Planning',
             }],
