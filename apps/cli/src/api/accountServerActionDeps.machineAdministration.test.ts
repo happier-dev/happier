@@ -14,6 +14,9 @@ const policy = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSur
     'machines.remove': ['cli', 'agent', 'mcp'],
 } });
 
+// This host's sign-in names no Account, so it cannot look for the person's Automations and says so.
+const automationNotices = [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }];
+
 describe('ordinary Machine administration through CLI, Agent and MCP', () => {
     let app = fastify();
     let restore = () => {};
@@ -54,10 +57,10 @@ describe('ordinary Machine administration through CLI, Agent and MCP', () => {
                 .executeActionByToolName('action_execute', { actionId, input }, 'cli-global',
                     { actionRequestId: `admin-${surface}-${actionId}` });
         const input = { serverId: 'route-home', machineId: 'old', replacementMachineId: 'new', confirmActiveOldMachine: true };
-        expect(await invoke(setId, input)).toEqual({ ok: true, result: { ok: true } });
+        expect(await invoke(setId, input)).toEqual({ ok: true, result: { ok: true }, automationNotices });
         expect(seen).toEqual([{ method: 'POST', body: { replacementMachineId: 'new', confirmActiveOldMachine: true }, authorization: 'Bearer bound' }]);
         expect(await invoke(clearId, { serverId: 'route-home', machineId: 'old' }))
-            .toEqual({ ok: true, result: { ok: false, status: 409, error: 'machine_not_replaced' } });
+            .toEqual({ ok: true, result: { ok: false, status: 409, error: 'machine_not_replaced' }, automationNotices });
         expect(await invoke(setId, { ...input, requesterAccountId: 'forged' }))
             .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         expect(seen).toHaveLength(1);
@@ -79,9 +82,9 @@ describe('ordinary Machine administration through CLI, Agent and MCP', () => {
             ? cli.execute(actionId, { serverId: 'route-home', machineId: 'old' }, { surface, authority: 'account_automation', actionsSettings: policy })
             : createActionToolExecutorBridge({ executor: cli, surface, actionsSettings: policy }).executeActionByToolName('action_execute',
                 { actionId, input: { serverId: 'route-home', machineId: 'old' } }, 'cli-global', { actionRequestId: `admin-${surface}-${actionId}` });
-        expect(await invoke('machines.daemon.stop')).toEqual({ ok: true, result: { message: 'Stopped' } });
+        expect(await invoke('machines.daemon.stop')).toEqual({ ok: true, result: { message: 'Stopped' }, automationNotices });
         expect(stopped).toBe(true);
-        expect(await invoke('machines.remove')).toEqual({ ok: true, result: { ok: false, status: 403, error: 'forbidden' } });
+        expect(await invoke('machines.remove')).toEqual({ ok: true, result: { ok: false, status: 403, error: 'forbidden' }, automationNotices });
         expect(revoked).toBe(true);
     });
 

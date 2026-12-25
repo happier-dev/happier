@@ -369,9 +369,11 @@ it('carries an explicit Machine target into an Account Action’s nested Machine
     const transport = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
         machines.push(request.machineId);
         if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
-            return { status: 'sourceDeclarations', pluginId: authored.pluginId, sourceDeclarations: [{
+            // An ordinary call is looked up in the plugin it names.
+            expect(request.request).toMatchObject({ pluginId: source.id });
+            return { status: 'sourceDeclarations', pluginId: source.id, sourceDeclarations: [{
                 manifest: { id: source.id, contributes: { actions: source.contributes.actions,
-                    pluginContributionPoints: [], targetedPluginContributions: source.contributes.targetedPluginContributions,
+                    pluginContributionPoints: [], targetedPluginContributions: [],
                     ui: { renderers: [] } } },
                 occurrenceId: 'source-current', sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
             }] };

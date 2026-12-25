@@ -464,7 +464,9 @@ it.each(['unchanged', 'catalog-edited-before-approval', 'connection-edited', 'ca
             callMachineAction: async () => { throw new Error('Account hub update must not invoke Machine RPC'); } }),
         });
         const invocation = { surface: 'cli' as const, serverId: 'gateway-home', authority: 'present_user' as const,
-          actionCaller: { kind: 'host' as const }, actionRequestId: 'gateway-hub-request' };
+          actionCaller: { kind: 'host' as const }, actionRequestId: 'gateway-hub-request',
+          // A typed command is the person's yes; this person saved "Ask first" for the update.
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'providers.connections.update': { approvalRequiredSurfaces: ['cli'] } } }) };
         commitCompetingEdit = async () => {
           expect(await executor.execute('providers.models.source_visibility.set', {
             action: 'setConnectionVisibility', connectionId: 'pc_hub_approval', shown: false,
@@ -487,7 +489,7 @@ it.each(['unchanged', 'catalog-edited-before-approval', 'connection-edited', 'ca
         if (scenario === 'connection-edited') {
           expect(await executor.execute('providers.connections.update', {
             action: 'update', connectionId: created.id, expectedRevision: created.revision, displayName: 'Concurrent name',
-          }, { ...invocation, presentUserConfirmation: { actionId: 'providers.connections.update' } })).toMatchObject({ ok: true });
+          }, { ...invocation, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) })).toMatchObject({ ok: true, result: { status: 'success' } });
         }
         if (scenario === 'catalog-edited-before-approval') await commitCompetingEdit();
         raceNextWrite = scenario === 'catalog-raced';

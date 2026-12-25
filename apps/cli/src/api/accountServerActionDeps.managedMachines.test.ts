@@ -366,7 +366,7 @@ describe('managed inventory CLI Home adapter', () => {
   it('uses the selected Account declaration for exact provisioner discovery and preserves a disabled refusal', async () => {
     let enabled = true;
     app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async request => {
-      expect(request.body).toEqual({ pluginId: 'happier.machine.lima' });
+      expect(request.body).toEqual({ pluginId: 'happier.machine.lima', omitDeclarations: true });
       return PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 1,
         hostingCapability: { enabled: false }, release: null, uiArtifacts: [], packageAssets: [],
         intent: enabled ? null : { pluginId: 'happier.machine.lima', desiredVersion: null, enabled: false,
@@ -1101,6 +1101,7 @@ describe('managed inventory CLI Home adapter', () => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
       return { machine: homeMachine };
     });
+    app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
     app.get('/v1/machines', async () => [homeMachine]);
     app.get('/v1/account/profile', async () => ({ id: 'owner' }));
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
@@ -1160,11 +1161,14 @@ describe('managed inventory CLI Home adapter', () => {
       expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
       if (!payload || typeof payload !== 'object') throw new Error('Missing machine RPC request');
       const method: unknown = Reflect.get(payload, 'method');
-      expect(method).toBe(`controller-1:${RPC_METHODS.MACHINES_WORK_SUMMARY_GET}`);
       if (typeof method !== 'string') throw new Error('Missing machine RPC method');
+      // The host's own automation lists terminals through the Machine's admission, not in process.
+      const rpc = [RPC_METHODS.MACHINES_WORK_SUMMARY_GET, RPC_METHODS.DAEMON_TERMINAL_LIST].find(name => method === `controller-1:${name}`);
+      if (!rpc) throw new Error(`Unexpected machine RPC: ${method}`);
       const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, Reflect.get(payload, 'params'), method);
-      seen.push({ method: RPC_METHODS.MACHINES_WORK_SUMMARY_GET, request: decoded.params });
-      return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, workSummary, decoded.callId) };
+      seen.push({ method: rpc, request: decoded.params });
+      return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' },
+        rpc === RPC_METHODS.DAEMON_TERMINAL_LIST ? terminals : workSummary, decoded.callId) };
     };
     // The access.key reader owns terminal sign-in provenance. A bearer-shaped
     // object alone is automation and cannot approve the persisted request.
@@ -1266,7 +1270,7 @@ describe('managed inventory CLI Home adapter', () => {
     app.post('/v1/actions/machines.setup.apply', async request => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.body);
-      expect(envelope).toEqual({ v: 1, requestId: `parity-${surface}-machines.setup.apply`,
+      expect(envelope).toEqual({ v: 1, ...(surface === 'mcp' ? { surface } : {}), requestId: `parity-${surface}-machines.setup.apply`,
         target: { kind: 'machine', machineId: 'controller-1' }, input });
       requests.push(envelope);
       // Home HTTP is the system boundary. Return the canonical owner's complete
@@ -1294,6 +1298,8 @@ describe('managed inventory CLI Home adapter', () => {
   it.each(['cli', 'agent', 'mcp'] as const)('invokes Session and Run Stop through the real %s control owners on the captured Home', async surface => {
     const sessionId = 'c111111111111111111111111';
     const runId = 'stop-run';
+    // This host's sign-in names no Account, so it cannot look for the person's Automations and says so.
+    const automationNotices = [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }];
     const seenHttp: Array<{ url: string; authorization?: string }> = [];
     const seenRpc: Array<{ method: string; request: unknown }> = [];
     app.get('/v2/sessions/:sessionId', async request => {
@@ -1328,9 +1334,9 @@ describe('managed inventory CLI Home adapter', () => {
       sessionId, serverId: 'route-home', serverHttpBaseUrl: 'http://home.test', mode: 'plain', ctx: null });
     await expect(invoke(cli, surface, 'session.stop', { sessionId }, sessionId)).resolves.toEqual({ ok: true,
       result: { ok: true, sessionId, stopped: false,
-        stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'daemon_stop_requested' } } });
+        stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'daemon_stop_requested' } }, automationNotices });
     await expect(invoke(cli, surface, 'execution.run.stop', { sessionId, runId }, sessionId))
-      .resolves.toEqual({ ok: true, result: { ok: true } });
+      .resolves.toEqual({ ok: true, result: { ok: true }, automationNotices });
     expect(seenRpc).toEqual([
       { method: `controller-1:${RPC_METHODS.STOP_SESSION}`, request: { sessionId } },
       { method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_STOP}`, request: { runId } },
@@ -1339,7 +1345,7 @@ describe('managed inventory CLI Home adapter', () => {
     expect(seenHttp.every(request => request.url.startsWith(`/v2/sessions/${sessionId}`)
       && request.authorization === 'Bearer bound')).toBe(true);
     expect(socketBoundary.connections.length).toBeGreaterThan(0);
-    expect(socketBoundary.connections.every(connection => connection.serverUrl === 'http://home.test'
+    expect(socketBoundary.connections.every(connection => new URL(connection.serverUrl).origin === 'http://home.test'
       && connection.token === 'bound')).toBe(true);
   });
 
