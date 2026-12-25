@@ -293,6 +293,20 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   assert.match(green.page, /\*\*tests\*\*: green/u);
 });
 
+test('a test that was red the first time it ran here is nobody\'s, whoever changed its file last', async t => {
+  const { write, commit, file, tests } = await repositoryWithTests(t);
+  file('old.integration', "it('is one', () => expect(value).toBe(2));");
+  commit('test: add one that does not run yet', 'TWO');
+  await tests();
+  write('packages/a/vitest.config.ts', 'export default {};\n');
+  file('old.integration', "// Only a comment.\nit('is one', () => expect(value).toBe(2));");
+  commit('test: explain it', 'THREE');
+  const { failures, page } = await tests();
+  assert.equal(Object.keys(failures).length, 1);
+  assert.doesNotMatch(page, /THREE/u);
+  assert.match(page, /red the first time[^\n]*\n- 1 packages\/a\/src/u);
+});
+
 test('a start file that no longer loads is a failure of the change since it last loaded', async t => {
   const { write, commit, tests } = await repositoryWithTests(t);
   const starts = (status, end = '') => write('apps/stack/scripts/perf/entry-load.mjs', `import 'node:fs'; ${end}
