@@ -14,6 +14,7 @@ import { createPythonPtyRelayProvider } from '@/terminal/pty/pythonRelay';
 import type { PtyProvider } from '@/terminal/pty/provider';
 import type { TerminalPtyProjectCustody, TerminalPtySessionManager } from '@/terminal/pty/sessions';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { isPidAlive } from '@/testkit/process/spawn';
 import { getMachineFinitePolicyV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
 import { reviewProjectSetupEffect, type ProjectSetupPreparationInput } from '@/workspaces/projectSetup/projectSetupPreparation';
@@ -24,7 +25,7 @@ import { createProjectWorkerAdmission } from './projectWorkerAdmission';
 
 const osBoundary = vi.hoisted(() => ({
   provider: null as PtyProvider | null,
-  stop: null as ((...args: Parameters<typeof terminateProcessTree>) => Promise<void>) | null,
+  stop: null as ((...args: Parameters<typeof terminateProcessTree>) => Promise<unknown>) | null,
   killActual: null as typeof terminateProcessTree | null,
 }));
 // Only OS adapters are replaced. The installed registration creates and
@@ -39,6 +40,9 @@ vi.mock('@/processes/terminate/terminateProcessTree', async importOriginal => {
   return { ...actual, terminateProcessTree: async (...args: Parameters<typeof terminateProcessTree>) =>
     osBoundary.stop ? await osBoundary.stop(...args) : await actual.terminateProcessTree(...args) };
 });
+
+// Real processes start and stop here, and the first setup loads its modules: longer than a poll's default second.
+const settle = { timeout: 15_000 };
 
 // Native POSIX PTY and tree settlement are real. Windows/macOS native carriers
 // retain their program-level release checks; no second process fixture is added.
@@ -65,6 +69,8 @@ describe.skipIf(process.platform === 'win32')('finite FIFO with real Project pro
       requester: { credentials: { token: 'requester-token', encryption: null }, serverHttpBaseUrl: 'https://home.invalid' },
       purpose: 'setup', platform: { os: process.platform, arch: process.arch }, successHomeDir: join(taskRoot, 'completed'),
       nativeIo: { resolveTool: async () => null },
+      // This Project has only its repository file, no setup saved in the Account.
+      acceptedSetup: { kind: 'ready' },
     };
     const native = createPythonPtyRelayProvider({ env: process.env, platform: process.platform });
     if (!native) throw new Error('POSIX PTY relay unavailable');
@@ -93,26 +99,28 @@ describe.skipIf(process.platform === 'win32')('finite FIFO with real Project pro
     osBoundary.stop = async (...args) => {
       stopAttempts++;
       if (stopAttempts === 1 || stopAttempts === 3) throw new Error('plugin_exec_termination_incomplete');
-      await osBoundary.killActual!(...args);
+      return await osBoundary.killActual!(...args);
     };
     let sessions: TerminalPtySessionManager | undefined;
     let registration: MachineRpcLifecycleRegistration | undefined;
     let operations: ReturnType<typeof createHostActionOperationRuntime> | undefined;
     try {
-      const review = await reviewProjectSetupEffect(preparation);
-      if (review.kind !== 'reviewed') throw new Error(review.code);
+      let reviewedEffectDigest: string | undefined;
       // Authenticated Home transport is the trust boundary, not an internal
       // consent stub. The reply contains the exact current owner's reviewed effect.
       vi.spyOn(axios, 'get').mockImplementation(async (_url, options) => {
         expect(options?.headers?.Authorization).toBe('Bearer requester-token');
-        return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
       });
       vi.spyOn(axios, 'post').mockImplementation(async (_url, _body, options) => {
         expect(options?.headers?.Authorization).toBe('Bearer requester-token');
         return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: {
-          project: preparation.projectAssociation.project, reviewedEffectDigest: review.plan.reviewedEffectDigest, approvedAtMs: 1,
+          project: preparation.projectAssociation.project, reviewedEffectDigest, approvedAtMs: 1,
         } } } };
       });
+      const review = await reviewProjectSetupEffect(preparation);
+      if (review.kind !== 'reviewed') throw new Error(review.code);
+      reviewedEffectDigest = review.plan.reviewedEffectDigest;
       const admission = createProjectWorkerAdmission({ machineId: workspace.machineId, admissionDrain: createDaemonAdmissionDrain(),
         readPolicy: () => getMachineFinitePolicyV1({ read: async () => ({ status: 'ready', metadataVersion: 1,
           metadata: { finitePolicyV1: { accepting: true, runAtMost: 1 } } }), compareAndSwap: async () => ({ status: 'unavailable' }) }),
@@ -177,17 +185,17 @@ describe.skipIf(process.platform === 'win32')('finite FIFO with real Project pro
           setupReview: snapshot?.setupReview?.code ?? null,
           load: await admission.load(), spawnedPids: pids, launchFailures,
         });
-      }).toContain('"ready":true');
+      }, settle).toContain('"ready":true');
       expect({ operation: operations.store.get(scope, 'process-1'), load: await admission.load(), spawnedPids: pids })
         .toMatchObject({ operation: { state: 'running' }, spawnedPids: [expect.any(Number)] });
       expect(output[0]).toContain('finite-ready');
       if (naturalParentExit) {
-        await expect.poll(() => isPidAlive(pids[0]!)).toBe(false);
+        await expect.poll(() => isPidAlive(pids[0]!), settle).toBe(false);
         expect(childPids()).toHaveLength(1);
         expect(isPidAlive(childPids()[0]!)).toBe(true);
         // Parent exit is not process-tree settlement. The same accepted
         // operation must explain uncertainty without detaching public Stop.
-        await expect.poll(() => operations!.store.get(scope, 'process-1')).toMatchObject({
+        await expect.poll(() => operations!.store.get(scope, 'process-1'), settle).toMatchObject({
           state: 'running', observation: { kind: 'outcome_uncertain', code: 'outcome_uncertain' },
         });
         expect(await admission.load()).toMatchObject({ running: 1, queued: 1 });
@@ -200,23 +208,23 @@ describe.skipIf(process.platform === 'win32')('finite FIFO with real Project pro
         },
       }] });
       expect(operations.runner.cancel(scope, 'process-1')).toEqual({ kind: 'requested' });
-      await expect.poll(() => stopAttempts).toBe(1);
+      await expect.poll(() => stopAttempts, settle).toBe(1);
       expect(await admission.load()).toMatchObject({ running: 1, queued: 1 });
       expect(pids).toHaveLength(1); expect(isPidAlive(pids[0]!)).toBe(!naturalParentExit);
       if (naturalParentExit) expect(isPidAlive(childPids()[0]!)).toBe(true);
       expect(operations.store.get(scope, 'process-1')).toMatchObject({ state: 'running',
         observation: { kind: 'stop_unconfirmed', code: 'stop_unconfirmed' } });
       expect(operations.runner.cancel(scope, 'process-1')).toEqual({ kind: 'requested' });
-      await expect.poll(() => stopAttempts).toBe(2);
-      await expect.poll(() => pids.length).toBe(2);
+      await expect.poll(() => stopAttempts, settle).toBe(2);
+      await expect.poll(() => pids.length, settle).toBe(2);
       expect(isPidAlive(pids[0]!)).toBe(false);
       expect(operations.store.get(scope, 'process-1')?.state).toBe('cancelled');
       expect(await admission.load()).toMatchObject({ running: 1, queued: 0 });
-      await expect.poll(() => output[1]).toContain('finite-ready');
+      await expect.poll(() => output[1], settle).toContain('finite-ready');
       if (naturalParentExit) {
-        await expect.poll(() => isPidAlive(pids[1]!)).toBe(false);
+        await expect.poll(() => isPidAlive(pids[1]!), settle).toBe(false);
         expect(isPidAlive(childPids()[1]!)).toBe(true);
-        await expect.poll(() => operations!.store.get(scope, 'process-2')).toMatchObject({
+        await expect.poll(() => operations!.store.get(scope, 'process-2'), settle).toMatchObject({
           state: 'running', observation: { kind: 'outcome_uncertain', code: 'outcome_uncertain' },
         });
       }
@@ -232,7 +240,7 @@ describe.skipIf(process.platform === 'win32')('finite FIFO with real Project pro
       const retirement = registration.dispose().then(() => { retired = true; });
       await expect(registration.resolveProjectFiniteRuntime?.(ingress)).resolves.toBeNull();
       await expect(installedRuntime.isCurrent?.()).resolves.toBe(false);
-      await expect.poll(() => stopAttempts).toBe(3);
+      await expect.poll(() => stopAttempts, settle).toBe(3);
       await operations.runner.waitForTerminal(scope, 'process-3');
       expect(retired).toBe(false);
       expect(isPidAlive(pids[1]!)).toBe(!naturalParentExit);

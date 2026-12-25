@@ -318,6 +318,30 @@ describe.skipIf(process.platform === 'win32')('finite PTY process custody', () =
       if (left && isPidAlive(left)) await terminateProcessTree({ pid: left });
     }
   });
+  it('Stop of a setup command whose shell has already ended still ends the program it left running', async () => {
+    const provider = createPythonPtyRelayProvider({ env: process.env, platform: process.platform });
+    if (!provider) throw new Error('POSIX PTY relay is unavailable');
+    const manager = createTerminalPtySessionManager({ ptyProvider: provider, config });
+    let left: number | undefined;
+    try {
+      const opened = await manager.ensure({ terminalKey: 'left-after-exit', cwd: process.cwd(), holdUntilExit: true,
+        launchProcess: { file: '/bin/sh', args: ['-c', 'trap "" HUP; sleep 300 </dev/null >/dev/null 2>&1 & echo "left:$!"'], env: process.env } });
+      if (!opened.ok) throw new Error(opened.errorCode);
+      const { terminalId } = opened;
+      let exited!: ReturnType<typeof manager.waitForExit>;
+      await new Promise<void>(resolve => { exited = manager.waitForExit({ terminalId, onOutcomeUncertain: resolve }); });
+      const read = manager.readBytes({ terminalId, byteOffset: 0, maxBytes: 1_000_000, maxChunks: 1000 });
+      if (!read.ok || read.mode !== 'bytes') throw new Error('Expected the retained output bytes');
+      left = Number(/left:(\d+)/u.exec(Buffer.concat(read.chunks.map(chunk => chunk.bytes)).toString())?.[1]);
+      expect(isPidAlive(left)).toBe(true);
+      expect(await manager.requestStop({ terminalId })).toEqual({ kind: 'exited' });
+      expect(await exited).toMatchObject({ kind: 'exited' });
+      expect(isPidAlive(left)).toBe(false);
+    } finally {
+      manager.dispose();
+      if (left && isPidAlive(left)) await terminateProcessTree({ pid: left });
+    }
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('native inherited PTY launch transport', () => {

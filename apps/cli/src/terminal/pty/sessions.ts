@@ -25,7 +25,7 @@ import type { LiveWorkItemV1, LiveWorkProducerV1 } from '@/daemon/lifecycle/mana
 import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import type { TerminalGuardStateV1 } from '@happier-dev/protocol/machines/guard/terminalGuardStateV1';
 import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
-import { createProcessTreeTerminator, terminateProcessTree, type ProcessTreeOptions, type ProcessTreeRoot } from '@/processes/terminate/terminateProcessTree';
+import { captureEndedProcessGroup, createProcessTreeTerminator, terminateProcessTree, type ProcessTreeOptions, type ProcessTreeRoot } from '@/processes/terminate/terminateProcessTree';
 import {
   queryProcessCustodyJob,
   type ProcessCustodyExecFile,
@@ -319,6 +319,8 @@ type PtySession = {
   stopPending: boolean;
   stopUnconfirmed: boolean;
   stopRequested: boolean;
+  /** Programs a finite command left in its own group, read when its first process ended. */
+  leftInGroup?: ReturnType<typeof captureEndedProcessGroup>;
   exitObservers: Set<(observation: TerminalProcessExitEvent) => void>;
   byteStreamWakes: Set<() => void>;
   outputObservers: Set<() => void>;
@@ -991,6 +993,10 @@ export function createTerminalPtySessionManager(params: Readonly<{
         session.ended = true;
         session.exit = { exitCode: e.exitCode ?? null, signal: typeof e.signal === 'number' ? e.signal : null };
         wakeByteStreamReads(session);
+        const leftGroupId = session.pty?.ownedProcessGroupId;
+        if (session.finiteHold && leftGroupId && leftGroupId > 1 && !params.stopProcessTree) {
+          session.leftInGroup = captureEndedProcessGroup(leftGroupId).catch(() => []);
+        }
         if (!session.stopPending && !session.stopUnconfirmed) {
           const windowsCustody = session.pty?.windowsJobCustody;
           const groupId = session.pty?.ownedProcessGroupId;
@@ -1573,6 +1579,8 @@ export function createTerminalPtySessionManager(params: Readonly<{
     session.stopPending = true;
     notifyLiveWorkChanged();
     try {
+      // The first process is gone, so only what it left behind can still be found and ended.
+      const left = await session.leftInGroup;
       if (pty.terminateTree) {
         await pty.terminateTree();
         // A terminal exit settles an interactive presentation. Finite runs and
@@ -1581,6 +1589,9 @@ export function createTerminalPtySessionManager(params: Readonly<{
           session.stopUnconfirmed = true;
           return { kind: 'unconfirmed' };
         }
+      } else if (ownedGroup && left?.length) {
+        const outcome = await terminateOwnedTree({ targets: left, containment: { kind: 'process_group', pgid: groupId } });
+        if (outcome.status !== 'complete') throw new Error('The programs left by an ended command did not all stop');
       } else if (ownedGroup) {
         await stopProcessTree({ pid: groupId, ...(session.exit ? { exitCode: session.exit.exitCode } : {}) },
           { ownedProcessGroup: true, ...(session.finiteRun || session.serviceOwned ? { endsWholeProcessGroup: true } : {}) });
