@@ -3275,10 +3275,10 @@ async function executeActionBlock(
           binding.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(schema, field) : undefined);
       } catch (error) {
         if (!(error instanceof WorkflowInputResolutionError)) throw error;
-        const missingTrigger = binding.kind === 'trigger_event' && error.code === 'missing_reference';
+        const missingValue = (binding.kind === 'trigger_event' || binding.kind === 'input') && error.code === 'missing_reference';
         const missingOptionalResult = binding.kind === 'result' && binding.optional
           && (error.code === 'missing_reference' || error.code === 'referenced_step_did_not_run');
-        if (!missingTrigger && !missingOptionalResult) throw error;
+        if (!missingValue && !missingOptionalResult) throw error;
         // An absent whole value is an omitted field; the frozen Action schema owns requiredness.
         delete input[field];
       }

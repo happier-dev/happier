@@ -489,9 +489,17 @@ export function bindWorkflowActionFieldV1(binding: WorkflowActionFieldBindingV1,
     : boundValue(binding, context, blockId, purpose, item);
 }
 
+/** The person left out this part of a Workflow input whose value is known, so its field is absent rather than pending. */
+function isUnsetInputPart(binding: WorkflowActionFieldBindingV1, context: WorkflowBindingContext): boolean {
+  if (binding.kind !== 'input' || !Object.hasOwn(context.inputs, binding.name)) return false;
+  const value = context.inputs[binding.name]!;
+  return !hasUnresolvedValue(value) && readWorkflowValuePathV1(value, binding.path ?? []) === undefined;
+}
+
 export function bindWorkflowActionInputV1(bindings: Readonly<Record<string, WorkflowActionFieldBindingV1>>,
   context: WorkflowBindingContext, blockId: string, purpose: 'run' | 'definition', item?: WorkflowBoundItem, inputSchema?: unknown) {
-  return Object.fromEntries(Object.entries(bindings).map(([field, binding]) => [field,
+  return Object.fromEntries(Object.entries(bindings)
+    .filter(([, binding]) => purpose !== 'run' || !isUnsetInputPart(binding, context)).map(([field, binding]) => [field,
     bindWorkflowActionFieldV1(binding, context, blockId, purpose, item,
       inputSchema !== undefined && binding.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(inputSchema, field) : undefined)]));
 }

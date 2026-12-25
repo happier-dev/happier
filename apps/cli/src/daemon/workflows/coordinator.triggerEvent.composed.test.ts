@@ -13,22 +13,23 @@ import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.te
 
 const event = { pluginId: 'example.pull-requests', localId: 'opened' };
 const reference = { kind: 'trigger_event', event, path: ['title'] } satisfies WorkflowValueReference;
+const setting = { kind: 'input', name: 'configuration', path: ['notSet'] } satisfies WorkflowValueReference;
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
 
-async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whole' | 'optional' = 'text', nested = false,
+async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whole' | 'optional' | 'configured' | 'configuredWhole' = 'text', nested = false,
   sendResult: unknown = { status: 'accepted', localId: 'event-message' }) {
   const mention = { kind: MENTION_KIND_V1.workflowInput, ref: 'workflowInput:0', label: 'Pull request title' };
   const token = { ...mention, token: formatInlineReferenceTokenV1(mention) };
   const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'message', actionId: 'session.message.send', input: {
     sessionId: { kind: 'literal', value: 'destination' }, reply: { kind: 'literal', value: 'none' },
-    message: binding === 'whole' ? reference : binding === 'optional' ? { kind: 'literal', value: 'Review this pull request' }
+    message: binding === 'whole' ? reference : binding === 'configuredWhole' ? setting : binding === 'optional' || binding === 'configured' ? { kind: 'literal', value: 'Review this pull request' }
       : { kind: 'text', document: { text: `PR: ${token.token}`, references: [token] }, input: [reference] },
-    ...(binding === 'optional' ? { modelOverride: reference } : {}),
+    ...(binding === 'optional' ? { modelOverride: reference } : binding === 'configured' ? { modelOverride: setting } : {}),
   } };
-  const definition = { version: 1, defaults: {}, inputs: [], blocks: [leaf] } satisfies WorkflowDefinitionV1;
+  const definition = { version: 1, defaults: {}, inputs: [{ name: 'configuration', valueType: 'json', required: false }], blocks: [leaf] } satisfies WorkflowDefinitionV1;
   const accepted = await materializeWorkflowAcceptedSnapshotV1({
     definition: nested ? { ...definition, blocks: [{ kind: 'workflow', id: 'nested', workflowRef: 'builtin:event-message', input: {} }] } : definition,
-    context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
+    context: { source: { kind: 'inline' }, inputs: { configuration: { other: true } }, machineId: workspace.machineId, executionTarget: { kind: 'session' },
       workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } } },
     admission: admission === 'event' ? { kind: 'trigger', workDepth: 0,
       eventOccurrence: { event, payload: { title: 'Fix the build', unrelated: 'private' } },
@@ -39,7 +40,7 @@ async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whol
         ? { address: { serverId: 'home', sessionId }, machineId: workspace.machineId } : null,
       readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('session.message.send'))) },
   });
-  if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+  if (!accepted.ok) return { result: { state: 'refused', error: accepted.error }, messages: [], store: createInMemoryWorkflowCoordinatorStore() };
   const messages: string[] = [];
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSendMessage: async request => {
     messages.push(request.message);
@@ -72,6 +73,14 @@ describe('Event-admitted workflow values through the coordinator', () => {
     const { result, messages } = await runMessage('manual', 'optional');
     expect(result).toMatchObject({ state: 'succeeded' });
     expect(messages).toEqual(['Review this pull request']);
+  });
+  it('omits an optional field whose part of a Workflow input was not set, and refuses a required one', async () => {
+    const { result, messages } = await runMessage('manual', 'configured');
+    expect(result, JSON.stringify(result)).toMatchObject({ state: 'succeeded' });
+    expect(messages).toEqual(['Review this pull request']);
+    const required = await runMessage('manual', 'configuredWhole');
+    expect(required.result).toMatchObject({ state: 'refused', error: { code: 'invalid_input', blockId: 'message' } });
+    expect(required.messages).toEqual([]);
   });
   it.each([
     { cause: 'machine_reach_denied', state: 'failed' },
