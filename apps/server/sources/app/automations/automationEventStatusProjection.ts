@@ -1,6 +1,7 @@
 import { AutomationEventSourceStatusV1Schema, explainAutomationEventSourceStatusV1, type AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import { AutomationEventSourceCatalogStatusSchema, type AutomationEventSourceCatalogStatus, type AutomationWebhookDeliveryAttentionV1 } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import { automationEventSourceCatalogScopeKeyV1, type AutomationEventSourceCatalogScopeKeyV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { type PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 
 import { db } from "@/storage/db";
@@ -430,11 +431,10 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
     // observe or report at all. Presenting its last `observing` state would
     // claim a settled observer is still healthy, so it is not projected.
     const sourceStatusByTriggerId = new Map<string, AutomationEventSourceStatusV1>();
-    for (const row of sourceStatusRows) {
+    const currentStatusRows = sourceStatusRows.flatMap((row) => {
         const entry = eventEntryByTriggerId.get(row.triggerId);
         const currentReporter = currentReporterByTriggerId.get(row.triggerId);
-        if (
-            !entry
+        return !entry
             || entry.trigger.eventPluginId !== row.eventPluginId
             || entry.trigger.eventLocalId !== row.eventLocalId
             || entry.trigger.sourceSelectorId !== row.sourceSelectorId
@@ -443,9 +443,25 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
             || currentReporter.reporterMachineId !== row.reporterMachineId
             || currentReporter.reporterMachineInstallationId !== row.reporterMachineInstallationId
             || currentReporter.reporterMaterializationId !== row.reporterMaterializationId
-        ) continue;
+            ? [] : [{ row, entry }];
+    });
+    // A computer that is gone for good reports nothing more, so its last word would stand forever.
+    const goneMachineIds = new Set((await collectBatches(
+        automationPortableQueryChunks({
+            values: [...new Set(currentStatusRows.map(({ row }) => row.reporterMachineId))],
+            bindingsPerValue: 1,
+            fixedBindings: 1,
+        }),
+        (chunk) => reader.machine.findMany({
+            where: { id: { in: [...chunk] }, OR: [{ revokedAt: { not: null } }, { managedResource: { is: { allocation: "confirmed-absent" } } }] },
+            select: { id: true },
+        }),
+    )).map(({ id }) => id));
+    for (const { row, entry } of currentStatusRows) {
         sourceStatusByTriggerId.set(row.triggerId, sourceStatusFromRow({
             ...row,
+            ...(goneMachineIds.has(row.reporterMachineId)
+                ? { state: "attention" as const, code: MACHINE_DELETED_SESSION_LIFECYCLE_REASON, nextRetryAt: null } : {}),
             automationId: entry.automation.id,
             triggerRevision: row.triggerRevision,
             reporterSourceCustody: row.reporterSourceCustody,

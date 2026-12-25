@@ -39,6 +39,7 @@ import type {
     PluginEventAutomationPluginPresentation,
 } from './usePluginEventAutomationComposer';
 import { eventAutomationComposerStyles as styles } from './eventAutomationComposerStyles';
+import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { AutomationEventFilterFields, useEventComposerPickerDisclosure } from './AutomationEventFilterFields';
 
 type Props = Readonly<{
@@ -134,6 +135,23 @@ function GithubHomeAppApprovalCard({ approval }: Readonly<{ approval: GithubHome
             </View>
         </View>
     );
+}
+
+const NO_HOMES: readonly string[] = [];
+
+/** A cloud computer goes off by itself, and nothing is checked while it is. Quiet for a person's own computer. */
+function CloudWatcherNote(props: Readonly<{ serverId: string | null; machineId: string; webhookOffered: boolean }>) {
+    const { serverId, machineId } = props;
+    const homes = React.useMemo(() => serverId ? [serverId] : NO_HOMES, [serverId]);
+    const inventory = useManagedMachineInventory(homes, undefined, undefined, false, machineId);
+    const managed = serverId ? inventory.machinesByEnrolledMachineIdByServerId[serverId]?.[machineId] : undefined;
+    return managed ? (
+        <Text testID="automation-event-only-while-on" style={styles.optionDescription}>
+            {t(props.webhookOffered && managed.wakeOnAcceptedMessage
+                ? 'settingsPlugins.eventAutomationComposer.onlyWhileOnWebhookWakes'
+                : 'settingsPlugins.eventAutomationComposer.onlyWhileOn')}
+        </Text>
+    ) : null;
 }
 
 function formatPayloadSample(value: unknown): string {
@@ -569,6 +587,11 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                                 />
                                             </View>
                                         </>
+                                    ) : null}
+                                    {selectedWatcher && props.model.observationTransport !== 'durablePush' ? (
+                                        <CloudWatcherNote serverId={props.model.catalogServerId ?? null}
+                                            machineId={getPluginMachineExecutionOriginRef(selectedWatcher).machineId}
+                                            webhookOffered={homeApp != null || props.model.availableObservationTransports.includes('durablePush')} />
                                     ) : null}
 
                                     <Text style={styles.fieldLabel}>{t(props.folderSetup ? 'workflows.events.folder' : 'automations.form.trigger.source')}</Text>

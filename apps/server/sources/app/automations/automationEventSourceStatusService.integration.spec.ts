@@ -504,6 +504,20 @@ describe("Automation Event source status", () => {
             payloadSchema: { type: 'object', additionalProperties: false }, strangersCanWrite: true }] });
     });
 
+    it("says a source stopped once the computer that watched it was removed", async () => {
+        await seed();
+        await reportAutomationEventSourceStatusV1({ accountId: ACCOUNT_ID, caller, input: {
+            kind: "source", automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: TRIGGER_REVISION,
+            eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID }, sourceSelectorId: SOURCE_SELECTOR_ID,
+            state: "observing", code: "none", lastObservedAt: 1_723_247_200_000, lastDispositionAt: null, nextRetryAt: null,
+            observedDelta: 1, admittedDelta: 0, skippedDelta: 0,
+        } });
+        await db.machine.update({ where: { id: MACHINE_ID }, data: { revokedAt: new Date() } });
+        const { automations } = await listAutomationDefinitionsPage({ accountId: ACCOUNT_ID, details: true });
+        const statuses = await loadAutomationEventStatusProjections({ automations });
+        expect(statuses.get(TRIGGER_ID)?.sourceStatus).toMatchObject({ state: "attention", code: "machine_deleted", observedCount: 1 });
+    });
+
     it.each(["admissionUnavailable", "service_unavailable", "historyGap"] as const)("explains %s through the saved source list and detail projection", async (failureCode) => {
         await seed();
         const report = (state: "backingOff" | "observing", code: typeof failureCode | "none", nextRetryAt: number | null = null) => reportAutomationEventSourceStatusV1({

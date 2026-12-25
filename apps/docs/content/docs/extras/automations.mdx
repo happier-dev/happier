@@ -1058,7 +1058,9 @@ operationally:
 - **Checkpointed pull** — a watcher materialized on a specific machine observes
   the source and records a checkpoint as it goes. It needs that machine to be
   up; when it comes back, the checkpoint tells it where to resume without
-  re-processing earlier occurrences. If the upstream source no longer offers
+  re-processing earlier occurrences. Checking doesn't wake a sleeping cloud
+  computer; a webhook can. When the machine is deleted or removed, the trigger's
+  History says that it needs attention until you choose another one. If the upstream source no longer offers
   the missed range, Happier reports a history gap for that exact trigger so you
   can recover it explicitly.
 - **Durable push** — the source calls a webhook endpoint Happier owns.
@@ -1874,8 +1876,9 @@ with their findings. A cancelled Review round skips the Fix step in new Review
 workflows.
 
 Choose **Fix** explicitly to send accepted findings to a Session for one
-verification-and-fix pass. When nobody has accepted a finding yet, the step ends
-without asking. It does not automatically run another review. Start
+verification-and-fix pass. When it asks first, choose **Implement fix** on the
+findings you want fixed in the Review, then approve. The step ends without asking
+when no finding is left to fix. It does not automatically run another review. Start
 another round when you want fresh review coverage over the current changes.
 
 Existing saved and accepted Workflows keep their authored behavior, including

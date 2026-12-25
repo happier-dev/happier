@@ -15,7 +15,8 @@ import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/acco
 import { createAuthenticatedFakeSocket } from '@/app/api/testkit/socketHarness';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { listDaemonAssignments } from '@/app/automations/automationAssignmentService';
-import { createAutomation } from '@/app/automations/automationCrudService';
+import { createAutomation, listAutomationDefinitionsPage } from '@/app/automations/automationCrudService';
+import { loadAutomationEventStatusProjections } from '@/app/automations/automationEventStatusProjection';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -286,6 +287,52 @@ it('gives a Run another computer when the provider no longer has the one it took
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } }))
             .toMatchObject({ errorCode: null, assignments: [{ machineId: next.enrolledMachineId }] });
         expect([...used.e2b.sandboxes.keys()]).toEqual(['sandbox-2']);
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+/** A plugin trigger this computer looks after: it checks the repository itself, or a webhook is handed to it. */
+async function addPluginTrigger(used: Awaited<ReturnType<typeof createUsedComputer>>, transport: 'checkpointedPull' | 'durablePush') {
+    const source = { eventPluginId: 'acme.repository', eventLocalId: 'repository-event', sourceSelectorId: randomUUID() };
+    const computer = { machineId: used.machineId, installationId: 'installation-1', materializationId: 'materialization-1' };
+    const automation = await db.automation.create({ data: { accountId: used.account.id, name: 'On a push', enabled: true, templateVersion: 2,
+        templateCiphertext: JSON.stringify({ kind: 'happier_automation_template_plain_v1', payload: { prompt: 'push' } }) } });
+    const triggerId = `trg_${randomUUID()}`;
+    if (transport === 'durablePush') {
+        const route = await db.pluginWebhookRoute.create({ data: { opaqueRouteId: randomUUID(), verifierKind: 'github_hmac_sha256_v1', routingKind: 'accountEndpoint' } });
+        await db.pluginWebhookEndpoint.create({ data: { id: triggerId, accountId: used.account.id, pluginId: source.eventPluginId,
+            webhookContributionId: 'repository-events', handlerActionId: 'receive', sourceInstanceId: 'source', ensureIdempotencyKey: triggerId,
+            ensureRequestFingerprint: 'a'.repeat(64), setupKind: 'accountEndpointV1', routeId: route.id, routingKind: 'accountEndpoint',
+            targetMachineId: computer.machineId, targetMachineInstallationId: computer.installationId,
+            targetMaterializationId: computer.materializationId, targetPluginVersion: '1.0.0' } });
+    }
+    await db.automationTrigger.create({ data: { id: triggerId, automationId: automation.id, kind: 'pluginEvent', enabled: true, revision: 1, ...source,
+        sourceContractVersion: 1, observationTransport: transport, definitionEnvelope: JSON.stringify({ t: 'plain', v: {} }),
+        ...(transport === 'durablePush' ? { webhookEndpointId: triggerId, observationStartsAt: new Date() } : { watcherMachineId: computer.machineId,
+            watcherMachineInstallationId: computer.installationId, watcherPluginId: source.eventPluginId, watcherMaterializationId: computer.materializationId }) } });
+    await db.automationEventSourceStatus.create({ data: { triggerId, ...source, triggerRevision: 1, reporterMachineId: computer.machineId,
+        reporterMachineInstallationId: computer.installationId, reporterMaterializationId: computer.materializationId,
+        reporterSourceCustody: { kind: 'development', registeredRootId: 'root' }, state: 'observing', lastObservedAt: new Date() } });
+    return async () => {
+        const { automations } = await listAutomationDefinitionsPage({ accountId: used.account.id, details: true });
+        return (await loadAutomationEventStatusProjections({ automations })).get(triggerId)?.sourceStatus;
+    };
+}
+
+it.each(['checkpointedPull', 'durablePush'] as const)('says a plugin trigger (%s) stopped once the computer that looks after it is deleted', async transport => {
+    const used = await createUsedComputer();
+    try {
+        const readStatus = await addPluginTrigger(used, transport);
+        await used.stop();
+        // Asleep it is still there: it goes on once it is up again.
+        expect(await readStatus()).toMatchObject({ state: 'observing', code: null });
+
+        // Unused for as long as its preset keeps it.
+        await db.managedMachine.update({ where: { id: used.managedId }, data: { retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' } } });
+        await db.machine.update({ where: { id: used.machineId }, data: { lastActiveAt: new Date(Date.now() - 60 * 60_000) } });
+        await used.look();
+        expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
+
+        expect(await readStatus()).toMatchObject({ state: 'attention', code: 'machine_deleted', nextRetryAt: null });
     } finally { await used.worker.stop(); }
 }, 120_000);
 

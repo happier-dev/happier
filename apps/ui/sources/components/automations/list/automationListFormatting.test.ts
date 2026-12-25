@@ -204,6 +204,8 @@ describe('formatAutomationTriggerLabel', () => {
             .toBe(`${t('settingsPlugins.eventAutomationComposer.sourceStatusState.backingOff')} · ${readDeploymentRefusalRecoveryV1('deployment_unavailable')!.remedy}`);
         expect(formatAutomationSourceStatusWarning(makeStatus('backingOff', 'deployment_content_unavailable')))
             .toBe(`${t('settingsPlugins.eventAutomationComposer.sourceStatusState.backingOff')} · ${readDeploymentRefusalRecoveryV1('deployment_content_unavailable')!.remedy}`);
+        expect(formatAutomationSourceStatusWarning(makeStatus('attention', 'machine_deleted')))
+            .toBe(`${t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention')} · The computer it uses is gone. Choose another one.`);
         expect(formatAutomationSourceStatusWarning(makeStatus('backingOff', 'unknown_unmapped_code')))
             .toBe(t('settingsPlugins.eventAutomationComposer.sourceStatusState.backingOff'));
     });
