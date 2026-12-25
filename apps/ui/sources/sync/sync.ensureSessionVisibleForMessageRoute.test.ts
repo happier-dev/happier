@@ -26,7 +26,7 @@ import { SessionSystemRecordStoredSchema } from '@happier-dev/protocol/sessions/
 import { SessionBoardLayoutV1StoredSchema } from '@happier-dev/protocol/sessions/board/layout';
 import { SessionCurrentProjectionRecordV1Schema, SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { PluginAccountDataEraseServerOutputV1Schema } from '@happier-dev/protocol/plugins/data/accountEraseV1';
-import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { V2SessionByIdNotFoundSchema, V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { parseToken } from '@/utils/auth/parseToken';
 import { openSessionSystemRecord } from './domains/sessionSystemRecords/codec';
@@ -524,7 +524,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         if (order === 'list-page-after-route') {
             // ... the Session list's first page lands with the same server state for this row ...
             storage.getState().applyServerScopedSessionListRows(serverId,
-                [buildRenderableFromRowAndCache(createCompactSessionListRowFixture(row), credentials, currentness,
+                [buildRenderableFromRowAndCache(createCompactSessionListRowFixture(V2SessionRecordSchema.parse(row)), credentials, currentness,
                     undefined, storage.getState().sessions[sessionId], undefined,
                     resolveSessionListDocumentAdmissionScopes(serverId, credentials, currentness))],
                 { source: 'ordinary', mode: 'append' });
