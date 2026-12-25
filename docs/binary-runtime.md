@@ -2186,12 +2186,12 @@ selects one committed revision plus its declared overlay and prepares the tree
 on each execution host. Daemon-hosted
 processes inherit the selected CLI entrypoint. Committed repo-dev also serves
 its Server and daemon from pinned source. Metro and its shared runtime and Web
-publications follow `refs/p03/generated-current`, which `scripts/landed/check.mjs`
-moves forward after each complete round of the generators. A round takes about
-10 to 15 minutes, so an App fix reaches Metro that much later than origin.
-The follower logs both revisions and the time between their commit timestamps; a lag well past 15 minutes means the refresh
-needs attention.
-If the generated ref is missing, it logs the fallback to `origin/v0.3`.
+publications run the commit of the Home that answers: once a new Server
+answers, the supervisor sets the local ref `refs/happier/repo-dev-app` to its
+commit, also when that commit is older, and the App follows. If the Server fails to start,
+the App stays where it is. Nobody sets this ref by hand, and the log names the
+commit. A `--restart` moves the App's checkout to the serving ref before it
+prepares the new Server.
 The Server and daemon prepare a replacement when the operator moves the local
 `refs/happier/repo-dev-serving` ref. Create the ref before the first full
 activation and move it to later commits with the same command. A serving

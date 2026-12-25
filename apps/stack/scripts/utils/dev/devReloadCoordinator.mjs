@@ -342,7 +342,6 @@ export function startDevReloadCoordinator(
     persistent = true,
     observeChanges = true,
     recursive = true,
-    indexSources = true,
     ignorePath = isDevRuntimeReloadIgnoredPath,
     isShuttingDown,
     readSourceRevision,
@@ -398,7 +397,7 @@ export function startDevReloadCoordinator(
     }
   }
 
-  const sourceObserver = createWatchSourceObserver(indexSources ? watchPaths : []);
+  const sourceObserver = createWatchSourceObserver(watchPaths);
   const sampleSignatures = createSingleFlightSampler(
     () => readDescriptorSignaturesAsync(normalizedDescriptors),
   );
@@ -871,6 +870,7 @@ export function startDevReloadCoordinator(
           if (executor?.restart && result?.skipped !== true) restartedAt = now();
           if (target === 'server' && tracksServingRef(target) && result?.restarted !== false) {
             servingServerRevision = requestedServingRevision;
+            await servingRevision.onServerActivated?.(requestedServingRevision);
           }
         } catch (error) {
           if (closed || isShuttingDown?.()) return;

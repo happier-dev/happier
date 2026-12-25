@@ -121,7 +121,7 @@ import {
 } from './utils/server/mobile_api_url.mjs';
 import { hasExplicitStackRuntimeModeArg, isCommittedSourceMode, resolveStackRuntimeMode } from './runtime/shared/runtime_mode.mjs';
 import { isDirectSourceRuntimeMode } from './runtime/launch/directSourceRuntime.mjs';
-import { prepareCommittedStackWorktree, readCommittedHead, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
+import { prepareCommittedStackWorktree, publishAnsweringHomeRevision, readCommittedHead, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
 import { formatSourceCaptureIdentity } from './runtime/shared/source_bundle_record.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv } from './runtime/shared/borrowed_expo.mjs';
 
@@ -1216,7 +1216,8 @@ async function main() {
       const selected = await readSelectedSourceRuntimeRecord({ stackBaseDir: autostart.baseDir, component });
       initial[component] = selected?.sourceCapture?.revision;
     }
-    servingSelection = { descriptor: servingRevision.descriptor, initial };
+    servingSelection = { descriptor: servingRevision.descriptor, initial,
+      onServerActivated: revision => publishAnsweringHomeRevision({ repoDir, stackName, revision }) };
   }
   const reloadWatcher = startDevReloadCoordinator({
     enabled: true,
@@ -1251,6 +1252,13 @@ async function main() {
   if (committedWorktree) {
     if (servingSelection) console.log(`[local] Server and daemon selection follows the repo-dev serving ref (${servingRevision.rev.slice(0, 11)})`);
     else if (!followCommittedRuntime) console.warn('[local] committed mode: Server and daemon refresh on explicit restart');
+    if (startServer) {
+      // Also after a rollback: the App goes back with its Home.
+      const { readSelectedSourceRuntimeRecord } = await import('./runtime/shared/source_bundle_record.mjs');
+      const home = await readSelectedSourceRuntimeRecord({ stackBaseDir: autostart.baseDir, component: 'server',
+        required: false, forLaunch: false });
+      await publishAnsweringHomeRevision({ repoDir, stackName, revision: home?.sourceCapture?.revision });
+    }
     watchers.push(await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
       requestRuntimeReconcile: followCommittedRuntime ? reloadWatcher?.requestReconcile : undefined,
       readActiveRefresh: followCommittedRuntime ? reloadWatcher?.readActiveRefresh : undefined,

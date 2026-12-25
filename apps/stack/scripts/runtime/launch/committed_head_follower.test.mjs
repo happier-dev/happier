@@ -15,7 +15,7 @@ import { startDevReloadCoordinator } from '../../utils/dev/devReloadCoordinator.
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
 import { recordStackRuntimeUpdate } from '../../utils/stack/runtime_state.mjs';
-import { postCommittedAdvanceRefusal, prepareCommittedStackWorktree, readCommittedHead, resolveCommittedServingRevision, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
+import { postCommittedAdvanceRefusal, prepareCommittedStackWorktree, publishAnsweringHomeRevision, readCommittedHead, resolveCommittedServingRevision, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
 
 const execFileAsync = promisify(execFile);
 const quiet = { log() {}, warn() {}, error() {} };
@@ -317,49 +317,44 @@ test('committed mode fast-forwards its own worktree to the primary checkout\'s n
   assert.equal(await worktreeHead(), burst.at(-1));
 });
 
-test('repo-dev Metro follows the generated ref when it appears and falls back to origin when it is missing', async t => {
+test('repo-dev shows the App of the Home that answers, also an older one, and stays when it knows none', async t => {
   const { repoDir, git, commit } = await createRepo(t);
-  const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-follow-origin-' });
+  const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-app-' });
   const worktreeDir = sandbox.path('committed');
-  const tracked = 'refs/remotes/origin/v0.3';
+  const stackName = 'repo-dev-a1cc5e0671';
   const start = await commit();
-  await git('update-ref', '--create-reflog', tracked, start);
   await git('worktree', 'add', '--detach', '-q', worktreeDir, start);
   t.after(() => git('worktree', 'remove', '--force', worktreeDir).catch(() => {}));
   const worktree = await prepareCommittedStackWorktree({ worktreeDir, logger: quiet });
-  const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671', logger: quiet });
+  const next = await commit();
+  for (const ref of ['refs/remotes/origin/v0.3', 'refs/p03/generated-current', 'refs/happier/repo-dev-serving']) {
+    await git('update-ref', '--create-reflog', ref, next);
+  }
+  const lines = [];
+  const logger = { ...quiet, log(line) { lines.push(line); }, warn(line) { lines.push(line); } };
+  const unknown = await startCommittedStackFollower({ worktree, stackName, logger });
+  await unknown.close();
+  assert.ok(lines.some(line => line.includes('refs/happier/repo-dev-app') && line.includes(start.slice(0, 11))));
+
+  const answers = revision => publishAnsweringHomeRevision({ repoDir: worktreeDir, stackName, revision, logger });
+  await answers(start);
+  const follower = await startCommittedStackFollower({ worktree, stackName, logger });
   t.after(() => follower.close());
-  const unpublished = await commit();
   await settle();
-  assert.equal(await readCommittedHead(worktreeDir), start, 'a private local commit cannot enter the serving worktree');
-  await writeFile(join(repoDir, 'file.txt'), 'uncommitted draft\n');
-  await git('update-ref', tracked, unpublished, start);
-  await waitFor(async () => await readCommittedHead(worktreeDir) === unpublished, 'the published commit');
-  assert.equal(await readFile(join(worktreeDir, 'file.txt'), 'utf8'), '2\n');
-
-  const verified = await commit();
-  const unrendered = await commit();
-  await git('update-ref', '--create-reflog', 'refs/p03/generated-current', verified);
-  await git('update-ref', tracked, unrendered, unpublished);
-  await waitFor(async () => await readCommittedHead(worktreeDir) === verified, 'the first generated publication');
-  const newest = await commit();
-  await git('update-ref', tracked, newest, unrendered);
-  await settle();
-  assert.equal(await readCommittedHead(worktreeDir), verified, 'origin alone cannot advance Metro beyond generated source');
-  await git('update-ref', 'refs/p03/generated-current', newest, verified);
-  await waitFor(async () => await readCommittedHead(worktreeDir) === newest, 'the next generated publication');
-
-  const fallback = await commit();
-  await git('update-ref', tracked, fallback, newest);
-  await git('update-ref', '-d', 'refs/p03/generated-current');
-  await waitFor(async () => await readCommittedHead(worktreeDir) === fallback, 'origin fallback after ref removal');
+  assert.equal(await readCommittedHead(worktreeDir), start, 'newer published source waits for the Home');
+  await answers(next);
+  await waitFor(async () => await readCommittedHead(worktreeDir) === next, 'the App of the new Home');
+  await answers(start);
+  await waitFor(async () => await readCommittedHead(worktreeDir) === start, 'the App of the older Home');
+  await publishAnsweringHomeRevision({ repoDir: worktreeDir, stackName, revision: 'missing-commit', logger });
+  assert.equal(await readCommittedHead(repoDir, 'refs/happier/repo-dev-app'), start);
 });
 
-test('a restart moves a clean serving worktree to the newest published commit before anything builds', async t => {
+test('a restart moves a clean serving worktree to the serving commit before anything builds', async t => {
   const { repoDir, git, commit } = await createRepo(t);
   const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-restart-' });
   const worktreeDir = sandbox.path('committed');
-  const tracked = 'refs/remotes/origin/v0.3';
+  const tracked = 'refs/happier/repo-dev-serving';
   const incumbent = await commit();
   const published = await commit();
   await git('update-ref', '--create-reflog', tracked, published);
@@ -386,7 +381,7 @@ test('repo-dev refuses to load a worktree edit outside the incoming commit diff'
   const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-dirty-' });
   const worktreeDir = sandbox.path('committed');
   const statePath = sandbox.path('runtime.json');
-  const tracked = 'refs/remotes/origin/v0.3';
+  const tracked = 'refs/happier/repo-dev-app';
   await writeFile(join(repoDir, 'service.mjs'), 'export const marker = "committed";\n');
   await git('add', 'service.mjs');
   const incumbent = await commit();
@@ -417,7 +412,7 @@ test('repo-dev refreshes runtime inputs after each clean advance with file watch
   const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-runtime-' });
   const worktreeDir = sandbox.path('committed');
   const runtimeStatePath = sandbox.path('runtime.json');
-  const ref = 'refs/remotes/origin/v0.3';
+  const ref = 'refs/happier/repo-dev-app';
   const incumbent = await commit();
   await git('update-ref', '--create-reflog', ref, incumbent);
   await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
@@ -490,7 +485,7 @@ test('repo-dev follows published commits during a pending runtime build and coal
   const { repoDir, git, commit } = await createRepo(t);
   const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-pending-' });
   const worktreeDir = sandbox.path('committed');
-  const ref = 'refs/remotes/origin/v0.3';
+  const ref = 'refs/happier/repo-dev-app';
   const incumbent = await commit();
   const first = await commit();
   const middle = await commit();

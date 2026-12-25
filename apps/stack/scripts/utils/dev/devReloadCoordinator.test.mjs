@@ -1838,6 +1838,7 @@ test('only the committed serving ref switches Server and daemon while Metro keep
   const serving = descriptor({ id: 'serving-ref', target: 'server', signature: 'serving-A' });
   const shared = descriptor({ id: 'shared:protocol', target: 'shared' });
   const cuts = [];
+  const answered = [];
   const start = target => executor(target, calls, {
     async build({ sourceRevision }) {
       if (target === 'server' && sourceRevision?.rev === 'refused-cut') throw new Error('trial readiness refused');
@@ -1851,7 +1852,8 @@ test('only the committed serving ref switches Server and daemon while Metro keep
     calls,
     coordinatorOptions: {
       readSourceRevision: () => ({ rev: 'origin-B' }),
-      servingRevision: { descriptor: serving, initial: { server: 'serving-A', daemon: 'serving-A' } },
+      servingRevision: { descriptor: serving, initial: { server: 'serving-A', daemon: 'serving-A' },
+        onServerActivated: async revision => { answered.push(revision); } },
     },
   });
   try {
@@ -1872,6 +1874,7 @@ test('only the committed serving ref switches Server and daemon while Metro keep
     serving.set('failed-daemon-cut');
     await onChange({ eventType: 'change', filename: null });
     assert.equal(cuts.length, 3, 'a failed daemon preparation leaves both serving selections in place');
+    assert.deepEqual(answered, ['serving-B'], 'only a Home that answers is reported');
   } finally { await onChange.watcher.close(); }
 });
 
@@ -3252,7 +3255,6 @@ test('a target that runs the checkout as it stands is replaced without another r
         async build() { atBuild = reads; return { ok: true, runsCheckout }; },
         async restart(context) { assert.equal(await context.revalidateGeneration(), true); return { restarted: true }; },
         async publishLifecycle() {} }],
-      indexSources: false,
       logger: { log() {}, error(message) { assert.fail(message); } },
     }, { watchDebouncedImpl: ({ onChange }) => { trigger = onChange; return { close() {} }; } });
     trigger({ eventType: 'change', filename: 'index.ts', watchPath: '/repo/apps/server/sources' }).then(done);
