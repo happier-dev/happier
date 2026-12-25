@@ -4759,7 +4759,12 @@ class Sync {
             const isKnownOnRequestedServer = prefersActiveServer
                 ? this.isSessionKnownOnActiveServer(normalized)
                 : Boolean(preferredServerId && storage.getState().sessionListRowsByServerId[preferredServerId]?.[normalized]);
-            if (!forceRefresh && isKnownOnRequestedServer && existingSession) {
+            // A shown list row, an open Session or its route may use the Account's key history from before a
+            // new recovery key. The first list read of a sign-in may not, so its refusal does not answer them.
+            const isDemanded = () => !embedScope && this.isSessionHydrationDemanded(normalized, preferredServerId);
+            const refusedBeforeDemand = existingSession !== null && isDemanded()
+                && readSessionContentAvailability(existingSession) === 'encrypted_access_needs_repair';
+            if (!forceRefresh && isKnownOnRequestedServer && existingSession && !refusedBeforeDemand) {
                 const encryptionMode: 'e2ee' | 'plain' = existingSession.encryptionMode === 'plain' ? 'plain' : 'e2ee';
                 // The route read installs the Session key in the applied Account's material. A captured
                 // authority for that same Account reads it there; another Home or Account brings its own.
@@ -4918,8 +4923,7 @@ class Sync {
                         accountCurrentnessSource: options?.accountCurrentnessSource,
                         signal: hydrationCancellation.signal,
                         isCurrent: isHydrationCurrent,
-                        isHistoricalSessionDemandCurrent: () => !embedScope && isHydrationCurrent()
-                            && resolveSessionLiveConsumption(normalized, preferredServerId).isFullContentConsumer,
+                        isHistoricalSessionDemandCurrent: () => isHydrationCurrent() && isDemanded(),
                         onSessionObservation: snapshotRead.observe,
                     });
                     // Retirement can abort the physical read before it returns its stale
