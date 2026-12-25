@@ -830,7 +830,7 @@ class EventRouter {
         for (const recipient of included) {
             const compatibility = readAccountStoredContentCompatibilityForSocket(recipient.socket);
             const demand = recipient.socket.data.accountChangeRows!;
-            const visibleKinds = new Set<string>(demand.kinds.filter(kind => isAccountChangeRowVisibleToCompatibility({ kind }, compatibility)));
+            const visibleKinds = new Set<string>(demand.kinds.filter((kind: AccountChangeRowFacts['kind']) => isAccountChangeRowVisibleToCompatibility({ kind }, compatibility)));
             const selectionKey = [...visibleKinds].sort().join(',');
             let selection = selections.get(selectionKey);
             if (!selection) {

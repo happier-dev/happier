@@ -28,6 +28,13 @@ function createRun(state: AutomationRunItem["state"]): AutomationRunItem {
     const now = new Date("2026-08-11T12:00:00.000Z");
     return {
         id: "run-1",
+        cloudSiteId: null,
+        cloudJobKind: null,
+        cloudScheduledPostId: null,
+        cloudMediaHandoffs: null,
+        cloudGrowthTarget: null,
+        cloudTeamId: null,
+        claimedByWorkerId: null,
         originKind: "automation",
         automationId: "automation-1",
         originSessionId: null,
@@ -46,6 +53,7 @@ function createRun(state: AutomationRunItem["state"]): AutomationRunItem {
         causeSourceTurnId: null,
         causeSourceProjectId: null,
         causeRunLifecycleEvidenceJson: null,
+        causeActionEvidenceJson: null,
         causeOriginRunId: null,
         causeSessionLifecycleRequestId: null,
         causeSessionLifecycleRequestKind: null,

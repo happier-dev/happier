@@ -73,10 +73,11 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
                 triggerKind: consumer.kind, triggerEventPluginId: consumer.eventPluginId,
                 triggerEventLocalId: consumer.eventLocalId, triggerSourceSelectorId: consumer.sourceSelectorId,
             });
-            if (!repositoryId || !binding || !consumer.definitionEnvelope || !endpoint.account || !endpoint.targetMachineId
+            const mode = endpoint.account?.encryptionMode;
+            if (!repositoryId || !binding || !consumer.definitionEnvelope || (mode !== 'plain' && mode !== 'e2ee') || !endpoint.targetMachineId
                 || !endpoint.targetMachineInstallationId || !endpoint.targetMaterializationId) return 'endpoint_unavailable';
             const envelope = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
-                raw: consumer.definitionEnvelope, mode: endpoint.account.encryptionMode, binding,
+                raw: consumer.definitionEnvelope, mode, binding,
             });
             if (envelope.kind !== 'available') return 'endpoint_unavailable';
             const operation: Extract<ManagedPluginWebhookRequestV1, { kind: typeof kind }> = {

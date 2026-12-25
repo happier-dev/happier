@@ -467,7 +467,7 @@ export function registerRemoteMcpOAuthRoutes(
             { parseAs: "string" },
             (_request, body, done) => {
                 try {
-                    const params = new URLSearchParams(body);
+                    const params = new URLSearchParams(body.toString());
                     const record: Record<string, string> = {};
                     for (const [key, value] of params.entries()) {
                         record[key] = value;
@@ -543,7 +543,7 @@ export function registerRemoteMcpOAuthRoutes(
                         {
                             accountId: pending.accountId,
                             tokenId,
-                            signedCredential: pending.signedCredential,
+                            signedCredential: { ...pending.signedCredential, tokenEpoch: pending.signedCredential.tokenEpoch },
                             ...(pending.label
                                 ? { label: pending.label }
                                 : { oauthDefaultLabel: pending.clientName }),

@@ -1688,7 +1688,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             );
         }
 
-        const result = await inTx(async (tx) => {
+        const result = await inTx(async (tx): Promise<PluginAvailabilityMaterializationsReportActionOutputV1> => {
             const readRevision = async () => {
                 const machine = await tx.machine.findFirst({
                     where: {

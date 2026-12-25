@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import Fastify from "fastify";
+import Fastify, { type FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -18,7 +18,7 @@ beforeEach(async () => {
     const instance = Fastify({ logger: false });
     enableSchemaValidation(instance);
     app = instance.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
-    app.decorate("authenticate", async (request) => {
+    app.decorate("authenticate", async (request: FastifyRequest) => {
         Object.assign(request, { userId: "acct_skill", authTokenKind: "account", authAuthority: "present_user" });
     });
     registerRemoteMcpRoutes(app);

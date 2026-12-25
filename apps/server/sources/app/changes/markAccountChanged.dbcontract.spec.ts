@@ -260,7 +260,7 @@ describe("AccountChange coalescing database contract", () => {
             expect(changes).toEqual(expect.arrayContaining(receipts.map(receipt => ({ accountId: receipt.accountId,
                 artifactId: artifact.id, cursor: receipt.resolveCursor(),
                 hint: { artifactKinds: [artifact.kind], reviewComments: { v: 1, changes:
-                    expect.arrayContaining(receipt.accountId === accountIds[0] ? [first, second] : [stale, second]) } },
+                    expect.arrayContaining<typeof first | typeof second | typeof stale>(receipt.accountId === accountIds[0] ? [first, second] : [stale, second]) } },
             }))));
             if (provider === 'postgres') expect(statements).toHaveLength(1);
 

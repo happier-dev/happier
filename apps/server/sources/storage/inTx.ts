@@ -94,6 +94,7 @@ export type TransactionReplayReason = "session-account-audience-changed"
     | "discussion-participant-birth-admission-changed"
     | "automation-assignment-admission-changed"
     | "automation-event-source-status-conflict"
+    | "automation-event-source-status-materialization-changed"
     | "workflow-observation-reservation-conflict"
     | "hosted-artifact-removal-mode-changed"
     | "username-admission-changed"
@@ -115,6 +116,7 @@ export type TransactionReplayReason = "session-account-audience-changed"
     | "public-profile-changed"
     | "plugin-intent-changed"
     | "artifact-review-link-revision-changed"
+    | "artifact-hint-revision-changed"
     | "review-comment-create-identity-changed";
 
 /** Abort the current transaction when its fenced audience no longer matches its reads. */

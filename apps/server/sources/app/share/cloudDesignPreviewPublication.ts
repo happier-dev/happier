@@ -54,7 +54,7 @@ export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationA
 }
 
 type PublicationArtifact = Readonly<{ headerVersion: number; bodyVersion: number; dataEncryptionKey: Uint8Array }>;
-type PublicationShare = Parameters<typeof projectStoredContentPublicShare>[0];
+type PublicationShare = Parameters<typeof projectStoredContentPublicShare>[0] & Readonly<{ sealedDiscussionKey: Uint8Array | null }>;
 type ShareRefusal = Extract<Awaited<ReturnType<typeof writeNewCloudDesignPublicShareInTx>>, { type: 'error' }>;
 type PublicationShareFailure = Readonly<{
     ok: false;

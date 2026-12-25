@@ -56,7 +56,7 @@ function markPublicStorageUnavailable(error: PublicStorageUnavailableError): voi
 }
 
 export class PrivateStorageUnavailableError extends Error {
-    readonly code = PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1;
+    readonly code: PrivateBinaryStorageUnavailableResponseV1['error'] = PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1;
     constructor(readonly reason: PrivateBinaryStorageUnavailableResponseV1['reason']) { super('Private file storage is unavailable'); }
 }
 

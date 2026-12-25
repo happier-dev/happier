@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 
 import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import { toWebRequest } from "@modelcontextprotocol/node";
@@ -35,6 +36,7 @@ import {
     type ExternalActionRequestEnvelope,
     type ExternalActionTargetV1,
 } from "@happier-dev/protocol/actions/externalActionApi";
+import { projectNativeJsonValueForTransport } from "@happier-dev/protocol/json/strictJsonValue";
 import { parseQualifiedPluginActionId } from "@happier-dev/protocol/plugins/actions/qualifiedActionId";
 import { resolveExternalActionTargetFromInputV1 } from "@happier-dev/protocol/actions/externalActionTargetSelectors";
 import {
@@ -594,7 +596,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         v: 1,
         requestId: randomUUID(),
         ...(target ? { target } : {}),
-        input: admittedInput,
+        input: projectNativeJsonValueForTransport(admittedInput),
     };
 
     const result = await dispatch(
@@ -756,7 +758,8 @@ export function registerRemoteMcpRoutes(
         if (response.status === 405) reply.header("allow", "POST");
         const noTransform = response.headers.get("cache-control")?.includes("no-transform");
         reply.header("cache-control", noTransform ? "no-store, no-transform" : "no-store");
-        return reply.send(response.body ? Readable.fromWeb(response.body) : undefined);
+        // The global stream type is the browser's; at run time it is Node's own class.
+        return reply.send(response.body ? Readable.fromWeb(response.body as NodeReadableStream) : undefined);
     };
 
     registerRemoteMcpOAuthRoutes(app, dependencies.oauth);

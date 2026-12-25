@@ -6,7 +6,7 @@ import { z } from "zod/mini";
 
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
-import type { ExternalActionTargetV1 } from "@happier-dev/protocol/actions/externalActionApi";
+import type { ExternalActionRequestEnvelopeV1, ExternalActionTargetV1 } from "@happier-dev/protocol/actions/externalActionApi";
 import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import {
@@ -21,7 +21,7 @@ import {
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { auth, type VerifiedApiTokenPrincipal } from "@/app/auth/auth";
 import { eventRouter } from "@/app/events/eventRouter";
-import type { McpEventNotice, McpEventOccurrence } from "@/app/events/mcpEventNotice";
+import { RUN_FINISHED_OUTCOMES, type McpEventNotice, type McpEventOccurrence } from "@/app/events/mcpEventNotice";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { findOwnOnlineExternalActionMachineId } from "@/app/machines/machineStateGuards";
 import { createOutboundIdentityFetch, type OutboundIdentityFetch } from "@/app/net/outboundIdentityFetch";
@@ -100,7 +100,7 @@ const EVENTS = {
         payloadSchema: z.object({
             runId: text,
             url: text.check(z.describe("Opens the Run in Happier.")),
-            outcome: z.enum(["succeeded", "failed", "cancelled", "outcome_uncertain"]),
+            outcome: z.enum(RUN_FINISHED_OUTCOMES),
             run: z.optional(z.unknown().check(z.describe("The Run as workflow_run_get returns it. Absent when no computer that can open it was reachable."))),
             result: z.optional(z.unknown().check(z.describe("The Run's final result, when it has one."))),
         }),
@@ -199,7 +199,7 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
     };
 
     async function read(
-        principal: VerifiedApiTokenPrincipal, actionId: ActionId, input: Record<string, unknown>, target: ExternalActionTargetV1,
+        principal: VerifiedApiTokenPrincipal, actionId: ActionId, input: ExternalActionRequestEnvelopeV1["input"], target: ExternalActionTargetV1,
     ): Promise<Readonly<Record<string, unknown>> | undefined> {
         if (!dispatch) return undefined;
         const admission = await admitHeadlessAction({ actionId, actionInput: input, principal, surface: "mcp" });

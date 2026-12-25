@@ -227,7 +227,7 @@ function projectSep3415WebhookAdmission(
     if (admitted.kind === "refused") {
         return { kind: "rejected", statusCode: 503, code: "unavailable" };
     }
-    if (admitted.kind === "admitted" || admitted.kind === "rejoined") {
+    if ("runIds" in admitted) {
         return {
             kind: "accepted",
             deliveryId: admitted.runIds[0] ?? eventId,
@@ -592,7 +592,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
 
     const triggerWhere = {
         id: params.triggerId, automationId: params.automationId, revision: params.triggerRevision,
-        deletedAt: null, enabled: true, kind: "pluginEvent", eventPluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+        deletedAt: null, enabled: true, kind: "pluginEvent" as const, eventPluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
         automation: { accountId: params.accountId, deletedAt: null, account: { encryptionMode: params.mode ?? "plain" } },
     };
     const staged = await inTx(async tx => {

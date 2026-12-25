@@ -1,8 +1,12 @@
+import { AUTOMATION_RUN_TERMINAL_STATES_V3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { z } from 'zod';
 import type { Server } from 'socket.io';
 
 /** Server-side (cluster) notice of something a connected assistant can subscribe to; every node serves its own subscriptions. */
 export const MCP_EVENT_NOTICE = 'happier:mcp-event:v1';
+
+/** Every way a Run ends, except the occurrence that had nothing to do. */
+export const RUN_FINISHED_OUTCOMES = AUTOMATION_RUN_TERMINAL_STATES_V3.filter(state => state !== 'skipped');
 
 const id = z.string().min(1);
 const McpEventNoticeSchema = z.discriminatedUnion('name', [
@@ -10,7 +14,7 @@ const McpEventNoticeSchema = z.discriminatedUnion('name', [
     z.object({ name: z.literal('session.finished'), accountId: id, sessionId: id, turnId: id,
         outcome: z.enum(['completed', 'failed', 'stopped']), occurredAt: z.number() }).strict(),
     z.object({ name: z.literal('run.finished'), accountId: id, runId: id,
-        outcome: z.enum(['succeeded', 'failed', 'cancelled', 'outcome_uncertain']), occurredAt: z.number() }).strict(),
+        outcome: z.enum(RUN_FINISHED_OUTCOMES), occurredAt: z.number() }).strict(),
     /** One node now holds this webhook subscription, or nobody does (null): the others let go of it. */
     z.object({ name: z.literal('subscription.held'), subscriptionId: id, holderId: id.nullable() }).strict(),
 ]);

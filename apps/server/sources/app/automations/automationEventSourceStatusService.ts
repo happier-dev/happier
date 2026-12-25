@@ -19,6 +19,7 @@ import {
     acceptsAutomationEventDurablePushWebhookContributionV1,
     AutomationEventCurrentnessError,
     type AutomationEventCallerV1,
+    type CurrentAutomationEventContributionV1,
 } from "./automationEventCurrentness";
 
 import { appendAutomationTriggerDispositionsInTx } from "./automationTriggerDispositionStore";

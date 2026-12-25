@@ -50,7 +50,7 @@ export function buildApprovalProfileArtifactHeaderV1(content: ApprovalProfileArt
   return { kind: content.kind, name: content.profile.name, title: content.profile.name };
 }
 
-export function readApprovalProfileArtifactV1(resource: ArtifactSharingResourceV1): ApprovalProfileArtifactV1 | null {
+export function readApprovalProfileArtifactV1(resource: Pick<ArtifactSharingResourceV1, 'header' | 'body'>): ApprovalProfileArtifactV1 | null {
   if (resource.header.kind !== APPROVAL_PROFILE_ARTIFACT_KIND_V1 || typeof resource.body !== 'string') return null;
   try {
     const parsed = ApprovalProfileArtifactV1Schema.safeParse(JSON.parse(resource.body));
