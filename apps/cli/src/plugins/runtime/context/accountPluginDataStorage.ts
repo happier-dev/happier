@@ -1036,6 +1036,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 if (currentness.mode === 'plain') {
                     return Object.freeze({ mode: 'plain', material: null, writePolicy, revision: currentness.version });
                 }
+                // Somebody working on another person's computer: their sign-in is here, their encryption key never is.
+                if (transport && current.encryption === null) {
+                    throw dataError(REQUESTER_ACCOUNT_MATERIAL_UNAVAILABLE_CODE,
+                        "This is saved encrypted in your Account, and your encryption key isn't on this computer.");
+                }
                 if (currentness.rotatedContentKeyFingerprint) {
                     // API-token admission currently carries only the predecessor key.
                     if (tokenCustody) throw requesterMaterialUnavailable();

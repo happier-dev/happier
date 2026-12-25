@@ -3006,6 +3006,45 @@ describe('Account plugin Data storage host', () => {
         }
     });
 
+    it.each(['first', 'renewed'] as const)('names the missing key when an encrypted person with a %s key uses somebody else\'s computer', async key => {
+        const { AccountSettingsSchema } = await import('@happier-dev/protocol');
+        const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+        const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+        const accountId = 'encrypted-guest';
+        // Their sign-in may be used on this computer; their encryption key never reaches it.
+        const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+            encryption: null } satisfies StoredCredentials;
+        const current = currentnessFor(encryptedCredentials);
+        const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: key === 'first' ? current
+            : { ...current, version: 2, rotatedContentKeyFingerprint: current.contentKeyFingerprint } });
+        const lifetime = new AbortController();
+        const post = vi.fn(async () => ({ status: 200, data: {} }));
+        const host = createAccountPluginDataStorageHost({
+            contracts: [admitted], readCredentials: async () => encryptedCredentials,
+            isCurrentAccount: () => true, resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
+            resolveBaseUrl: () => 'https://installed.example.test', http: { get: post, post },
+        });
+        const account = host.bind({ pluginId: PLUGIN_ID, occurrenceId: '1', signal: lifetime.signal, isOccurrenceCurrent: () => true,
+            requester: { accountId, sessionAccount: createInvocationSavedSecretOperationContextV1({
+                credentials, serverHttpBaseUrl: 'https://data.example.test', isCurrent: async () => true,
+                snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
+                    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [] },
+            }) },
+        });
+        if (!account) throw new Error('Expected Account Data host binding');
+        try {
+            for (const use of [
+                () => account.kv.get('capture'),
+                () => account.kv.set('capture', true, { expectedVersion: 'absent' }),
+                () => account.collection(collectionDefinition).get('task-1'),
+            ]) await expect(use()).rejects.toMatchObject({ code: 'requester_account_material_unavailable', retryable: false });
+            expect(post).not.toHaveBeenCalled();
+        } finally {
+            lifetime.abort();
+            get.mockRestore();
+        }
+    });
+
     it('delivers row IDs for exact Collection changes and a reset when coalescing loses earlier IDs', async () => {
         retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
         const account = bindHost({ post: async () => { throw new Error('Unexpected mutation'); } });

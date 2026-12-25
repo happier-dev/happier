@@ -7,7 +7,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type AccountKvTransaction, ty
     type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { configureProjectCapture, createCaptureActions, createCaptureSelectedSourceReaders } from './actions.js';
-import { createCanonicalJsonSigningInput, definePlugin, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, definePlugin, PluginError, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as database from '@happier-dev/database-protocol';
 import { createCaptureBackgroundOwner, localCaptureBackground } from './background.js';
@@ -442,6 +442,30 @@ describe('capture Action producer bindings', () => {
             await expect(configureProjectCapture({ project, enabled: true }, undefined, stop))
                 .rejects.toMatchObject({ code: 'plugin_service_unavailable' });
         } finally { await lease?.release(); lifetime.abort(); await running; fixture.close(); account.close(); }
+    });
+
+    // An encrypted person on somebody else's computer: their key isn't there, so nothing is recorded.
+    it.each(['requester_account_material_unavailable', 'plugin_account_storage_unavailable'])(
+        'reports Capture off only without the key and names why it can not be turned on after %s', async code => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const refused = async () => { throw new PluginError({ code }); };
+        // Account KV is the host boundary; this is its typed refusal.
+        const account = { kv: { get: refused, set: refused, delete: refused, list: refused, transaction: refused },
+            collection() { throw new Error('Unused persistence operation'); } } satisfies PluginAccountStorageScope;
+        const lifetime = new AbortController();
+        const storage = { daemon: { async database() { return fixture.db; } }, account };
+        const running = localCaptureBackground.run({ signal: lifetime.signal, services: { storage, events: { host: { subscribe: () => ({ dispose() {} }) } } } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN, services: { storage } });
+        const caller = { requesterAccount: { accountId: 'guest' }, chosenMachine: { machineId: project.machineId, installationId: 'installed' } };
+        try {
+            const status = () => host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1),
+                { source: { kind: 'worktree', ...project, workspaceId: 'selected' } }, caller);
+            if (code === 'requester_account_material_unavailable') await expect(status()).resolves.toMatchObject({ ok: true, enabled: false });
+            else await expect(status()).rejects.toMatchObject({ code });
+            await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1), { project, enabled: true }, caller))
+                .rejects.toMatchObject({ code });
+        } finally { lifetime.abort(); await running; await host.dispose(); fixture.close(); }
     });
 
     it.each(['ready', 'failed', 'cancelled'] as const)('reports selected preparation until the local listener settles as %s', async outcome => {

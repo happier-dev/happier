@@ -1,3 +1,4 @@
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { requireAccountStorage, type AccountKvService, type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import type { createCaptureBackgroundOwner } from './background.js';
 
@@ -5,7 +6,11 @@ export type CaptureProjectScope = Readonly<{ serverId: string; machineId: string
 function key(scope: CaptureProjectScope): string { return `capture:${JSON.stringify([scope.serverId, scope.machineId, scope.projectId])}`; }
 /** Account-mode and Account admission remain at the SDK storage owner. */
 export async function readCapturePreference(readAccountKv: AccountKvService['get'], scope: CaptureProjectScope): Promise<boolean> {
- const entry = await readAccountKv(key(scope));
+ const entry = await readAccountKv(key(scope)).catch(error => {
+  // Their encryption key isn't on this computer, and only a computer holding it can save the choice: nothing is recorded.
+  if (isPluginError(error) && error.code === 'requester_account_material_unavailable') return null;
+  throw error;
+ });
  return entry !== null && !('deleted' in entry) && entry.value === true;
 }
 export async function readWorktreeCaptureSetup(
