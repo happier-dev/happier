@@ -14292,7 +14292,6 @@ localTailscale: {
       managed: '管理対象サービス',
       plugin: 'プラグインUI',
       recent: '最近のターゲット',
-      openUnavailable: '開く操作は利用できません',
       unavailableGeneric: "このターゲットは現在利用できません。",
     },
     guidance: {

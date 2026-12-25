@@ -13632,7 +13632,6 @@ export const zhHans: TranslationStructure = {
       managed: '托管服务',
       plugin: '插件 UI',
       recent: '最近目标',
-      openUnavailable: '打开操作不可用',
       unavailableGeneric: "此目标当前不可用。",
     },
     guidance: {

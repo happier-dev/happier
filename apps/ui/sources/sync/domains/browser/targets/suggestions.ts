@@ -213,12 +213,15 @@ function rowFromPluginTarget(
 }
 
 function rowFromRecent(entry: BrowserRecentTarget): BrowserLaunchpadRow {
+    const title = entry.target.display?.title ?? entry.target.targetId;
+    const address = entry.target.display?.addressLabel;
     return {
         id: `recent:${entry.target.targetId}`,
         section: 'recent',
         sourceKind: 'recent',
-        title: entry.target.display?.title ?? entry.target.targetId,
-        subtitle: entry.target.display?.addressLabel,
+        title,
+        // A page without a title of its own is named by its address: said once.
+        ...(address && address !== title ? { subtitle: address } : {}),
         detail: entry.target.kind,
         target: entry.target,
         // Like a typed address: the start page becomes the chosen page. A second tab would show the same page twice.

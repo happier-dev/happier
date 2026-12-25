@@ -95,6 +95,8 @@ export type BrowserLaunchpadAgentBrowser = Readonly<{
     actionFailure?: BrowserStreamedSurfaceRuntime['firstUseFailure'];
     /** Allow the sandbox on the Machine; resolves to its outcome, or null when the person declined. */
     onAllowSandbox?: () => Promise<BrowserSandboxInstallOutcome | null>;
+    /** The page that was closed, by its title or address. */
+    pageLabel?: string;
 }>;
 
 /** The first-use state wins over the discovery prerequisite: it is the more specific, newer fact. */
@@ -104,7 +106,11 @@ export function resolveAgentBrowserPrerequisite(
     onAllowSandbox: BrowserLaunchpadAgentBrowser['onAllowSandbox'],
 ): BrowserLaunchpadAgentBrowser | undefined {
     if (!runtime) return undefined;
-    if (runtime.closedAfterRestart) return { reasonCode: 'daemon_restarted', agent, onRetry: runtime.onReopen };
+    if (runtime.closedAfterRestart) {
+        const { target, currentUrl } = runtime.closedAfterRestart;
+        return { reasonCode: 'daemon_restarted', agent, onRetry: runtime.onReopen,
+            pageLabel: target.display?.title ?? currentUrl ?? (target.kind === 'externalUrl' ? target.url : undefined) };
+    }
     if (runtime.firstUse === 'installFailed') return { reasonCode: 'browser_runtime_provisioning_failed', agent,
             ...(runtime.firstUseFailure ? { actionFailure: runtime.firstUseFailure } : {}) };
     if (runtime.firstUse === 'sandboxUnavailable') return { reasonCode: 'sandbox_unavailable', agent, onAllowSandbox, onRetry: runtime.onRetry };
@@ -172,14 +178,15 @@ function titleForSection(section: BrowserLaunchpadSection): string {
 }
 
 /**
- * A launchpad row's quiet fact: only a reason when it cannot be opened. An openable row says nothing
+ * A launchpad row's quiet fact: only its own reason when it cannot be opened; what keeps every row from
+ * opening (a computer out of reach) is said once above them. An openable row says nothing
  * extra; its section already says what it is (no "Ready to open" repeated down the list, H-UX F-11).
  */
-function reasonForRow(row: BrowserLaunchpadRow, openDisabled: boolean): string | undefined {
+function reasonForRow(row: BrowserLaunchpadRow): string | undefined {
     if (row.disabledReason) {
         return resolveReasonCopy({ reasonCode: row.disabledReason, kind: 'browserLaunchpad' }).message;
     }
-    return openDisabled ? t('browserLaunchpad.status.openUnavailable') : undefined;
+    return undefined;
 }
 
 function rowsBySection(rows: readonly ResolvedBrowserLaunchpadRow[]): ReadonlyMap<BrowserLaunchpadSection, readonly ResolvedBrowserLaunchpadRow[]> {
@@ -542,7 +549,7 @@ export function BrowserLaunchpad(props: Readonly<{
                                                 subtitle={row.subtitle}
                                                 subtitleStyle={row.sourceKind === 'recent' ? stylesheet.monoSubtitle : undefined}
                                                 icon={row.sourceKind === 'recent' ? recentMark : undefined}
-                                                detail={reasonForRow(row, openDisabled)}
+                                                detail={reasonForRow(row)}
                                                 detailTestID={disabled ? `${testID}-card:${row.id}-disabled` : `${testID}-card:${row.id}-available`}
                                                 disabled={disabled}
                                                 mode="interactive"
@@ -575,6 +582,7 @@ function AgentBrowserPrerequisite(props: BrowserLaunchpadAgentBrowser & Readonly
     if (props.reasonCode === 'daemon_restarted') {
         return <SurfaceStateCard testID={props.testID} kind="empty" iconName="browsers"
             title={t('browserLaunchpad.closedAfterRestart')}
+            reason={props.pageLabel}
             action={props.onRetry ? { label: t('browserLaunchpad.reopen'), onPress: props.onRetry } : undefined}
             accessibilitySemantics="status" />;
     }

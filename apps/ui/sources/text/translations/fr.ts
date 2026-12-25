@@ -13827,7 +13827,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       managed: 'Service géré',
       plugin: 'Interface du plugin',
       recent: 'Cible récente',
-      openUnavailable: 'Ouverture indisponible',
       unavailableGeneric: "Cette cible est indisponible pour le moment.",
     },
     guidance: {

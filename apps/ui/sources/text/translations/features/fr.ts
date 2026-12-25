@@ -5325,6 +5325,7 @@ const browserPresenceTranslations = { fr: {
             sandboxAllow: 'Autoriser le bac à sable du navigateur',
             sandboxAllowedTitle: 'Le bac à sable du navigateur est autorisé',
             sandboxAllowedBody: ({ agent }) => `Le navigateur de ${agent} peut démarrer. Demandez à ${agent} d’ouvrir de nouveau la page.`,
+            sandboxNeededTitle: 'Le navigateur a besoin d’une autorisation pour démarrer',
             sandboxPermissionTitle: 'En attente d’une autorisation système',
             sandboxPermissionBody: 'Quelqu’un doit approuver l’autorisation système sur cette machine. Autorisez ensuite de nouveau le bac à sable.',
             sandboxFailedBody: 'Le bac à sable n’a pas pu être autorisé sur cette machine. Réessayez dans un instant.',
@@ -5414,8 +5415,8 @@ const browserPresenceTranslations = { fr: {
             popupOpened: 'La page a ouvert un nouvel onglet',
             show: 'Afficher',
             showKeyboard: 'Afficher le clavier',
-            otherViewerTitle: 'Quelqu’un d’autre a la main',
-            otherViewerDetail: 'Cette page est utilisée depuis un autre écran',
+            otherViewerTitle: 'Contrôlé depuis une autre vue',
+            otherViewerDetail: 'Prends la main pour utiliser la page ici',
         },
     } } satisfies Pick<Record<string, BrowserPresenceTranslations>, "fr">;
 

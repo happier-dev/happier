@@ -13888,7 +13888,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             managed: 'Verwalteter Dienst',
             plugin: 'Plugin-UI',
             recent: 'Zuletzt genutztes Ziel',
-            openUnavailable: 'Öffnen nicht verfügbar',
             unavailableGeneric: 'Dieses Ziel ist gerade nicht verfügbar.',
         },
         guidance: {

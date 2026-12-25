@@ -5290,6 +5290,7 @@ const browserPresenceTranslations = { ca: {
             sandboxAllow: 'Permet el sandbox del navegador',
             sandboxAllowedTitle: 'El sandbox del navegador està permès',
             sandboxAllowedBody: ({ agent }) => `El navegador de ${agent} ja es pot iniciar. Demana a ${agent} que torni a obrir la pàgina.`,
+            sandboxNeededTitle: 'El navegador necessita un permís per iniciar-se',
             sandboxPermissionTitle: 'Esperant un permís del sistema',
             sandboxPermissionBody: 'Algú ha d’aprovar el permís del sistema en aquesta màquina. Després, torna a permetre el sandbox.',
             sandboxFailedBody: 'No s’ha pogut permetre el sandbox en aquesta màquina. Torna-ho a provar d’aquí a un moment.',
@@ -5379,8 +5380,8 @@ const browserPresenceTranslations = { ca: {
             popupOpened: 'La pàgina ha obert una pestanya nova',
             show: 'Mostra',
             showKeyboard: 'Mostra el teclat',
-            otherViewerTitle: 'Una altra persona té el control',
-            otherViewerDetail: 'Fa servir aquesta pàgina des d’una altra pantalla',
+            otherViewerTitle: 'Es controla des d’una altra vista',
+            otherViewerDetail: 'Pren el control per fer servir la pàgina aquí',
         },
     } } satisfies Pick<Record<string, BrowserPresenceTranslations>, "ca">;
 

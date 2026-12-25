@@ -377,6 +377,8 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     }] : null), [rootDirectoryPath, workspace]);
     const initialSelectionCandidates = React.useMemo(() => initialExpandedPaths.slice().reverse(), [initialExpandedPaths]);
     const [pickedPath, setSelectedPath] = React.useState<string | null>(null);
+    /** The search the folder was picked under: a later search shows other rows, so Use waits for a pick among them. */
+    const [pickedUnderQuery, setPickedUnderQuery] = React.useState('');
     const [expandedPaths, setExpandedPaths] = React.useState<string[]>(() => initialExpandedPaths);
     const shouldAutoSelectInitialPathRef = React.useRef(true);
     const [isCreatingFolder, setIsCreatingFolder] = React.useState(false);
@@ -953,16 +955,18 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         if (!directoryPath) return;
         if (selectionMode !== 'file') {
             setSelectedPath(directoryPath);
+            setPickedUnderQuery(searchQuery);
         }
         contextMenuAnchorRef.current = anchorNode;
         setContextMenuDirectoryPath(directoryPath);
-    }, [selectionMode]);
+    }, [searchQuery, selectionMode]);
 
     const selectPath = React.useCallback((path: string) => {
         shouldAutoSelectInitialPathRef.current = false;
         shouldAutoScrollInitialSelectionRef.current = false;
         setSelectedPath(path);
-    }, []);
+        setPickedUnderQuery(searchQuery);
+    }, [searchQuery]);
 
     const pickPathImmediately = React.useCallback((path: string) => {
         shouldAutoSelectInitialPathRef.current = false;
@@ -1042,6 +1046,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             shouldAutoScrollInitialSelectionRef.current = true;
             lastScrolledSelectionRef.current = null;
             setSelectedPath(nextDirectoryPath);
+            setPickedUnderQuery(searchQuery);
             closeContextMenu();
         } catch (error) {
             if (folderCaller.signal.aborted) return;
@@ -1054,7 +1059,9 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         props.currentUiContextCommandScope, CommandBridge]);
 
     const effectiveError = deepSearchEnabled ? deepSearchError : rootError;
-    const confirmDisabled = !selectedPath || Boolean(effectiveError);
+    const pickedBeforeSearch = deepSearchEnabled && pickedUnderQuery !== searchQuery;
+    const footerPathLabel = pickedBeforeSearch ? null : selectedPathLabel;
+    const confirmDisabled = !selectedPath || pickedBeforeSearch || Boolean(effectiveError);
     const canCreateFolder = Boolean(selectedDirectoryPath) && !isCreatingFolder && enableContextMenu;
     const canCollapse = expandedPaths.length > 0;
     const toggleHidden = React.useCallback((callerContext?: ActionExecutorContext) => {
@@ -1151,7 +1158,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     const chromeFooter = React.useMemo(() => {
         if (!useCardChrome || interaction !== 'confirm') return null;
         return (
-            <PathBrowserModalFooter label={selectedPathLabel}>
+            <PathBrowserModalFooter label={footerPathLabel}>
                 <RoundButton title={t('common.cancel')} size="normal" display="inverted" onPress={() => invokeBrowserCommand('close')} />
                 <RoundButton
                     testID={PATH_BROWSER_CONFIRM_TEST_ID}
@@ -1165,7 +1172,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     }, [
         interaction,
         selectedExistingProject,
-        selectedPathLabel,
+        footerPathLabel,
         useCardChrome,
         invokeBrowserCommand,
         confirmDisabled,
@@ -1306,8 +1313,8 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                     deepSearchLoading ? <SurfaceStateCard size="line" kind="loading" title={t('files.searching')} />
                         : deepSearchError ? <SurfaceStateCard testID="path-browser-search-error" size="line" kind="unavailable"
                             title={deepSearchError} action={{ label: t('common.retry'), onPress: async () => { await invokeBrowserCommand('retrySearch'); } }} />
-                        : deepSearch.hasMore ? <SurfaceStateCard testID="path-browser-search-incomplete" size="line" kind="warning"
-                            title={t('universalSearch.moreResultsAvailable')} /> : null
+                        : deepSearch.hasMore ? <SurfaceStateCard testID="path-browser-search-incomplete" size="line" kind="empty"
+                            title={t('universalSearch.browseContentStopped')} /> : null
                 ) : null}
                 {typedFolderError !== null ? <SurfaceStateCard testID="path-browser-typed-error" size="line" kind="unavailable"
                     title={typedFolderError === 'ENOENT' || typedFolderError === 'ENOTDIR' ? t('selectionList.pathNotFound')
@@ -1326,7 +1333,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                     loadingLabel={t('common.loading')}
                     loadingLabelCentered={t('common.loading')}
                     inlineRetryLabel={t('common.retry')}
-                    emptyLabel={deepSearchEnabled && deepSearch.hasMore ? t('universalSearch.moreResultsAvailable') : t('newSession.pathPicker.emptySuggested')}
+                    emptyLabel={deepSearchEnabled && deepSearch.hasMore ? t('universalSearch.browseContentStopped') : t('newSession.pathPicker.emptySuggested')}
                     emptyTestID={deepSearchEnabled && deepSearch.hasMore ? 'path-browser-search-incomplete' : undefined}
                     style={browserStyle}
                     contentContainerStyle={browserContentContainerStyle}

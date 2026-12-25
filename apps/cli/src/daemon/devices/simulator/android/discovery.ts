@@ -271,7 +271,8 @@ export async function discoverAndroidSimulatorResources(
             diagnostics: adb.diagnostics,
         });
         return {
-            refreshState: 'error',
+            // A computer without Android tools has no Android phones; that is an answer, not a failed read.
+            refreshState: adb.missing ? 'idle' : 'error',
             resources: [],
             diagnostics: [diagnostic({
                 reasonCode: adb.reasonCode,

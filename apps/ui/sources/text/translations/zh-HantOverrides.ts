@@ -11637,7 +11637,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             managed: '受管理服務',
             plugin: '外掛 UI',
             recent: '最近目標',
-            openUnavailable: '開啟操作無法使用',
             unavailableGeneric: '此目標目前不可用。',
         },
         guidance: {

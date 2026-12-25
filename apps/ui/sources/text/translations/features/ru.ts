@@ -5324,6 +5324,7 @@ const browserPresenceTranslations = { ru: {
             sandboxAllow: 'Разрешить песочницу браузера',
             sandboxAllowedTitle: 'Песочница браузера разрешена',
             sandboxAllowedBody: ({ agent }) => `Браузер ${agent} теперь может запуститься. Попросите ${agent} открыть страницу снова.`,
+            sandboxNeededTitle: 'Браузеру нужно разрешение для запуска',
             sandboxPermissionTitle: 'Ожидание системного разрешения',
             sandboxPermissionBody: 'Кто-то должен подтвердить системное разрешение на этой машине. После этого снова разрешите песочницу.',
             sandboxFailedBody: 'Не удалось разрешить песочницу на этой машине. Попробуйте ещё раз чуть позже.',
@@ -5413,8 +5414,8 @@ const browserPresenceTranslations = { ru: {
             popupOpened: 'Страница открыла новую вкладку',
             show: 'Показать',
             showKeyboard: 'Показать клавиатуру',
-            otherViewerTitle: 'Управляет кто-то другой',
-            otherViewerDetail: 'Эту страницу используют с другого экрана',
+            otherViewerTitle: 'Управление из другого окна',
+            otherViewerDetail: 'Возьмите управление, чтобы работать со страницей здесь',
         },
     } } satisfies Pick<Record<string, BrowserPresenceTranslations>, "ru">;
 

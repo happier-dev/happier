@@ -14,6 +14,7 @@ import { readComputerScreenSessionSurfaceResource } from '@/components/computer/
 import { SessionComputerScreenPane } from '@/components/computer/SessionComputerScreenPane';
 import { addSimulatorScreenshotToDraft } from '@/components/sessions/simulator/addSimulatorScreenshotToDraft';
 import { SessionSimulatorPreviewPane } from '@/components/sessions/simulator/SessionSimulatorPreviewPane';
+import { CheckoutUnreachableState, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
 import { selectSimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/selectors';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 import type { SimulatorPreviewActions } from '@/sync/domains/devices/simulator/useSimulatorPreview';
@@ -125,6 +126,9 @@ function SessionSimulatorSurface(props: Readonly<{
     });
     const runtime = props.simulatorPreview !== undefined ? props.simulatorPreview : livePreview;
     const happyHomeDir = useServerScopedMachine(props.serverId, props.machineId, selectHappyHomeDir);
+    const viewModel = resolveSimulatorPreviewViewModel({ resource: props.resource, runtime, nowMs: props.nowMs });
+    const reachability = useCheckoutReachability(props.serverId && props.machineId
+        ? { serverId: props.serverId, machineId: props.machineId } : null);
     const runDeviceOperation = runtime?.actions?.runDeviceOperation;
     const actions = React.useMemo(() => ({
         ...(runtime?.actions ?? EMPTY_SIMULATOR_PREVIEW_ACTIONS),
@@ -145,9 +149,13 @@ function SessionSimulatorSurface(props: Readonly<{
         },
     }), [runtime?.actions, runtime?.viewModel?.devices, runDeviceOperation, pane?.dispatch, happyHomeDir,
         props.machineId, props.scopeId, props.serverId, props.sessionId]);
+    // Nothing to show from a computer out of reach: the shared state says so, as it does for the Browser beside it.
+    if (reachability.unreachable && viewModel.devices.length === 0) {
+        return <CheckoutUnreachableState reachability={reachability} testID={`session-simulator:${props.sessionId}-offline`} />;
+    }
     return <SessionSimulatorPreviewPane
         sessionId={props.sessionId}
-        viewModel={resolveSimulatorPreviewViewModel({ resource: props.resource, runtime, nowMs: props.nowMs })}
+        viewModel={viewModel}
         actions={actions}
     />;
 }

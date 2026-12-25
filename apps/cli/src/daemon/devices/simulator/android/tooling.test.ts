@@ -95,6 +95,7 @@ describe('resolveAndroidAdbTooling', () => {
         })).resolves.toMatchObject({
             ok: false,
             reasonCode: 'adb_unavailable',
+            missing: true,
         });
     });
 

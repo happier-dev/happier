@@ -83,6 +83,7 @@ describe('discoverAndroidSimulatorResources', () => {
             resolveAdbTooling: async () => ({
                 ok: false,
                 reasonCode: 'adb_unavailable',
+                missing: true,
                 diagnostics: [{ code: 'adb_missing' }],
             }),
             resolveScrcpyServerArtifact: async () => {
@@ -92,6 +93,7 @@ describe('discoverAndroidSimulatorResources', () => {
                 throw new Error('adb devices should not run');
             },
         })).resolves.toMatchObject({
+            refreshState: 'idle',
             resources: [],
             health: {
                 status: 'unavailable',

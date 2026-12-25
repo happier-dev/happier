@@ -5314,6 +5314,7 @@ const browserPresenceTranslations = { pl: {
             sandboxAllow: 'Zezwól na piaskownicę przeglądarki',
             sandboxAllowedTitle: 'Piaskownica przeglądarki jest dozwolona',
             sandboxAllowedBody: ({ agent }) => `Przeglądarka ${agent} może się teraz uruchomić. Poproś ${agent} o ponowne otwarcie strony.`,
+            sandboxNeededTitle: 'Przeglądarka potrzebuje zgody, aby się uruchomić',
             sandboxPermissionTitle: 'Oczekiwanie na uprawnienie systemowe',
             sandboxPermissionBody: 'Ktoś musi zatwierdzić uprawnienie systemowe na tej maszynie. Potem ponownie zezwól na piaskownicę.',
             sandboxFailedBody: 'Nie udało się zezwolić na piaskownicę na tej maszynie. Spróbuj ponownie za chwilę.',
@@ -5403,8 +5404,8 @@ const browserPresenceTranslations = { pl: {
             popupOpened: 'Strona otworzyła nową kartę',
             show: 'Pokaż',
             showKeyboard: 'Pokaż klawiaturę',
-            otherViewerTitle: 'Ktoś inny ma kontrolę',
-            otherViewerDetail: 'Ta strona jest używana na innym ekranie',
+            otherViewerTitle: 'Sterowanie z innego widoku',
+            otherViewerDetail: 'Przejmij sterowanie, aby używać strony tutaj',
         },
     } } satisfies Pick<Record<string, BrowserPresenceTranslations>, "pl">;
 

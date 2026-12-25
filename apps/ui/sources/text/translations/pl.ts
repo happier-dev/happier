@@ -13819,7 +13819,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       managed: 'Usługa zarządzana',
       plugin: 'UI wtyczki',
       recent: 'Ostatni cel',
-      openUnavailable: 'Otwieranie jest niedostępne',
       unavailableGeneric: "Ten cel jest obecnie niedostępny.",
     },
     guidance: {

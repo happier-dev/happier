@@ -14218,7 +14218,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       managed: 'Servizio gestito',
       plugin: 'UI plugin',
       recent: 'Destinazione recente',
-      openUnavailable: 'Apertura non disponibile',
       unavailableGeneric: "Questa destinazione non è disponibile al momento.",
     },
     guidance: {

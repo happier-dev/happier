@@ -14100,7 +14100,6 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       managed: 'Serviço gerenciado',
       plugin: 'UI do plugin',
       recent: 'Destino recente',
-      openUnavailable: 'Abertura indisponível',
       unavailableGeneric: "Este destino está indisponível no momento.",
     },
     guidance: {

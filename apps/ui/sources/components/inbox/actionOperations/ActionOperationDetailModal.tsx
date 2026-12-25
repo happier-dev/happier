@@ -493,6 +493,36 @@ export const ActionOperationDetailModal = React.memo(
           </ItemGroup>
         ) : null}
 
+        {/* Why it failed comes first; what it ran on and its attempts read after it. */}
+        {detail.failure ? (
+          <ItemGroup title={t('common.error')}>
+            <Item
+              testID="action-operation-failure"
+              mode="info"
+              title={detail.failure.reason}
+              titleLines={0}
+            />
+            {projectCommandRef?.kind === 'machineSetup' && projectCommandRef.operationId ? (
+              <CountedDisclosureItem
+                testID="action-operation-setup-output"
+                title={t('teams.join.setupPage.seeWhatRan')}
+              >
+                <View style={styles.output}>
+                  <ProjectCommandOutputPane operation={operation} ownerStatesExit
+                    title={t('managedMachines.creation.setup')} height={280} />
+                </View>
+              </CountedDisclosureItem>
+            ) : null}
+            {detail.failure.technicalLines.length > 0 ? (
+              <TechnicalDetailsDisclosure
+                testID="action-operation-technical-details"
+                title={t('approvals.technicalDetails')}
+                lines={detail.failure.technicalLines}
+              />
+            ) : null}
+          </ItemGroup>
+        ) : null}
+
         {hasDetailRows ? (
           <ItemGroup title={t('inbox.actionOperations.details')}>
           {pluginIdentity ? (
@@ -674,35 +704,6 @@ export const ActionOperationDetailModal = React.memo(
                 testID="action-operation-result-technical-details"
                 title={t('approvals.technicalDetails')}
                 lines={detail.resultTechnicalLines}
-              />
-            ) : null}
-          </ItemGroup>
-        ) : null}
-
-        {detail.failure ? (
-          <ItemGroup title={t('common.error')}>
-            <Item
-              testID="action-operation-failure"
-              mode="info"
-              title={detail.failure.reason}
-              titleLines={0}
-            />
-            {projectCommandRef?.kind === 'machineSetup' && projectCommandRef.operationId ? (
-              <CountedDisclosureItem
-                testID="action-operation-setup-output"
-                title={t('teams.join.setupPage.seeWhatRan')}
-              >
-                <View style={styles.output}>
-                  <ProjectCommandOutputPane operation={operation} ownerStatesExit
-                    title={t('managedMachines.creation.setup')} height={280} />
-                </View>
-              </CountedDisclosureItem>
-            ) : null}
-            {detail.failure.technicalLines.length > 0 ? (
-              <TechnicalDetailsDisclosure
-                testID="action-operation-technical-details"
-                title={t('approvals.technicalDetails')}
-                lines={detail.failure.technicalLines}
               />
             ) : null}
           </ItemGroup>

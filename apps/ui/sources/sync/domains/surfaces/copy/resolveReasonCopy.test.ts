@@ -800,7 +800,7 @@ describe('resolveReasonCopy — simulator / stream / plugin-runtime kinds (L0-3)
       reasonCode: 'no_simulator_devices',
       kind: 'simulatorPreview',
     });
-    expect(copy.title).toBe(t('streamPlayer.status.unavailable'));
+    expect(copy.title).toBe(t('common.unavailable'));
     expect(copy.body).toBe(t('simulatorPreview.availability.noDevices'));
     expect(copy.message).toBe(copy.body);
     expect(copy.nextStep).toBeUndefined();

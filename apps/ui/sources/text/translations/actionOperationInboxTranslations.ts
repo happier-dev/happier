@@ -34,7 +34,7 @@ export const actionOperationInboxTranslations = {
         machine: 'Machine',
         session: 'Session',
         elapsed: 'Elapsed',
-        settled: 'Settled',
+        settled: 'Ended',
         reference: 'Reference',
         detailFields: {
             strategy: 'Strategy',

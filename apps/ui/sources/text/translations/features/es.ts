@@ -5185,6 +5185,7 @@ const browserPresenceTranslations = { es: {
             sandboxAllow: 'Permitir el sandbox del navegador',
             sandboxAllowedTitle: 'El sandbox del navegador está permitido',
             sandboxAllowedBody: ({ agent }) => `El navegador de ${agent} ya puede iniciarse. Pide a ${agent} que abra la página de nuevo.`,
+            sandboxNeededTitle: 'El navegador necesita un permiso para iniciarse',
             sandboxPermissionTitle: 'Esperando un permiso del sistema',
             sandboxPermissionBody: 'Alguien debe aprobar el permiso del sistema en esa máquina. Después, permite el sandbox de nuevo.',
             sandboxFailedBody: 'No se pudo permitir el sandbox en esta máquina. Inténtalo de nuevo en un momento.',
@@ -5274,8 +5275,8 @@ const browserPresenceTranslations = { es: {
             popupOpened: 'La página abrió una pestaña nueva',
             show: 'Mostrar',
             showKeyboard: 'Mostrar teclado',
-            otherViewerTitle: 'Otra persona tiene el control',
-            otherViewerDetail: 'Está usando esta página desde otra pantalla',
+            otherViewerTitle: 'Se controla desde otra vista',
+            otherViewerDetail: 'Toma el control para usar la página aquí',
         },
     } } satisfies Pick<Record<string, BrowserPresenceTranslations>, "es">;
 

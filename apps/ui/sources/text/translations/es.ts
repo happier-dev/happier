@@ -13989,7 +13989,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       managed: 'Servicio gestionado',
       plugin: 'UI de plugin',
       recent: 'Destino reciente',
-      openUnavailable: 'La apertura no está disponible',
       unavailableGeneric: "Este destino no está disponible ahora mismo.",
     },
     guidance: {

@@ -201,7 +201,8 @@ export async function discoverIosSimulatorResources(
     const xcode = await input.resolveXcodeEnvironment();
     if (!xcode.ok) {
         return {
-            refreshState: xcode.reasonCode === 'unsupported_host' ? 'idle' : 'error',
+            // Neither another system nor a Mac without Xcode has simulators; that is an answer, not a failed read.
+            refreshState: 'idle',
             resources: [],
             diagnostics: [diagnostic({
                 reasonCode: xcode.reasonCode,

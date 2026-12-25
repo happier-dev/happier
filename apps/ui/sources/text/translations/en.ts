@@ -14996,7 +14996,6 @@ const enBrowserLaunchpad = {
     managed: 'Managed service',
     plugin: 'Plugin UI',
     recent: 'Recent target',
-    openUnavailable: 'Opening is unavailable',
     unavailableGeneric: 'This target is unavailable right now.',
   },
   guidance: {

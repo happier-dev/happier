@@ -1000,6 +1000,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 alertActionExecutionFailure(failure, {
                     fallbackMessage: t('browserPresence.chromeEnd.openFailed'), closedCodesOnly: true,
                     ...(failure.errorCode === 'sandbox_unavailable' && onAllowBrowserSandbox ? {
+                        title: t('browserPresence.stream.sandboxNeededTitle'),
                         recovery: { label: t('browserPresence.stream.sandboxAllow'), onPress: () => { void recoverBrowserSandbox().then(allowed => (allowed ? open() : undefined)); } },
                     } : {}),
                 });

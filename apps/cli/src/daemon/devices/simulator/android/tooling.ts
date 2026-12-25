@@ -22,7 +22,7 @@ export type AndroidAdbResolutionSource =
 
 export type AndroidAdbToolingResolution = Readonly<
     | { ok: true; command: string; source: Exclude<AndroidAdbResolutionSource, 'unavailable'>; version?: string }
-    | { ok: false; reasonCode: 'adb_unavailable'; diagnostics: readonly Record<string, unknown>[] }
+    | { ok: false; reasonCode: 'adb_unavailable'; /** No Android tools on this computer, rather than tools that failed. */ missing?: true; diagnostics: readonly Record<string, unknown>[] }
 >;
 
 export type AndroidAdbDeviceRecord = Readonly<{
@@ -272,6 +272,7 @@ export async function resolveAndroidAdbTooling(input: AndroidAdbToolingResolverI
         return {
             ok: false,
             reasonCode: 'adb_unavailable',
+            missing: true,
             diagnostics: [
                 ...candidateResult.diagnostics,
                 {

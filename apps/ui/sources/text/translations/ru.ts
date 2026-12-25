@@ -13843,7 +13843,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       managed: 'Управляемый сервис',
       plugin: 'Интерфейс плагина',
       recent: 'Недавняя цель',
-      openUnavailable: 'Открытие недоступно',
       unavailableGeneric: "Эта цель сейчас недоступна.",
     },
     guidance: {

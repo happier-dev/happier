@@ -5249,6 +5249,7 @@ const browserPresenceTranslations = { ja: {
             sandboxAllow: 'ブラウザーのサンドボックスを許可',
             sandboxAllowedTitle: 'ブラウザーのサンドボックスは許可されています',
             sandboxAllowedBody: ({ agent }) => `${agent} のブラウザーを起動できるようになりました。${agent} にもう一度ページを開くよう伝えてください。`,
+            sandboxNeededTitle: 'ブラウザーの起動には許可が必要です',
             sandboxPermissionTitle: 'システム権限を待っています',
             sandboxPermissionBody: 'そのマシンでシステム権限を承認する必要があります。そのあと、もう一度サンドボックスを許可してください。',
             sandboxFailedBody: 'このマシンでサンドボックスを許可できませんでした。しばらくしてからもう一度お試しください。',
@@ -5338,8 +5339,8 @@ const browserPresenceTranslations = { ja: {
             popupOpened: 'ページが新しいタブを開きました',
             show: '表示',
             showKeyboard: 'キーボードを表示',
-            otherViewerTitle: 'ほかの人が操作中です',
-            otherViewerDetail: '別の画面からこのページを使っています',
+            otherViewerTitle: '別の表示から操作中です',
+            otherViewerDetail: 'ここで使うには操作を引き継いでください',
         },
     } } satisfies Pick<Record<string, BrowserPresenceTranslations>, "ja">;
 

@@ -942,9 +942,9 @@ function resolveTitle(kind: ReasonCopyKind): string {
             // A refused action is not an "unavailable surface": the caller supplies the specific
             // "Couldn't stop <service>" title, and this generic one only backstops a bare resolve.
             return t('localServices.actions.failure.title');
-        case 'simulatorPreview':
         case 'streamPlayer':
             return t('streamPlayer.status.unavailable');
+        case 'simulatorPreview':
         case 'pluginRuntime':
         case 'browserFrame':
         case 'browserStatus':

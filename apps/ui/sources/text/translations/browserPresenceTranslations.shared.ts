@@ -59,6 +59,7 @@ export type BrowserPresenceTranslations = Readonly<{
         sandboxAllow: string;
         sandboxAllowedTitle: string;
         sandboxAllowedBody: (params: AgentParams) => string;
+        sandboxNeededTitle: string;
         sandboxPermissionTitle: string;
         sandboxPermissionBody: string;
         sandboxFailedBody: string;
@@ -207,6 +208,7 @@ export const browserPresenceTranslationsEnglish = { en: {
             sandboxAllow: 'Allow the browser sandbox',
             sandboxAllowedTitle: 'The browser sandbox is allowed',
             sandboxAllowedBody: ({ agent }) => `${agent}’s browser can start now. Ask ${agent} to open the page again.`,
+            sandboxNeededTitle: 'The browser needs a permission to start',
             sandboxPermissionTitle: 'Waiting for a system permission',
             sandboxPermissionBody: 'Someone needs to approve the system permission on that machine. Then allow the sandbox again.',
             sandboxFailedBody: 'The sandbox couldn’t be allowed on this machine. Try again in a moment.',
@@ -296,7 +298,7 @@ export const browserPresenceTranslationsEnglish = { en: {
             popupOpened: 'The page opened a new tab',
             show: 'Show',
             showKeyboard: 'Show keyboard',
-            otherViewerTitle: 'Someone else has control',
-            otherViewerDetail: 'They’re using this page from another screen',
+            otherViewerTitle: 'Controlled from another view',
+            otherViewerDetail: 'Take control to use the page here',
         },
     } } satisfies Pick<Record<string, BrowserPresenceTranslations>, "en">;

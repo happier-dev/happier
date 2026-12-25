@@ -13211,7 +13211,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             managed: 'Servei gestionat',
             plugin: 'UI del connector',
             recent: 'Destinació recent',
-            openUnavailable: 'L’obertura no està disponible',
             unavailableGeneric: 'Aquesta destinació no està disponible ara mateix.',
         },
         guidance: {

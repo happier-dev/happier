@@ -5189,6 +5189,7 @@ const browserPresenceTranslations = { 'zh-Hans': {
             sandboxAllow: '允许浏览器沙盒',
             sandboxAllowedTitle: '浏览器沙盒已允许',
             sandboxAllowedBody: ({ agent }) => `${agent} 的浏览器现在可以启动了。请让 ${agent} 再次打开该页面。`,
+            sandboxNeededTitle: '浏览器需要许可才能启动',
             sandboxPermissionTitle: '正在等待系统权限',
             sandboxPermissionBody: '需要有人在那台机器上批准系统权限。之后请再次允许沙盒。',
             sandboxFailedBody: '无法在这台机器上允许沙盒。请稍后再试。',
@@ -5278,8 +5279,8 @@ const browserPresenceTranslations = { 'zh-Hans': {
             popupOpened: '页面打开了一个新标签页',
             show: '显示',
             showKeyboard: '显示键盘',
-            otherViewerTitle: '其他人正在控制',
-            otherViewerDetail: '正在另一块屏幕上使用此页面',
+            otherViewerTitle: '正在从另一个视图控制',
+            otherViewerDetail: '接管控制即可在此使用页面',
         },
     } } satisfies Pick<Record<string, BrowserPresenceTranslations>, "zh-Hans">;
 
