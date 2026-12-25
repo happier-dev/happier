@@ -38,6 +38,8 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useReviewDetail } from '../useReviewDetail';
 import { openedReviewDetailContent } from '@/sync/engine/reviews/detail';
+import { closeReviewRound } from '@/sync/ops/reviews/closeReviewRound';
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { ReviewReadFailure } from '../ReviewReadFailure';
@@ -702,9 +704,17 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   [comments.comments, record, roster, round]);
   const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
   const stoppableDirectRun = directRun && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;
+  // Nothing works on this round any more: it never got a Run, or each of its Runs answered that it ended.
+  const roundAbandoned = canEdit && round?.state === 'running' && round.ordinal === lastOrdinal && !runningWorkflowRunId
+    && round.runs.every(run => {
+      const read = questionRuns.runs.get(run.runId);
+      return read?.unavailableReason === 'run_missing'
+        || (read?.run && !read.unavailableReason && !isExecutionRunActive(read.run));
+    });
   const stopTargetKey = presented ? (
     canEdit && runningWorkflowRunId ? JSON.stringify([selectionKey, runningWorkflowRunId])
-      : stoppableDirectRun && binding ? JSON.stringify([selectionKey, stoppableDirectRun]) : null
+      : stoppableDirectRun && binding ? JSON.stringify([selectionKey, stoppableDirectRun])
+      : roundAbandoned && binding ? JSON.stringify([selectionKey, 'round']) : null
   ) : null;
   const [stopControl, setStopControl] = React.useState<Readonly<{ key: string; action: PageHeaderPrimaryAction }> | null>(null);
   const setStopAction = React.useCallback((action: PageHeaderPrimaryAction | null) => {
@@ -1319,10 +1329,16 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     </ReviewDetailView>
     {activeTab === 'findings' ? bulkBar : null}
     {stopTargetKey && runningWorkflowRunId
-      ? <ReviewRunStop key={stopTargetKey} runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction} />
+      ? <ReviewRunStop key={stopTargetKey} runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction}
+        // Only the first round is surely its requester's own, so only there does an unknown Workflow run mean there is none.
+        ownRun={round?.ordinal === 1 && requesterAccountId !== null && requesterAccountId === scope?.accountId}
+        round={record && round?.ordinal === lastOrdinal ? { reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs } : null} />
       : stopTargetKey && stoppableDirectRun && binding
         ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} lifetime={binding} onAction={setStopAction} />
-        : null}
+        : stopTargetKey && roundAbandoned && binding && record && round
+          ? <ReviewRoundClose key={stopTargetKey} round={{ reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs }}
+            scope={binding.scope} onAction={setStopAction} />
+          : null}
     {presented && binding && record && round && runningWorkflowRunId && round.reviewerIds.length > 0
       ? <ReviewRunReviewerSteps key={runningWorkflowRunId} runId={runningWorkflowRunId} reviewId={record.reviewId} round={round}
         lifetime={binding} onSteps={setReviewerSteps} /> : null}
@@ -1560,19 +1576,48 @@ export function ReviewRoundRuns(props: Readonly<{
  * A running Review's Stop: its Workflow run's own Stop through the inline run controls owner (as "Stop reviewing" on a
  * Session's run fold), lifted to the page as its primary. It reads the run once when the store doesn't hold it yet.
  */
-function ReviewRunStop(props: Readonly<{ runId: string; sourceServerId: string | undefined;
-  onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
+function ReviewRunStop(props: Readonly<{ runId: string; sourceServerId: string | undefined; ownRun: boolean;
+  round: ClosableReviewRound | null; onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
   const { binding: lifetime } = useServerCredentialAccountScopeBinding(props.sourceServerId);
   const run = useWorkflowRun(props.runId, { scope: lifetime?.scope ?? null, enabled: Boolean(lifetime) })?.summary ?? null;
   const known = run !== null;
+  const [answered, setAnswered] = React.useState(false);
   React.useEffect(() => {
     if (known || !lifetime) return;
     const controller = new AbortController();
-    void refreshWorkflowRunsByIds([props.runId], { accountLifetime: lifetime, fence: lifetime, signal: controller.signal }).catch(() => undefined);
+    void refreshWorkflowRunsByIds([props.runId], { accountLifetime: lifetime, fence: lifetime, signal: controller.signal })
+      .then(() => { if (!controller.signal.aborted) setAnswered(true); }, () => undefined);
     return () => controller.abort();
   }, [known, lifetime, props.runId]);
   React.useEffect(() => () => props.onAction(null), [props.onAction]);
+  // An ended run whose computer still has to finish it is not over yet; a read without an answer says nothing.
+  const over = run ? isTerminalAutomationRunStateV3(run.state) && run.workflowCustodyState !== 'pending' : answered && props.ownRun;
+  if (over && lifetime && props.round) return <ReviewRoundClose round={props.round} scope={lifetime.scope} onAction={props.onAction} />;
   return run && lifetime ? <ReviewRunStopControl run={run} lifetime={lifetime} onAction={props.onAction} /> : null;
+}
+
+type ClosableReviewRound = Parameters<typeof closeReviewRound>[1];
+
+/** Stop for a round nothing works on any more: there is no run to stop, so it ends the round itself. */
+function ReviewRoundClose(props: Readonly<{ round: ClosableReviewRound; scope: ServerAccountScope;
+  onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
+  const { onAction, scope } = props;
+  const { reviewId, roundOrdinal, runs } = props.round;
+  const [pending, setPending] = React.useState(false);
+  const close = React.useCallback(async () => {
+    setPending(true);
+    try {
+      presentActionExecutionResult(await closeReviewRound(scope, { reviewId, roundOrdinal, runs }));
+    } finally {
+      setPending(false);
+    }
+  }, [reviewId, roundOrdinal, runs, scope]);
+  React.useEffect(() => {
+    onAction({ title: t('workflows.transcriptCard.stopReviewing'), icon: 'stop', presentation: 'secondary',
+      testID: 'review-detail:stop', loading: pending, disabled: pending, onPress: () => { void close(); } });
+  }, [close, onAction, pending]);
+  React.useEffect(() => () => onAction(null), [onAction]);
+  return null;
 }
 
 function ReviewRunStopControl(props: Readonly<{ run: WorkflowRunSummaryV1; lifetime: ServerAccountScopeLifetime;
