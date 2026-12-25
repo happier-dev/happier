@@ -63,6 +63,8 @@ export interface TmuxSpawnOptions<TCommitRefusal = never> extends Omit<SpawnOpti
   requireNewSession?: boolean;
   /** Environment names removed inside the new window before the command executes. */
   unsetEnvKeys?: readonly string[];
+  /** The launch brings its whole environment; the new window takes nothing else from the tmux server. */
+  isolatedEnv?: boolean;
   /**
    * Final caller-owned authorization guard. A non-null value refuses the
    * current create-window attempt and is returned verbatim to the caller.
@@ -747,6 +749,7 @@ export class TmuxUtilities {
             args,
             env: windowEnv,
             unsetEnvKeys,
+            isolatedEnv: options.isolatedEnv,
             readySignal,
           });
           createWindowArgs.push(

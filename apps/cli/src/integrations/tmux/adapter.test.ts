@@ -153,6 +153,7 @@ describe('createTmuxTerminalHostAdapter', () => {
         windowName: 'session-a',
         cwd: '/workspace/project',
         unsetEnvKeys: ['openai_api_key'],
+        isolatedEnv: true,
         requireNewSession: true,
       },
       { HAPPIER_ALLOWED: 'allowed' },

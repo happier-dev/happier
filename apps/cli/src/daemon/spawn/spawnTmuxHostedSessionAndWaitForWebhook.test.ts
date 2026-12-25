@@ -60,6 +60,7 @@ function params() {
       requested: 'tmux' as const,
       tmux: { sessionName: 'happy', isolated: true, tmpDir: null, source: 'typed' as const },
     },
+    withholdsHostEnvironment: false,
     directory: '/tmp/project',
     options: { directory: '/tmp/project' },
     trackedSpawnOptions: { directory: '/tmp/project' },

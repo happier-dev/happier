@@ -7,12 +7,23 @@
  * Enable with: `HAPPIER_CLI_TMUX_INTEGRATION=1`
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { TmuxUtilities } from './TmuxUtilities.js';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return {
+        ...actual,
+        // The installed daemon runs outside the worker's managed jobs slice, where it would start no Session.
+        readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+            ? Promise.resolve('0::/\n')
+            : actual.readFile(...args),
+    };
+});
 
 function isTmuxInstalled(): boolean {
     const result = spawnSync('tmux', ['-V'], { encoding: 'utf8' });
@@ -688,6 +699,104 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
             await waitForFile(outFile, 2_000);
             const payload = readDumpPayload(outFile);
             expect(payload.env?.[inheritedKey]).toBeUndefined();
+        } finally {
+            killIsolatedTmuxServer(socketPath);
+            await removeTmuxTempDir(dir);
+        }
+    });
+
+    it('gives an Agent whose launch brings its whole environment nothing the tmux server holds', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'happier-cli-tmux-it-'));
+        const socketPath = join(dir, 'tmux.sock');
+        const { createTmuxTerminalHostAdapter } = await import('./adapter');
+        const adapter = createTmuxTerminalHostAdapter({ tmux: new TmuxUtilities('happy', undefined, socketPath) });
+        try {
+            // Somebody started this server from a shell with an export of their own.
+            expect(runTmux(['-S', socketPath, 'new-session', '-d', '-s', 'theirs', 'sleep 120'], {
+                env: { HAPPIER_TMUX_UNSET_CANARY: 'server-value' },
+            }).status).toBe(0);
+            const outFile = join(dir, 'out.json');
+            await adapter.createOrAttachHost({
+                sessionName: 'agent-screen', workingDirectory: dir,
+                spawnArgv: [process.execPath, writeDumpScript(dir), outFile, '5000'],
+                spawnEnv: { FOO: 'own-value' }, unsetEnvKeys: [], isolatedEnv: true,
+            });
+            await waitForFile(outFile, 5_000);
+            const { env } = readDumpPayload(outFile);
+            expect(env.HAPPIER_TMUX_UNSET_CANARY).toBeUndefined();
+            expect(env.FOO).toBe('own-value');
+            expect(env.TMUX).toContain(socketPath);
+            expect(env.TMUX_PANE).toMatch(/^%/);
+        } finally {
+            killIsolatedTmuxServer(socketPath);
+            await removeTmuxTempDir(dir);
+        }
+    });
+
+    it('gives the owner\'s Claude screen what they exported for the daemon', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'happier-cli-tmux-it-'));
+        const socketPath = join(dir, 'tmux.sock');
+        const { createTmuxTerminalHostAdapter } = await import('./adapter');
+        const { createPluginTerminalHostService, installAgentChildLaunchEnvironmentTransformerForTerminalHost } = await import('@/plugins/runtime/context/terminalHost');
+        const { createStablePluginExecService } = await import('@/plugins/runtime/invocation/services/exec');
+        const { resolveNativeAgentLaunchEnvironment } = await import('@/agent/runtime/launchEnvironment');
+        const { resolveClaudeNativeBaseLaunchEnvironment } = await import('../../../../../packages/plugins/claude/src/agent/runtime/launchSettings.js');
+        const outFile = join(dir, 'out.json');
+        const controller = new AbortController();
+        const exec = createStablePluginExecService({ signal: controller.signal, isOccurrenceCurrent: () => true,
+            resolveExecutable: async () => { throw new Error('Resolved CLI only'); },
+            resolvePath: async () => dir, prepareAgentNativeLaunch: async () => undefined });
+        const service = createPluginTerminalHostService({ hasCapability: () => true,
+            resolveTerminalHost: () => ({ status: 'resolved', reason: 'tmux_forced',
+                adapter: createTmuxTerminalHostAdapter({ tmux: new TmuxUtilities('happy', undefined, socketPath) }) }),
+            resolveAgentCliLaunch: () => ({ command: process.execPath, args: [writeDumpScript(dir), outFile, '5000'] }),
+            disposeHost: async () => {} });
+        const binding = installAgentChildLaunchEnvironmentTransformerForTerminalHost(service, env => env, { exec, signal: controller.signal });
+        try {
+            expect(runTmux(['-S', socketPath, 'new-session', '-d', '-s', 'theirs', 'sleep 120'], {
+                env: { FOO: undefined, HAPPIER_TMUX_UNSET_CANARY: 'server-value' },
+            }).status).toBe(0);
+            // The Session's process inherits the daemon's environment; the tmux server was started without this export.
+            const launchEnvironment = resolveNativeAgentLaunchEnvironment({ processEnv: { ...process.env, FOO: 'exported-for-daemon' } });
+            await service.createOrAttachHost({ preference: 'tmux', sessionName: 'owner-screen', workingDirectory: dir, isolatedEnv: true,
+                launch: { kind: 'agent-cli', agentId: 'claude', args: [], env: resolveClaudeNativeBaseLaunchEnvironment({ launchEnvironment }) } });
+            await waitForFile(outFile, 5_000);
+            const { env } = readDumpPayload(outFile);
+            expect(env.FOO).toBe('exported-for-daemon');
+            expect(env.HAPPIER_TMUX_UNSET_CANARY).toBeUndefined();
+        } finally {
+            binding.dispose();
+            controller.abort();
+            killIsolatedTmuxServer(socketPath);
+            await removeTmuxTempDir(dir);
+        }
+    });
+
+    it.each([
+        { whose: 'somebody else', withholdsHostEnvironment: true, received: undefined },
+        { whose: 'the owner of the computer', withholdsHostEnvironment: false, received: 'server-value' },
+    ])('starts the Session of $whose in a window with the exports that are theirs', async ({ withholdsHostEnvironment, received }) => {
+        const dir = mkdtempSync(join(tmpdir(), 'happier-cli-tmux-it-'));
+        const socketPath = join(dir, 'tmux.sock');
+        const { buildTmuxSpawnConfig } = await import('@/daemon/platform/tmux/spawnConfig');
+        try {
+            expect(runTmux(['-S', socketPath, 'new-session', '-d', '-s', 'theirs', 'sleep 120'], {
+                env: { HAPPIER_TMUX_UNSET_CANARY: 'server-value' },
+            }).status).toBe(0);
+            const outFile = join(dir, 'out.json');
+            // The daemon's own environment lacks the export, so its list of names can't hold it.
+            const { tmuxEnv, unsetEnvKeys, isolatedEnv } = await buildTmuxSpawnConfig({
+                agent: 'claude', directory: dir, extraEnv: { FOO: 'own-value' }, unsetEnvKeys: [], withholdsHostEnvironment,
+                launchOptions: { runtimeDecision: { runtime: 'node', argvPrefix: ['/test/admitted-runner.mjs'] } },
+            });
+            const result = await new TmuxUtilities('happy', undefined, socketPath).spawnInTmux(
+                [process.execPath, writeDumpScript(dir), outFile, '5000'],
+                { sessionName: 'theirs', windowName: 'runner', cwd: dir, unsetEnvKeys, isolatedEnv }, tmuxEnv);
+            expect(result.success).toBe(true);
+            await waitForFile(outFile, 5_000);
+            const { env } = readDumpPayload(outFile);
+            expect(env.HAPPIER_TMUX_UNSET_CANARY).toBe(received);
+            expect(env.FOO).toBe('own-value');
         } finally {
             killIsolatedTmuxServer(socketPath);
             await removeTmuxTempDir(dir);

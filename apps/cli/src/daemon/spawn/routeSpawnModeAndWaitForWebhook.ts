@@ -93,6 +93,8 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   directoryCreated: boolean;
   extraEnvForChildWithMessage: Record<string, string>;
   unsetEnvKeys?: readonly string[];
+  /** The Session isn't the Machine owner's own. */
+  withholdsHostEnvironment: boolean;
   runnerAgentSessionBootstrapAuthorization?:
     RunnerAgentSessionBootstrapAuthorization | null;
   runnerAgentInvocationContext?: RunnerAgentInvocationContext | null;
@@ -301,6 +303,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     directoryCreated: params.directoryCreated,
     extraEnvForChildWithMessage: params.extraEnvForChildWithMessage,
     unsetEnvKeys: params.unsetEnvKeys,
+    withholdsHostEnvironment: params.withholdsHostEnvironment,
     runnerAgentSessionBootstrapAuthorization:
       params.runnerAgentSessionBootstrapAuthorization,
     runnerAgentInvocationContext: params.runnerAgentInvocationContext,

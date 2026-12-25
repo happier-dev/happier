@@ -60,6 +60,8 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
   directoryCreated: boolean;
   extraEnvForChildWithMessage: Record<string, string>;
   unsetEnvKeys?: readonly string[];
+  /** The Session isn't the Machine owner's own. */
+  withholdsHostEnvironment: boolean;
   runnerAgentSessionBootstrapAuthorization?:
     RunnerAgentSessionBootstrapAuthorization | null;
   runnerAgentInvocationContext?: RunnerAgentInvocationContext | null;
@@ -161,7 +163,7 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
     ...(tmuxTmpDir ? ['--happy-tmux-tmpdir', tmuxTmpDir] : []),
   ];
 
-  const { commandTokens, tmuxEnv, unsetEnvKeys, linuxLaunchUnit } = await buildTmuxSpawnConfig({
+  const { commandTokens, tmuxEnv, unsetEnvKeys, isolatedEnv, linuxLaunchUnit } = await buildTmuxSpawnConfig({
     memoryHighBytes: params.memoryHighBytes,
     sessionId: params.normalizedExistingSessionId,
     happierHomeDir: configuration.happyHomeDir,
@@ -170,6 +172,7 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
     directory: params.directory,
     extraEnv: params.extraEnvForChildWithMessage,
     unsetEnvKeys: params.unsetEnvKeys,
+    withholdsHostEnvironment: params.withholdsHostEnvironment,
     tmuxCommandEnv,
     extraArgs: [
       ...terminalRuntimeArgs,
@@ -199,6 +202,7 @@ export async function spawnTmuxHostedSessionAndWaitForWebhook(params: Readonly<{
     windowNameIsUnique: true,
     cwd: params.directory,
     unsetEnvKeys,
+    isolatedEnv,
     ...(params.revalidateBeforeCommit
       ? { beforeCreateWindow: params.revalidateBeforeCommit }
       : {}),

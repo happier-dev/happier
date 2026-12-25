@@ -90,7 +90,9 @@ function isolateTestExecutables(root) {
     'cat', 'readlink', 'realpath', 'sleep', 'mktemp', 'mkdir', 'rmdir', 'mkfifo', 'rm', 'chmod', 'dirname', 'basename',
     'head', 'tail', 'tr', 'cut', 'sort', 'uniq', 'find', 'xargs', 'wc', 'cp', 'mv', 'tar', 'gzip', 'which', 'id', 'uname', 'getent',
     'nohup', 'true', 'flock', 'sha256sum', 'shasum', 'rg', 'stty', 'go', 'setfacl', 'pnpm', 'npm',
-    'python3', 'ssh-keygen'];
+    'python3', 'ssh-keygen',
+    // The real tmux suites are asked for by name; without the tool they would all skip.
+    ...(process.env.HAPPIER_CLI_TMUX_INTEGRATION === '1' ? ['tmux'] : [])];
   for (const name of tools) {
     const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
     const executable = name === 'node' ? process.execPath : hostPath

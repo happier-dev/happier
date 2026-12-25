@@ -1631,7 +1631,12 @@ Runs, Workflow steps and reopened Sessions, uses
   Somebody who may steer the owner's own Session directs an Agent that has them.
 
 Explicit overrides and unsets survive the existing platform-aware environment composer.
-Terminal hosts retain their existing environment owner.
+A terminal host starts a launch that brings its whole environment (`isolatedEnv`) with
+that and nothing else. A tmux server was started from some shell and keeps what that
+shell exported, so names read elsewhere can't cover it: the window of such a launch
+starts empty. That holds for an Agent's own screen and for a Session somebody else
+starts on the Machine; the owner's own Session in tmux also gets what the tmux server
+holds.
 Windows machine paths, including `ProgramFiles` for Docker CLI plugin discovery,
 share the `utils/processEnv/environmentKeys.ts` owner with standalone Runner
 filtering and environment-key validation. Inherited values and spelling are

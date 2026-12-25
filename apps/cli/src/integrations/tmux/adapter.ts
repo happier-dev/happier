@@ -227,6 +227,7 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
         windowName: opts.sessionName,
         cwd: opts.workingDirectory,
         unsetEnvKeys: opts.unsetEnvKeys,
+        isolatedEnv: opts.isolatedEnv,
         requireNewSession: true,
       }, { ...opts.spawnEnv });
       if (!result.success) {

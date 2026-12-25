@@ -8,6 +8,7 @@ import { resolveStackProcessKindOverrideForSessionSpawn } from '@/daemon/spawn/r
 import { buildSystemdScopedHappyCliLaunchSpec } from '../linux/linuxProcessLaunchScope';
 import { PROCESS_OWNER_ENV_KEY, readHostProcessOwnerTag, withHostProcessOwnerEnvironment, withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { createHappierLinuxScopeName } from '../linux/systemdUserResourceGovernor';
+import { buildSpawnChildProcessEnv } from '@/daemon/spawn/buildSpawnChildProcessEnv';
 
 type TmuxSpawnAgentId = CatalogAgentId | 'acp-catalog';
 
@@ -64,6 +65,8 @@ export async function buildTmuxSpawnConfig(params: {
   extraEnv: Record<string, string>;
   tmuxCommandEnv?: Record<string, string>;
   unsetEnvKeys?: readonly string[];
+  /** The Session isn't the Machine owner's, so its window may hold nothing the tmux server inherited. */
+  withholdsHostEnvironment?: boolean;
   extraArgs?: string[];
   launchOptions?: HappyCliSubprocessLaunchOptions;
   memoryHighBytes?: number | null;
@@ -75,6 +78,7 @@ export async function buildTmuxSpawnConfig(params: {
   tmuxCommandEnv: Record<string, string>;
   directory: string;
   unsetEnvKeys: readonly string[];
+  isolatedEnv: boolean;
   linuxLaunchUnit?: string;
 }> {
   const args = [
@@ -94,12 +98,12 @@ export async function buildTmuxSpawnConfig(params: {
       : environment;
   const unsetEnvKeys = [...new Set([...(params.unsetEnvKeys ?? []), LEGACY_CGROUP_SELF_MIGRATION_ENV_KEY])].filter(key =>
     !(params.sessionId || process.platform === 'linux') || key.toUpperCase() !== PROCESS_OWNER_ENV_KEY);
-  const initialTmuxEnv = buildTmuxWindowEnv(
-    process.env,
-    stampOwner({ ...params.extraEnv, ...(launchSpec.env ?? {}) }),
-    process.platform,
-    unsetEnvKeys,
-  );
+  const isolatedEnv = params.withholdsHostEnvironment === true;
+  // The owner's window adds this to what their tmux server holds. An isolated one gets everything a regular child would.
+  const buildWindowEnv = (extraEnv: Record<string, string>) => isolatedEnv
+    ? buildSpawnChildProcessEnv({ processEnv: process.env, extraEnv, unsetEnvKeys })
+    : buildTmuxWindowEnv(process.env, extraEnv, process.platform, unsetEnvKeys);
+  const initialTmuxEnv = buildWindowEnv(stampOwner({ ...params.extraEnv, ...(launchSpec.env ?? {}) }));
   const scopedLaunchSpec = process.platform === 'linux'
     ? await buildSystemdScopedHappyCliLaunchSpec({
       launchSpec: { ...launchSpec, env: initialTmuxEnv },
@@ -111,12 +115,7 @@ export async function buildTmuxSpawnConfig(params: {
     : null;
   const effectiveLaunchSpec = scopedLaunchSpec ?? launchSpec;
   const commandTokens = [effectiveLaunchSpec.filePath, ...effectiveLaunchSpec.args];
-  const tmuxEnv = buildTmuxWindowEnv(
-    process.env,
-    stampOwner({ ...params.extraEnv, ...(effectiveLaunchSpec.env ?? {}) }),
-    process.platform,
-    unsetEnvKeys,
-  );
+  const tmuxEnv = buildWindowEnv(stampOwner({ ...params.extraEnv, ...(effectiveLaunchSpec.env ?? {}) }));
 
   const tmuxCommandEnv: Record<string, string> = { ...(params.tmuxCommandEnv ?? {}) };
   const tmuxTmpDir = tmuxCommandEnv.TMUX_TMPDIR;
@@ -131,5 +130,6 @@ export async function buildTmuxSpawnConfig(params: {
     tmuxCommandEnv,
     directory: params.directory,
     unsetEnvKeys,
+    isolatedEnv,
   };
 }

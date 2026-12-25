@@ -92,6 +92,7 @@ function createParams() {
     // selecting it again from the Agent id or current account defaults.
     terminalPresentation: { kind: 'runner' as const, startingMode: 'remote' as const },
     terminalRequest: { requested: null },
+    withholdsHostEnvironment: false,
     directory: '/tmp/happier-project',
     options: { directory: '/tmp/happier-project' },
     trackedSpawnOptions: { directory: '/tmp/happier-project' },

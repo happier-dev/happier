@@ -2584,6 +2584,7 @@ export async function executeSpawnSessionRequest(
                 directoryCreated,
                 extraEnvForChildWithMessage: spawnLifecycle.extraEnvForChildWithMessage,
                 unsetEnvKeys: spawnLifecycle.unsetEnvKeys,
+                withholdsHostEnvironment: !allowNativeAccountCredentials,
                 runnerAgentSessionBootstrapAuthorization:
                     spawnLifecycle
                         .runnerAgentSessionBootstrapAuthorization,
