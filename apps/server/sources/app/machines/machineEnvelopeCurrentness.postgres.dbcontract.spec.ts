@@ -3,7 +3,7 @@ import type { Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 
 import { auth } from '@/app/auth/auth';
@@ -14,7 +14,7 @@ import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/sock
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, sealResourceRecipientEnvelopeFixture } from '@/testkit/accountEncryption';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 import { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx } from './machineAccess';
@@ -48,11 +48,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         // currentness SQLite integration; only transport interleaving is added.
         const ownerKeys = tweetnacl.box.keyPair();
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
-        const recipients = await Promise.all(Array.from({ length: 10 }, async () => {
-            const keys = tweetnacl.box.keyPair();
-            const row = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
-            return { id: row.id, publicKey: keys.publicKey };
-        }));
+        const recipients = await Promise.all(Array.from({ length: 10 }, () => createEnrolledE2eeFixtureAccount()));
         const dataKey = tweetnacl.randomBytes(32);
         const seal = (recipientPublicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes }));
         const ownerEnvelope = seal(ownerKeys.publicKey);
@@ -72,8 +68,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
             expectedMetadataVersion: census.content.metadataVersion,
             expectedDaemonStateVersion: census.content.daemonStateVersion,
-            recipientKeyEnvelopes: recipients.map(recipient => ({ recipientAccountId: recipient.id, encryptedDataKey: seal(recipient.publicKey),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey) })),
+            recipientKeyEnvelopes: await Promise.all(recipients.map(recipient => sealResourceRecipientEnvelopeFixture(recipient.id, 'machine', dataKey))),
         };
         const firstCommit: string[] = [];
         const stopObserving = observePrismaRequests(db, { before: ({ model, action }) => {
@@ -103,6 +98,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const callback = vi.fn();
         // Wrap only the Prisma transport. Validation, mutation and publication
         // remain the real canonical owner, with a real existing tuple UPDATE.
+        const resealed = await Promise.all(recipients.map(recipient => sealResourceRecipientEnvelopeFixture(recipient.id, 'machine', dataKey)));
         const envelopeOutcome = Promise.allSettled([inTx(async tx => {
             const [backend] = await tx.$queryRawUnsafe<Array<{ pid: number }>>('SELECT pg_backend_pid() AS pid');
             envelopePid = backend.pid;
@@ -119,9 +115,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                 };
             } });
             return commitMachineRecipientKeyEnvelopesInTx(intercepted, {
-                ...input, recipientKeyEnvelopes: input.recipientKeyEnvelopes.map((entry, index) => ({
-                    ...entry, encryptedDataKey: seal(recipients[index]!.publicKey),
-                })),
+                ...input, recipientKeyEnvelopes: resealed,
             });
         })]);
         try {

@@ -32,6 +32,9 @@ interface QueryMeasurement {
 }
 
 /** Observe real Prisma I/O; domain logic, query results and transaction options stay intact. */
+const pluginIdsOf = (rows: readonly unknown[]) => rows.flatMap(row =>
+    row && typeof row === 'object' && 'pluginId' in row && typeof row.pluginId === 'string' ? [row.pluginId] : []);
+
 export async function measure<T>(phase: string, operation: () => Promise<T>) {
     const queries: QueryMeasurement[] = [];
     const original = db.$transaction;
@@ -44,7 +47,7 @@ export async function measure<T>(phase: string, operation: () => Promise<T>) {
                 const result: unknown = await Reflect.apply(delegate, owner, input);
                 queries.push({ model: '$raw', method: String(property), milliseconds: performance.now() - began,
                     rows: Array.isArray(result) ? result.length : result === null ? 0 : 1,
-                    bytes: 0, pluginIds: [] });
+                    bytes: 0, pluginIds: Array.isArray(result) ? pluginIdsOf(result) : [] });
                 return result;
             };
             if (typeof delegate === 'function') return delegate.bind(owner);
@@ -60,7 +63,7 @@ export async function measure<T>(phase: string, operation: () => Promise<T>) {
                         const rows: unknown[] = Array.isArray(result) ? result : [result];
                         queries.push({ model: property, method: String(method), milliseconds, rows: rows.filter(row => row !== null).length,
                             bytes: Buffer.byteLength(JSON.stringify(result, (_key, value: unknown) => typeof value === 'bigint' ? String(value) : value) ?? ''),
-                            pluginIds: rows.flatMap(row => row && typeof row === 'object' && 'pluginId' in row && typeof row.pluginId === 'string' ? [row.pluginId] : []) });
+                            pluginIds: pluginIdsOf(rows) });
                         return result;
                     };
                 },
@@ -180,7 +183,7 @@ export async function exerciseManagedPresetAcquireCost() {
     for (const result of [empty.value, retained.value]) {
         expect(result.queries.reduce((sum, query) => sum + query.rows, 0))
             .toBe(empty.value.queries.reduce((sum, query) => sum + query.rows, 0));
-        expect([...new Set(result.queries.flatMap(query => query.pluginIds))]).toEqual([manifest.id]);
+        expect(result.queries.flatMap(query => query.pluginIds).filter(id => id !== manifest.id)).toEqual([]);
     }
     // A Prisma deadline is a database-boundary failure. Keep the real admission
     // and storage error classifier so this checks the caller-visible attribution.

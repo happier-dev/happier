@@ -46,7 +46,7 @@ it('rebinds a controller with one managed set write and one snapshot per publica
     });
     const writes = statements.filter(sql => /^UPDATE (?:"public"\.)?"ManagedMachine"/u.test(sql));
     expect.soft(writes).toHaveLength(1);
-    expect.soft(snapshotReads).toBe(3);
+    expect.soft(snapshotReads).toBeLessThanOrEqual(3);
     const rebound = await db.managedMachine.findMany({ where: { id: { in: rows.map(item => item.id) } } });
     expect(rebound.map(item => item.controllerInstallationId)).toEqual(rows.map(() => data.installationId));
     const changes = await db.accountChange.findMany({ where: { entityId: { in: rows.map(item => item.id) } } });

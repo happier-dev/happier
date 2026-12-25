@@ -3,12 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as bindingCrypto from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import tweetnacl from 'tweetnacl';
-import { encodeBase64 } from 'privacy-kit';
-import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, sealResourceRecipientEnvelopeFixture } from '@/testkit/accountEncryption';
 import * as access from './machineAccess';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
@@ -264,7 +263,7 @@ describe.skipIf(provider === 'mysql')('Machine recipient work (real provider)', 
         expect(ordinaryRows.size).toBe(ids.length);
         for (const row of ordinaryRows.values()) expect(row).not.toHaveProperty('recipientWorkPending');
         expect([...await read()].map(([, row]) => row)).toEqual(ids.map(() => expect.objectContaining({ recipientWorkPending: false, recipientWorkCursor: 0 })));
-        const recipient = await account();
+        const recipient = await createEnrolledE2eeFixtureAccount();
         const pendingIds = [ids[3]!, ids[17]!, ids[73]!];
         for (const machineId of pendingIds) await grant(f.owner.id, machineId, recipient.id);
         const pending = await read();
@@ -273,18 +272,17 @@ describe.skipIf(provider === 'mysql')('Machine recipient work (real provider)', 
         const census = await inTx(tx => access.readMachineRecipientCensusInTx(tx, { actorAccountId: f.owner.id, machineId }));
         if ('kind' in census) throw new Error(census.code);
         expect(census.recipients.map(row => row.recipientAccountId)).toEqual([recipient.id]);
-        const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key,
-            recipientPublicKey: recipient.keys.publicKey, randomBytes: tweetnacl.randomBytes });
+        const envelope = await sealResourceRecipientEnvelopeFixture(recipient.id, 'machine', f.key);
+        expect(census.recipients[0]!.contentPublicKeyFingerprint).toBe(envelope.recipientContentPublicKeyFingerprint);
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, { actorAccountId: f.owner.id, machineId,
             expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion,
             expectedDaemonStateVersion: census.content.daemonStateVersion,
-            recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, encryptedDataKey: encodeBase64(encryptedDataKey),
-                recipientContentPublicKeyFingerprint: census.recipients[0]!.contentPublicKeyFingerprint! }] })))
+            recipientKeyEnvelopes: [envelope] })))
             .toEqual({ appliedRecipientAccountIds: [recipient.id], skippedRecipientAccountIds: [] });
         const delivered = await inTx(tx => access.readMachineDataKeyForCallerInTx(tx, { actorAccountId: recipient.id, machineId }));
         expect(delivered).not.toBeNull();
-        expect(openEncryptedDataKeyEnvelopeV1({ envelope: delivered!, recipientSecretKeyOrSeed: recipient.keys.secretKey })).toEqual(f.key);
+        expect(await recipient.openDataKey(delivered!, 'machine')).toEqual(f.key);
         expect(ids.filter(id => (pending.get(id)?.recipientWorkPending))).toEqual(pendingIds);
         const settled = await read();
         expect(ids.filter(id => settled.get(id)?.recipientWorkPending)).toEqual([pendingIds[0], pendingIds[2]]);
@@ -304,8 +302,9 @@ describe.skipIf(provider === 'mysql')('Machine recipient work (real provider)', 
                 const observed = observePrismaReads(tx, ['account', 'machineKeyEnvelope']);
                 const page = await access.readMachineRecipientCensusInTx(observed.tx, { actorAccountId: f.owner.id, machineId });
                 // The same relational audience/envelope acquisition serves summary and page;
-                // a page must not reacquire recipients through per-model follow-up reads.
-                expect(observed.reads).toEqual([]);
+                // only the signed keys of recipients that hold a key already are read as one more set.
+                expect(observed.reads.filter(read => read !== 'account.findMany')).toEqual([]);
+                expect(observed.reads.length).toBeLessThanOrEqual(2);
                 return page;
             });
             if ('kind' in page) throw new Error(page.code);

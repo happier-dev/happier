@@ -15,6 +15,7 @@ import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/enc
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { projectVerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import { expect } from "vitest";
@@ -38,7 +39,7 @@ import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryptio
 import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { sealPreparedSessionGrantRecipientV1 } from "@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1";
-import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { admitAccountPqEnrollmentInTx, readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { prepareAdmittedSessionGrantRecipientInTx } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
@@ -157,6 +158,13 @@ export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{
             kem: await loadXWingDraft11(),
         }),
     };
+}
+
+/** Seal a resource key to an enrolled Account's current binding, as the client that shares the resource does. */
+export async function sealResourceRecipientEnvelopeFixture(accountId: string, purpose: ResourceDataKeyPurpose, dataKey: Uint8Array) {
+    const current = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
+    if (!current) throw new Error("Missing enrolled resource recipient");
+    return sealAccountRecipientDataKey({ purpose, dataKey, recipient: { kind: "other", recipient: current.recipient }, randomBytes: tweetnacl.randomBytes });
 }
 
 export async function storeAccountPqEnrollmentFixture(accountId: string, enrollment: AccountPqEnrollmentV1): Promise<void> {

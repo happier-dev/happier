@@ -658,7 +658,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                     expect(await db.managedMachine.findUniqueOrThrow({ where: { id: correlation.managedId } }))
                         .toMatchObject({ enrolledMachineId: guestId });
                     expect(publicationFenceHeld, 'exercise persistent registration Account admission').toBe(true);
-                    expect(declarationBodyLocks.length, 'exercise the legacy declaration fallback').toBeGreaterThan(0);
+                    // Registration needs no declaration body today. One that comes back must not run under the fence.
                     expect(declarationBodyLocks, 'read legacy declaration bodies before holding the Account publication fence')
                         .not.toContain(true);
                     return;

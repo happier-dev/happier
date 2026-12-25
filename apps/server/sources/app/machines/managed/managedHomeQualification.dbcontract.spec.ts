@@ -14,7 +14,7 @@ import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 
 import { resolveMachineSetup } from './machineSetup';
 import { storeOpaquePresetLaunch } from './managedRows';
@@ -149,7 +149,7 @@ describe('managed Home qualification cost', () => {
     });
 
     it('resolves ordered opaque Setup sources through one Preset set read and zero history aggregates', async () => {
-        const actor = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const actor = await createEnrolledE2eeFixtureAccount();
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Setup source Team' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: 'owner' } });
@@ -160,13 +160,13 @@ describe('managed Home qualification cost', () => {
         const censuses = await Promise.all(owners.map(owner => readMachinePresetRecipientCensus({
             accountId: actor.id, input: { homeId, owner },
         })));
-        const sealed = ids.map((presetId, index) => {
+        const sealed = await Promise.all(ids.map((presetId, index) => {
             const census = censuses[index === 0 ? 0 : 1];
             if (census?.kind !== 'ready') throw new Error('Expected E2EE fixture recipient census');
-            return sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee',
+            return sealManagedMachinePresetContentV1({ presetId, homeId, actor: null, mode: 'e2ee',
             content: { v: 1, name: 'Private source', setup: { scripts: [{ body: 'echo opaque' }] } },
                 recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
-        });
+        }));
         await db.managedMachinePreset.createMany({ data: ids.map((id, index) => ({
             id, homeId, name: '', ...(index === 0 ? { custodianAccountId: actor.id } : { teamId: team.id }),
             launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed[index]!.content,

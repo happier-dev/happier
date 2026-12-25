@@ -186,10 +186,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
             const unqualified = await readRestricted(false);
             expect(unqualified.ok).toBe(true);
             if (unqualified.ok) {
-                for (const kind of ['sessions', 'machinePools', 'machinePresets']) {
+                for (const kind of ['sessions', 'machinePools']) {
                     expect(unqualified.summary.kinds.find(row => row.kind === kind)).toMatchObject({ status: 'available', count: 0 });
                 }
-                for (const kind of ['discussions', 'savedSecrets', 'projectSources', 'credentials']) {
+                // Presets ask for the Team's sign-in instead of saying that there are none.
+                for (const kind of ['machinePresets', 'discussions', 'savedSecrets', 'projectSources', 'credentials']) {
                     expect(unqualified.summary.kinds.find(row => row.kind === kind)).toMatchObject({ status: 'unavailable', count: null });
                 }
             }

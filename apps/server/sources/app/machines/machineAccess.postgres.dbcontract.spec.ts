@@ -3,14 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerMachineAccessRoutes } from '@/app/api/routes/machines/machineAccessRoutes';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, sealResourceRecipientEnvelopeFixture } from '@/testkit/accountEncryption';
 import { acquireMachineAccessPublicationLocksInTx, readMachineRecipientCensusInTx, resolveMachineAdmissionInTx, resolveMachineAdmissionsInTx } from './machineAccess';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { readArtifactRecipientCensusInTx, commitArtifactRecipientKeyEnvelopesInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
@@ -101,13 +101,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
 
     it('skips a Resource recipient whose Team removal committed between census and PATCH', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const recipient = await createEnrolledE2eeFixtureAccount();
         const team = await db.team.create({ data: { name: 'Resource recipient removal' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
         const key = tweetnacl.randomBytes(32);
         const wrap = (publicKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'machine',
+            purpose: 'artifact',
             suite: 'legacy',
             dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         });
@@ -120,14 +120,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, actor));
         if (!census.ok) throw new Error(census.error);
         const prepared = census.value.recipients.find(row => row.recipientAccountId === recipient.id);
-        expect(prepared?.contentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(recipient.contentPublicKey!));
+        const envelope = await sealResourceRecipientEnvelopeFixture(recipient.id, 'artifact', key);
+        expect(prepared?.contentPublicKeyFingerprint).toBe(envelope.recipientContentPublicKeyFingerprint);
         expect(await inTx(tx => removeTeamMemberForActorInTx(tx, { teamId: team.id,
             actorAccountId: owner.id, membershipId: membership.id }))).toMatchObject({ ok: true });
         const committed = await inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { ...actor,
-            expectedDataEncryptionKey: encodeBase64(artifact.dataEncryptionKey), recipientKeyEnvelopes: [{
-                recipientAccountId: recipient.id, encryptedDataKey: encodeBase64(wrap(recipient.contentPublicKey!)),
-                recipientContentPublicKeyFingerprint: prepared!.contentPublicKeyFingerprint!,
-            }],
+            expectedDataEncryptionKey: encodeBase64(artifact.dataEncryptionKey), recipientKeyEnvelopes: [envelope],
         }));
         expect(committed).toEqual({ ok: true, value: { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [recipient.id] } });
         expect(await db.artifactKeyEnvelope.count({ where: { artifactId: artifact.id, recipientAccountId: recipient.id } })).toBe(0);
@@ -282,12 +280,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
 
     it.each(['content', 'recipient', 'grant'] as const)('refuses stale %s material after the key-commit fence', async change => {
         const ownerKeys = tweetnacl.box.keyPair();
-        const recipientKeys = tweetnacl.box.keyPair();
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
-        const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(recipientKeys.publicKey) } });
-        const earlierKeys = tweetnacl.box.keyPair();
-        const earlier = await db.account.create({ data: { id: `a-${randomUUID()}`, encryptionMode: 'e2ee',
-            ...createSignedAccountContentBinding(earlierKeys.publicKey) } });
+        const recipient = await createEnrolledE2eeFixtureAccount();
+        const earlier = await createEnrolledE2eeFixtureAccount();
         const dataKey = tweetnacl.randomBytes(32);
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
             metadata: 'opaque', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
@@ -299,6 +294,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { machineId: machine.id, actorAccountId: owner.id }));
         if ('kind' in census) throw new Error(census.code);
         expect(census.recipients.map(row => row.recipientAccountId)).toEqual([earlier.id, recipient.id].sort());
+        const recipientKeyEnvelopes = [await sealResourceRecipientEnvelopeFixture(earlier.id, 'machine', dataKey),
+            await sealResourceRecipientEnvelopeFixture(recipient.id, 'machine', dataKey)];
         const restore = beforeAdmissionFence(async () => {
             if (change === 'content') await db.machine.update({ where: { id: machine.id }, data: { metadataVersion: { increment: 1 } } });
             else if (change === 'recipient') await db.account.update({ where: { id: recipient.id }, data: createSignedAccountContentBinding() });
@@ -311,14 +308,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                         expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint,
                         expectedCallerDataEncryptionKey: census.callerDataEncryptionKey,
                         expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-                        recipientKeyEnvelopes: [{ recipientAccountId: earlier.id,
-                            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
-                                recipientPublicKey: earlierKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
-                            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(earlierKeys.publicKey) },
-                        { recipientAccountId: recipient.id,
-                            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
-                                recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
-                            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey) }],
+                        recipientKeyEnvelopes,
                     } });
                 expect(response.statusCode, response.body).toBe(200);
                 expect(response.json()).toEqual({ kind: 'refused', code: change === 'content' ? 'machine_key_changed'

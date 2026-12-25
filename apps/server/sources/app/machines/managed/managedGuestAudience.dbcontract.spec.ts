@@ -79,10 +79,11 @@ describe('Machine audience SQL across database providers', () => {
         const audience = (knownCustodian?: string) => inTx(tx => readMachineAudienceAccountIdsInTx(tx, second.id, knownCustodian));
         expect(await audience()).toEqual([hostOwner.id, guestOwner.id, manager.id, guestViewer.id].sort());
         expect(await audience(guestOwner.id)).toEqual(await audience());
+        // Managing the controller tells about the guest; only the guest owner's own share gives its key.
         const work = await inTx(tx => readMachineRecipientWorkInTx(tx, { actorAccountId: guestOwner.id,
             ownerFingerprints: new Map([[second.id, null]]) }));
         expect(work.get(second.id)?.recipients.map(recipient => recipient.recipientAccountId))
-            .toEqual([hostOwner.id, manager.id, guestViewer.id].sort());
+            .toEqual([guestViewer.id]);
 
         await db.managedMachine.update({ where: { id: firstManaged.id }, data: {
             controllerMachineId: second.id, controllerInstallationId: second.installationId,
