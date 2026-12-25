@@ -23,6 +23,9 @@ const DAEMON_START_ROOTS = [
   'apps/cli/src/cli/commands/daemon.ts',
   'apps/cli/src/cli/commands/daemonControl.ts',
   'apps/cli/src/daemon/startDaemon.ts',
+  // startDaemon.ts awaits these two on every start: the first before local control opens, the second before the Machine registers.
+  'apps/cli/src/daemon/startup/startDaemonSessionControlRuntime.ts',
+  'apps/cli/src/daemon/startup/startDaemonMachineRegistrationRuntime.ts',
   'apps/cli/src/api/apiMachine.ts',
 ] as const;
 
