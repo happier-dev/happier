@@ -26,6 +26,7 @@ import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { useSessionSelector } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isSessionMachineNotSharedWithViewer, resolveSessionMessageMachineId } from '@/sync/ops/sessionMachineTarget';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
@@ -172,6 +173,13 @@ export function useSessionMachineNotShared(sessionId: string | null, serverId?: 
     return useSessionSelector(sessionId ?? '', serverId, session => session !== null
         && session.computerMachineBinding === null
         && isSessionMachineNotSharedWithViewer(session, resolveSessionMessageMachineId(session, target.status === 'ready' ? target : null)));
+}
+
+/** A guest of the Session who is not told its folder, even where its Machine is shared with them: nothing in it can open. */
+export function useSessionWorkspaceNotShared(sessionId: string, serverId?: string | null): boolean {
+    const { status } = useSessionMachineControlTargetState(sessionId, serverId);
+    return useSessionSelector(sessionId, serverId, session => session !== null && status !== 'ready'
+        && isSessionAccessRecipient(session.access, session.accessLevel));
 }
 
 export function useSessionMachineControlTargetState(sessionId: string, serverId?: string | null) {

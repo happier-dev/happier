@@ -47,6 +47,8 @@ export type ResolveRightSidebarTabsInput = Readonly<{
     sessionSharingAvailable?: boolean;
     sessionAutomationsAvailable?: boolean;
     sessionResourcesAvailable?: boolean;
+    /** Omitted means shared; see `RightSidebarAvailabilityInput.sessionWorkspaceNotShared`. */
+    sessionWorkspaceNotShared?: boolean;
     /** Omitted means available; see `RightSidebarAvailabilityInput.sourceControlTabAvailable`. */
     sourceControlTabAvailable?: boolean;
     /** Omitted means unavailable; see `RightSidebarAvailabilityInput.sessionProjectCheckoutAvailable`. */

@@ -10,7 +10,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { useSessionViewerMachine, resolveSessionViewerMachineName } = await import('./useSessionViewerMachine');
-const { useSessionMachineNotShared } = await import('@/components/sessions/model/useSessionMachineTarget');
+const { useSessionMachineNotShared, useSessionWorkspaceNotShared } = await import('@/components/sessions/model/useSessionMachineTarget');
 const { useSessionComputerScreen } = await import('@/components/computer/useSessionComputerScreen');
 const { useOpenSessionComputerScreen } = await import('@/components/computer/useOpenSessionComputerScreen');
 const { SessionViewerControllerProvider } = await import('./SessionViewerControllerProvider');
@@ -68,6 +68,15 @@ describe('the Machine name the viewer says', () => {
         await act(async () => getStorage().setState({ sessions: { s1: guest({ homeId: serverId, machineId: 'm1' }) } }));
         expect(hook.getCurrent()).toBe(false);
         await act(async () => getStorage().setState({ sessions: { s1: guest(null) } }));
+        expect(hook.getCurrent()).toBe(true);
+    });
+    it('counts a guest out of the Session’s folder even where its computer is shared with them, and its owner never', async () => {
+        seed({});
+        const hook = await renderHook(() => useSessionWorkspaceNotShared('s1', serverId));
+        expect(hook.getCurrent()).toBe(false);
+        const guest = createSessionFixture({ id: 's1', serverId, active: true, accessLevel: 'edit', metadataLayoutVersion: 1,
+            metadata: { path: '', flavor: 'codex' } as never, ownerMetadataView: null, computerMachineBinding: { homeId: serverId, machineId: 'm1' } });
+        await act(async () => getStorage().setState({ sessions: { s1: guest } }));
         expect(hook.getCurrent()).toBe(true);
     });
     it('keeps an offline Computer launcher disabled and refuses another requested Machine', async () => {

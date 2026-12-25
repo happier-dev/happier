@@ -61,7 +61,7 @@ function isTabAvailable(
     tab: RightSidebarBuiltinTabDefinition,
     input: RightSidebarAvailabilityInput,
 ): boolean {
-    if (!tab.scopes.includes(input.scope)) {
+    if (!tab.scopes.includes(input.scope) || (tab.inSessionWorkspace && input.sessionWorkspaceNotShared)) {
         return false;
     }
     return tab.available ? tab.available(input) : true;
@@ -199,6 +199,7 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
         sessionSharingAvailable: input.sessionSharingAvailable === true,
         sessionAutomationsAvailable: input.sessionAutomationsAvailable === true,
         sessionResourcesAvailable: input.sessionResourcesAvailable === true,
+        sessionWorkspaceNotShared: input.sessionWorkspaceNotShared === true,
         sourceControlTabAvailable: input.sourceControlTabAvailable !== false,
         sessionProjectCheckoutAvailable: input.sessionProjectCheckoutAvailable === true,
         codeIntelligenceAvailable: input.codeIntelligenceAvailable === true,

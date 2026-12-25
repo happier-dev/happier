@@ -23,6 +23,15 @@ describe('right-sidebar catalog defaults', () => {
     expect(resolveRightSidebarTabs({ scope: 'project', sessionResourcesAvailable: true }).some(tab => tab.id === 'resources')).toBe(false);
   });
 
+  it('offers a guest without the Session’s folder nothing that lives in it', () => {
+    const ids = (sessionWorkspaceNotShared: boolean) => resolveRightSidebarTabs({ scope: 'session', terminalTabAvailable: true,
+      sessionProjectCheckoutAvailable: true, codeIntelligenceAvailable: true, sessionSharingAvailable: true, sessionWorkspaceNotShared }).map(tab => tab.id);
+    const guest = ids(true);
+    expect(ids(false).filter(id => !guest.includes(id)).sort())
+      .toEqual(['files', 'git', 'problems', 'references', 'review', 'scripts', 'services', 'terminal']);
+    expect(guest).toEqual(expect.arrayContaining(['info', 'agents', 'collaboration']));
+  });
+
   it('keeps Skills in More while hidden placement still permits opening the same destination', () => {
     const tabs = resolveRightSidebarTabs({ scope: 'session', browserFeatureEnabled: true });
     expect(tabs.find(tab => tab.id === 'skills')).toMatchObject({ defaultPlacement: 'overflow', railGroup: 'session' });

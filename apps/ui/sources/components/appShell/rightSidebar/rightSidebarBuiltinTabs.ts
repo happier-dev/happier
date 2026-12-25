@@ -60,6 +60,8 @@ export type RightSidebarBuiltinTabDefinition = RightSidebarTabBase & Readonly<{
     /** The full Project page showing this same domain, if the domain has a page. */
     projectPage?: ProjectPageV1;
     available?: (input: RightSidebarAvailabilityInput) => boolean;
+    /** Shows files, processes or a shell of the Session's folder on its Machine, so it needs that folder. */
+    inSessionWorkspace?: true;
     readContent?: (facts: RightSidebarContentFacts) => boolean | null;
 }>;
 
@@ -105,6 +107,8 @@ export type RightSidebarAvailabilityInput = Readonly<{
     sessionSharingAvailable?: boolean;
     sessionAutomationsAvailable?: boolean;
     sessionResourcesAvailable?: boolean;
+    /** The person has the Session but not its folder: what lives there (`inSessionWorkspace`) is not offered. */
+    sessionWorkspaceNotShared: boolean;
     /**
      * False only for a no-folder session whose private folder is not a repository: Git appears
      * once the folder becomes one, and never offers to initialize it.
@@ -132,7 +136,7 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
     { id: 'companion', owner: 'builtin', railGroup: 'session', icon: 'stack-simple', order: -1,
         scopes: ['session'], defaultPlacement: 'hidden', mobileSurfaces: { session: 'companion' },
         navigation: { kind: 'companion', companion: 'companion' }, phonePlacement: 'bar', phoneOrder: 4 },
-    { id: 'review', owner: 'builtin', railGroup: 'code', icon: 'file-diff', order: 11,
+    { id: 'review', owner: 'builtin', inSessionWorkspace: true, railGroup: 'code', icon: 'file-diff', order: 11,
         scopes: ['session'], defaultPlacement: 'overflow', phonePlacement: 'none' },
     { id: 'computer', owner: 'builtin', railGroup: 'machine', icon: 'desktop', order: 70,
         scopes: ['session'], defaultPlacement: 'overflow', phonePlacement: 'none' },
@@ -180,6 +184,7 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
     },
     {
         id: 'git',
+        inSessionWorkspace: true,
         defaultPlacement: 'pinned',
         projectPage: 'changes',
         owner: 'builtin',
@@ -195,6 +200,7 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
     },
     {
         id: 'files',
+        inSessionWorkspace: true,
         defaultPlacement: 'pinned',
         projectPage: 'code',
         owner: 'builtin',
@@ -210,6 +216,7 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
     {
         // P7 (LS1 L2): problems in the files open in this pane, from their language servers.
         id: 'problems',
+        inSessionWorkspace: true,
         defaultPlacement: 'auto',
         readContent: facts => facts.problems,
         owner: 'builtin',
@@ -222,6 +229,7 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
     {
         // P7 (LS1 L1): Find references opens it; it is not a destination of its own.
         id: 'references',
+        inSessionWorkspace: true,
         defaultPlacement: 'auto',
         readContent: facts => facts.references,
         owner: 'builtin',
@@ -234,6 +242,7 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
     },
     {
         id: 'scripts',
+        inSessionWorkspace: true,
         defaultPlacement: 'auto',
         readContent: facts => facts.runningScripts,
         projectPage: 'scripts',
@@ -325,6 +334,7 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
     },
     {
         id: 'terminal',
+        inSessionWorkspace: true,
         defaultPlacement: 'pinned',
         owner: 'builtin',
         railGroup: 'machine',
@@ -368,6 +378,7 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
     },
     {
         id: 'services',
+        inSessionWorkspace: true,
         defaultPlacement: 'auto',
         readContent: facts => facts.runningServices,
         projectPage: 'services',

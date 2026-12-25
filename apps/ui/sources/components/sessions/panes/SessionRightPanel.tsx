@@ -68,7 +68,7 @@ import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurfac
 import { SessionPaneErrorBoundary, SessionPaneLazyLoader } from './SessionPaneLazyLoader';
 import { SessionWorkView } from '@/components/sessions/work/SessionWorkView';
 import { SessionInfoBody } from '@/components/sessions/info/SessionInfoBody';
-import { useSessionMachineControlTargetState } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionMachineControlTargetState, useSessionWorkspaceNotShared } from '@/components/sessions/model/useSessionMachineTarget';
 import { SessionResourcesView } from './resources/SessionResourcesView';
 import { useSessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { readWorkSummaryPresentation } from '@/components/sessions/work/workProjection';
@@ -289,6 +289,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
     const resourcesTarget = useSessionMachineControlTargetState(props.sessionId, sessionAddress?.serverId);
     const resourcesMachineId = sessionAddress && resourcesTarget.status === 'ready' ? resourcesTarget.machineId : null;
     const countMachineId = useSessionViewerMachineId(props.sessionId, sessionAddress?.serverId ?? null);
+    const sessionWorkspaceNotShared = useSessionWorkspaceNotShared(props.sessionId, sessionAddress?.serverId);
     const hasRunningServices = useLocalServiceInventoryHasRunningServices({
         sessionId: props.sessionId, serverId: sessionAddress?.serverId ?? '', machineId: countMachineId,
         enabled: sessionAddress !== null,
@@ -339,6 +340,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         sourceControlTabAvailable,
         sessionProjectCheckoutAvailable: projectCheckout !== null,
         sessionResourcesAvailable: resourcesMachineId !== null,
+        sessionWorkspaceNotShared,
         terminalTabAvailable: placementContext.presentation === 'mobile' ? terminalTabAvailable : terminal.available,
         computerAvailable: computer !== null,
         computerDisabledReason: computer?.disabledReason ?? undefined,

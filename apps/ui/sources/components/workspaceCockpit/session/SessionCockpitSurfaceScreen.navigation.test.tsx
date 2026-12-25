@@ -341,6 +341,7 @@ vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
     useSessionMachineDisplayIdentity: () => ({ machineId: 'machine-1', basePath: '/repo' }),
     // The Tab navigator reads the Session Resources target; no case here exercises Resources.
     useSessionMachineControlTargetState: () => ({ status: 'unavailable' as const }),
+    useSessionWorkspaceNotShared: () => false,
     useSessionMachineTarget: () => ({ machineId: 'machine-1', basePath: '/repo' }),
 }));
 vi.mock('@/components/sessions/plugins/useSessionPluginRuntime', async (importOriginal) => ({
