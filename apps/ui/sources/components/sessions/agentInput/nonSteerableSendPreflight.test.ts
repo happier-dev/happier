@@ -150,7 +150,7 @@ describe('resolveNonSteerableSendPlan (G4 busy-send preflight)', () => {
             'agentInput.nonSteerableSend.queueForAfterTurn',
         );
 
-        expect(plan).toEqual({ kind: 'proceed' });
+        expect(plan).toEqual({ kind: 'proceed', explicitMode: 'server_pending' });
         expect(alertAsyncMock).toHaveBeenCalledTimes(1);
     });
 
@@ -241,7 +241,19 @@ describe('resolveNonSteerableSendPlan (G4 busy-send preflight)', () => {
 
     it('queue choice proceeds with no flags (decision layer queues honestly)', async () => {
         const plan = await resolvePlanWithChoice(undefined, 'agentInput.nonSteerableSend.queueForAfterTurn');
-        expect(plan).toEqual({ kind: 'proceed' });
+        expect(plan).toEqual({ kind: 'proceed', explicitMode: 'server_pending' });
+    });
+
+    it.each([
+        ['a later turn that could take it', { permissionModeUpdatedAt: now - 10 }],
+        ['a turn that ended', { thinking: false, thinkingAt: 0 }],
+        ['a Session stopped meanwhile', { thinking: false, thinkingAt: 0, active: false, presence: 'offline' }],
+    ])('keeps a chosen Queue queued through %s', async (_name, change) => {
+        const plan = await resolvePlanWithChoice(undefined, 'agentInput.nonSteerableSend.queueForAfterTurn');
+        if (plan.kind !== 'proceed') throw new Error('Expected the message to go on');
+        const { decideSessionMessageDelivery } = await import('@/sync/domains/session/control/submitMode');
+        expect(decideSessionMessageDelivery({ ...baseOpts(), session: busyModeChangeSession(change), explicitMode: plan.explicitMode }))
+            .toMatchObject({ intent: 'explicit_pending', requestedAction: { kind: 'enqueue' } });
     });
 
     it('interrupt choice proceeds with explicit interrupt mode', async () => {
@@ -298,6 +310,6 @@ describe('resolveNonSteerableSendPlan (G4 busy-send preflight)', () => {
             'agentInput.nonSteerableSend.interruptAndSend',
             'common.cancel',
         ]);
-        expect(plan).toEqual({ kind: 'proceed' });
+        expect(plan).toEqual({ kind: 'proceed', explicitMode: 'server_pending' });
     });
 });

@@ -21,8 +21,8 @@ export type NonSteerableSendPlan =
     | Readonly<{ kind: 'cancelled' }>
     | Readonly<{
         kind: 'proceed';
-        /** Interrupt the active turn before sending (user chose "Interrupt & send now"). */
-        explicitMode?: Extract<MessageSendMode, 'interrupt'>;
+        /** The delivery the person chose: interrupt the turn, or wait in the queue whatever the turn does meanwhile. */
+        explicitMode?: Extract<MessageSendMode, 'interrupt' | 'server_pending'>;
         /** Explicit per-message choice: apply the config delta in-turn and steer (capability-gated). */
         applyConfigAndSteer?: boolean;
         /** Explicit per-message choice: steer the text only; the config stays desired-state. */
@@ -128,6 +128,6 @@ export async function resolveNonSteerableSendPlan(opts: {
                 },
             };
         case 'queue':
-            return PROCEED;
+            return { kind: 'proceed', explicitMode: 'server_pending' };
     }
 }
