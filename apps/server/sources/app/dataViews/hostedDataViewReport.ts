@@ -74,7 +74,7 @@ function databaseNode(display: Exclude<HostedReportDisplay, { kind: 'analytics' 
     const tableRows = rows.map(row => Object.fromEntries(row.cells.map((cell, index) => {
         if (cell.type === 'null') return [String(index), 'NULL'];
         if (cell.type === 'binary' || (cell.type === 'partial' && cell.valueType === 'binary')) return [String(index), 'Binary value'];
-        return [String(index), typeof cell.value === 'object' ? JSON.stringify(cell.value) : String(cell.value)];
+        return [String(index), String(cell.value)];
     })));
     return { kind: 'table', data: { kind: 'value', value: tableRows }, rows: [],
         ...(completeness.complete ? {} : completeness.reason === 'response_envelope'
