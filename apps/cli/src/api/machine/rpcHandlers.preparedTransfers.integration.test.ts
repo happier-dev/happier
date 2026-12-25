@@ -4,9 +4,8 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { PreparedTransferRpcResponseV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
-import { TransferChunkEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
-import { createEncryptedTransferChunkEnvelope, createFiniteTransferRecipient, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer } from '@happier-dev/transfers/node';
+import { PreparedTransferRpcResponseV1Schema, type PreparedTransferRpcRequestV1 } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
+import { createEncryptedTransferChunkEnvelope, createFiniteTransferRecipient, createTransferRecipientKeyPair, createTransferManifestHash, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer, startFiniteTransfer } from '@happier-dev/transfers/node';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { configuration } from '@/configuration';
@@ -21,35 +20,23 @@ import { registerMachineRpcHandlers } from './rpcHandlers';
 
 it('binds a finite routed manifest to the admitted prepared operation and requester', async () => {
   const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
-  const manager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {},
-    authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
-      machineId: 'machine', resolveCustodianAccountId: async () => 'owner', resolveInstallationId: () => 'installation',
-      verifyMachineAdmission: async () => false,
-    }, source),
-  });
-  const registration = registerMachineRpcHandlers({ rpcHandlerManager: manager, handlers: {
-    spawnSession: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'Unavailable in transfer test' }),
-    stopSession: async () => true, requestShutdown() {},
-    preparedMachineTransfer: { request: lifecycle.requestPreparedTransfer, readHomeId: async () => 'authenticated-home' },
-  } });
+  const { registration, call: callPrepared } = registerPreparedFilesystemRpc(lifecycle);
   try {
     const bytes = Buffer.from([0, 3, 5, 255]);
     const operationId = 'prepared-operation';
     const publication = await lifecycle.publishTransferWhenReady({ transferId: operationId, payload: bytes });
     const recipient = await createFiniteTransferRecipient();
     let accountId = 'admitted-account';
-    const request = { t: 'prepared_machine_transfer_v1', authorizationToken: publication.transferToken };
+    const request = { authorizationToken: publication.transferToken };
     const basePath = new URL(publication.endpointCandidates[0]!.url).pathname;
     const call = async (method: string, suffix: string, httpMethod: 'GET' | 'POST', recipientPublicKeyBase64?: string) =>
-      PreparedTransferRpcResponseV1Schema.parse(await manager.handleRequest({ method: `machine:${method}`, callerAuthority: 'present_user',
-        params: { ...request, path: `${basePath}/${suffix}`, httpMethod, ...(recipientPublicKeyBase64 ? { recipientPublicKeyBase64 } : {}) },
-        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'owner', machineId: 'machine',
-          installationId: 'installation', role: 'use', encryptionMode: 'plain' },
-      }, undefined, 'authenticated_home_socket'));
+      PreparedTransferRpcResponseV1Schema.parse(await callPrepared(accountId, method, {
+        ...request, path: `${basePath}/${suffix}`, httpMethod, ...(recipientPublicKeyBase64 ? { recipientPublicKeyBase64 } : {}),
+      }));
     const start = await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, 'open', 'POST', recipient.recipientPublicKeyBase64);
     expect(start.status).toBe(200);
     const manifest = JSON.parse(start.body);
-    const context = { homeId: 'authenticated-home', accountId, grantId: operationId, transferId: operationId, direction: 'download' } as const;
+    const context = { homeId: preparedHomeId, accountId, grantId: operationId, transferId: operationId, direction: 'download' } as const;
     const reader = await openFiniteTransfer({ context, manifest, recipient });
     await expect(openFiniteTransfer({ context: { ...context, grantId: 'misbound-operation' }, manifest, recipient })).rejects.toThrow();
     const chunk = await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, 'chunks/0', 'GET');
@@ -121,15 +108,32 @@ it('keeps restore upload custody and raw downloads when the prepared carrier reg
   }
 });
 
-it('serves an approved workspace export through registered prepared RPC phases and settles its original owner', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'happier-prepared-rpc-seam-'));
-  const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
-  const manager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {} });
+const preparedHomeId = 'authenticated-home';
+
+function registerPreparedFilesystemRpc(lifecycle: ReturnType<typeof createDirectTransferServerLifecycle>) {
+  const manager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {},
+    authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
+      machineId: 'machine', resolveCustodianAccountId: async () => 'owner', resolveInstallationId: () => 'installation',
+      verifyMachineAdmission: async () => false,
+    }, source),
+  });
   const registration = registerMachineRpcHandlers({ rpcHandlerManager: manager, handlers: {
     spawnSession: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'Unavailable in transfer test' }),
     stopSession: async () => true, requestShutdown() {},
-    preparedMachineTransfer: { request: input => lifecycle.requestPreparedTransfer(input) },
+    preparedMachineTransfer: { request: lifecycle.requestPreparedTransfer, readHomeId: async () => preparedHomeId },
   } });
+  return { registration, call: (accountId: string, method: string, params: Omit<PreparedTransferRpcRequestV1, 't'>) =>
+    manager.handleRequest({ method: `machine:${method}`, callerAuthority: 'present_user',
+      params: { t: 'prepared_machine_transfer_v1', ...params },
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: 'owner', machineId: 'machine',
+        installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+    }, undefined, 'authenticated_home_socket') };
+}
+
+it('serves an approved workspace export through registered prepared RPC phases and settles its original owner', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-prepared-rpc-seam-'));
+  const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+  const { registration, call: callPrepared } = registerPreparedFilesystemRpc(lifecycle);
   try {
     const bytes = Buffer.from([0, 255, 128, 10]);
     await writeFile(join(directory, 'binary.bin'), bytes);
@@ -139,26 +143,26 @@ it('serves an approved workspace export through registered prepared RPC phases a
     const endpoint = prepared.endpointCandidates[0];
     if (!endpoint?.authorizationToken) throw new Error('Prepared capability is unavailable');
     const basePath = new URL(endpoint.url).pathname;
-    const recipient = createTransferRecipientKeyPair();
-    const request = { t: 'prepared_machine_transfer_v1' as const,
-      authorizationToken: endpoint.authorizationToken, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+    const recipient = await createFiniteTransferRecipient();
+    const request = { authorizationToken: endpoint.authorizationToken, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
     const call = async (method: string, path: string, httpMethod: 'GET' | 'POST', body?: unknown) =>
-      PreparedTransferRpcResponseV1Schema.parse(await manager.invokeLocal(method, { ...request, path, httpMethod, ...(body === undefined ? {} : { body }) }));
+      PreparedTransferRpcResponseV1Schema.parse(await callPrepared(scope.requesterAccountId, method, { ...request, path, httpMethod, ...(body === undefined ? {} : { body }) }));
     const opened = await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, `${basePath}/open`, 'POST');
     expect(opened.status).toBe(200);
     expect(JSON.parse(opened.body)).toMatchObject({ transferId: prepared.transferId, sizeBytes: bytes.length });
-    const refused = PreparedTransferRpcResponseV1Schema.parse(await manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK,
+    const refused = PreparedTransferRpcResponseV1Schema.parse(await callPrepared(scope.requesterAccountId, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK,
       { ...request, authorizationToken: 'wrong-capability', path: `${basePath}/chunks/0`, httpMethod: 'GET' }));
     expect(refused.status).toBe(401);
-    await expect(manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
-      { ...request, path: `${basePath}/chunks/0`, httpMethod: 'GET' })).resolves.toMatchObject({ errorCode: 'invalid_request' });
+    await expect(callPrepared(scope.requesterAccountId, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
+      { ...request, path: `${basePath}/chunks/0`, httpMethod: 'GET' })).resolves.toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
     const chunkResponse = await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, `${basePath}/chunks/0`, 'GET');
     expect(chunkResponse.status).toBe(200);
-    const chunk = TransferChunkEnvelopeSchema.parse(JSON.parse(chunkResponse.body));
-    if (chunk.kind !== 'chunk' || !chunk.encryptedDataKeyEnvelopeBase64) throw new Error('Encrypted chunk required');
-    expect(decryptEncryptedTransferChunkEnvelope({ transferId: prepared.transferId, sequence: chunk.sequence,
-      payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-      recipientSecretKeySeed: recipient.recipientSecretKeySeed })).toEqual(bytes);
+    const reader = await openFiniteTransfer({
+      context: { homeId: preparedHomeId, accountId: scope.requesterAccountId,
+        grantId: prepared.transferId, transferId: prepared.transferId, direction: 'download' },
+      manifest: JSON.parse(opened.body), recipient,
+    });
+    expect(Buffer.from(await reader.openChunk(0, JSON.parse(chunkResponse.body).payloadBase64))).toEqual(bytes);
     const settled = lifecycle.waitForFilesystemExportSettlement(prepared.transferId, scope);
     expect((await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, `${basePath}/complete`, 'POST',
       { destinationId: scope.destinationId, success: true, sizeBytes: bytes.length, manifestHash: prepared.manifestHash })).status).toBe(200);
@@ -169,7 +173,7 @@ it('serves an approved workspace export through registered prepared RPC phases a
     const cancellationEndpoint = cancelled.endpointCandidates[0];
     if (!cancellationEndpoint?.authorizationToken) throw new Error('Cancellation capability is unavailable');
     const cancellationSettlement = lifecycle.waitForFilesystemExportSettlement(cancelled.transferId, scope);
-    const cancellationResponse = PreparedTransferRpcResponseV1Schema.parse(await manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT,
+    const cancellationResponse = PreparedTransferRpcResponseV1Schema.parse(await callPrepared(scope.requesterAccountId, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT,
       { ...request, authorizationToken: cancellationEndpoint.authorizationToken,
         path: `${new URL(cancellationEndpoint.url).pathname}/complete`, httpMethod: 'POST',
         body: { destinationId: scope.destinationId, success: false, error: 'Cancelled by recipient', errorCode: 'cancelled' } }));
@@ -185,35 +189,35 @@ it('serves an approved workspace export through registered prepared RPC phases a
 it('writes and aborts the original prepared import through registered RPC phases', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-prepared-import-rpc-seam-'));
   const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
-  const manager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {} });
-  const registration = registerMachineRpcHandlers({ rpcHandlerManager: manager, handlers: {
-    spawnSession: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'Unavailable in transfer test' }),
-    stopSession: async () => true, requestShutdown() {},
-    preparedMachineTransfer: { request: lifecycle.requestPreparedTransfer },
-  } });
+  const { registration, call: callPrepared } = registerPreparedFilesystemRpc(lifecycle);
   try {
     const scope = { rootPath: directory, requesterAccountId: 'account' };
     const bytes = Buffer.from([0, 255, 128, 10]);
     const prepared = await lifecycle.prepareImportSession({ t: 'session_file_upload_v1', workingDirectory: directory,
-      path: 'received.bin', sizeBytes: bytes.length, overwrite: false }, scope);
-    const chunk = createEncryptedTransferChunkEnvelope({ transferId: prepared.uploadId, sequence: 0,
-      payload: bytes, recipientPublicKeyBase64: prepared.recipientPublicKeyBase64 });
+      path: 'received.bin', sizeBytes: bytes.length, overwrite: false }, scope, undefined, true);
+    const sender = await startFiniteTransfer({
+      context: { homeId: preparedHomeId, accountId: scope.requesterAccountId,
+        grantId: prepared.uploadId, transferId: prepared.uploadId, direction: 'upload' },
+      manifest: { transferId: prepared.uploadId, sizeBytes: bytes.length, totalChunks: 1, manifestHash: createTransferManifestHash(bytes) },
+      recipientPublicKeyBase64: prepared.recipientPublicKeyBase64,
+    });
+    const chunk = { payloadBase64: await sender.sealChunk(0, bytes),
+      encryptedDataKeyEnvelopeBase64: sender.manifest.encryptedDataKeyEnvelopeBase64 };
     const basePath = new URL(prepared.endpointCandidates[0]!.url).pathname;
-    const request = { t: 'prepared_machine_transfer_v1' as const };
-    const written = PreparedTransferRpcResponseV1Schema.parse(await manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
-      { ...request, path: `${basePath}/chunks/0`, httpMethod: 'PUT', body: chunk }));
+    const written = PreparedTransferRpcResponseV1Schema.parse(await callPrepared(scope.requesterAccountId, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
+      { path: `${basePath}/chunks/0`, httpMethod: 'PUT', body: chunk }));
     expect(written.status).toBe(200);
     const settlement = lifecycle.waitForImportTransferSettlement(prepared.uploadId, scope);
-    const finalized = PreparedTransferRpcResponseV1Schema.parse(await manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE,
-      { ...request, path: `${basePath}/finalize`, httpMethod: 'POST' }));
+    const finalized = PreparedTransferRpcResponseV1Schema.parse(await callPrepared(scope.requesterAccountId, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE,
+      { path: `${basePath}/finalize`, httpMethod: 'POST' }));
     expect(finalized.status).toBe(200);
     await expect(settlement).resolves.toMatchObject({ success: true, finalized: { path: 'received.bin' } });
     expect(await readFile(join(directory, 'received.bin'))).toEqual(bytes);
     const cancelled = await lifecycle.prepareImportSession({ t: 'session_file_upload_v1', workingDirectory: directory,
-      path: 'cancelled.bin', sizeBytes: bytes.length, overwrite: false }, scope);
+      path: 'cancelled.bin', sizeBytes: bytes.length, overwrite: false }, scope, undefined, true);
     const cancellationSettlement = lifecycle.waitForImportTransferSettlement(cancelled.uploadId, scope);
-    const aborted = PreparedTransferRpcResponseV1Schema.parse(await manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT,
-      { ...request, path: `${new URL(cancelled.endpointCandidates[0]!.url).pathname}/abort`, httpMethod: 'POST' }));
+    const aborted = PreparedTransferRpcResponseV1Schema.parse(await callPrepared(scope.requesterAccountId, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT,
+      { path: `${new URL(cancelled.endpointCandidates[0]!.url).pathname}/abort`, httpMethod: 'POST' }));
     expect(aborted.status).toBe(200);
     await expect(cancellationSettlement).resolves.toMatchObject({ success: false, errorCode: 'cancelled' });
     await expect(readFile(join(directory, 'cancelled.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
