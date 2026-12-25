@@ -29,6 +29,7 @@ import {
 } from '@/components/capabilities/where/WhereItsOnControl';
 import { useFoundSkillsCache } from '@/sync/domains/skills/useFoundSkills';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PageLeaveActions } from '@/components/ui/layout/PageLeaveActions';
 import { Item } from '@/components/ui/lists/Item';
@@ -381,6 +382,22 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
     },
     [detail],
   );
+
+  if (detail.locked) {
+    return (
+      <ItemList>
+        <PageHeader testID="skill.detail.header" title={t('promptLibrary.skillSection')} />
+        <SurfaceStateCard
+          testID="skill.detail.locked"
+          kind="warning"
+          size="page"
+          title={detail.locked.title}
+          reason={detail.locked.body}
+          action={{ label: t('common.retry'), onPress: detail.retry }}
+        />
+      </ItemList>
+    );
+  }
 
   return (
     <ItemList keyboardShouldPersistTaps="handled">

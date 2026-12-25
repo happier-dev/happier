@@ -24,8 +24,7 @@ import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTyp
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { ArtifactNotFound } from '@/components/artifacts/ArtifactNotFound';
 import { artifactKindLabel } from '@/components/artifacts/artifactKindPresentation';
-import { presentLockedArtifact, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
-import { useArtifactAudienceWake } from '@/components/artifacts/useArtifactAudience';
+import { useLockedArtifact, type LockedArtifact } from '@/components/artifacts/useLockedArtifact';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
@@ -96,7 +95,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   const meta = usePromptLibraryEntryMeta(props.artifactId, { header: documentRef.current?.artifact.header ?? null });
   const [isLoading, setIsLoading] = React.useState<boolean>(Boolean(props.artifactId));
   // A Demo refusal keeps its typed code so the card presents the shared copy.
-  const [loadFailure, setLoadFailure] = React.useState<Readonly<{ code: string | null; locked?: LockedArtifactPresentation }> | null>(null);
+  const [loadFailure, setLoadFailure] = React.useState<Readonly<{ code: string | null; locked?: LockedArtifact }> | null>(null);
   const loadFailed = loadFailure !== null;
   const [notFound, setNotFound] = React.useState(false);
   const [readAttempt, setReadAttempt] = React.useState(0);
@@ -183,19 +182,11 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     loadedArtifactIdRef.current = artifactId;
   }, [applyExternalFolderId, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, setPristineFolderId, setPristineMarkdown, setPristineTagsText, setPristineTitle]);
 
-  // The Home names this document to the person whose key just came; a page waiting for that key then reads again.
-  const wake = useArtifactAudienceWake(targetServerId, props.artifactId);
-  const latestWakeRef = React.useRef(wake);
-  latestWakeRef.current = wake;
-  const readWakeRef = React.useRef(wake);
-  const locked = loadFailure?.locked;
-  React.useEffect(() => {
-    if (locked && wake !== readWakeRef.current) setReadAttempt(attempt => attempt + 1);
-  }, [locked, wake]);
+  const readAgain = React.useCallback(() => setReadAttempt(attempt => attempt + 1), []);
+  const locked = useLockedArtifact({ homeId: targetServerId ?? null, artifactId: props.artifactId, locked: loadFailure?.locked ?? null, readAgain });
 
   React.useEffect(() => {
     let cancelled = false;
-    readWakeRef.current = latestWakeRef.current;
     const controller = new AbortController();
     let context: LazyActionAccountContext | null = null;
     let retirement: Readonly<{ dispose(): void }> | null = null;
@@ -244,7 +235,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         if (!cancelled) {
           const row = readLockedArtifact(error);
           accountRef.current = null; setEditingScope(null);
-          setLoadFailure({ code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null, ...(row ? { locked: presentLockedArtifact(row) } : {}) });
+          setLoadFailure({ code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null, ...(row ? { locked: row } : {}) });
         }
       } finally {
         if (!cancelled) setIsLoading(false);
@@ -483,7 +474,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
           title={locked ? locked.title : t('artifacts.browser.loadFailedTitle')}
           reason={locked ? locked.body : t('artifacts.browser.loadFailedBody')}
           diagnosticCode={loadFailure?.code}
-          action={{ label: t('common.retry'), onPress: () => setReadAttempt(attempt => attempt + 1) }}
+          action={{ label: t('common.retry'), onPress: readAgain }}
         />
       ) : <>
       {conflict ? (

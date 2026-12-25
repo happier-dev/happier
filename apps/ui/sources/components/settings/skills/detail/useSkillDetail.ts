@@ -20,6 +20,8 @@ import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatal
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { HappyError } from '@/utils/errors/errors';
 
+import { useLockedArtifact, type LockedArtifact } from '@/components/artifacts/useLockedArtifact';
+
 import { readSkillText } from './skillFileContent';
 import { readSkillActionRefusal } from '../skillActionResult';
 import { acknowledgeSkillActionResult } from '../add/skillInstall';
@@ -68,9 +70,12 @@ export function useSkillDetail(skillId: string | null) {
       read: SkillReadResultV1 | null;
       status: SkillDetailStatus;
       errorCode: string | null;
+      /** The row that says why, while this Account has no key for a Team's skill. */
+      locked?: LockedArtifact;
     }>
   >({ skillId, read: null, status: 'loading', errorCode: null });
   const [attempt, setAttempt] = React.useState(0);
+  const accountId = library.scope?.accountId ?? null;
   const updateCheckKeys = React.useMemo(() => (skillId ? [skillId] : EMPTY_UPDATE_KEYS), [skillId]);
   const { check, checkNow } = useRegistryUpdateCheck({ scopeKey: JSON.stringify([library.scope, skillId]),
     execute, isCurrent, kind: 'skill', keys: updateCheckKeys, retry: library.retry });
@@ -103,11 +108,15 @@ export function useSkillDetail(skillId: string | null) {
         if (controller.signal.aborted) return;
         const refusal = readSkillActionRefusal(result);
         if (refusal) {
+          const locked = refusal !== 'not_found' && !readRef.current && serverId && accountId
+            ? await readLockedSkill(skillId, { serverId, accountId }, controller.signal) : null;
+          if (controller.signal.aborted) return;
           setState((prev) => ({
             skillId,
             read: prev.skillId === skillId ? prev.read : null,
             status: refusal === 'not_found' ? 'not_found' : 'unavailable',
             errorCode: refusal,
+            ...(locked ? { locked } : {}),
           }));
           return;
         }
@@ -133,12 +142,14 @@ export function useSkillDetail(skillId: string | null) {
       }
     })();
     return () => controller.abort();
-  }, [execute, ready, skillId, readKey]);
+  }, [accountId, execute, ready, readKey, serverId, skillId]);
 
   const retry = React.useCallback(() => {
     library.retry();
     setAttempt((value) => value + 1);
   }, [library]);
+  const locked = useLockedArtifact({ homeId: serverId, artifactId: skillId,
+    locked: state.skillId === skillId && state.read === null ? state.locked ?? null : null, readAgain: retry });
 
   const setHold = React.useCallback((hold: boolean) => {
     holdRef.current = hold;
@@ -268,6 +279,7 @@ export function useSkillDetail(skillId: string | null) {
     read: current.read,
     status: current.status,
     errorCode: current.errorCode,
+    locked,
     folders,
     retry,
     setHold,
@@ -291,6 +303,13 @@ export function useSkillDetail(skillId: string | null) {
 }
 
 export type SkillDetailModel = ReturnType<typeof useSkillDetail>;
+
+/** `skills.read` answers a missing key as any other failure; the item's own read tells them apart. Unanswered, the first failure stands. */
+async function readLockedSkill(skillId: string, scope: Readonly<{ serverId: string; accountId: string }>, signal: AbortSignal): Promise<LockedArtifact | null> {
+    const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const artifact = (await readArtifactViewThroughAction(skillId, scope, signal).catch(() => null))?.artifact;
+    return artifact?.isDecrypted === false ? artifact : null;
+}
 
 function applyChange(read: SkillReadResultV1, change: SkillChange, revision: string): SkillReadResultV1 {
     let files = read.files;

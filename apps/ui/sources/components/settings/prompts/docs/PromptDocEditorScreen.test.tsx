@@ -2,7 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, flushHookEffects, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
-import { createArtifactReadBatchHttpResponse, createPlainArtifactHomeFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainArtifactHomeFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createLockedArtifactHttpHandler } from '@/dev/testkit/harness/lockedArtifactBoundary';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -227,30 +228,14 @@ describe('PromptDocEditorScreen', () => {
   });
 
   it('says a Team document waits for its key, and opens it when the Home says the key has come', async () => {
-    let lockedId: string | null = null;
-    let reads = 0;
+    let locked: ReturnType<typeof createLockedArtifactHttpHandler> | null = null;
     catalog = createPromptLibraryCatalogBoundary();
     fixture = await createPlainArtifactHomeFixture('https://prompt-doc-waiting-for-key.test', {
-      handleRequest: async (path, init) => {
-        const id = lockedId;
-        if (id && path === '/v1/artifacts/read') {
-          const request = JSON.parse(String(init?.body));
-          if (!request.artifactIds.includes(id)) return catalog.handle(path, init);
-          return createArtifactReadBatchHttpResponse(request, artifactId => request.projection === 'headers'
-            ? { artifactId, ok: true, recipientCensus: null, artifact: { id, kind: 'other', kindHint: 'prompt_doc.v2', ownerAccountId: 'manager',
-              access: 'view', encryptionMode: 'e2ee', publicAudience: 'retained', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-              availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } }
-            : { artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false });
-        }
-        if (id && path === `/v1/artifacts/${id}`) {
-          reads += 1;
-          return Response.json({ error: 'artifact_content_unavailable' }, { status: 409 });
-        }
-        return catalog.handle(path, init);
-      },
+      handleRequest: async (path, init) => locked?.handle(path, init) ?? catalog.handle(path, init),
     });
     const id = await createPromptDoc({ title: 'Team instructions', markdown: 'Say hello.' });
-    lockedId = id;
+    locked = createLockedArtifactHttpHandler({ id, kindHint: 'prompt_doc.v2' });
+    const { reads } = locked;
     const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
     await vi.waitFor(() => expect(screen.findByTestId('promptDoc.readFailed')).not.toBeNull());
     expect(screen.getTextContent()).toContain('artifacts.browser.locked.title');
@@ -259,16 +244,16 @@ describe('PromptDocEditorScreen', () => {
     expect(screen.getTextContent()).not.toContain('promptLibrary.untitledPrompt');
     // A change that brings no key reads once more and settles on the same words.
     const change = () => act(async () => publishHomeAccountChange(fixture!.home.id, [id], { changeKinds: ['artifact'] }));
-    const before = reads;
+    const before = reads();
     await change();
-    await vi.waitFor(() => expect(reads).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.title'));
     await flushHookEffects();
-    const settled = reads;
+    const settled = reads();
     await flushHookEffects();
-    expect(reads).toBe(settled);
+    expect(reads()).toBe(settled);
 
-    lockedId = null;
+    locked = null;
     await change();
     await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Team instructions'));
     expect(screen.findByType(MarkdownCodeEditorField).props.value).toBe('Say hello.');

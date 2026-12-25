@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createLockedArtifactHttpHandler } from '@/dev/testkit/harness/lockedArtifactBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import {
@@ -39,6 +40,8 @@ installDisconnectedServerSocketBoundary();
 // Load the real graph after transport installation, during collection rather than the interaction budget.
 const { storage } = await import('@/sync/domains/state/storage');
 const { SkillDetailScreen } = await import('./SkillDetailScreen');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+const { t } = await import('@/text');
 let fixture: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 afterEach(async () => {
   standardCleanup();
@@ -49,6 +52,19 @@ afterEach(async () => {
   await fixture?.dispose();
   fixture = undefined;
 });
+
+async function seedSkill(home: NonNullable<typeof fixture>) {
+  const skillMd = '---\nname: release-notes\ndescription: Draft release notes.\n---\n\n# Release notes\n';
+  const header = PromptBundleArtifactHeaderV1Schema.parse({ v: 1, kind: 'prompt_bundle.v2', title: 'release-notes', bundleSchemaId: 'skills.skill_md_v1' });
+  const body = PromptBundleBodyV1Schema.parse({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
+    { path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(skillMd)) },
+  ] });
+  const seeded = await home.boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+    id: 'release-notes', header: encodePlainArtifactStoredContent(header),
+    body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  }) });
+  expect(seeded?.status).toBe(200);
+}
 
 describe('SkillDetailScreen when the library cannot be read', () => {
   it('leads with the Couldn’t load banner instead of an empty page, and Try again brings the skill back', async () => {
@@ -62,17 +78,8 @@ describe('SkillDetailScreen when the library cannot be read', () => {
         return catalog.handle(path, init);
       },
     });
-    const skillMd = '---\nname: release-notes\ndescription: Draft release notes.\n---\n\n# Release notes\n';
-    const header = PromptBundleArtifactHeaderV1Schema.parse({ v: 1, kind: 'prompt_bundle.v2', title: 'release-notes', bundleSchemaId: 'skills.skill_md_v1' });
-    const body = PromptBundleBodyV1Schema.parse({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
-      { path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(skillMd)) },
-    ] });
     failing = false;
-    const seeded = await fixture.boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
-      id: 'release-notes', header: encodePlainArtifactStoredContent(header),
-      body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-    }) });
-    expect(seeded?.status).toBe(200);
+    await seedSkill(fixture);
     failing = true;
     storage.setState({ isDataReady: true, artifactsLoaded: true });
 
@@ -102,5 +109,37 @@ describe('SkillDetailScreen when the library cannot be read', () => {
       expect(screen.findByTestId('skill.detail.instructions')).toBeTruthy();
     }, { timeout: 20_000 });
     expect(screen.findByTestId('skill.detail.banner')).toBeNull();
+  });
+
+  it('says a Team Skill waits for its key, and opens it when the Home says the key has come', async () => {
+    const catalog = createPromptLibraryCatalogBoundary();
+    let locked: ReturnType<typeof createLockedArtifactHttpHandler> | null = null;
+    fixture = await createPlainArtifactHomeFixture('https://skill-waiting-for-key.test', {
+      serverFeatures: createRootLayoutFeaturesResponse(),
+      handleRequest: async (path, init) => {
+        if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+        return locked?.handle(path, init) ?? catalog.handle(path, init);
+      },
+    });
+    await seedSkill(fixture);
+    locked = createLockedArtifactHttpHandler({ id: 'release-notes', kindHint: 'prompt_bundle.v2' });
+    storage.setState({ isDataReady: true, artifactsLoaded: true });
+
+    const screen = await renderScreen(<SkillDetailScreen skillId="release-notes" />);
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId('skill.detail.locked')).toBeTruthy();
+    }, { timeout: 20_000 });
+    expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.title'));
+    expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.body'));
+    expect(screen.findByTestId('skill.detail.banner')).toBeNull();
+
+    locked = null;
+    await act(async () => publishHomeAccountChange(fixture!.home.id, ['release-notes'], { changeKinds: ['artifact'] }));
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId('skill.detail.instructions')).toBeTruthy();
+    }, { timeout: 20_000 });
+    expect(screen.findByTestId('skill.detail.locked')).toBeNull();
   });
 });
