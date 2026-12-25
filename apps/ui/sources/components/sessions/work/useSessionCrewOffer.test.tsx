@@ -300,7 +300,7 @@ async function serveLead(input: Readonly<{ shown: SessionRolesV1; stored: Sessio
 function StartMenu({ serverId }: Readonly<{ serverId: string }>) {
     const onStart = useStartCrewMember('lead-session', serverId);
     return <SessionAgentsLaunchMenu onAddTrigger={null} onKeepGoing={null} unavailableText="off"
-        crew={onStart ? { title: crew.name, serverId, rows: [builder], onStart } : null}
+        crew={onStart ? { title: crew.name, serverId, sessionAgentId: null, rows: [builder], onStart } : null}
         launcher={{ unavailableReason: 'notEnabled', intents: [], agentIds: [], openConversation: vi.fn(), openRun: vi.fn(), openDetails: vi.fn(),
             openStartDraft: vi.fn(), providerLaunch: null, startBuiltinWorkflow: vi.fn(), startPluginWorkflow: vi.fn(), startWorkflow: vi.fn() }} />;
 }

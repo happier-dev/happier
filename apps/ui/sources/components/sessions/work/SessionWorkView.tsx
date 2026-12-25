@@ -56,6 +56,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useStorage } from '@/sync/domains/state/storage';
 import { sessionNameInCrew } from '@/utils/sessions/sessionCrewNames';
+import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 import { useSessionSelector, useSessionTranscriptLoaded } from '@/sync/store/hooks';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
@@ -422,7 +423,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     );
     const crewOffer = useSessionCrewOffer({
         sessionId: props.sessionId, serverId: sessionServerId, session, roles: hasCrew ? roles : null, presented,
-        title: session ? sessionNameInCrew(session, roles, sessionServerId) : '',
+        title: roles?.startedCrewRow?.title ?? (session ? readSessionOwnTitle(session) : null),
     });
     const roleMenuActions = useSessionWorkMenuActions({
         sessionId: props.sessionId, serverId: sessionServerId, hasReports, crewOffer,
@@ -528,7 +529,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         if (!roles?.crew || rows.length === 0) return null;
         const name = readSourceCrew(roles.crew.source)?.crewName;
         return {
-            rows, serverId: sessionServerId,
+            rows, serverId: sessionServerId, sessionAgentId,
             onStart: rowId => {
                 const row = rows.find(candidate => candidate.rowId === rowId);
                 if (row?.as === 'subagent') openLauncherRun('delegate', { crewRowId: rowId, title: readSessionCrewRowTitleV1(row) });
@@ -537,7 +538,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
             title: name ? t('sessionWork.crewSetup.fromNamed', { name })
                 : t(rows.every(row => row.as === 'subagent') ? 'sessionWork.crewSetup.subagents' : 'sessionWork.crewSetup.crew'),
         };
-    }, [openLauncherRun, roles, sessionServerId, startCrewMember, startableRowsKey]);
+    }, [openLauncherRun, roles, sessionAgentId, sessionServerId, startCrewMember, startableRowsKey]);
     // The person's own list for this Session (plan F11): the row is offered to this Session, never saved to a Crew.
     const crewScope = lifetime?.scope ?? null;
     const usedRoleIdsKey = JSON.stringify(roles?.crew?.rows.flatMap(row => row.roleId ? [row.roleId] : []) ?? []);

@@ -27,7 +27,7 @@ export function CrewRosterList({ crew, titleOf, agentIdForRow, metaOf, density, 
         const agentId = agentIdForRow(row, crewRowStarters(rows, row));
         return <React.Fragment key={row.rowId}>
             <Item testID={testID ? `${testID}.row.${row.rowId}` : undefined} mode="info" showChevron={false} density={density}
-                title={titleOf(row)} titleQualifier={isLead ? t('crews.lead') : row.as === 'subagent' ? t('crews.subagent') : undefined}
+                title={titleOf(row)} titleQualifier={isLead ? t('crews.lead') : row.as === 'subagent' ? t('crews.subagent') : undefined} titleQualifierWhole={isLead}
                 titleMeta={metaOf?.(row)} subtitle={row.job || undefined} subtitleLines={0}
                 treeGuide={inTree ? { continues, last } : undefined}
                 treeHasChildren={(rows.children.get(row.rowId)?.length ?? 0) > 0 || (isLead && members.length > 0)}

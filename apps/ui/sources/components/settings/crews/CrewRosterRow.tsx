@@ -47,7 +47,22 @@ export function crewRoleProblem(row: Pick<CrewRowV1, 'roleId'>, role: RoleCatalo
     if (!row.roleId || rolesStatus !== 'ready') return null;
     return role === undefined ? 'gone' : role.role.enabled ? null : 'off';
 }
+/** That reason in words, on the row it stops; on the lead it stops the whole crew. */
+export function crewRoleProblemText(problem: 'gone' | 'off', role: RoleCatalogEntry | undefined, lead: boolean): string {
+    return problem === 'off' && role ? t(lead ? 'crews.leadRoleOff' : 'crews.memberRoleOff', { name: roleDisplayName(role.role) })
+        : t(lead ? 'crews.leadRoleGone' : 'crews.memberRoleGone');
+}
+/** Why a row's Setup can't run, in words. */
+export function crewSetupProblemText(problem: CrewRowSetupProblem, row: Pick<CrewRowV1, 'setup'>, lead: boolean): string {
+    return problem.kind === 'agentChangesFiles' ? t('errors.rolePolicyUnenforceable')
+        : t(row.setup?.kind === 'crew' ? 'crews.memberCrewGone' : lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: problem.name });
+}
 const roleChoiceId = (id: string) => `role:${id}`;
+/** The Roles a row's menu offers, under where they come from. */
+export function crewRoleChoices(entries: readonly RoleCatalogEntry[], as: CrewRowV1['as']) {
+    return listRolesByOrigin(entries.filter(entry => acceptsCrewRole(entry, as)))
+        .map(({ entry, category }) => ({ id: roleChoiceId(entry.roleId), title: roleDisplayName(entry.role), category, entry }));
+}
 export type CrewRowSetupControl = React.ComponentType<Readonly<{
     row: CrewRowV1; role?: RoleCatalogEntry; scope: ServerAccountScope | null; lead: boolean; hasChildren: boolean;
     /** Its Custom agent is being written; the row then gives it a line of its own. */
@@ -114,7 +129,7 @@ export function CrewRosterRow(props: Readonly<{
     const setup = crewRowSetupLabel(row.setup, crewRowOwnSetupLabel(row, role));
     const [instructionsOpen, setInstructionsOpen] = React.useState(false);
     // What the title alone does not say (lab nested:a): the lead, a subagent among Sessions, a renamed row's Role.
-    const qualifier = [lead ? t('crews.lead') : row.as === 'subagent' && row.parentRowId ? t('crews.subagent') : null,
+    const qualifier = [lead ? title === t('crews.lead') ? null : t('crews.lead') : row.as === 'subagent' && row.parentRowId ? t('crews.subagent') : null,
         !lead && row.label && role && row.label !== roleDisplayName(role.role) ? roleDisplayName(role.role) : null,
     ].filter(Boolean).join(' · ');
     const [addUnder, setAddUnder] = React.useState(false);
@@ -131,19 +146,18 @@ export function CrewRosterRow(props: Readonly<{
     };
 
     const problem = props.roleProblem ? { testID: `${id}.roleProblem`, fix: t('crews.chooseRole'),
-        text: notShared ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared') : props.roleProblem === 'off' && role
-            ? t(lead ? 'crews.leadRoleOff' : 'crews.memberRoleOff', { name: roleDisplayName(role.role) })
-            : t(lead ? 'crews.leadRoleGone' : 'crews.memberRoleGone') }
+        text: notShared ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared') : crewRoleProblemText(props.roleProblem, role, lead) }
         : props.setupProblem ? { testID: `${id}.setupProblem`, fix: t('crews.chooseSetup'),
-            text: props.setupProblem.kind === 'agentChangesFiles' ? t('errors.rolePolicyUnenforceable')
-                : notShared ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared') : t(row.setup?.kind === 'crew' ? 'crews.memberCrewGone' : lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: props.setupProblem.name }) } : null;
+            text: notShared && props.setupProblem.kind === 'gone' ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared')
+                : crewSetupProblemText(props.setupProblem, row, lead) } : null;
     const roleField = open ? <View>
         <Text variant="label">{t('crews.role')}</Text>
         {editable ? <ValueFieldSelect testID={`${id}.role`} label={t('crews.role')} fill
                 items={[{ id: NO_ROLE, title: t('crews.noRole'), disabled: !row.label },
-                    ...listRolesByOrigin(props.roleEntries.filter(entry => acceptsCrewRole(entry, row.as)))
-                        .map(({ entry, category }) => ({ id: roleChoiceId(entry.roleId), title: roleDisplayName(entry.role), category }))]}
-                selectedId={row.roleId ? roleChoiceId(row.roleId) : NO_ROLE} selectedLabel={row.roleId && !role ? title : undefined}
+                    ...crewRoleChoices(props.roleEntries, row.as)]}
+                selectedId={row.roleId ? roleChoiceId(row.roleId) : NO_ROLE}
+                // The field names the Role, never the row that lost it.
+                selectedLabel={row.roleId && !role ? crewRowTitle({ roleId: row.roleId }, role, props.rolesStatus) : undefined}
                 searchPlaceholder={t('roles.rail.searchPlaceholder')}
                 onSelect={key => {
                     const chosen = props.roleEntries.find(entry => roleChoiceId(entry.roleId) === key);
@@ -169,7 +183,7 @@ export function CrewRosterRow(props: Readonly<{
     return <View style={open ? styles.openCard : undefined}>
         <View ref={drag.setHostRef} onLayout={drag.onLayout} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
         <Item testID={id} title={title} subtitle={open ? undefined : row.job || undefined}
-            titleQualifier={qualifier || undefined}
+            titleQualifier={qualifier || undefined} titleQualifierWhole={qualifier === t('crews.lead')}
             // The engine alone says what a Custom agent is.
             titleMeta={joinHappierFacts(props.engineLabel,
                 row.setup && !(row.setup.kind === 'custom' && props.engineLabel) ? setup : null) || undefined}
@@ -215,7 +229,7 @@ export function CrewRosterRow(props: Readonly<{
         <CrewSaveNotice model={model} location={row.rowId} testID={`${id}.failure`} />
         {open ? <View style={[styles.fields, { paddingInlineStart: titleStart }]}>
             <CrewEditField testID={`${id}.label`} label={t('crews.rowName')} value={row.label ?? ''}
-                editable={editable} placeholder={title} onCommit={(value, startedFrom) => {
+                editable={editable} placeholder={props.roleProblem === 'gone' ? undefined : title} onCommit={(value, startedFrom) => {
                     if (value.trim()) setRoleNeedsLabel(false);
                     if (value.trim() || row.roleId) change('label', value.trim() || undefined, startedFrom);
                 }} />
@@ -243,7 +257,7 @@ export function CrewRosterRow(props: Readonly<{
 }
 
 /** Why a row can't start, in one quiet line under its job (lab crewPage:missing), with the way out. */
-function CrewRowProblem({ text, action, testID }: Readonly<{ text: string; action?: Readonly<{ label: string; onPress: () => void }>; testID: string }>) {
+export function CrewRowProblem({ text, action, testID }: Readonly<{ text: string; action?: Readonly<{ label: string; onPress: () => void }>; testID: string }>) {
     const { theme } = useUnistyles();
     return <View testID={testID} role="alert" style={styles.problem}>
         <Icon name="warning-circle" size={16} color={theme.colors.state.attention.foreground} />

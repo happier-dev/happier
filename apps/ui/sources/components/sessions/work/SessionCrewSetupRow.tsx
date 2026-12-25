@@ -10,7 +10,8 @@ import { t } from '@/text';
 import { sessionCrewName } from '@/utils/sessions/sessionCrewNames';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
-function useSessionCrewSourcePresentation(roles: SessionRolesV1 | null, sessionId: string, serverId: string) {
+/** Whose list this Session has, and where it comes from: Info's row and the Agents panel's heading say the same. */
+export function useSessionCrewSourcePresentation(roles: SessionRolesV1 | null, sessionId: string, serverId: string) {
     const source = roles?.crew?.source;
     const crew = sessionCrewName(roles);
     const editSessionId = source?.kind === 'session_edit' && source.sessionId !== sessionId ? source.sessionId : undefined;
@@ -27,19 +28,19 @@ function useSessionCrewSourcePresentation(roles: SessionRolesV1 | null, sessionI
                 ? t('sessionWork.crewSetup.fromNamed', { name: source.name })
                 : t(`sessionWork.crewSetup.origins.${source.kind}`);
     const detail = crew && provenance ? `${crew} · ${provenance}` : crew ?? provenance;
-    return { crew, detail };
+    return { crew, title: t(crew || roles?.crew?.rows.some(row => row.as === 'session') ? 'sessionWork.crewSetup.crew' : 'sessionWork.crewSetup.subagents'), provenance, detail };
 }
 
 export function SessionCrewSetupRow({ session, serverId }: Readonly<{ session: Session; serverId: string }>) {
     const open = useOpenSessionAgents({ target: { sessionId: session.id, serverId } });
     const metadata = readSessionOwnerMetadataView(session);
     const roles = React.useMemo(() => readSessionRolesV1(metadata), [metadata]);
-    const { crew, detail } = useSessionCrewSourcePresentation(roles, session.id, serverId);
+    const { title, detail } = useSessionCrewSourcePresentation(roles, session.id, serverId);
     if (!roles?.crew) return null;
     return (
         <Item
             testID="session-setup-crew"
-            title={t(crew ? 'sessionWork.crewSetup.crew' : 'sessionWork.crewSetup.subagents')}
+            title={title}
             detail={detail}
             icon={<Icon name="users" />}
             onPress={open}

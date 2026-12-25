@@ -346,6 +346,41 @@ describe('Session Role and notes controls', () => {
         expect(savedCrewRows()).toEqual([]);
     });
 
+    it('says on the row, in the Agents panel and in its form, that its Role is gone', async () => {
+        const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
+        const { SessionCrewTree } = await import('../SessionCrewTree');
+        const { projectSessionCrewTree } = await import('../projectSessionCrewTree');
+        const { snapshotSessionRolesAtSpawnV1 } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+        const { Item } = await import('@/components/ui/lists/Item');
+        const { ExpandableItem } = await import('@/components/ui/lists/ExpandableItem');
+        const { WorkSection } = await import('../WorkSection');
+        const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
+        const rows = [
+            { rowId: 'critic', as: 'session' as const, roleId: '5d79f0bd-3aff-4148-a3cd-92ca08ab49fc', label: 'Critic', job: 'Attack the change' },
+            { rowId: 'builder', as: 'session' as const, roleId: 'builder', label: 'Builder', job: 'Build it' },
+        ];
+        const onEditRow = vi.fn();
+        const inner = projectSessionCrewTree({ rows, rowIdByItemKey: new Map(), groups: { needsYou: [], working: [], recent: [], archived: [] } }).roots;
+        const panel = await renderScreen(<SessionCrewTree onEditRow={onEditRow} inner={inner} title="Ship it" sessionId="worker" serverId={scope.serverId}
+            presented reportsRead roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
+            onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+        // The list came from no Crew, so its heading says where it does come from.
+        expect(panel.findAllByType(WorkSection)[0]!.props.count).toBe('sessionWork.crewSetup.origins.account');
+        await act(async () => { panel.findAllByType(ExpandableItem).find(row => row.props.testID === 'session-crew-pending')!.props.onExpandedChange(true); });
+        const row = (rowId: string) => panel.findAllByType(Item).find(item => item.props.testID === `session-crew-pending-row:${rowId}`)!;
+        await vi.waitFor(() => expect(panel.getTextContent()).toContain('crews.memberRoleGone'));
+        expect(row('builder').props.bottomElement).toBeUndefined();
+        await panel.pressByTestIdAsync('session-crew-pending-row:critic.problem.action');
+        expect(onEditRow).toHaveBeenCalledWith(rows[0]);
+        await panel.unmount();
+
+        const form = await renderScreen(<SessionCrewRowSheet sessionId="worker" scope={scope} as="session" row={rows[0]} usedRoleIds={[]}
+            onClose={() => {}} setChrome={() => {}} />);
+        await vi.waitFor(() => expect(form.findByTestId('session-crew-row.roleProblem')).not.toBeNull());
+        // The Role field names the Role, not the row that lost it.
+        expect(declared(form, 'session-crew-row.role', 'selectedLabel')!.props.selectedLabel).toBe('roles.rail.unavailableRole');
+    });
+
     it('does not offer an empty notes form for an unavailable exact-Home Session', async () => {
         const notes = await renderScreen(<SessionNotesSection sessionId="worker" serverId="other-home" />);
         expect(Boolean(notes.findByTestId('session-work-notes.add'))).toBe(false);

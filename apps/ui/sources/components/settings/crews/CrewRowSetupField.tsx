@@ -96,7 +96,7 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
         invalid={setup?.kind === 'preset' && presets.hasCompleteData && !selectedPreset}
         onOpenChange={setOpen}
         keepsOpen={id => id === CREWS_MORE || id === CREWS_RETRY}
-        footer={<ItemAddRow testID={`${testID}.custom.open`} title={t('crews.customAgentAdd')} subtitle={t('crews.customAgentHint')}
+        footer={<ItemAddRow testID={`${testID}.custom.open`} title={t('crews.customAgentAdd')} subtitle={t('crews.customAgentHint')} subtitleLines={0}
             onPress={() => { setOpen(false); onEditingChange(true); }} />}
         onSelect={id => {
             if (id === CREWS_MORE) return void crews.more();

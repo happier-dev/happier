@@ -8,7 +8,8 @@ import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { Modal } from '@/modal';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { CrewEditField } from '@/components/settings/crews/CrewEditField';
-import { acceptsCrewRole } from '@/components/settings/crews/CrewRosterRow';
+import { crewRoleChoices, crewRoleProblem, crewRoleProblemText, CrewRowProblem } from '@/components/settings/crews/CrewRosterRow';
+import { crewRowTitle } from '@/components/settings/crews/crewRowPresentation';
 import { CrewRowSetupField } from '@/components/settings/crews/CrewRowSetupField';
 import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { LaunchProfileSaveNotice } from '@/components/settings/profiles/LaunchProfileSaveNotice';
@@ -51,6 +52,7 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
     useModalCardChrome(props.setChrome, chrome);
 
     const role = catalog.entries.find(entry => entry.roleId === row.roleId);
+    const roleProblem = crewRoleProblem(row, role, catalog.status);
     const change = (next: Partial<CrewRowV1>) => setRow(current => ({ ...current, ...next }));
     const needsName = !row.roleId || (row.roleId !== existing?.roleId && props.usedRoleIds.includes(row.roleId));
     const write = async (result: ReturnType<typeof roleActions.setSessionCrewRow>) => {
@@ -75,12 +77,15 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
             <View>
                 <Text variant="label">{t('crews.role')}</Text>
                 <ValueFieldSelect testID="session-crew-row.role" label={t('crews.role')} fill
-                    items={[...catalog.entries.filter(entry => acceptsCrewRole(entry, as)).map(entry => ({
-                        id: roleChoiceId(entry.roleId), title: roleDisplayName(entry.role), subtitle: describeRolePurpose(entry.role),
-                    })), { id: NO_ROLE, title: t('crews.noRole'), subtitle: t('crews.noRoleHint') }]}
-                    selectedId={row.roleId ? roleChoiceId(row.roleId) : NO_ROLE} selectedLabel={row.roleId && !role ? title : undefined}
+                    items={[{ id: NO_ROLE, title: t('crews.noRole'), subtitle: t('crews.noRoleHint') },
+                        ...crewRoleChoices(catalog.entries, as).map(({ entry, ...choice }) => ({ ...choice, subtitle: describeRolePurpose(entry.role) }))]}
+                    selectedId={row.roleId ? roleChoiceId(row.roleId) : NO_ROLE}
+                    // The field names the Role, never the row that lost it.
+                    selectedLabel={row.roleId && !role ? crewRowTitle({ roleId: row.roleId }, role, catalog.status) : undefined}
+                    invalid={roleProblem !== null}
                     searchPlaceholder={t('roles.rail.searchPlaceholder')}
                     onSelect={id => change({ roleId: catalog.entries.find(entry => roleChoiceId(entry.roleId) === id)?.roleId })} />
+                {roleProblem ? <CrewRowProblem testID="session-crew-row.roleProblem" text={crewRoleProblemText(roleProblem, role, false)} /> : null}
             </View>
             <View>
                 <CrewEditField testID="session-crew-row.name" label={needsName ? t('crews.rowName') : `${t('crews.rowName')} · ${t('crews.optional')}`}
@@ -90,7 +95,7 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
             </View>
             <View>
                 <Text variant="label">{t('crews.setup')}</Text>
-                <CrewRowSetupField row={row} role={role} scope={scope} lead={false} hasChildren={false}
+                <CrewRowSetupField row={row} role={role} scope={scope} lead={false} hasChildren={false} startedBySession
                     editing={customAgent} onEditingChange={setCustomAgent} onSelect={setup => change({ setup })}
                     onSavePreset={async preset => {
                         setPresetRefusal(null);

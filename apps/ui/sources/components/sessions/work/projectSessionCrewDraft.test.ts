@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { CrewArtifactV1Schema } from '@happier-dev/protocol/sessions';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
+import { t } from '@/text';
+
 import { projectSessionCrewDraft } from './projectSessionCrewDraft';
 
 const rows = [
@@ -20,5 +22,13 @@ describe('save a Session branch as a Crew draft', () => {
             lead: { rowId: 'build', as: 'session', label: 'Build', job: 'Implement changes' },
             members: [{ rowId: 'check', as: 'subagent', roleId: 'reviewer', job: 'Review changes' }],
         });
+    });
+
+    it('leaves the Crew without a name when the Session has no title of its own', () => {
+        const { branchRowId: _branch, ...crew } = roles.crew!;
+        const untitled = projectSessionCrewDraft({ title: null, roles: { ...roles, crew }, session: null });
+        expect(untitled).toMatchObject({ name: '', lead: { label: t('crews.lead') } });
+        // A lead with a Role goes by that Role.
+        expect(projectSessionCrewDraft({ title: 'Ship it', roles: { ...roles, crew, roleId: 'orchestrator' }, session: null }).lead).not.toHaveProperty('label');
     });
 });

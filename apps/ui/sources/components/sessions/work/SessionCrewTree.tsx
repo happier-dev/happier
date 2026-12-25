@@ -20,9 +20,12 @@ import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
 import { useSessionRunListAnswered } from '@/hooks/session/useSessionRunningExecutionRuns';
 import type { AgentActivityEntry } from '@/sync/domains/session/agentActivity';
+import { CrewRowProblem } from '@/components/settings/crews/CrewRosterRow';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
+import { useSessionCrewSourcePresentation } from './SessionCrewSetupRow';
+import { useSessionCrewRowProblem } from './useSessionCrewRowProblem';
 import type { SessionCrewTreeRow, SessionCrewTreeStart } from './projectSessionCrewTree';
 import type { WorkItem } from './workProjection';
 import { WorkFlatSheet, WorkSection } from './WorkSection';
@@ -48,6 +51,7 @@ function childPlace(parent: TreePlace, index: number, count: number): TreePlace 
     };
 }
 
+const NO_STARTERS: readonly SessionCrewRowV1[] = [];
 const LEAD_PLACE: TreePlace = { depth: 0, continues: [], last: true };
 
 /** A row's state word in the one work-status tone (amber when it needs you), as every Work row draws it. */
@@ -95,9 +99,10 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
     const started = props.inner.filter(branch => branch.starts.length > 0);
     const pending = useNotStarted(props.inner.filter(branch => branch.starts.length === 0), props);
     const [expanded, setExpanded] = React.useState(true);
+    const { crew, title: listTitle, provenance } = useSessionCrewSourcePresentation(props.roles, props.sessionId, props.serverId);
     return (
-        // Lab agentsPanel:a draws the Crew heading alone; Info says which Crew this is.
-        <WorkSection testID="session-crew-tree" title={t('sessionWork.crewSetup.crew')} count={0}>
+        // Lab agentsPanel:a draws a Crew's heading alone, and Info says which Crew it is; any other list says where it comes from.
+        <WorkSection testID="session-crew-tree" title={listTitle} count={crew ? 0 : provenance ?? 0}>
             <WorkFlatSheet>
             <ExpandableItem
                 testID="session-crew-lead"
@@ -106,7 +111,8 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
                 header={({ headerProps }) => (
                     <Item {...headerProps} title={props.title} titleStyle={styles.name}
                         // A member's own tree starts at that member; only the Session that started the Crew leads it.
-                        titleQualifier={props.roles.crew?.branchRowId === undefined ? t('crews.lead') : undefined}
+                        titleQualifier={props.roles.crew?.branchRowId === undefined && props.title !== t('crews.lead') ? t('crews.lead') : undefined}
+                        titleQualifierWhole
                         treeHasChildren={expanded && started.length > 0}
                         icon={<AgentMarkGlyph agentId={props.leadAgentId ?? null} size={MARK_SIZE} />}
                         subtitle={props.roles.startedCrewRow?.job || undefined} density="compact"
@@ -118,7 +124,7 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
                         place={childPlace(LEAD_PLACE, index, started.length)} />
                 )) : null}
             </ExpandableItem>
-            {pending.length > 0 ? <CrewPendingRows rows={pending} serverId={props.serverId} place={LEAD_PLACE} onEditRow={props.onEditRow} /> : null}
+            {pending.length > 0 ? <CrewPendingRows rows={pending} serverId={props.serverId} place={LEAD_PLACE} sessionAgentId={props.leadAgentId ?? null} onEditRow={props.onEditRow} /> : null}
             {props.footer}
             </WorkFlatSheet>
         </WorkSection>
@@ -135,7 +141,12 @@ function useNotStarted(rows: readonly SessionCrewTreeRow[], address: Readonly<{ 
 }
 
 /** "Writer and Scout haven't started": one sentence at the tree's edge, opening to their rows. */
-function CrewPendingRows({ rows, serverId, place, onEditRow }: Readonly<{ rows: readonly SessionCrewTreeRow[]; serverId: string; place: TreePlace; onEditRow?: EditRow }>) {
+function CrewPendingRows({ rows, starters = NO_STARTERS, onEditRow, ...shared }: Readonly<{
+    rows: readonly SessionCrewTreeRow[]; serverId: string; place: TreePlace; onEditRow?: EditRow;
+    /** The Agent of the Session that starts them, and the rows between it and these, nearest first. */
+    sessionAgentId: string | null; starters?: readonly SessionCrewRowV1[];
+}>) {
+    const { place } = shared;
     const [expanded, setExpanded] = React.useState(false);
     const sentence = t('sessionWork.crewSetup.pending', {
         names: joinList(rows.map(({ row }) => readSessionCrewRowTitleV1(row))),
@@ -151,15 +162,28 @@ function CrewPendingRows({ rows, serverId, place, onEditRow }: Readonly<{ rows: 
                 const own = childPlace(place, index, rows.length);
                 return (
                     <React.Fragment key={row.rowId}>
-                        <Item {...treeRowProps(own)} testID={`session-crew-pending-row:${row.rowId}`} title={readSessionCrewRowTitleV1(row)} titleStyle={styles.name} subtitle={row.job || undefined} density="compact"
-                            icon={<SessionCrewRowMark row={row} serverId={serverId} size={MARK_SIZE} />}
-                            onPress={onEditRow ? () => onEditRow(row) : undefined} />
-                        {children.length > 0 ? <CrewPendingRows rows={children} serverId={serverId} place={childPlace(own, 0, 1)} onEditRow={onEditRow} /> : null}
+                        <CrewPendingRow {...shared} row={row} starters={starters} place={own} onEditRow={onEditRow} />
+                        {children.length > 0 ? <CrewPendingRows {...shared} rows={children} starters={[row, ...starters]} place={childPlace(own, 0, 1)} onEditRow={onEditRow} /> : null}
                     </React.Fragment>
                 );
             }) : null}
         </ExpandableItem>
     );
+}
+
+/** Someone who has not started: what they are for, and why they can't start when their Role or Setup is gone. */
+function CrewPendingRow({ row, starters, serverId, sessionAgentId, place, onEditRow }: Readonly<{
+    row: SessionCrewRowV1; starters: readonly SessionCrewRowV1[]; serverId: string; sessionAgentId: string | null; place: TreePlace; onEditRow?: EditRow;
+}>) {
+    const problem = useSessionCrewRowProblem(row, starters, serverId);
+    const edit = onEditRow ? () => onEditRow(row) : undefined;
+    const testID = `session-crew-pending-row:${row.rowId}`;
+    return <Item {...treeRowProps(place)} testID={testID} title={readSessionCrewRowTitleV1(row)} titleStyle={styles.name} subtitle={row.job || undefined} density="compact"
+        icon={<SessionCrewRowMark row={row} starters={starters} serverId={serverId} sessionAgentId={sessionAgentId} size={MARK_SIZE} />}
+        bottomElement={problem ? <CrewRowProblem testID={`${testID}.problem`} text={problem.text}
+            action={edit ? { label: problem.fix, onPress: edit } : undefined} /> : undefined}
+        bottomElementInset="text" bottomElementOutsidePressable
+        onPress={edit} />;
 }
 
 function CrewBranch(props: CrewTreeControls & Readonly<{
@@ -276,13 +300,13 @@ function CrewBranchActivity(props: Readonly<{
         const authored = node?.row.as === 'subagent' ? node.row : undefined;
         const row = resolveSessionAgentActivityPresentation({ entry, subagent: activity.readSubagentForEntry(entry.id), sessionAgentId: props.agentId });
         return <Item key={entry.id} testID={`session-crew-activity:${entry.id}`} {...treeRowProps(childPlace(props.place, props.before + index, count))}
-            title={authored ? readSessionCrewRowTitleV1(authored) : row.title} titleStyle={styles.name}
+            title={authored ? readSessionCrewRowTitleV1(authored) : row.title} titleStyle={styles.name} titleLines={2}
             icon={<AgentMarkGlyph agentId={row.agentId} iconName={row.iconName} size={MARK_SIZE} />}
             subtitle={authored?.job || joinHappierFacts(...row.facts)}
             rightElement={<StatusWord word={row.attention?.label ?? row.statusLabel} tone={row.statusTone} />}
             density="compact" onPress={row.attention ? undefined : open} />;
     });
-    return <>{rows}{unstarted.length > 0 ? <CrewPendingRows rows={unstarted} serverId={serverId}
+    return <>{rows}{unstarted.length > 0 ? <CrewPendingRows rows={unstarted} serverId={serverId} sessionAgentId={props.agentId}
         place={childPlace(props.place, count - 1, count)} /> : null}</>;
 }
 

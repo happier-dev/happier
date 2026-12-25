@@ -37,6 +37,8 @@ export type SessionCrewLaunchRows = Readonly<{
     title: string;
     rows: readonly SessionCrewRowV1[];
     serverId: string | null;
+    /** The Agent a row runs on when it names none. */
+    sessionAgentId: string | null;
     onStart: (rowId: string) => void;
 }>;
 
@@ -86,7 +88,7 @@ export const SessionAgentsLaunchMenu = React.memo((props: Readonly<{
                 category: crew.title,
                 title: readSessionCrewRowTitleV1(row),
                 subtitle: row.job || undefined,
-                icon: <SessionCrewRowMark row={row} serverId={crew.serverId} size={16} />,
+                icon: <SessionCrewRowMark row={row} serverId={crew.serverId} sessionAgentId={crew.sessionAgentId} size={16} />,
             });
         }
         if (onAddRow) for (const as of ['session', 'subagent'] as const) result.push({

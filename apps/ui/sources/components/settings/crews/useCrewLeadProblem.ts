@@ -1,12 +1,11 @@
 import * as React from 'react';
 
 import type { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
-import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import type { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { t } from '@/text';
 
 import type { CrewSummary } from './crewEditorActions';
-import { crewRoleProblem } from './CrewRosterRow';
+import { crewRoleProblem, crewRoleProblemText } from './CrewRosterRow';
 import { findCrewRowPreset } from './crewRowPresentation';
 
 /**
@@ -20,7 +19,7 @@ export function useCrewLeadProblem({ profiles, hasCompleteData }: Pick<ReturnTyp
         if (!lead) return null;
         const role = lead.roleId ? roles.entries.find(entry => entry.roleId === lead.roleId) : undefined;
         const problem = crewRoleProblem(lead, role, roles.status);
-        if (problem) return problem === 'off' && role ? t('crews.leadRoleOff', { name: roleDisplayName(role.role) }) : t('crews.leadRoleGone');
+        if (problem) return crewRoleProblemText(problem, role, true);
         return lead.setup?.kind === 'preset' && hasCompleteData && !findCrewRowPreset(lead, profiles) ? t('crews.leadPresetMissing') : null;
     }, [hasCompleteData, profiles, roles.entries, roles.status]);
 }

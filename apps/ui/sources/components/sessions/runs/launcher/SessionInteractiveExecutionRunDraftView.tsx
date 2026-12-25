@@ -131,6 +131,7 @@ import {
 } from './executionRunChildChoice';
 import { ExecutionRunExactModelRow } from './ExecutionRunExactModelRow';
 import { SessionCrewRowMark } from '@/components/sessions/agents/launch/SessionCrewRowMark';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { followExecutionRunCrewRowSetup, readExecutionRunCrewRowId, useExecutionRunCrewRow } from './executionRunCrewRow';
 import { describeCrewRowStartRefusal } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { executionRunLauncherDraftKey } from '@/components/sessions/agents/launch/agentStartDrafts';
@@ -462,6 +463,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const crewRowId = readExecutionRunCrewRowId(intent, actionInput);
     const crewRow = useExecutionRunCrewRow({ crewRowId, session, serverId, scope: accountBinding?.scope ?? null,
         sessionAgentTitle: options.initialBackendChoice?.title ?? null });
+    const sessionAgentId = session ? readSessionPresentationAgentId(session) : null;
     const crewRowRefusal = crewRowId && error && typeof error !== 'string' ? describeCrewRowStartRefusal(error.errorCode, error.details) : null;
     // An unconfirmed Start in a Session can be looked up: its Runs show it, and resuming the Session reaches its runner.
     // A Review asked only of people starts no Run, so it keeps the shared sentence.
@@ -1274,7 +1276,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             id: CREW_ROW_SETUP_OPTION_ID, testID: 'contextual-start-agent:crew-row',
             label: crewRow?.setupLabel ?? t('common.default'),
             ...(crewRow?.engineLabel ? { subtitle: crewRow.engineLabel } : {}),
-            icon: crewRow ? <SessionCrewRowMark row={crewRow.row} serverId={serverId} size={16} /> : undefined,
+            icon: crewRow ? <SessionCrewRowMark row={crewRow.row} serverId={serverId} sessionAgentId={sessionAgentId} size={16} /> : undefined,
             onSelect: () => {
                 setError(null);
                 setActionInput(followExecutionRunCrewRowSetup);
@@ -1572,7 +1574,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 <ContextualStartLead testID="execution-run-start-lead"
                     marks={leadAgentIds.length > 0 ? leadAgentIds.slice(0, 3).map((agentId) => (
                         <ExecutionRunAgentMark key={agentId} agentId={agentId} size={28} />
-                    )) : crewRow ? <SessionCrewRowMark row={crewRow.row} serverId={serverId} size={28} tile /> : null}
+                    )) : crewRow ? <SessionCrewRowMark row={crewRow.row} serverId={serverId} sessionAgentId={sessionAgentId} size={28} tile /> : null}
                     title={props.heading ?? (intent ? t(`runPage.launcher.titles.${intent}` as const) : t('agentStart.titles.conversation'))}
                     description={intent === 'review'
                         ? t('runPage.launcher.descriptions.review', { folder: reviewFolder })

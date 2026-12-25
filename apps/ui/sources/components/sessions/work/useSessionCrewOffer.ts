@@ -50,7 +50,8 @@ type Updated = Readonly<{ crewId: string; name: string; roster: string; acknowle
 export function useSessionCrewOffer(input: Readonly<{
     sessionId: string;
     serverId: string | null;
-    title: string;
+    /** The title this Session was given, or null: its first message never names a Crew. */
+    title: string | null;
     session: ExistingSessionAuthoringSnapshotSession | null;
     roles: SessionRolesV1 | null;
     presented: boolean;
