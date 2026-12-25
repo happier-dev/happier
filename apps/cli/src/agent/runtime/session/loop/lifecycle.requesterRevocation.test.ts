@@ -27,7 +27,7 @@ import type { TrackedSession } from '@/daemon/types';
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
-import { createLifecycleParams } from './lifecycle.testkit';
+import { createLifecycleParams, resolveEmptyLifecyclePromptPlan } from './lifecycle.testkit';
 import { runSessionLoopLifecycle } from './lifecycle';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -111,7 +111,7 @@ it.each(['refused reconnect', 'lent sign-in ends in the turn', 'lent sign-in end
     let finished = false;
     const running = runSessionLoopLifecycle({ ...base, session, runtime, hookRuntime: runtime,
         // The native Agent here opens once, without a prompt plan that would open it again.
-        resolveFreshSessionSystemPrompt: async () => '', opts: { ...base.opts, credentials }, runtimeMetadata: { ...base.runtimeMetadata, happyHomeDir: directory },
+        resolveFreshSessionSystemPrompt: resolveEmptyLifecyclePromptPlan, opts: { ...base.opts, credentials }, runtimeMetadata: { ...base.runtimeMetadata, happyHomeDir: directory },
         permissionModeState: { ...base.permissionModeState, messageQueue: queue },
         config: { ...base.config, startRuntimeBeforeFirstPrompt: true },
         deps: { ...base.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources,

@@ -11,7 +11,7 @@ import { resolveAgentCliManagedCommandPathForRuntime, type AgentCliRuntimeDescri
 import {
   accountSettingsParse, PluginManifestV2Schema, ProviderConnectionIdSchema, sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol';
-import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -340,11 +340,11 @@ describe('daemon Agent preconditions', () => {
     if (!piProjection) throw new Error('Pi is absent from the daemon projection');
     const reserved = new Set(piProjection.providerOwnedEnvironmentKeys);
     const draft = { name: 'Pi DeepSeek', description: '', extraEnvironmentVariables: [] };
-    const source = {
+    const source = LaunchProfileV2Schema.parse({
       v: SESSION_PRESET_BODY_VERSION, id: 'pi-deepseek', name: draft.name, extraEnvironmentVariables: [],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
       createdAt: 1, updatedAt: 1,
-    };
+    });
     const saved = buildSlimProfileSave(source, {
       ...draft, envVarRequirements: [{ name: 'DEEPSEEK_API_KEY', kind: 'secret', required: true }],
     }, () => 2, reserved);
@@ -926,7 +926,7 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
       expect(await resolveSpawnChildEnvironment({ ...params, acceptedTeamCredentialBinding: { ...binding,
         slot: { kind: 'connected_service_purpose', purpose: { consumer: { pluginId: 'acme.other', localId: 'other' }, purpose: 'mcp' } },
       } })).toMatchObject({ ok: false, errorCode: 'agent_signed_out' });
-      const metadata = createTestMetadata(buildCommittedLaunchMetadata({ directory: home, options: { directory: home,
+      const metadata = createTestMetadata(buildCommittedLaunchMetadata({ directory: home, options: {
         modelSelection: { v: 1, updatedAt: 10, ref: {
           agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'team-model',
         } }, teamCredentialBindings: [binding],

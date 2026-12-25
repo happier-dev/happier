@@ -1,3 +1,5 @@
+import type { StartSkills } from './startSkills';
+import type { StartSkillV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { FIRST_PARTY_SKILLS_V1, buildFirstPartySkillSeedRuleV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
@@ -814,10 +816,10 @@ describe('runner skill resolution', () => {
   it("keeps the Skills that came by a rule in a Run that chose its own, as on the person's own Machine", async () => {
     const { input, store } = await fixture();
     const { credentials: _credentials, accountSnapshot: _snapshot, operationContext: _context, pluginSkills: _plugins, ...common } = input;
-    const content = (skillId: string) => [skillId, { skillId, files: [{ path: 'SKILL.md', contentKind: 'utf8' as const,
-      contentBase64: Buffer.from(`---\nname: ${skillId}\ndescription: Useful\n---\nPrivate steps`).toString('base64') }] }] as const;
-    const startSkills = { chosen: [{ skillId: 'chosen', name: 'chosen', digest: 'version' }, { skillId: 'by-rule', name: 'by-rule', digest: 'version', rule: true as const },
-      { skillId: 'also-by-rule', name: 'also-by-rule', digest: 'version', rule: true as const }], incomplete: true as const,
+    const content = (skillId: string): [string, StartSkillV1] => [skillId, { skillId, files: [{ path: 'SKILL.md', contentKind: 'utf8',
+      contentBase64: Buffer.from(`---\nname: ${skillId}\ndescription: Useful\n---\nPrivate steps`).toString('base64') }] }];
+    const startSkills: StartSkills = { chosen: [{ skillId: 'chosen', name: 'chosen', digest: 'version' }, { skillId: 'by-rule', name: 'by-rule', digest: 'version', rule: true },
+      { skillId: 'also-by-rule', name: 'also-by-rule', digest: 'version', rule: true }], incomplete: true,
       contents: new Map(['chosen', 'by-rule', 'also-by-rule'].map(content)) };
     const prepare = (forced: Partial<Record<'forceIncludeSkillIds' | 'forceExcludeSkillIds', string[]>> | null, ownerKey = 'session/runs/run') => resolveRunnerSkills({
       ...common, ownerKey, sessionMetadata: null, run: { kind: 'sealed', startSkills },

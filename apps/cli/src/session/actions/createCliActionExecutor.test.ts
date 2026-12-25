@@ -553,7 +553,7 @@ type CliActionExecutorTestOverrides = Partial<Pick<
   Parameters<typeof createCliActionExecutor>[0],
   'happyHomeDir' | 'listContributedActionDefinitions' | 'pluginActionExecutionOwner' | 'rawSession'
   | 'serverIdentityId' | 'externalActionMachineRequestPrivateKey' | 'externalActionMachineInstallationId'
-  | 'token' | 'credentials' | 'workflowRequesterCustody'
+  | 'token' | 'credentials' | 'workflowRequesterCustody' | 'machineActionDirectTargetTransport'
 >>;
 
 const unavailableAutomationNotices = [{ code: 'action_automations_not_checked',
@@ -2137,9 +2137,13 @@ describe('createCliActionExecutor', () => {
       invokeContributedAction: async () => { throw new Error('Native Session start must use its built-in Action owner'); },
     });
 
-    const result = await service.execute('session.spawn_new', createSessionSpawnInput({
+    const result = await service.execute('session.spawn_new', {
+      creationKey: 'create-cli-action-executor-test',
+      executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-1' },
+      directory: { kind: 'path', path: '/repo/current' },
       agentTarget: SESSION_SPAWN_AGENT_TARGETS.claude,
-    })).catch((error: unknown) => error);
+      connectedServices: { v: 2, bindingsByServiceId: {} },
+    }).catch((error: unknown) => error);
 
     expect(localEffects.filter(method => resolveMachineRpcRoutePolicy(method).requesterExecutionIsolationRequired)).toEqual([]);
     if (!granted) {

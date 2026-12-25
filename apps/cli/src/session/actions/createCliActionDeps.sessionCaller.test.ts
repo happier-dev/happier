@@ -187,7 +187,7 @@ describe('daemon Account Action Session caller context', () => {
       if (!settings) throw new Error('Expected the Account settings fixture');
       expect(commitActiveApprovalProfileCatalog({ scopeKey: settings.scopeKey,
         lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog: [] })).toBe(true);
-      const deps = createCliActionDeps({ ...fixture.params, credentials, runtimeActionMachineId: metadata.machineId,
+      const deps = createCliActionDeps({ ...fixture.params, credentials, runtimeActionMachineId: fixture.metadata.machineId,
         serverId: 'home', serverHttpBaseUrl: resolveServerHttpBaseUrl() });
       const approvalArtifacts: ApprovalRequestV2[] = [];
       const sent: string[] = [];
@@ -1449,12 +1449,16 @@ describe('daemon Account Action Session caller context', () => {
     resetActiveAccountSettingsSnapshotForTests();
     const accountId = `guidance-delete-account-${mode}-${actionId}`;
     const contentKey = new Uint8Array(32).fill(17);
-    const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
-      encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: contentKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(contentKey).publicKey } };
+    const encryption: Extract<StoredCredentials['encryption'], { type: 'dataKey' }> | null = mode === 'plain' ? null : {
+      type: 'dataKey', machineKey: contentKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(contentKey).publicKey,
+    };
+    const credentials: StoredCredentials = {
+      token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption,
+    };
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode });
-    const crypto = credentials.encryption ? createAccountScopedCryptoMaterialSnapshotV1({
-      accountEncryptionMode: 'e2ee', material: credentials.encryption,
-      ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}) }) : null;
+    const crypto = encryption ? createAccountScopedCryptoMaterialSnapshotV1({
+      accountEncryptionMode: 'e2ee', material: encryption, dataKeyPublicKey: encryption.publicKey,
+    }) : null;
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
     const scopeKey = resolveAccountSettingsScopeKey(credentials);
