@@ -88,7 +88,7 @@ import { createConnectedAccountPluginHttpPurposeHost } from '@/plugins/runtime/f
 import { createDeferred } from '@/testkit/async/deferred';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { logger } from '@/ui/logger';
-import { ManagedMachineControllerError, ManagedMachineNativeEffectGuardRefusal } from './controllerErrors';
+import { ManagedMachineControllerError, ManagedMachineNativeEffectGuardRefusal, ManagedRetentionWaitSuperseded } from './controllerErrors';
 import { projectActionOperationFailure } from '@/daemon/actionOperations/actionOperationFailure';
 import { withManagedOpaquePresetReview } from './presetHydration';
 
@@ -505,36 +505,43 @@ it('preserves the native pre-handler refusal and submitted custody when refusal 
     });
 });
 
+/** From here on the Home answers for a computer made from a Preset: its rows are structural, and only the context opens it. */
+function madeFromPreset(test: ReturnType<typeof setup>) {
+    const { launch, resource } = test.readMachine();
+    const preset = { id: 'opaque-preset', revision: 1, contentEncryptionMode: 'plain' as const };
+    const content = { t: 'plain' as const, v: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'opaque-preset',
+        // A Preset keeps the chosen connection, not its revision.
+        launch: { ...launch, credentials: launch.credentials?.map(({ purpose, account }) => ({ purpose, account })) },
+        nativeResult: { kind: 'bound', resource } }) };
+    const toStructural = (row: Record<string, unknown>) => {
+        const { launch: _launch, resource: _resource, observation, ...rest } = row as Partial<ReturnType<typeof test.readMachine>>;
+        const { nativeExpiry: _nativeExpiry, ...seen } = observation ?? {};
+        return ManagedOpaquePresetMachineV1Schema.parse({ ...rest, ...(observation ? { observation: seen } : {}), preset });
+    };
+    const home = test.post.getMockImplementation()!;
+    test.post.mockImplementation(async (url, body, config) => {
+        const response = await home(url, body, config) as { status: number; data: unknown };
+        const data = response.data;
+        if (String(url).endsWith('/actions/get')) return { ...response, data: toStructural(data as Record<string, unknown>) };
+        if (!data || typeof data !== 'object' || !('machine' in data) || !data.machine || typeof data.machine !== 'object') return response;
+        const machine = toStructural(data.machine as Record<string, unknown>);
+        const carrier = /\/(admit-control|context)$/.test(String(url)) ? { presetContent: { content, recipients: [] } } : {};
+        return { ...response, data: { ...data, machine, ...carrier } };
+    });
+    // Plain preset custody opens under the custodian Account named by the controller's token.
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    return { toStructural, driverInput: { ...test.driverInput, token, credentials: { token, encryption: null } } };
+}
+
 describe('opaque preset Delete on the controller', () => {
     it('keeps the opened native resource after Home claims the effect and destroys it', async () => {
         // #155 G1 (op 43cd90df): a delegated Team preset row is structural at Home; the controller
         // opens its sealed native identity. Home's submit-intent reply is structural too.
         const test = setup();
-        const { launch, resource, ...plainFields } = test.readMachine();
-        const preset = { id: 'opaque-preset', revision: 1, contentEncryptionMode: 'plain' as const };
-        const content = { t: 'plain' as const, v: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'opaque-preset', launch,
-            nativeResult: { kind: 'bound', resource } }) };
-        const toStructural = (row: Record<string, unknown>) => {
-            const { launch: _launch, resource: _resource, ...rest } = row;
-            return ManagedOpaquePresetMachineV1Schema.parse({ ...rest, preset });
-        };
-        toStructural(plainFields);
-        const home = test.post.getMockImplementation()!;
-        test.post.mockImplementation(async (url, body, config) => {
-            const response = await home(url, body, config) as { status: number; data: unknown };
-            const data = response.data;
-            if (String(url).endsWith('/actions/get')) return { ...response, data: toStructural(data as Record<string, unknown>) };
-            if (!data || typeof data !== 'object' || !('machine' in data) || !data.machine || typeof data.machine !== 'object') return response;
-            const machine = toStructural(data.machine as Record<string, unknown>);
-            const carrier = /\/(admit-control|context)$/.test(String(url)) ? { presetContent: { content, recipients: [] } } : {};
-            return { ...response, data: { ...data, machine, ...carrier } };
-        });
-        // Plain preset custody opens under the custodian Account named by the controller's token.
-        const ownerToken = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-        const driver = createManagedMachineAcquisitionDriver({ ...test.driverInput, token: ownerToken,
-            credentials: { token: ownerToken, encryption: null } });
-        await expect(driver.execute('machines.managed.delete', { homeId: plainFields.homeId, managedId: 'managed', when: 'now',
-            intent: 'delete', expectedRevision: plainFields.intentRevision, reviewedDependencies: true }, test.options))
+        const { homeId, intentRevision } = test.readMachine();
+        const driver = createManagedMachineAcquisitionDriver(madeFromPreset(test).driverInput);
+        await expect(driver.execute('machines.managed.delete', { homeId, managedId: 'managed', when: 'now',
+            intent: 'delete', expectedRevision: intentRevision, reviewedDependencies: true }, test.options))
             .resolves.toMatchObject({ kind: 'accepted', managedId: 'managed' });
         expect(test.effects).toEqual(['destroy']);
     });
@@ -715,7 +722,13 @@ async function e2bComputer(start: number) {
     const minute = 60_000;
     const resource = { sandboxId: 'sandbox-one', managedId: 'managed' };
     const sandbox = { startedAt: start, endAt: start + 60 * minute, state: 'running' as 'running' | 'paused',
-        power: [] as string[], timeouts: [] as number[], refusesConnect: false, onPaused: () => {} };
+        power: [] as string[], timeouts: [] as number[], refusesConnect: false, onPaused: () => {},
+        /** Guest memory and processes outlive the pause; their clock stands still meanwhile, and the wall clock is set again. */
+        asleepMs: 0, wake: () => { startRun(); setEnd({ timeout: 3600 }); } };
+    const startRun = () => {
+        if (sandbox.state === 'paused') sandbox.asleepMs += Date.now() - sandbox.endAt;
+        sandbox.state = 'running'; sandbox.startedAt = Date.now();
+    };
     let ending: ReturnType<typeof setTimeout> | undefined;
     const setEnd = (body: unknown) => {
         const { timeout } = body as { timeout: number };
@@ -732,7 +745,7 @@ async function e2bComputer(start: number) {
         if (path.endsWith('/connect')) {
             sandbox.power.push('connect');
             if (sandbox.refusesConnect) return answer(500);
-            sandbox.state = 'running'; sandbox.startedAt = Date.now(); setEnd(body);
+            startRun(); setEnd(body);
         }
         if (path.endsWith('/timeout')) { if (sandbox.state === 'running') setEnd(body); return answer(204); }
         return answer(200, { sandboxID: resource.sandboxId, templateID: 'base', state: sandbox.state, endAt: new Date(sandbox.endAt).toISOString(),
@@ -819,7 +832,7 @@ describe('an unused computer that E2B puts to sleep', () => {
     /** The computer is connected, and its daemon has not registered what it answers yet. */
     const unregistered = () => new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
     /** E2B counts whole seconds: idle since half a second earlier, it ends that much after the unused time is over. */
-    async function unusedComputer(member: boolean, effect: 'stop' | 'delete' = 'stop', since = start, notReady?: () => Error) {
+    async function unusedComputer(member: boolean, effect: 'stop' | 'delete' = 'stop', since = start, notReady?: () => Error, fromPreset = false) {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         vi.setSystemTime(start);
         const computer = await e2bComputer(start);
@@ -827,7 +840,14 @@ describe('an unused computer that E2B puts to sleep', () => {
         test.setMachine({ retention: { kind: 'unused', afterMs: 6 * minute, effect },
             ...(member ? { enrollmentAccountId: 'member' } : {}) });
         test.setMachine(ManagedMachineV1Schema.parse(test.readMachine()));
-        const guest = { busy: false, since, cut: notReady !== undefined };
+        const guest = { busy: false, cut: notReady !== undefined };
+        // The guest's own daemon says since when nobody uses it.
+        const activity = createManagedActivityInventory({ now: () => Date.now(), runningMs: () => Date.now() - sandbox.asleepMs,
+            producers: [{ subscribe: () => () => {}, read: () => ({ coverage: 'complete',
+                items: guest.busy ? [{ category: 'finite', state: 'active', ownerRef: 'work', attribution: { kind: 'unknown' } }] : [] }) }] });
+        vi.setSystemTime(since);
+        await activity.read();
+        vi.setSystemTime(start);
         const lost = notReady ?? offline;
         const reachable = () => sandbox.state === 'running' && !guest.cut;
         const waiting = new Set<{ resolve(): void; reject(error: unknown): void }>();
@@ -838,8 +858,8 @@ describe('an unused computer that E2B puts to sleep', () => {
         sandbox.onPaused = () => release();
         const read = async (): Promise<ManagedActivityBridgeResultV1> => {
             if (!reachable()) throw lost();
-            return guest.busy ? { kind: 'busy', reasons: ['finite'] }
-                : { kind: 'idle', since: guest.since, evidence: signedIdle(test.readMachine(), guest.since, Date.now()) };
+            const decision = await activity.readDecision();
+            return decision.kind === 'idle' ? { ...decision, evidence: signedIdle(test.readMachine(), decision.since, Date.now()) } : decision;
         };
         const bridge = { read, confirmIdle: read, reopen: async () => undefined,
             waitForChange: (signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -848,15 +868,18 @@ describe('an unused computer that E2B puts to sleep', () => {
                 waiting.add(waiter);
                 signal?.addEventListener('abort', () => { waiting.delete(waiter); reject(signal.reason); }, { once: true });
             }) };
-        const driver = createManagedMachineAcquisitionDriver({ ...test.driverInput, managedGuestActivity: bridge });
+        const preset = fromPreset ? madeFromPreset(test) : undefined;
+        const row = () => preset ? preset.toStructural(test.readMachine()) : test.readMachine();
+        const driver = createManagedMachineAcquisitionDriver({ ...(preset?.driverInput ?? test.driverInput), managedGuestActivity: bridge });
         const actions: unknown[] = [];
         const runtime = createDaemonManagedMachinePolicyRuntime({
-            readCensus: async () => ({ machines: [test.readMachine()], targets: [] }),
+            readCensus: async () => ({ machines: [row()], targets: [] }),
+            onUnavailable: error => { actions.push(error); },
             supportsNativeLifetimeRenewal: async machine => driver.supportsNativeLifetimeRenewal(machine),
             loadMachine: async () => ({ id: 'guest', active: reachable(), daemonState: { status: 'running' } }) as unknown as Machine,
             executePolicy: async request => {
-                const outcome = await driver.executePolicy(test.readMachine(), request.purpose, { ...test.options, signal: request.signal })
-                    .then(() => 'succeeded', error => request.signal.aborted ? 'withdrawn' : `failed: ${error?.code ?? error?.rpcErrorCode ?? error}`);
+                const outcome = await driver.executePolicy(request.machine, request.purpose, { ...test.options, signal: request.signal })
+                    .then(() => 'succeeded', error => request.signal.aborted || error instanceof ManagedRetentionWaitSuperseded ? 'withdrawn' : `failed: ${error?.code ?? error?.rpcErrorCode ?? error}`);
                 actions.push(outcome);
                 return outcome === 'succeeded' ? { ok: true, result: null } : { ok: false, errorCode: outcome, error: outcome };
             },
@@ -865,12 +888,20 @@ describe('an unused computer that E2B puts to sleep', () => {
         await untilTurns(() => sandbox.timeouts.length > 0 || actions.length > 0);
         await settle();
         const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await settle(); };
-        return { ...computer, guest, release, lost, actions, runtime, pass,
+        /** Somebody wants it: a message, a terminal, a new Session, a Run or a press on Start. */
+        const wake = async () => {
+            sandbox.wake();
+            test.setMachine({ observation: { observedAt: Date.now(), availability: 'present', power: 'running', storage: 'retained', nativeExpiry: sandbox.endAt } });
+            await runtime.notifyChanged(); await settle();
+        };
+        return { ...computer, guest, release, lost, actions, runtime, pass, wake,
             dispose: async () => { await runtime.stop(); await computer.dispose(); } };
     }
-    it.each([['its owner', false, start], ['a Team member', true, start], ['a Team member, E2B later than the daemon', true, start - 500]] as const)(
-        'stays asleep and settles once when it belongs to %s', async (_name, member, since) => {
-        const h = await unusedComputer(member, 'stop', since);
+    it.each([['belongs to its owner', false, start, false], ['belongs to a Team member', true, start, false],
+        ['belongs to a Team member, E2B later than the daemon', true, start - 500, false],
+        ['was made from a Preset', false, start, true], ['was made from a Preset for a Team member', true, start, true]] as const)(
+        'stays asleep and settles once when it %s', async (_name, member, since, fromPreset) => {
+        const h = await unusedComputer(member, 'stop', since, undefined, fromPreset);
         try {
             expect(h.sandbox.endAt).toBe(start + 6 * minute);
             await h.pass(6 * minute + since - start);
@@ -880,6 +911,42 @@ describe('an unused computer that E2B puts to sleep', () => {
             expect(h.actions).toEqual(['succeeded']);
             expect(h.sandbox).toMatchObject({ state: 'paused', power: [] });
             expect(h.test.readMachine().observation).toMatchObject({ availability: 'present', power: 'suspended' });
+        } finally { await h.dispose(); }
+    });
+    it.each([['of its own', false], ['made from a Preset', true]] as const)(
+        'gives a computer %s its whole unused time again each time somebody wakes it', async (_name, fromPreset) => {
+        const h = await unusedComputer(true, 'stop', start, undefined, fromPreset);
+        try {
+            for (let round = 0; round < 2; round++) {
+                await h.pass(6 * minute); await h.pass(10 * minute);
+                expect(h.sandbox.state).toBe('paused');
+                await h.wake();
+                expect(h.sandbox).toMatchObject({ state: 'running', endAt: Date.now() + 6 * minute });
+            }
+            await h.pass(5 * minute);
+            expect(h.sandbox.state).toBe('running');
+            await h.pass(2 * minute);
+            expect(h.sandbox).toMatchObject({ state: 'paused', power: [] });
+            expect(h.actions).toEqual(['succeeded', 'succeeded', 'succeeded']);
+        } finally { await h.dispose(); }
+    });
+    it('gives way without a failed action when somebody starts the computer at that moment', async () => {
+        const h = await unusedComputer(true, 'stop', start, undefined, true);
+        try {
+            await h.pass(6 * minute); await h.pass(minute);
+            const home = h.test.post.getMockImplementation()!;
+            h.test.post.mockImplementation(async (url, body, config) => {
+                // The Start is handed to E2B after the daemon has read the computer's row.
+                if (String(url).endsWith('/context')) h.test.setMachine({ submittedNativeEffect: { intentRevision: 1, requestId: 'start',
+                    intent: 'start', controller: h.test.readMachine().controller } });
+                return await home(url, body, config);
+            });
+            await h.wake();
+            expect(h.actions).toEqual(['succeeded', 'withdrawn']);
+            h.test.post.mockImplementation(home);
+            h.test.setMachine({ submittedNativeEffect: undefined });
+            await h.runtime.notifyChanged(); await settle();
+            expect(h.sandbox).toMatchObject({ state: 'running', endAt: Date.now() + 6 * minute });
         } finally { await h.dispose(); }
     });
     it.each([['is still offline', offline], ['has not registered yet', unregistered]] as const)(
@@ -1061,7 +1128,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
         const producer = createLiveWorkProducerGroup(() => [{ read: () => ({ coverage: activityUnknown ? 'unknown' : 'complete',
             items: busy ? [{ category: 'finite', state: 'active', ownerRef: 'work', attribution: { kind: 'unknown' } }] : [] }),
             subscribe: () => () => {} }]);
-        const inventory = createManagedActivityInventory({ producers: [producer] });
+        const inventory = createManagedActivityInventory({ now: () => Date.now(), producers: [producer] });
         const read = vi.fn(async () => {
             if (activityUnavailable) throw new RpcError('Guest activity transport is offline', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
             const decision = await inventory.readDecision();
@@ -1240,7 +1307,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
         const material = createActionOperationStore();
         material.create({ operationId: 'active-work', actionId: 'projects.compute.exec', title: 'Work',
             scope: { accountId: 'owner', machineId: 'guest' }, cancellation: 'supported', inputIdentity: '{}' });
-        const inventory = createManagedActivityInventory({ producers: [{ read: material.readLiveWork, subscribe: material.subscribe }] });
+        const inventory = createManagedActivityInventory({ now: () => Date.now(), producers: [{ read: material.readLiveWork, subscribe: material.subscribe }] });
         const drain = createDaemonAdmissionDrain();
         let observedBusy!: () => void;
         const busy = new Promise<void>(resolve => { observedBusy = resolve; });
@@ -1302,7 +1369,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
         test.setMachine({ desiredWhen: 'after-idle' });
         const cancellation = new AbortController();
         const drain = createDaemonAdmissionDrain();
-        const inventory = createManagedActivityInventory({ producers: [{
+        const inventory = createManagedActivityInventory({ now: () => Date.now(), producers: [{
             read: () => ({ coverage: 'complete', items: [] }), subscribe: () => () => {},
         }] });
         const machineAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'guest',
@@ -2864,7 +2931,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
         const sessions = createSessionLiveWorkProducer({ readSessions: () => [], readActivity: async () => {
             throw new Error('An inactive retained Session has no local runner to query');
         } });
-        const inventory = createManagedActivityInventory({ producers: [sessions, guestWork] });
+        const inventory = createManagedActivityInventory({ now: () => Date.now(), producers: [sessions, guestWork] });
         const handlers = new Map<string, RpcHandler<unknown, unknown>>();
         const context: RpcHandlerContext = { signal: new AbortController().signal,
             machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'guest',
@@ -3187,7 +3254,7 @@ describe('managed native intent through the accepted Action', () => {
             submittedNativeEffect: { intentRevision: machine.intentRevision, requestId: 'manual-control', intent, controller: machine.controller } });
         const result = await test.driver.executePolicy(test.readMachine(), { kind: 'retention' }, test.options).catch((error: unknown) => error);
         expect(test.post.mock.calls.filter(([url]) => String(url).endsWith('/prepare-policy'))).toHaveLength(0);
-        expect(result).toMatchObject({ code: 'admission_unavailable' });
+        expect(result).toMatchObject({ code: 'intent_changed' });
         expect(test.effects).toEqual([]);
         expect(test.readActivity).not.toHaveBeenCalled();
     });
@@ -3196,7 +3263,7 @@ describe('managed native intent through the accepted Action', () => {
         test.setMachine({ desired: intent, retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' } });
         const result = await test.driver.executePolicy(test.readMachine(), { kind: 'retention' }, test.options).catch((error: unknown) => error);
         expect(test.post.mock.calls.filter(([url]) => String(url).endsWith('/prepare-policy'))).toHaveLength(0);
-        expect(result).toMatchObject({ code: 'admission_unavailable' });
+        expect(result).toMatchObject({ code: 'intent_changed' });
         expect(test.effects).toEqual([]);
         expect(test.readActivity).not.toHaveBeenCalled();
     });
@@ -3205,7 +3272,7 @@ describe('managed native intent through the accepted Action', () => {
         const scope = { effect: 'delete' as const, source: { kind: 'session' as const, sessionId: 'birth' } };
         test.setMachine({ desired: 'stop', retention: { kind: 'unused', effect: 'delete', afterMs }, creationScopeRetention: scope });
         await expect(test.driver.executePolicy(test.readMachine(), { kind: 'retention' }, test.options))
-            .rejects.toMatchObject({ code: 'admission_unavailable' });
+            .rejects.toMatchObject({ code: 'intent_changed' });
         expect(test.effects).toEqual([]);
         expect(test.readActivity).not.toHaveBeenCalled();
         test.setMachine({ creationScopeRetention: { ...scope, endedAt: Date.now() } });
@@ -3233,7 +3300,7 @@ describe('managed native intent through the accepted Action', () => {
     it.each(['ordinary', 'bound-live', 'bound-delay'] as const)(
         'refuses unenrolled unused retention without an ended immediate Session scope before opening its activity socket (%s)', async kind => {
         const test = setup();
-        test.setMachine({ enrolledMachineId: undefined,
+        test.setMachine({ enrolledMachineId: undefined, desired: 'start',
             retention: { kind: 'unused', afterMs: kind === 'bound-live' ? 0 : 60_000, effect: 'delete' },
             ...(kind === 'ordinary' ? {} : { acquisitionMode: 'resource-bound', creationScopeRetention: {
                 effect: 'delete', source: { kind: 'session', sessionId: 'source-session' },

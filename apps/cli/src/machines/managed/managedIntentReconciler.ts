@@ -211,9 +211,8 @@ export async function prepareManagedRetentionPolicy(params: Readonly<{
     const { machine, structuralMachine, input, options, purpose } = params;
     if (machine.retention.kind === 'until-delete' && !params.renew) throw new ManagedMachineControllerError('intent_changed');
     const continuesRetention = hasSubmittedManagedRetentionEffect(machine, options.retentionContinuationRequestId);
-    if (!canPrepareManagedRetentionPolicy(machine, options.retentionContinuationRequestId)) {
-        throw new ManagedMachineControllerError('admission_unavailable');
-    }
+    // Somebody started, stopped or deletes it since the scheduler read its row. Their change goes first and is followed by a new look.
+    if (!canPrepareManagedRetentionPolicy(machine, options.retentionContinuationRequestId)) throw new ManagedRetentionWaitSuperseded();
     if (purpose.evidence || continuesRetention) return { purpose };
     if (hasEndedBoundSessionDeletion(machine)) return { purpose };
     if (machine.retention.kind === 'unused' && !machine.enrolledMachineId) {

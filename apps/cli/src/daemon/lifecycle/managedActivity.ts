@@ -231,6 +231,11 @@ export function sameActivityDecision(
         && previous.reasons.every((reason, index) => reason === next.reasons[index]);
 }
 
+/** The two clocks are read one after the other. A provider's shortest pause seen was 1.8 s. */
+const CLOCK_READING_TOLERANCE_MS = 1_000;
+/** A computer's quartz is off by up to about 100 millionths, and not every system corrects the process clock for it. */
+const CLOCK_DRIFT = 100 / 1_000_000;
+
 /**
  * Passive publications refresh only their emitting owner. Peer projections stay
  * in this inventory lifetime; explicit confirmations still read every live owner.
@@ -238,8 +243,11 @@ export function sameActivityDecision(
 export function createManagedActivityInventory(params: Readonly<{
     producers: readonly LiveWorkProducerV1[];
     now?: () => number;
+    /** Stands still while the computer sleeps, unlike the wall clock. */
+    runningMs?: () => number;
 }>): ManagedActivityInventory {
     const now = params.now ?? Date.now;
+    const runningMs = params.runningMs ?? params.now ?? (() => performance.now());
     const listeners = new Set<(decision: ActivityDecisionV1) => void>();
     const factListeners = new Set<(facts: LiveWorkInventoryV1) => void>();
     const changeListeners = new Set<(changes: ManagedActivityChanges) => void>();
@@ -248,6 +256,7 @@ export function createManagedActivityInventory(params: Readonly<{
     };
     let publishedFacts: Omit<LiveWorkInventoryV1, 'idleSince'> | undefined;
     let idleSince: number | undefined;
+    let idleSinceRunningMs = 0;
     let priorDecision: ActivityDecisionV1 | undefined;
     let loggedUnknownSources = '';
     let disposed = false;
@@ -314,7 +323,12 @@ export function createManagedActivityInventory(params: Readonly<{
             const settled = coverage === 'complete' && items.every(item => item.state === 'settled');
             // All applicable asynchronous owners must have proved absence before
             // starting the interval; a slow read cannot backdate an idle proof.
-            idleSince = settled ? idleSince ?? now() : undefined;
+            // A provider's pause keeps this process and its idle anchor. Whoever woke the computer wants it, so its
+            // unused time starts anew from here, not from before the pause.
+            const ranMs = runningMs() - idleSinceRunningMs;
+            const slept = idleSince !== undefined && now() - idleSince - ranMs > CLOCK_READING_TOLERANCE_MS + ranMs * CLOCK_DRIFT;
+            if (!settled) idleSince = undefined;
+            else if (idleSince === undefined || slept) { idleSince = now(); idleSinceRunningMs = runningMs(); }
             const inventory: LiveWorkInventoryV1 = { items, coverage, ...(idleSince === undefined ? {} : { idleSince }) };
             const decision = projectManagedActivityDecision(inventory);
             const factsChanged = (factListeners.size > 0 || changeListeners.size > 0)

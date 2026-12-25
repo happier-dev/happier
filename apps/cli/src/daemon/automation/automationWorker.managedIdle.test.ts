@@ -110,7 +110,7 @@ async function harness(withSession = false, failedInitialAssignments = false, in
         readActivity: () => requestSessionInputLiveWork({ callRpc: async () =>
             (await fetch(`${origin}/session/activity`)).json() }) });
     const operations = createActionOperationStore();
-    const inventory = createManagedActivityInventory({ producers: [sessions, automation,
+    const inventory = createManagedActivityInventory({ now: () => Date.now(), producers: [sessions, automation,
         { read: operations.readLiveWork, subscribe: operations.subscribe }] });
     const publications: unknown[] = [];
     const unsubscribe = inventory.subscribe(decision => { publications.push(decision); });

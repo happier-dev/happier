@@ -88,6 +88,25 @@ describe('managed activity inventory', () => {
             expect(inventory.getCurrentDecision()).toEqual({ kind: 'idle', since: 30 });
         } finally { inventory.dispose(); }
     });
+    it('counts a computer as unused anew once it has slept, and not for a small difference of its clocks', async () => {
+        const owner = producer();
+        // Seen at E2B: during a pause of 1,523 s the process clock stood still, and the wall clock was right again afterwards.
+        let wall = 1_000_000, running = 5_000;
+        const pass = (ms: number) => { wall += ms; running += ms; };
+        const inventory = createManagedActivityInventory({ producers: [owner.source], now: () => wall, runningMs: () => running });
+        try {
+            const first = wall;
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: first });
+            pass(300_000); wall += 40;
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: first });
+            wall += 1_523_000;
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: wall });
+            const woken = wall;
+            // Unused for a week on a computer whose process clock is never corrected: still one unused time, or it would never end.
+            pass(7 * 86_400_000); wall += 5_000;
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: woken });
+        } finally { inventory.dispose(); }
+    });
     it('keeps a settled minute silent through real operation metadata and Session observations without missing same-turn work', async () => {
         let now = 100;
         const scope = { accountId: 'owner', machineId: 'machine' };

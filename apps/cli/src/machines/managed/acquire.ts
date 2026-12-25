@@ -1957,7 +1957,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 const recoveryBaseOptions = { ...options, requestId: retained.requestId,
                     ...(options.policyPurpose ? { policyMachine: retained.machine } : {}) };
                 const opaqueMachine = hydrator.structural(retained.machine);
-                const recoveryOptions = isManagedOpaquePresetMachineV1(opaqueMachine)
+                // The daemon looks after the computer by itself here: no person's Action whose review the look could carry.
+                const recoveryOptions = isManagedOpaquePresetMachineV1(opaqueMachine) && !options.policyPurpose
                     ? withManagedOpaquePresetReview(recoveryBaseOptions, { machine: retained.machine, opaqueMachine,
                         // Custody binds to the signed root this Inspect or retry runs
                         // under; Home's retained row request stays the currentness key.
