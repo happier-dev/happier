@@ -4043,6 +4043,11 @@ function deferActionPort<T>(create: () => T): () => T {
         return { type: 'retry_scheduled' };
       }
       if (!target) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      if (pending.pendingDeliveryStatus === 'blocked') {
+        // A start leaves a blocked message blocked. This takes the block off and asks for no second start.
+        await sync.updatePendingRequestedAction(sessionId, localId, { v: 1, kind: 'send_now' }, {
+          serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, resumeWhenAvailable: false, signal: context.signal });
+      }
       const resumed = await resumeAccountSession({ account: accountContext, session, machineTarget: target,
         actionRequestId: localId, heldOriginalQueuedAt: pending.createdAt, signal: context.signal,
       });

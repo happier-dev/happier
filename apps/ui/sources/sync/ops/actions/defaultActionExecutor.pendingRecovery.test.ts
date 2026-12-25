@@ -219,7 +219,10 @@ describe('registered UI Pending recovery Action delivery', () => {
         { stopAt: 10, shared: true, expected: { ok: false, errorCode: 'forbidden' } },
         { stopAt: 10, shared: false, ask: true, expected: { ok: true, result: { type: 'retry_scheduled' } } },
         { stopAt: 30, shared: false, ask: true, expected: { ok: false, errorCode: 'held_by_person' } },
-    ])('delivers the stale-Team held original for Stop $stopAt, shared Session $shared and Ask $ask', async ({ stopAt, shared, ask, expected }) => {
+        { stopAt: 10, shared: false, blocked: 'changed', expected: { ok: true, result: { type: 'retry_scheduled' } } },
+        { stopAt: 30, shared: false, blocked: 'changed', expected: { ok: false, errorCode: 'held_by_person' } },
+        { stopAt: 10, shared: false, blocked: 'refused', expected: { ok: false } },
+    ])('delivers the stale-Team held original for Stop $stopAt, shared Session $shared, Ask $ask and blocked message $blocked', async ({ stopAt, shared, ask, blocked, expected }) => {
         const serverIdentityId = 'srv_held_delivery';
         const serverId = await homes.addHome({ name: 'Held Delivery', serverUrl: 'https://held-delivery.test',
             serverIdentityId, accountId: 'pending-owner', currentAccount: true, active: false });
@@ -244,7 +247,15 @@ describe('registered UI Pending recovery Action delivery', () => {
         homes.answer(serverId, 'GET /v2/sessions/session', { body: createPlainSessionByIdResponseFixture(session) });
         storage.getState().upsertPendingMessage('session', { id: 'pending-row', localId: 'held-original', text: 'Retain this input',
             source: 'server_pending', deliveryStatus: 'accepted', pendingOutboxScope: { serverId: serverIdentityId, accountId: 'pending-owner' },
+            ...(blocked ? { pendingDeliveryStatus: 'blocked' as const, pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance' as const } : {}),
             createdAt: 20, updatedAt: 25, rawRecord: { role: 'user', content: { type: 'text', text: 'Retain this input' }, meta: {} } });
+        // The Home takes the block off with this change; a start alone leaves the message blocked.
+        const changes: unknown[] = [];
+        homes.answer(serverId, 'PATCH /v2/sessions/session/pending/held-original/action', { select: body => {
+            changes.push({ body, startsBefore: homes.requestsFor('/v1/actions/session.open').length });
+            return blocked === 'refused' ? { status: 409, body: { error: 'action-conflict' } }
+                : { body: { didUpdate: true, requestedAction: { v: 1, kind: 'send_now' } } };
+        } });
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId: 'session.open', machineId: 'pending-machine', tokenEpoch: 0,
             custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
@@ -291,8 +302,9 @@ describe('registered UI Pending recovery Action delivery', () => {
         } else {
             expect(result, result.ok ? undefined : result.errorCode).toMatchObject(expected);
         }
-        expect(homes.requestsFor('/v1/actions/session.open')).toHaveLength(shared ? 0 : 1);
-        expect(homes.requests.filter(request => request.method !== 'GET' && request.path.includes('/pending'))).toHaveLength(0);
+        expect(homes.requestsFor('/v1/actions/session.open')).toHaveLength(shared || blocked === 'refused' ? 0 : 1);
+        expect(changes).toEqual(blocked ? [{ body: { requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: false }, startsBefore: 0 }] : []);
+        expect(homes.requests.filter(request => request.method !== 'GET' && request.path.includes('/pending'))).toHaveLength(blocked ? 1 : 0);
     });
 
     it.each(actionIds)('executes %s at the captured background Home with its declared UI confirmation policy', async actionId => {
