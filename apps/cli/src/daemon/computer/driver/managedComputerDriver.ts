@@ -105,6 +105,9 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
   // Retain only action-binding facts, never duplicate the native PNG store.
   let captureBinding: Readonly<{ captureId: string; target: ComputerTargetV1; geometry: ComputerCaptureGeometryV1;
     elementTokens: ReadonlyMap<string, string>; nativeScale?: number }> | undefined;
+  // Cua 0.86 reads the size without a picture through the desktop state; earlier releases have a tool of its own.
+  const readScreenSize = () => native.offers('get_screen_size') ? native.call('get_screen_size', {})
+    : native.call('get_desktop_state', { metadata_only: 'display' });
   const assertTarget = (target: ComputerTargetV1): ComputerTargetV1 => {
     if (target.displayId !== params.displayId) throw new ComputerDriverError('target_mismatch');
     if (target.kind === 'window' && typeof target.windowId !== 'number') throw new ComputerDriverError('target_unsupported');
@@ -243,7 +246,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
         if (grant !== 'granted') return { status: 'failed', code: grant === 'denied' ? 'input_permission_denied' : 'input_permission_unknown' };
       }
       if (observation && target.kind === 'display' && operation.kind !== 'element') {
-        const current = await native.call('get_screen_size', {});
+        const current = await readScreenSize();
         if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
         if (current.isError) return { status: 'failed', code: nativeRefusalCode(current) };
         const size = screenSizeSchema.safeParse(current.structuredContent);
@@ -392,7 +395,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
         target: { kind: 'window' as const, displayId: params.displayId, pid: window.pid, windowId: window.window_id }, title: window.title,
         ...(window.app_name?.trim() && !PROGRAM_FILE_NAME.test(window.app_name.trim()) ? { appName: window.app_name.trim() } : {}),
       }]);
-      const screen = await native.call('get_screen_size', {});
+      const screen = await readScreenSize();
       const size = screenSizeSchema.safeParse(screen.structuredContent);
       if (!screen.isError && size.success) {
         const label = 'primary';

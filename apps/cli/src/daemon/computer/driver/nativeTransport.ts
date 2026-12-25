@@ -138,6 +138,7 @@ export async function openNativeComputerTransport(executablePath: string, displa
   } finally { context?.signal?.removeEventListener('abort', cancelInitialization); }
   return {
     unavailable: () => unavailable,
+    offers: (name: string): boolean => advertisedTools.has(name),
     quarantine: lostConnection,
     async call(name: string, args: Record<string, unknown>): Promise<NativeToolResult> {
       if (!advertisedTools.has(name)) {

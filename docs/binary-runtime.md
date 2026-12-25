@@ -1042,7 +1042,8 @@ escalation is performed.
 On a Wayland desktop, the default connection is the daemon's inherited socket,
 ahead of its XWayland connection. Explicit X11 targets remain exact. The driver
 lists only native pid/window identities it can enumerate; it offers a desktop
-only when its native `get_screen_size` supplies valid geometry. In Cua 0.37.0
+only when its native size read supplies valid geometry: `get_screen_size`, or from
+0.86 on `get_desktop_state` with `metadata_only: "display"`. In Cua 0.37.0
 that content-free Wayland desktop metadata is Hyprland-specific. Other compositor
 window paths may be available, but a working screenshot alone does not establish
 desktop selection or safe input coordinates. When no target can be enumerated,

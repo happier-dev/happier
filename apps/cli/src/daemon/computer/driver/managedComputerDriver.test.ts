@@ -155,6 +155,28 @@ describe('native primary-display and macOS contract', () => {
     } finally { await routes.dispose(); }
   });
 
+  it('offers and works the whole screen with a driver that reads its size through the desktop state', async () => {
+    const display = { kind: 'display', displayId: ':73' } as const;
+    const { tools } = await native.list();
+    native.list.mockResolvedValue({ tools: tools.filter((tool: { name: string }) => tool.name !== 'get_screen_size') });
+    let width = 200;
+    native.call.mockImplementation(async ({ name, arguments: args }) => name === 'list_windows' ? { structuredContent: { windows: [] } }
+      : name === 'get_desktop_state' ? args.metadata_only === 'display'
+        ? { structuredContent: { width, height: 100, scale_factor: 1 } } : desktopResult()
+        : name === 'check_permissions' ? { structuredContent: { x11: true, xsend_event: true } }
+          : { structuredContent: { effect: 'unverifiable' } });
+    const driver = await createManagedComputerDriver({ displayId: ':73', executablePath: '/managed/native-driver' });
+    try {
+      expect(await driver.listTargets()).toEqual([expect.objectContaining({ target: display, width: 200, height: 100 })]);
+      const capture = await driver.capture(display);
+      expect(await driver.input(display, capture.captureId, { kind: 'click', x: 50, y: 25 })).toEqual({ status: 'dispatched' });
+      const resized = await driver.capture(display);
+      width = 400;
+      expect(await driver.input(display, resized.captureId, { kind: 'click', x: 50, y: 25 }))
+        .toEqual({ status: 'failed', code: 'stale_capture' });
+    } finally { await driver.close(); }
+  });
+
   it('uses a one-shot native desktop capture and refuses replay and changed geometry', async () => {
     const display = { kind: 'display', displayId: ':73' } as const;
     let width = 200;

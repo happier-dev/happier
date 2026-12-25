@@ -10064,7 +10064,7 @@ desktops remain independent; wire target identities are unchanged.
 Window listing reports the pinned driver's app display name. Present-user listing may
 also include a Session-free PNG thumbnail; agent listing never captures or returns preview
 pixels. The development driver also lists the native logical primary desktop when
-`get_screen_size` returns validated dimensions, reporting `displays: { status: 'available' }`.
+the driver's size read returns validated dimensions, reporting `displays: { status: 'available' }`.
 This is not a physical-monitor catalog: the pinned native driver supplies no additional display
 identities or negative-origin display geometry. An unavailable producer retains
 `display_enumeration_unsupported`. Enumeration never selects a source. Whole-desktop
