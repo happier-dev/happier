@@ -19967,8 +19967,15 @@ describe('startDaemonSessionControlRuntime', () => {
             }),
         ]);
         applyCommittedGeneration.mockClear();
+        fetchSessionByIdCompatMock.mockClear();
         registerLateRuntime();
         await new Promise((resolve) => setImmediate(resolve));
+        expect(applyCommittedGeneration).not.toHaveBeenCalled();
+        // The Session's own runtime reads its Session right away and ends with the current credential; the Run below must not read.
+        expect(fetchSessionByIdCompatMock).toHaveBeenCalled();
+        await vi.waitFor(() => {
+            expect(connectedServiceRuntimeRegistry.getBySessionId(sessionId)?.activeBindings[0]?.credentialRevision).toBe('csr_bbbbbbbbbbbbbbbbbbbbbb');
+        });
         expect(applyCommittedGeneration).not.toHaveBeenCalled();
 
         // Input is only released, never held: this daemon can't know of a hold an earlier one left behind.
@@ -19977,7 +19984,7 @@ describe('startDaemonSessionControlRuntime', () => {
             .every(([request]) => (request.request as { action?: unknown }).action === 'clear')).toBe(true);
 
         applyCommittedGeneration.mockClear();
-        const parentSessionMetadataRead = vi.spyOn(axios, 'get').mockClear();
+        fetchSessionByIdCompatMock.mockClear();
         connectedServiceRuntimeRegistry.registerRunTarget({
             runKey: 'run-late-current-truth',
             pid,
@@ -20010,9 +20017,8 @@ describe('startDaemonSessionControlRuntime', () => {
         // A run may retain its parent sessionId for lifecycle display, but that does not grant the
         // run permission to read or consume the parent's provider-adoption metadata. Its only live
         // current-generation authority is the exact run-key pre-effect admission fence.
-        expect(parentSessionMetadataRead).not.toHaveBeenCalled();
+        expect(fetchSessionByIdCompatMock).not.toHaveBeenCalled();
         expect(applyCommittedGeneration).not.toHaveBeenCalled();
-        parentSessionMetadataRead.mockRestore();
 
         await runtime.stopControlServer();
     });
