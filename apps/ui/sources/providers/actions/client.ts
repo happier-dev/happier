@@ -98,7 +98,9 @@ function actionFailure(result: ActionExecuteFailure): unknown {
 // UI callers supply schema inputs; the Action executor owns parsing and branded output.
 type ProviderActionInput<Id extends keyof typeof PROVIDER_ACTION_INPUT_SCHEMAS_V1> = z.input<(typeof PROVIDER_ACTION_INPUT_SCHEMAS_V1)[Id]>;
 type ProviderDescribeOutput = z.output<(typeof outputs)['providers.connections.describe']>;
-export type ProviderConnectionActionInputV1 = ProviderActionInput<(typeof PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1)[keyof typeof PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1]>;
+/** The App picks the Action by its operation, so the operation stays named where the Action itself has a default for it. */
+type WithOperation<T> = T extends { action?: infer TOperation } ? T & Readonly<{ action: Exclude<TOperation, undefined> }> : never;
+export type ProviderConnectionActionInputV1 = WithOperation<ProviderActionInput<(typeof PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1)[keyof typeof PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1]>>;
 export type ProviderModelSettingsActionInputV1 = ProviderActionInput<(typeof PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1)[keyof typeof PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1]>;
 
 export function runProviderBatch(params: InvocationScope & Readonly<{ input: z.input<typeof ProviderBatchRequestV1Schema> }>,

@@ -8,7 +8,7 @@ import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { storage } from '@/sync/domains/state/storage';
 import { applyTeamCredentialResourceCatalog, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
-import { teamCredentialResourceFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamCredentialCatalogEntryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { t } from '@/text';
 
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
@@ -75,8 +75,7 @@ describe('useNewSessionBackgroundLaunchStatus', () => {
   ])('names %s when their computer could not open it', async (_case, resourceId, text) => {
     const scope = { serverId: 'home-1', accountId: 'member-1' };
     applyTeamCredentialResourceCatalog({ scope, address: { serverId: scope.serverId, teamId: 'team-1' }, observedAt: 1,
-      resources: [{ ...teamCredentialResourceFixture(), id: 'resource-1', teamId: 'team-1', sourceOwnerDisplayName: 'Ada',
-        providerModels: [], connectedServiceSelections: [] }] });
+      resources: [{ ...teamCredentialCatalogEntryFixture({ id: 'resource-1', displayName: 'Shared model' }), sourceOwnerDisplayName: 'Ada' }] });
     storage.setState({
       settingsScope: scope,
       sessions: { ...storage.getState().sessions, s1: createSessionFixture({ id: 's1', active: false,

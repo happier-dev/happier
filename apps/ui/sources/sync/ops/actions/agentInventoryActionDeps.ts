@@ -398,7 +398,7 @@ export async function listSpawnConnectedServicesInContext(account: import('./act
             const service = parseQualifiedPluginContributionKey(serviceKey);
             return service ? resolveQualifiedConnectedServiceRegistryDisplayName(getConnectedServiceRegistrySnapshot(), service, t) : serviceKey;
         } });
-    const nameByValue = new Map(connectedAccounts.flatMap(({ ref }) => {
+    const nameByValue = new Map<string, string>(connectedAccounts.flatMap(({ ref }) => {
         const name = names.get(connectedEntitySubjectKeyV1({ kind: 'account', account: ref }));
         return name ? [[`${buildQualifiedPluginContributionKey(ref.service)}:profile:${ref.accountId}`, name.inlineLabel ?? name.primaryLabel] as const] : [];
     }));
