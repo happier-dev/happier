@@ -44,7 +44,7 @@ it.each(['guest', 'guest-provider-target', 'guest-run-provider-target', 'guest-r
   await writeStoredCredentialsForServerId(h.requester.bootstrap.attribution.serverId, kind === 'owner' ? guest : custodian);
   const remoteSessionId = '33333333-3333-3333-3333-333333333333';
   const configDir = join(h.cwd, 'requester-claude');
-  vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+  vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
   const projectId = '-project';
   const nativePath = join(configDir, 'projects', projectId, `${remoteSessionId}.jsonl`);
   await mkdir(join(configDir, 'projects', projectId), { recursive: true });
