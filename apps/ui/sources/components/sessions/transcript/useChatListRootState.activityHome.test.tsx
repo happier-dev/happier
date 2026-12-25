@@ -1,12 +1,19 @@
+import { createHash } from 'node:crypto';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, createMachineFixture, renderScreen, renderHook, act } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveExternalSessionOperationOriginAvailability } from '@/components/sessions/external/progress/externalSessionOperationProgressPresentation';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -36,14 +43,23 @@ function RootActivity(props: Readonly<{ session: Session }>) {
 describe('transcript root activity Home', () => {
     it('keeps whole-message Actions current through raw generation-only arrivals and refuses actual retirement', async () => {
         const http = createHomeHubArtifactHttpBoundary('transcript-action-account');
+        let executions = 0;
+        const signedAction = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://transcript-action-noise.test',
+            serverIdentityId: 'srv_transcript_action', accountId: 'transcript-action-account', machineId: 'machine-1',
+            actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'optional',
+            execute: () => { executions++; return { reviewed: true }; } });
         const account = await restoreServerAccountForTest({ serverUrl: 'https://transcript-action-noise.test',
-            accountId: 'transcript-action-account', request: http.request,
+            serverIdentityId: 'srv_transcript_action', accountId: 'transcript-action-account',
+            credentials: { token: createAccountTokenForTests('transcript-action-account', { currentAccount: true }) },
+            request: async (url, init) => (new URL(String(url)).pathname === '/v1/machines' ? null
+                : await signedAction.handle(new URL(String(url)), init)) ?? await http.request(url, init),
             configureSocket: configureConnectedServerSocketBoundary });
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
         const { createPluginContributedActionController } = await import('@/components/plugins/actions/pluginContributedActionController');
         const lifetime = captureActiveServerAccountScopeLifetime();
         expect(lifetime?.isCurrent()).toBe(true);
+        const serverId = lifetime!.scope.serverId;
         let projection = PluginProjectionV2Schema.parse({ v: 2, generation: 7,
             installedPackagesById: { 'acme.transcript': { id: 'acme.transcript', displayName: 'Transcript', enabled: true,
                 source: { kind: 'local', locator: '/plugins/transcript' } } },
@@ -54,29 +70,29 @@ describe('transcript root activity Home', () => {
         });
         let delaySchemas = false;
         let settleSchemas: ((value: unknown) => void) | undefined;
-        let executions = 0;
         daemon.reply.mockImplementation(async (request: Readonly<{ method: string }>) => {
-            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection };
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection,
+                projectionDigest: createHash('sha256').update(JSON.stringify(projection)).digest('hex') };
             if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
                 if (delaySchemas) return await new Promise(resolve => { settleSchemas = resolve; });
                 return { ok: true, inputSchema: {} };
             }
-            if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
-                executions++;
-                return { ok: true, result: { reviewed: true } };
-            }
             throw new Error(`Unexpected transcript daemon request: ${request.method}`);
         });
-        const session = createSessionFixture({ id: 'transcript-action-session', serverId: account.home.id, active: true });
-        const machine = createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now() });
-        storage.getState().applyMachines([machine], true, { sourceServerId: account.home.id });
+        const session = createSessionFixture({ id: 'transcript-action-session', serverId: serverId, active: true });
+        const machine = createHydratedPlainMachineFixture({ id: 'machine-1', accountId: 'transcript-action-account', machine: { activeAt: Date.now() } });
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        // The Machine has announced itself, so its plugins can answer.
+        observeMachinePresenceForTest({ serverId: serverId, accountId: 'transcript-action-account' }, [machine.id]);
         storage.getState().applySessions([session]);
-        const read = () => loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: machine.id, serverId: account.home.id,
+        const read = () => loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: machine.id, serverId: serverId,
             accountLifetime: lifetime, reuseFreshReady: false });
         const initial = await read();
+        // The Machine says its catalog changed; every mounted reader then asks again.
+        const announce = () => { publishMachineContributionRegistryProjectionInvalidation({ machineId: machine.id, serverId }, 'refresh'); return read(); };
         expect(initial).toMatchObject({ kind: 'ready' });
         const hook = await renderHook(() => useChatListRootState({ session, sessionSurfaceKey: session.id }), {
-            wrapper: ({ children }) => <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={account.home.id} navigation="none">
+            wrapper: ({ children }) => <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId} navigation="none">
                 <PluginContextualResourceStoreProvider>{children}</PluginContextualResourceStoreProvider>
             </AppSessionTranscriptSourceProvider>,
         });
@@ -95,7 +111,7 @@ describe('transcript root activity Home', () => {
             for (let generation = 8; generation < 11; generation++) {
                 projection = PluginProjectionV2Schema.parse({ ...projection, generation });
                 let next!: Awaited<ReturnType<typeof read>>;
-                await act(async () => { next = await read(); });
+                await act(async () => { next = await announce(); });
                 if (initial?.kind !== 'ready' || next?.kind !== 'ready') throw new Error('Expected current projection publication');
                 expect(next.inputs.pluginProjectionV2?.generation).toBe(generation);
                 expect(next.inputs.pluginUiProjection).toBe(initial.inputs.pluginUiProjection);
@@ -119,8 +135,8 @@ describe('transcript root activity Home', () => {
             projection = PluginProjectionV2Schema.parse({ ...projection, actionsById: {
                 'acme.transcript/review': { ...projection.actionsById['acme.transcript/review'], occurrenceId: 'transcript-replacement' },
             } });
-            await act(async () => { await read(); });
-            expect(presentation.form.isRetired()).toBe(true);
+            await act(async () => { await announce(); });
+            await vi.waitFor(() => expect(presentation.form.isRetired()).toBe(true));
             expect(hook.getCurrent().pluginMessageActionHost).not.toBe(host);
             expect(original.host.isActionCurrent?.({ pluginId: 'acme.transcript', localId: 'review' })).toBe(false);
             settleSchemas!({ ok: true, inputSchema: {} });
@@ -130,12 +146,12 @@ describe('transcript root activity Home', () => {
             projection = PluginProjectionV2Schema.parse({ ...projection, installedPackagesById: {
                 'acme.transcript': { ...projection.installedPackagesById['acme.transcript'], enabled: false },
             } });
-            await act(async () => { await read(); });
+            await act(async () => { await announce(); });
             expect(controller.isReferenceAvailable({ pluginId: 'acme.transcript', localId: 'review' })).toBe(false);
             projection = PluginProjectionV2Schema.parse({ ...projection, installedPackagesById: {
                 'acme.transcript': { ...projection.installedPackagesById['acme.transcript'], enabled: true },
             } });
-            await act(async () => { await read(); });
+            await act(async () => { await announce(); });
             expect(controller.isReferenceAvailable({ pluginId: 'acme.transcript', localId: 'review' })).toBe(true);
             await act(async () => { await account.dispose(); });
             expect(original.host.accountLifetime?.isCurrent()).toBe(false);
@@ -185,7 +201,7 @@ describe('transcript root activity Home', () => {
         } finally { await hook.unmount(); await account.dispose(); }
     });
 
-    it('keeps a retained operation origin unknown until its exact Home observes Machine presence again', async () => {
+    it('keeps a retained operation origin\'s last known answer until its exact Home observes Machine presence again', async () => {
         const account = await restoreServerAccountForTest({ serverUrl: 'https://operation-presence.test', accountId: 'operation-account' });
         const now = Date.now();
         const machine = createMachineFixture({ id: 'machine-1', active: true, activeAt: now });
@@ -209,7 +225,8 @@ describe('transcript root activity Home', () => {
         try {
             expect(origin()).toBe('online');
             await act(async () => withdrawMachinePresenceForScope({ serverId: account.home.id, accountId: 'operation-account' }));
-            expect(origin()).toBe('unknown');
+            // Losing the connection says nothing new about the Machine: the last known answer stays.
+            expect(origin()).toBe('online');
             vi.useFakeTimers({ toFake: ['Date'] });
             vi.setSystemTime(now + 120_001);
             await act(async () => {
