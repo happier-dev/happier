@@ -23,6 +23,7 @@ import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@h
 import { inTx } from '@/storage/inTx';
 import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { updateMachineRegistration } from '../../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
@@ -249,6 +250,7 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
             const features = registerAccountHomeHttp(app, { accountId: recipient.id, serverId: 'srv_publication', settings,
                 actionHttpBodyAlreadyEnabled: true });
             artifactsRoutes(app);
+            machinesRoutes(app);
             sessionRoutes(app);
             registerReviewCommentRoutes(app);
             app.get(ACCOUNT_SECURITY_PATH_V1, async () => AccountSecurityGetResponseV1Schema.parse({ v: 1,
