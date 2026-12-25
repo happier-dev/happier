@@ -42,7 +42,7 @@ import {
 // the resolved identity to its Describe reply. Backend authors use the SCM
 // operation environment. Preserve all other Protocol fields and loose keys.
 type WithoutRequesterGitIdentity<T> = {
-    [Key in keyof T as Exclude<Key, 'gitIdentity'>]: T[Key];
+    [Key in keyof T as Exclude<Key, 'gitIdentity' | 'gitIdentityOfTurn'>]: T[Key];
 };
 
 import * as rootScm from './index.js';
