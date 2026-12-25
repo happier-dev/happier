@@ -21,7 +21,7 @@ export async function selectOutsideReplyText(localId: string, readPage: (cursor:
     for (const item of [...page.items].reverse()) {
       const said = decodeTranscriptBody(item.raw);
       if (said?.semanticRole === 'user') {
-        if (said.text.includes(localId)) return answer;
+        if (said.text?.includes(localId)) return answer;
         // What came after this message belongs to it, not to an earlier one.
         answer = null;
       } else if (said?.semanticRole === 'assistant' && said.text && !said.sidechainId) {

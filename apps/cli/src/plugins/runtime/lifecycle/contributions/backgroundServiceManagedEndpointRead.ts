@@ -26,6 +26,16 @@ export type OpenBackgroundServiceManagedEndpointRead = (request: Readonly<{
 
 type HostInput = Parameters<AgentExternalSessionsManagedEndpointReadHost>[0];
 
+async function readAllBytes(body: NonNullable<AgentExternalSessionsManagedEndpointReadResponse['body']>): Promise<Uint8Array> {
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    for (;;) {
+        const next = await reader.read();
+        if (next.done) return new Uint8Array(Buffer.concat(chunks));
+        chunks.push(next.value);
+    }
+}
+
 /** Daemon side: one binding of the Agent's own endpoint, held for one operation of the child. */
 export async function openBackgroundServiceManagedEndpointRead(
     host: AgentExternalSessionsManagedEndpointReadHost,
@@ -39,7 +49,7 @@ export async function openBackgroundServiceManagedEndpointRead(
             async read(request) {
                 const { ok, status, statusText, headers, body } = await read(request);
                 return { ok, status, statusText, headers: { ...headers },
-                    body: body ? new Uint8Array(await new Response(body).arrayBuffer()) : null };
+                    body: body ? await readAllBytes(body) : null };
             },
             dispose,
         };

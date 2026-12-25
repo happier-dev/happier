@@ -97,7 +97,8 @@ function levelStore<T extends LevelStore>(request: Readonly<{ storage: T | undef
     return request.storage;
 }
 function chosenLevel(value: unknown): DatabaseAgentAccessV1 | undefined {
-    return DatabaseAgentAccessV1Schema.safeParse(value).data;
+    const level = DatabaseAgentAccessV1Schema.safeParse(value);
+    return level.success ? level.data : undefined;
 }
 async function readChosenLevel(request: Request, target: DatabaseWorktreeTargetV1): Promise<DatabaseAgentAccessV1 | undefined> {
     return chosenLevel(await levelStore(request).get(worktreeAccessKey(target), { signal: request.signal }));

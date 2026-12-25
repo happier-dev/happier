@@ -163,15 +163,6 @@ function restoreServices(input: NativeRestoreServiceInput) {
     };
 }
 
-/** Native destination observation precedes backup credential acquisition. */
-type DatabaseObservation = Readonly<{ operationId: string; environmentId: string; revision: number }>;
-type PostgresTarget = Pick<DeploymentRestoreDatabaseDestinationV1, 'service' | 'adapter' | 'database'>;
-type SqliteTarget = Pick<DeploymentRestoreSqliteDestinationV1, 'service' | 'adapter' | 'path'>;
-type MongoTarget = Pick<DeploymentRestoreMongoDestinationV1, 'service' | 'adapter' | 'database'>;
-export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: PostgresTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1>;
-export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: SqliteTarget }>): Promise<DeploymentRestoreSqliteDestinationV1>;
-export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: MongoTarget }>): Promise<DeploymentRestoreMongoDestinationV1>;
-export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1>;
 /** Whether somebody put anything into the database: relations, functions, types or large
  * objects made after initdb (their oids start at 16384) that no extension brought along. */
 const POSTGRES_HAS_CONTENT_SQL = `SELECT ${[
@@ -182,6 +173,15 @@ const POSTGRES_HAS_CONTENT_SQL = `SELECT ${[
     + ` AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.${catalog}'::regclass`
     + " AND d.objid = o.oid AND d.deptype = 'e'))").join(' OR ')} OR EXISTS (SELECT 1 FROM pg_catalog.pg_largeobject_metadata)`;
 
+/** Native destination observation precedes backup credential acquisition. */
+type DatabaseObservation = Readonly<{ operationId: string; environmentId: string; revision: number }>;
+type PostgresTarget = Pick<DeploymentRestoreDatabaseDestinationV1, 'service' | 'adapter' | 'database'>;
+type SqliteTarget = Pick<DeploymentRestoreSqliteDestinationV1, 'service' | 'adapter' | 'path'>;
+type MongoTarget = Pick<DeploymentRestoreMongoDestinationV1, 'service' | 'adapter' | 'database'>;
+export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: PostgresTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1>;
+export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: SqliteTarget }>): Promise<DeploymentRestoreSqliteDestinationV1>;
+export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: MongoTarget }>): Promise<DeploymentRestoreMongoDestinationV1>;
+export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1>;
 export async function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput,
     capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1> {
     const services = restoreServices(input);
