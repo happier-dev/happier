@@ -404,8 +404,12 @@ export type ResolvedCliEngineRegistry = Readonly<{
         options?: import('@/agent/executionRuns/profiles/intentRegistry').ExecutionRunProfileCatalogOptions,
     ): Promise<import('@/agent/executionRuns/profiles/intentRegistry').ExecutionRunProfileContributionCatalog>;
     resolveForBackendId(backendId: string): Promise<EngineAdapterResolution | null>;
-    /** Contribution-addressed resolution preserves the exact configured instance. */
-    resolveForAgentTarget(target: import('@happier-dev/protocol/agents/executionTargetV1').AgentExecutionTargetV1): Promise<EngineAdapterResolution | null>;
+    /**
+     * Contribution-addressed resolution preserves the exact configured instance. A person's own Agent is read from
+     * `definitionAccount`, or from the Account signed in here when none is named.
+     */
+    resolveForAgentTarget(target: import('@happier-dev/protocol/agents/executionTargetV1').AgentExecutionTargetV1,
+        definitionAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1): Promise<EngineAdapterResolution | null>;
     resolveExecutionSurfaces(backendId?: string | null): Promise<BackendExecutionSurfaces>;
 }>;
 

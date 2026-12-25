@@ -11,6 +11,7 @@ import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol';
 import { retainExecutionRunState, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { registerOwnPresets } from './testkit/presetHome';
 import { runRequesterAttributionCase } from './testkit/admittedSessionRun.composed';
@@ -28,8 +29,19 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
   let encrypted = false;
   await runRequesterAttributionCase('protected child', false, { parentRuntime: true, computerOwnerAccountId, agentNativeHome: true,
     runtimePluginIds: ['happier.agent.custom-acp'],
-    acpCatalog: () => AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'their-agent', name: 'their-agent', title: 'My Agent',
-      launch: { kind: 'command', command: process.execPath, args: ['-v'] }, env: {}, createdAt: 1, updatedAt: 1,
+    acpCatalog: directory => AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'their-agent', name: 'their-agent', title: 'My Agent',
+      launch: { kind: 'command', command: process.execPath, args: [writeAcpTestAgentScript({ dir: directory, fileName: 'their-agent.mjs', source: `
+        import { createInterface } from 'node:readline';
+        for await (const line of createInterface({ input: process.stdin })) {
+          const request = JSON.parse(line);
+          if (request.id === undefined) continue;
+          const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+          if (request.method === 'session/prompt') send({ method: 'session/update', params: { sessionId: 'their-agent', update: {
+            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"summary":"Looked at it.","deliverables":[]}' } } } });
+          send({ id: request.id, result: request.method === 'initialize'
+            ? { protocolVersion: 1, authMethods: [] } : request.method === 'session/new' ? { sessionId: 'their-agent' }
+            : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} });
+        }` })] }, env: {}, createdAt: 1, updatedAt: 1,
       capabilities: { supportsLoadSession: false, supportsModes: 'no', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] }),
     // The Home confirms a signed start only for the guest it lets use this computer.
     registerHomeRoutes: routes => {
@@ -88,13 +100,17 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
       failureCause: { errorCode: 'target_not_local' } });
     expect(await start('review.start', { accountId: 'stranger' })).toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false,
       failureCause: { phase: 'rpc.admission.requester_account_preparation' } });
+    const settle = async (started: unknown, state: object) => {
+      if (!started || typeof started !== 'object' || !('runId' in started)) throw new Error(JSON.stringify(started));
+      await vi.waitFor(async () => expect(await readRetainedExecutionRunRecord(String(started.runId))).toMatchObject({ state }), { timeout: 20_000 });
+    };
+    // An Agent the guest set up themselves works here as it does on their own computer.
+    await settle(await start('subagents.delegate.start', { ownAgent: 'their-agent' }), { status: 'succeeded' });
     encrypted = true;
     expect(await start('subagents.delegate.start')).toMatchObject(started);
     // The list of Agents the guest set up stays encrypted here, so the Run ends with a reason of its own.
-    const ownAgent = await start('subagents.delegate.start', { ownAgent: 'their-agent' });
-    if (!('runId' in ownAgent)) throw new Error(JSON.stringify(ownAgent));
-    await vi.waitFor(async () => expect(await readRetainedExecutionRunRecord(String(ownAgent.runId))).toMatchObject({ state: {
-      status: 'failed', error: { code: 'own_agent_unavailable_on_machine', inputDispatch: 'not_attempted' } } }), { timeout: 20_000 });
+    await settle(await start('subagents.delegate.start', { ownAgent: 'their-agent' }), {
+      status: 'failed', error: { code: 'own_agent_unavailable_on_machine', inputDispatch: 'not_attempted' } });
   } });
 });
 

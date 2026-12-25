@@ -14,6 +14,7 @@ import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorres
 import { createSpawnConnectedServicesTeamResourceCatalogResolver,
   requireSessionSpawnConnectedServicesPurposeCatalog, withSessionSpawnConnectedServicesDefaultContext } from '@/session/services/spawnConnectedServicesDefaults';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import type { ExecutionRunManagerStartParams } from './executionRunTypes';
 import { createExecutionRunCodedError } from './errors';
 import { resolveScopedSessionCredentialRefusal } from '@/daemon/spawn/scopedSessionLaunch';
@@ -110,7 +111,10 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
     if (operationContext?.settingsWithheld && host.engineRegistry
       && !(resolved.connectedServices && hasConnectedExecutionRunBinding(resolved.connectedServices))) {
       const { contributions } = host.engineRegistry;
-      const refusal = await resolveScopedSessionCredentialRefusal({ agentId,
+      // An Agent the person set up themselves is addressed by its own id; its declaration is the shared one.
+      const declaredAgentId = readAgentRoutingIdForContributionIdentity(
+        indexAgentRoutingIdsByContributionIdentity([...contributions.agentDefinitionsById.values()]), agentTarget.identity) ?? agentId;
+      const refusal = await resolveScopedSessionCredentialRefusal({ agentId: declaredAgentId,
         registry: { contributes: contributions, acquireAgentCatalogEntry: async id => contributions.agentDefinitionsById.get(id)?.catalogEntry ?? null },
         connectedServices: undefined, teamCredentialBindings: undefined, environmentVariables: {},
         suppliedProvider: model?.teamCredentialModel !== undefined, grantedSecrets: params.secretReferenceOverlay, startsSession: true });

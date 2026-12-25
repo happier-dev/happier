@@ -144,14 +144,16 @@ export async function resolveCliEngineRegistry(
                 await runtimeRegistryHandle.release();
             }
         },
-        async resolveForAgentTarget(target: AgentExecutionTargetV1): Promise<EngineAdapterResolution | null> {
+        async resolveForAgentTarget(target: AgentExecutionTargetV1,
+            definitionAccount = params?.savedSecretOperationContext): Promise<EngineAdapterResolution | null> {
             const agentTarget = AgentExecutionTargetV1Schema.parse(target);
             const routingId = readAgentRoutingIdForContributionIdentity(agentRoutingIds, agentTarget.identity);
             if (!routingId) return null;
             const backendId = resolveEngineBackendIdForCatalogAgent(contributions, routingId);
-            return backendId ? await this.resolveForBackendId(backendId, agentTarget) : null;
+            return backendId ? await this.resolveForBackendId(backendId, agentTarget, definitionAccount) : null;
         },
-        async resolveForBackendId(backendId: string, agentTarget = params?.agentTarget): Promise<EngineAdapterResolution | null> {
+        async resolveForBackendId(backendId: string, agentTarget = params?.agentTarget,
+            definitionAccount = params?.savedSecretOperationContext): Promise<EngineAdapterResolution | null> {
             if (agentTarget) {
                 const routingId = readAgentRoutingIdForContributionIdentity(agentRoutingIds, agentTarget.identity);
                 const targetBackendId = routingId
@@ -246,7 +248,7 @@ export async function resolveCliEngineRegistry(
                         backendId,
                         agentTarget,
                         startupRuntimeDescriptorV1: params?.startupRuntimeDescriptorV1,
-                        savedSecretOperationContext: params?.savedSecretOperationContext,
+                        savedSecretOperationContext: definitionAccount,
                         suppliedAcpDefinition: params?.suppliedAcpDefinition,
                         contributions: resolutionContributions,
                         runtimeRegistry,

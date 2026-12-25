@@ -8,6 +8,7 @@ import type { AgentId } from '@happier-dev/agents';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2, writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { AcpCatalogUnavailableError } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, PluginContributionIdentityV1, TeamCredentialProviderModelSelectionV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 
 import type {
@@ -223,14 +224,22 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 providerLaunch: opts.providerLaunch });
             const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => T | Promise<T>) =>
                 traceRunPreparationPhase(opts.runId, phase, signal, work);
-            const engineResolution = await trace('engine_resolution', () => opts.engineRegistry
-                ? opts.agentTarget
-                    ? opts.engineRegistry.resolveForAgentTarget(opts.agentTarget)
-                    : opts.engineRegistry.resolveForBackendId(opts.backendId)
-                : resolveBackendEngineAdapterResolution(opts.backendId, {
+            const resolveEngine = (backendId: string, agentTarget?: AgentExecutionTargetV1) => {
+                // Another person's own Agent comes from their Account. The same id in the computer owner's list is a different program.
+                const forAnotherPerson = opts.scope === 'detached' && opts.launchAuthority === 'requester';
+                const definitionAccount = forAnotherPerson ? opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined : undefined;
+                if (forAnotherPerson && agentTarget?.definitionId && !definitionAccount) {
+                    throw new AcpCatalogUnavailableError('encryption-material-unavailable');
+                }
+                if (!opts.engineRegistry) return resolveBackendEngineAdapterResolution(backendId, {
                     happyHomeDir: opts.happyHomeDir ?? configuration.happyHomeDir,
-                    ...(opts.agentTarget ? { agentTarget: opts.agentTarget } : {}),
-                }));
+                    ...(agentTarget ? { agentTarget } : {}),
+                    ...(definitionAccount ? { savedSecretOperationContext: definitionAccount } : {}),
+                });
+                return agentTarget ? opts.engineRegistry.resolveForAgentTarget(agentTarget, definitionAccount)
+                    : opts.engineRegistry.resolveForBackendId(backendId);
+            };
+            const engineResolution = await trace('engine_resolution', () => resolveEngine(opts.backendId, opts.agentTarget));
             if (engineResolution) {
                 throwIfPluginRuntimeStartBlocked(engineResolution);
             }
@@ -238,11 +247,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 throw new Error(`Unsupported execution-run backend: ${opts.backendId}`);
             }
             const credentialResolution = opts.runnerAgentTarget
-                ? await (opts.engineRegistry
-                    ? opts.engineRegistry.resolveForAgentTarget(opts.runnerAgentTarget)
-                    : resolveBackendEngineAdapterResolution(resolveExecutionRunRuntimeBackendId(opts.runnerAgentTarget), {
-                        happyHomeDir: opts.happyHomeDir ?? configuration.happyHomeDir, agentTarget: opts.runnerAgentTarget,
-                    }))
+                ? await resolveEngine(resolveExecutionRunRuntimeBackendId(opts.runnerAgentTarget), opts.runnerAgentTarget)
                 : engineResolution;
             if (!credentialResolution) throw new Error('Unsupported execution-run runner Agent');
             throwIfPluginRuntimeStartBlocked(credentialResolution);

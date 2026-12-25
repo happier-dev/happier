@@ -1243,7 +1243,28 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       ]);
       const parent = await startMcpRequesterParent({ credentials, session,
         api: await ApiClient.create(credentials), machineId: attribution.machineId,
-        snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease });
+        snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease,
+        // A guest's Session process asks this computer's daemon which Home it belongs to.
+        ...(options.computerOwnerAccountId ? { daemonTurnContributionsBridge: {
+          readAdmittedFacts: async (demand, signal) => {
+            const { dispatchCurrentAgentRuntimeDaemonServiceRequest } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
+            const answer = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ timeoutMs: null, signal,
+              authority: { ...configuration, path, sessionId: session.sessionId, runner, retainedAgent: binding },
+              createRequest: capability => ({ v: 1, context: { token: capability, sessionId: session.sessionId },
+                operation: { kind: 'admitted_facts.read', demand } }) });
+            if (!answer.ok || answer.result.kind !== 'admitted_facts') throw new Error(JSON.stringify(answer));
+            return answer.result.facts;
+          },
+          resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
+          resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [], selectedToolBindings: [],
+            promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
+          resolveComposerReference: async () => { throw new Error('Unexpected composer reference'); },
+          resolveComposerAttachment: async () => { throw new Error('Unexpected composer attachment'); },
+          afterComposerAttachmentMessageAccepted: async () => undefined,
+          transformAgentContext: async ({ payload }) => payload,
+          transformSessionInput: async ({ payload }) => payload,
+          transformAgentRequest: async ({ payload }) => payload,
+        } } : {}) });
       stopParentRuntime = parent.stop;
       // Bind the incumbent owner after startup has installed its request store
       // and response RPC; an earlier handler would publish into a retired store.

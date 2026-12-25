@@ -38,6 +38,11 @@ import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from '@/daemon/spawn/spa
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { writeCredentialsTokenOnly } from '@/persistence';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { isInstalledAccountExecutionRun, isUnnamedOwnerExecutionRun } from './requesterScope';
 import { registerOwnPresets, registerOwnSavedSecrets } from './testkit/presetHome';
@@ -80,6 +85,11 @@ pools: [{ service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
   content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
     payload: { v: 1, values: { accessToken: 'lent-access' } } } }] });
 
+/** The same id in both Accounts, so an Agent read from the wrong one shows by whose name it starts with. */
+const agentsNamedFor = (script: string, owner: string) => AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'my-agent', name: 'my-agent', title: 'My Agent',
+  launch: { kind: 'command', command: process.execPath, args: [script, owner] }, env: {}, createdAt: 1, updatedAt: 1,
+  capabilities: { supportsLoadSession: false, supportsModes: 'no', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] });
+
 const filtered = { present: [], unset: [...SAMPLE_NAMES], path: true, caBundle: true, noProxy: true, agentHome: '/requester' };
 const inherited = { present: [...SAMPLE_NAMES], unset: [], path: true, caBundle: true, noProxy: true, agentHome: '/machine-owner' };
 
@@ -88,13 +98,37 @@ it.each([
   // Their Account's key never reaches this computer, so nothing here can read the Preset their Crew row names.
   { requesterKind: 'requester B with an encrypted Account, from a Crew row', installedAccountId: 'account-a', encrypted: true, expected: filtered },
   { requesterKind: 'requester A', installedAccountId: undefined, encrypted: false, expected: inherited },
-])('resolves the launch environment of a detached Run for $requesterKind', async ({ installedAccountId, encrypted, expected }) => {
+  { requesterKind: 'encrypted requester B, for their own Agent', installedAccountId: 'account-a', encrypted: true, ownAgent: true, expected: filtered },
+])('resolves the launch environment of a detached Run for $requesterKind', async ({ installedAccountId, encrypted, ownAgent, expected }) => {
   stubEnvironment();
   let answersEncrypted = false;
-  await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true, registerHomeRoutes: home => {
+  let script = '';
+  let guestToken = '';
+  await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true,
+    ...(ownAgent ? { runtimePluginIds: ['happier.agent.custom-acp'], acpCatalog: (directory: string) => {
+      script = writeAcpTestAgentScript({ dir: directory, fileName: 'my-agent.mjs', source: `
+        import { appendFileSync } from 'node:fs';
+        import { createInterface } from 'node:readline';
+        appendFileSync(${JSON.stringify(join(directory, 'started-as'))}, process.argv[2] + '\\n');
+        for await (const line of createInterface({ input: process.stdin })) {
+          const request = JSON.parse(line);
+          if (request.id === undefined) continue;
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: request.method === 'initialize'
+            ? { protocolVersion: 1, authMethods: [] } : request.method === 'session/new' ? { sessionId: 'my-agent' }
+            : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} }) + '\\n');
+        }` });
+      return agentsNamedFor(script, 'guest');
+    } } : {}),
+    registerHomeRoutes: home => {
       registerOwnPresets(PRESET, 'PRESET_CHOICE')(home);
       registerOwnSavedSecrets(SECRETS, 'account-a')(home);
       home.addHook('preValidation', async (request, reply) => {
+        if (guestToken && request.headers.authorization !== `Bearer ${guestToken}`) {
+          if (request.url.startsWith('/v1/account/encryption/currentness')) return reply.send({ mode: 'plain', version: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+          if (request.url === ACP_CATALOG_ROWS_ROUTE_V1) return reply.send(AcpCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
+            content: { t: 'plain', v: agentsNamedFor(script, 'computer-owner') } }));
+        }
         if (!answersEncrypted) return;
         if (request.url === '/v1/account/encryption') return reply.send({ mode: 'e2ee', updatedAt: 1 });
         if (request.url.startsWith('/v1/account/encryption/currentness')) return reply.send({ mode: 'e2ee', version: 1,
@@ -111,13 +145,20 @@ it.each([
     const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
       fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity)!;
     // The daemon signs in as the computer's own Account, whose Preset of the same id holds another value.
-    const custodianToken = `header.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
+    const custodianToken = `header.${Buffer.from(JSON.stringify({ sub: custodianAccountId, session: 'computer-owner-terminal' })).toString('base64url')}.signature`;
     const custodianCredentials = { token: custodianToken, encryption: null };
     if (installedAccountId) setActiveAccountSettingsSnapshot({ ...getActiveAccountSettingsSnapshot()!,
       scopeKey: resolveAccountSettingsScopeKey(custodianCredentials) });
     answersEncrypted = encrypted;
+    if (ownAgent) {
+      guestToken = fixture.credentials.token;
+      await writeCredentialsTokenOnly(custodianCredentials);
+    }
     const accountSettings = createExecutionRunAccountSettingsSnapshotResolver({ machineId: requester.machineId,
       serverHttpBaseUrl: fixture.serverHttpBaseUrl, isOwnerCurrent: () => true, onSettings: () => {},
+      // The computer itself, as its daemon knows it.
+      readHostAgentExecutionContext: async () => ({ isolationEnabled: false, requesterIdentity: { kind: 'isolated', separationRequired: false,
+        requester: { serverId: 'fixture-home', accountId: custodianAccountId, machineId: requester.machineId, installationId: (await readOrCreateInstallationIdentity()).installationId } } }),
       readCredentials: async () => installedAccountId ? custodianCredentials : fixture.credentials });
     const bridge = new ExecutionRunHostBridge({ parentProvider: agentId, cwd: fixture.directory, machineId: requester.machineId,
       sendAcp: async () => {}, runtimeAccountId: custodianAccountId,
@@ -168,9 +209,9 @@ it.each([
         // As the Machine host does: the launch keeps the signed starter.
         resolveProjectLaunchContext: async context => context.signal ? {
           ingress: { ...context, signal: context.signal, localActionContext: { ...context } }, isCurrent: () => !context.signal!.aborted,
-          resolveRuntime: async () => { throw new Error('This Run has no Project'); } } : null } });
+          resolveRuntime: async () => { if (ownAgent) return null; throw new Error('This Run has no Project'); } } : null } });
     const start = (intent: 'plan' | 'review', secret: string = SECRETS.own, callerInputAuthorization = custody.authorization) => actions.execute('execution.run.start', {
-      sessionId: null, intent, ...(intent === 'review' ? { intentInput: { engineIds: [agentId], instructions: 'Review.', changeType: 'all' } } : {}), backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+      sessionId: null, intent, ...(intent === 'review' ? { intentInput: { engineIds: [agentId], instructions: 'Review.', changeType: 'all' } } : {}), backendTarget: ownAgent ? { kind: 'configuredAcpBackend', backendId: 'my-agent' } : { kind: 'agent', identity: fixture.agentIdentity },
       instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
       ioMode: 'request_response', modelSelection: null, connectedServices: null, launchProfileId: PRESET,
       ...(encrypted ? {} : { presetSecretReferences: { PRESET_SECRET: formatSharedSavedSecretRefV1(secret) } }),
@@ -212,6 +253,13 @@ it.each([
     if (!result.ok) throw new Error(`Start refused: ${JSON.stringify(result)}`);
     const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
     try {
+      if (ownAgent) {
+        await vi.waitFor(() => expect(bridge.getPublic(runId)?.status).not.toBe('running'), SLOW);
+        // Never the computer owner's Agent of the same id.
+        expect({ startedAs: await readFile(join(fixture.directory, 'started-as'), 'utf8').catch(() => null), code: bridge.getPublic(runId)?.error?.code })
+          .toEqual({ startedAs: null, code: 'own_agent_unavailable_on_machine' });
+        return;
+      }
       await vi.waitFor(() => expect(fixture.nativeDetachedOpen, JSON.stringify(bridge.getPublic(runId)?.error)).toHaveBeenCalledTimes(1), SLOW);
       expect(bridge.get(runId)?.requesterWorkAttributionV1?.accountId).toBe(requester.accountId);
       const { launchEnvironment } = fixture.nativeDetachedOpen.mock.calls[0]![0];

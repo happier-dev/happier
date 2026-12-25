@@ -58,6 +58,9 @@ import { removeTempDir } from '@/testkit/fs/tempDir';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { registerMachineRpcHandlers, type MachineRpcHandlerDeps } from './rpcHandlers';
 
 /** A Run for another person starts in that person's own Agent home, which the daemon prepares. */
@@ -96,20 +99,37 @@ async function startRunAdmissionServer() {
     startedWithCliVersion: 'fixture', controlToken: 'fixture-control-token' });
 }
 
-it('completes one read-only detached bounded Run through the bundled Auggie ACP host', async () => {
+it.each([
+  { runs: 'the bundled Auggie ACP host', guest: false },
+  { runs: 'the Agent a guest set up themselves', guest: true },
+])('completes one read-only detached bounded Run through $runs', async ({ guest }) => {
   onTestFinished(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
   vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
   const agentIsolation: HostAgentIsolationLaunchContext = {
     read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
   };
+  const custodianAccountId = guest ? 'computer-owner' : 'requester';
+  const role = guest ? 'use' as const : 'manage' as const;
+  const computerOwner: StoredCredentials = { encryption: null,
+    token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId, session: 'computer-owner' })).toString('base64url')}.signature` };
+  let script = '';
   const { f, finite, machine } = await createInstalledProjectAgentLaunchFixture({
-    prepareProject: false, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
+    prepareProject: false, machineAccess: { custodianAccountId, role },
+    ...(guest ? { accountActionCredentials: computerOwner, readAdditionalHttpResponse: async (url, options) => {
+      if (new URL(url).pathname !== ACP_CATALOG_ROWS_ROUTE_V1) return undefined;
+      // Both people have an Agent with this id; its argument tells whose was started.
+      const owner = options?.headers?.Authorization === `Bearer ${computerOwner.token}` ? 'computer-owner' : 'guest';
+      return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+        id: 'my-agent', name: 'my-agent', title: 'My Agent', launch: { kind: 'command', command: process.execPath, args: [script, owner] }, env: {},
+        createdAt: 1, updatedAt: 1, capabilities: { supportsLoadSession: false, supportsModes: 'no', supportsModels: 'unknown',
+          supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] }) } } };
+    } } : {}),
     agentIsolationEnabled: false, agentIsolation,
     mcpCatalog: { v: 1, servers: [], bindings: [] },
   });
   const directory = f.directory;
   const observed = join(directory, 'auggie-inputs.jsonl');
-  const script = writeAcpTestAgentScript({ dir: directory, fileName: 'auggie-peer.mjs', source: `
+  script = writeAcpTestAgentScript({ dir: directory, fileName: 'auggie-peer.mjs', source: `
     import { appendFileSync } from 'node:fs';
     import { createInterface } from 'node:readline';
     const record = value => appendFileSync(${JSON.stringify(observed)}, JSON.stringify(value) + '\\n');
@@ -136,7 +156,7 @@ it('completes one read-only detached bounded Run through the bundled Auggie ACP 
     : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n` });
   vi.stubEnv('PATH', [directory, process.env.PATH ?? ''].join(delimiter));
   const runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory, controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.auggie'] } });
+    runtimeOptions: { pluginIds: [guest ? 'happier.agent.custom-acp' : 'happier.agent.auggie'] } });
   onTestFinished(() => runtime.dispose());
   await startRunAdmissionServer();
 
@@ -145,6 +165,7 @@ it('completes one read-only detached bounded Run through the bundled Auggie ACP 
     if (!snapshot) throw new Error('Requester Account lifetime retired');
     return snapshot;
   };
+  if (guest) setActiveAccountSettingsSnapshot({ ...readSnapshot(), scopeKey: resolveAccountSettingsScopeKey(computerOwner) });
   const actionsSettingsProvider = createActionSettingsProvider({ getAccountSettings: () => readSnapshot().settings,
     scopeKey: readSnapshot().scopeKey, allowEnvironmentOverride: false });
   const readRunSnapshot = Reflect.get(machine, 'executionRunAccountSnapshots') as AccountSettingsSnapshotResolver | undefined;
@@ -153,17 +174,17 @@ it('completes one read-only detached bounded Run through the bundled Auggie ACP 
   const filesystemEffectAdmission = createFilesystemEffectAdmission({
     readAgentIsolation: agentIsolation.read, resolveHomeServerIdentityId: resolveHostHomeServerIdentityId,
     resolveHostIdentity: async () => ({ machineId: 'machine', installationId: f.installation.installationId,
-      custodianAccountId: 'requester' }),
+      custodianAccountId }),
   });
   const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
   const registration = registerMachineRpcHandlers({ rpcHandlerManager: rpc,
     handlers: { spawnSession: async () => { throw new Error('No Session expected'); }, stopSession: async () => true, requestShutdown() {} },
     deps: { currentMachineId: 'machine', currentServerId: 'session-home', workingDirectory: directory,
-      executionRunRuntimeAccountId: 'requester', actionsSettingsProvider,
+      executionRunRuntimeAccountId: custodianAccountId, actionsSettingsProvider,
       executionRunAccountSettings: { serverUrl: 'https://session-home.test',
         resolveAccountSettings: () => readSnapshot().settings, resolveAccountSettingsSnapshot: readRunSnapshot,
         actionsSettingsProvider },
-      actionOperations: createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'requester',
+      actionOperations: createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => custodianAccountId,
         custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } }),
       createProjectFiniteRuntime: finite, agentIsolation, filesystemEffectAdmission, resolveHostHomeServerIdentityId,
       nativeOperationRuntime: { prepareNativeOperation: input => machine.prepareNativeOperation(input),
@@ -172,12 +193,13 @@ it('completes one read-only detached bounded Run through the bundled Auggie ACP 
   });
   onTestFinished(() => registration.dispose());
   const context = { signal: f.signal, rpcContext: { callerAuthority: 'present_user' as const, requesterSessionBootstrap: f.bootstrap,
-    machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
-      installationId: f.installation.installationId, role: 'manage' as const, encryptionMode: 'plain' as const },
+    machineAdmission: { actorAccountId: 'requester', custodianAccountId, machineId: 'machine',
+      installationId: f.installation.installationId, role, encryptionMode: 'plain' as const },
     verifyMachineAdmissionCurrent: f.bootstrap.isCurrent } };
   const started = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
     sessionId: null, cwd: directory, intent: 'plan', instructions: 'Draft a read-only plan.',
-    backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.auggie', localId: 'auggie' } },
+    backendTarget: guest ? { kind: 'configuredAcpBackend', backendId: 'my-agent' }
+      : { kind: 'agent', identity: { pluginId: 'happier.agent.auggie', localId: 'auggie' } },
     permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     modelSelection: null, connectedServices: null,
   }, context);
@@ -188,7 +210,7 @@ it('completes one read-only detached bounded Run through the bundled Auggie ACP 
     result: { run: { runId, runClass: 'bounded', status: 'succeeded', permissionMode: 'read-only' } } });
   const requests: unknown[] = (await readFile(observed, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   expect(requests).toEqual([
-    { kind: 'open', args: expect.arrayContaining(['--acp', '--ask', 'save-file:deny']) },
+    { kind: 'open', args: guest ? ['guest'] : expect.arrayContaining(['--acp', '--ask', 'save-file:deny']) },
     { kind: 'prompt', contents: expect.arrayContaining([expect.objectContaining({ type: 'text',
       text: expect.stringContaining('Draft a read-only plan.') })]) },
   ]);
