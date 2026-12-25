@@ -27,6 +27,8 @@ export const SESSION_MCP_APPROVAL_SETTINGS_META_KEY = 'happier/mcp-approval-sett
 export const SESSION_MCP_CODE_MODE_CAPABILITY = 'happier/code-mode';
 /** Present while somebody other than the Session's own Account asked for the running turn. Read at connect, so it is current. */
 export const SESSION_MCP_GUEST_TURN_CAPABILITY = 'happier/guest-turn';
+/** The Session's own Account and its Home: a guest can own a Session on somebody else's computer. */
+export const SESSION_MCP_ACCOUNT_CAPABILITY = 'happier/session-account';
 
 export function readSessionMcpToolCallId(
   metadata: Readonly<Record<string, unknown>> | undefined,

@@ -30,6 +30,7 @@ import {
   type TmuxWindowOperation,
 } from './types';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 function logTmuxDebug(message: string, ...args: unknown[]): void {
@@ -285,6 +286,8 @@ export class TmuxUtilities {
         ...(this.tmuxCommandEnv ?? {}),
         ...(spawnOptions.env ?? {}),
       };
+      // This command may start the server, which hands its environment to every later window.
+      delete (mergedEnv as Record<string, unknown>)[SESSION_MCP_CONTEXT_FILE_ENV];
       // If we are intentionally targeting a specific tmux server (via TMUX_TMPDIR or -S socket),
       // do not inherit an ambient tmux client context from the parent process.
       // Keeping TMUX/TMUX_PANE can cause tmux to connect to the wrong server, ignoring TMUX_TMPDIR.
@@ -652,7 +655,8 @@ export class TmuxUtilities {
         await this.ensureSessionExists(sessionName, rootSpawnOptions);
       }
 
-      const unsetEnvKeys = normalizeUnsetEnvKeys(options.unsetEnvKeys);
+      // An Agent's shell can have started this server; its Session's name isn't the window's.
+      const unsetEnvKeys = normalizeUnsetEnvKeys([SESSION_MCP_CONTEXT_FILE_ENV, ...(options.unsetEnvKeys ?? [])]);
       const windowEnv: Record<string, string> = {};
 
       // Create new window in session with command and environment variables

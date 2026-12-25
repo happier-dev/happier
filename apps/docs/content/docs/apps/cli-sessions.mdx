@@ -709,6 +709,8 @@ In 0.3 development builds, a `happier` command that an Agent runs in its shell c
 your Action settings for Agents decide whether it asks you first. An Agent can't follow a Session live (`--follow`)
 or enter a new API key this way. In a turn that a guest asked for, it can't open an
 Agent in its shell, for example with `happier claude`, `happier resume` or `happier attach`.
+The same holds for a Session that belongs to somebody else than the sign-in stored on that
+computer, and when the Session doesn't answer: Happier then can't tell who asked.
 
 Current JSON envelopes:
 

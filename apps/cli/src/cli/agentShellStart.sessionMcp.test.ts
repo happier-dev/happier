@@ -1,4 +1,6 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { connect, createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,13 +26,23 @@ vi.mock('@/daemon/controlClient', async importOriginal => ({
 // tmux is another program. A window it opens has left the Agent's process tree, so the question comes before it.
 vi.mock('@/integrations/tmux', async importOriginal => ({
   ...await importOriginal<typeof import('@/integrations/tmux')>(),
-  isTmuxAvailable: async () => { throw new Error(REACHED_SIGN_IN); },
+  isTmuxAvailable: async () => { if (!tmux.available) throw new Error(REACHED_SIGN_IN); return true; },
+  TmuxUtilities: class {
+    static readonly DEFAULT_SESSION_NAME = 'happy';
+    executeTmuxCommand = async () => ({ stdout: '' });
+    spawnInTmux = async (_command: string[], _options: unknown, environment: Record<string, string>) => {
+      tmux.environments.push(environment);
+      return { success: true };
+    };
+  },
 }));
 
 const SESSION_ID = 'c777777777777777777777791';
 const OTHER_SESSION_ID = 'c777777777777777777777792';
 /** The command got as far as this computer's stored sign-in, the first thing it needs to start anything. */
 const REACHED_SIGN_IN = vi.hoisted(() => 'reached the stored sign-in');
+
+const tmux = vi.hoisted(() => ({ available: false, environments: [] as Record<string, string>[] }));
 
 type Asker = 'owner' | 'guest' | 'nobody';
 let asker: Asker;
@@ -58,6 +70,9 @@ async function start(...args: string[]): Promise<string> {
   } finally { printed.mockRestore(); }
 }
 
+const signIn = (accountId: string) => ({ token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+  encryption: null, credentialProvenance: 'stored_session' as const });
+
 const attach = () => handleAttachCommand([OTHER_SESSION_ID]).then(() => 'attached', (error: Error) => error.message);
 
 const COMMANDS = [
@@ -72,6 +87,8 @@ const COMMANDS = [
 
 describe.skipIf(!supportsSessionMcpLocalTransport())("a command in the Agent's shell that opens an Agent", () => {
   beforeEach(async () => {
+    tmux.available = false;
+    tmux.environments.length = 0;
     directory = await mkdtemp(join(tmpdir(), 'happier-agent-start-'));
     session = createMutableApiSessionClientFixture({ sessionId: SESSION_ID, metadata: createTestMetadata() });
     server = await startHappyServer(Object.assign(session, { ownAccountId: 'account-owner', getWorkDepth: () => 0, getActiveTurnAdmissionWitness: readWitness }),
@@ -119,9 +136,52 @@ describe.skipIf(!supportsSessionMcpLocalTransport())("a command in the Agent's s
     expect(await attach()).toContain(REACHED_SIGN_IN);
   }, 60_000);
 
-  it('goes on as before when the Session no longer answers', async () => {
+  it.each(COMMANDS)("refuses %s in another person's own Session: the sign-in here isn't theirs", async (_name, run) => {
     asker = 'guest';
-    await server.stop();
+    session.ownAccountId = 'account-guest';
+    vi.mocked(persistence.readStoredCredentials).mockResolvedValueOnce(signIn('account-owner'));
+    const answer = await run();
+    expect(answer).toContain('session.spawn_new');
+    expect(answer).not.toContain(REACHED_SIGN_IN);
+  }, 60_000);
+
+  it("leaves a Session alone whose own Account is the sign-in here", async () => {
+    asker = 'owner';
+    vi.mocked(persistence.readStoredCredentials).mockResolvedValueOnce(signIn('account-owner'));
     expect(await start()).toContain(REACHED_SIGN_IN);
+  }, 60_000);
+
+  it.each(COMMANDS)("refuses %s when the Session no longer answers", async (_name, run) => {
+    asker = 'owner';
+    await server.stop();
+    const answer = await run();
+    expect(answer).toContain("doesn't answer");
+    expect(persistence.readStoredCredentials).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('refuses when a sandbox blocks the way to the Session and leaves 127.0.0.1 open', async () => {
+    asker = 'owner';
+    const socket = 'socketPath' in server.localContext! ? server.localContext.socketPath : '';
+    const loopback = createServer(connection => connection.end('open')).listen(0, '127.0.0.1');
+    await once(loopback, 'listening');
+    // The file system says what the sandbox would say: no access to the socket.
+    await chmod(socket, 0o000);
+    try {
+      const probe = connect((loopback.address() as AddressInfo).port, '127.0.0.1');
+      expect(String((await once(probe, 'data'))[0])).toBe('open');
+      expect(await start('--yolo')).toContain("doesn't answer");
+    } finally {
+      await chmod(socket, 0o600);
+      loopback.close();
+    }
+  }, 60_000);
+
+  it("leaves a tmux window without the name: its process has left the Agent's tree", async () => {
+    asker = 'owner';
+    tmux.available = true;
+    vi.mocked(persistence.readStoredCredentials).mockResolvedValue(signIn('account-owner'));
+    expect(await COMMANDS[5][1]()).toBe('started');
+    expect(tmux.environments).toHaveLength(1);
+    expect(tmux.environments[0]).not.toHaveProperty(SESSION_MCP_CONTEXT_FILE_ENV);
   }, 60_000);
 });

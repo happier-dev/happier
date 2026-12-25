@@ -1,6 +1,8 @@
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
+import type { StoredCredentials } from '@/persistence';
 
 /** A computer named beside the input changes nothing when it's this one, or the one the input names already. */
 async function isMachineCarriedByInput(machineId: string, input: unknown): Promise<boolean> {
@@ -32,19 +34,29 @@ export async function executeAgentShellAction(
   return await executeSessionMcpAction(actionId, input, context);
 }
 
-/** Whether this process belongs to an Agent whose running turn a guest asked for. Asked each time: the next turn can be the owner's. */
-export async function isAgentShellGuestTurn(): Promise<boolean> {
-  if (!hasSessionMcpContext()) return false;
-  const { readSessionGuestTurn } = await import('@/cli/commands/toolsSessionMcp');
-  return await readSessionGuestTurn();
+/**
+ * Why a command in an Agent's shell can't use this computer's stored sign-in, or `null` when it can.
+ * Asked each time: the next turn can be somebody else's. A Session that doesn't answer never makes the caller the person.
+ */
+export async function readAgentShellSignInRefusal(credentials?: Pick<StoredCredentials, 'token'>): Promise<string | null> {
+  if (!hasSessionMcpContext()) return null;
+  const { readSessionAsker } = await import('@/cli/commands/toolsSessionMcp');
+  const asker = await readSessionAsker();
+  if (!asker) return "This runs in an Agent's shell, but the Agent's Session doesn't answer, so Happier can't tell who asked for it. If you typed it yourself, use a new terminal.";
+  if (asker.guestTurn) return "A guest asked for this turn, so this can't act with the owner's sign-in.";
+  const [{ configuration }, { readStoredCredentials }] = await Promise.all([import('@/configuration'), import('@/persistence')]);
+  // The Session of another Home says nothing about the sign-in this command uses.
+  if (asker.account?.serverId !== configuration.activeServerId) return null;
+  const token = (credentials ?? await readStoredCredentials())?.token;
+  const signedIn = token ? readAccountIdFromToken(token) : null;
+  return signedIn && signedIn !== asker.account.accountId
+    ? "This Session belongs to another person, so this can't act with the sign-in stored on this computer." : null;
 }
 
-/**
- * For the commands that open an Agent or its terminal with this computer's stored sign-in.
- * That sign-in is the owner's, so an Agent working for a guest can't use it; the Actions carry the guest's own limits.
- */
+/** For the commands that open an Agent or its terminal with this computer's stored sign-in. The Actions carry the asker's own limits. */
 export async function assertAgentShellMayOpenAgent(): Promise<void> {
-  if (!await isAgentShellGuestTurn()) return;
-  throw Object.assign(new Error("A guest asked for this turn, so this command can't open an Agent with the owner's sign-in. "
-    + 'Use the Action session.spawn_new to start a Session or session.message.send to write to one.'), { code: 'access_denied' });
+  const refusal = await readAgentShellSignInRefusal();
+  if (!refusal) return;
+  throw Object.assign(new Error(`${refusal} `
+    + 'An Agent can use the Action session.spawn_new to start a Session or session.message.send to write to one.'), { code: 'access_denied' });
 }

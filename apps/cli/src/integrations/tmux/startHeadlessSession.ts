@@ -8,12 +8,14 @@ import {
 import { isTmuxAvailable, selectPreferredTmuxSessionName, TmuxUtilities } from '@/integrations/tmux';
 import { resolveHeadlessTmuxAgentLaunchConfig } from './resolveHeadlessTmuxAgentLaunchConfig';
 import { createTerminalAttachmentId } from '@/terminal/attachment/terminalAttachmentInfo';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { fail } from '@happier-dev/cli-common/output';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { withTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 
 function buildWindowEnv(environment: NodeJS.ProcessEnv): Record<string, string> {
-  const excludedKeys = new Set(['TMUX', 'TMUX_PANE']);
+  // The window isn't in the Agent's process tree, so the Agent's Session wouldn't answer it.
+  const excludedKeys = new Set(['TMUX', 'TMUX_PANE', SESSION_MCP_CONTEXT_FILE_ENV]);
   return stripCliApiTokenEnvironment(Object.fromEntries(
     Object.entries(environment).filter(
       ([key, value]) => typeof value === 'string' && !excludedKeys.has(key),

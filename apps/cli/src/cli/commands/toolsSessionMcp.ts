@@ -11,13 +11,16 @@ import { logger } from '@/ui/logger';
 import type { connectSessionMcpClient } from '@/mcp/runtime/sessionMcpLocalClient';
 import { sessionActionTransportUnavailable, SessionMcpUnavailableError, type SessionMcpAgentContext,
   SESSION_MCP_ACTION_REQUEST_ID_META_KEY, SESSION_MCP_TOOL_SOURCES_META_KEY,
-  SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_GUEST_TURN_CAPABILITY, SESSION_MCP_TOOL_SOURCE_META_KEY, SESSION_MCP_TOOL_WARNINGS_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
+  SESSION_MCP_ACCOUNT_CAPABILITY, SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_GUEST_TURN_CAPABILITY, SESSION_MCP_TOOL_SOURCE_META_KEY, SESSION_MCP_TOOL_WARNINGS_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
 import type { ScriptToolOperation } from './toolsRun';
 
 const failureSchema = z.object({ ...ActionExecuteFailureSchema.shape,
   candidates: z.optional(z.array(z.string())) });
 const customResultSchema = z.union([z.object({ ok: z.literal(true), result: z.unknown() }), failureSchema]);
 const warningsSchema = z.array(z.object({ source: z.string(), error: z.string() }));
+
+const sessionAccountSchema = z.object({ accountId: z.string(), serverId: z.string() });
+type SessionAccount = z.infer<typeof sessionAccountSchema>;
 
 type ToolFailure = z.infer<typeof failureSchema>;
 type ToolResult = Readonly<{ ok: true; result: unknown }> | ToolFailure;
@@ -156,11 +159,14 @@ export async function callSessionToolOperation(operation: ScriptToolOperation, a
   return operation === 'call' ? unwrapSessionToolCall(outcome) : outcome;
 }
 
-/** Whether the Session says that somebody else asked for its running turn. A Session that can't be reached says nothing. */
-export async function readSessionGuestTurn(): Promise<boolean> {
-  const answer = await withSessionMcp(async ({ client }) => ({
-    ok: true as const, guest: Boolean(client.getServerCapabilities()?.experimental?.[SESSION_MCP_GUEST_TURN_CAPABILITY]) }));
-  return answer.ok && answer.guest;
+/** What the Session says about itself: whether somebody else asked for its running turn, and whose Session it is. `null`: no answer. */
+export async function readSessionAsker(): Promise<Readonly<{ guestTurn: boolean; account?: SessionAccount }> | null> {
+  const answer = await withSessionMcp(async ({ client }) => {
+    const said = client.getServerCapabilities()?.experimental;
+    return { ok: true as const, guestTurn: Boolean(said?.[SESSION_MCP_GUEST_TURN_CAPABILITY]),
+      account: sessionAccountSchema.safeParse(said?.[SESSION_MCP_ACCOUNT_CAPABILITY]).data };
+  });
+  return answer.ok ? answer : null;
 }
 
 export async function connectSessionToolScript(signal: AbortSignal) {

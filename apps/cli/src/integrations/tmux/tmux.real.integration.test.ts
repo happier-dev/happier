@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { TmuxUtilities } from './TmuxUtilities.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -721,6 +722,30 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
             await waitForFile(outFile, 2_000);
             const payload = readDumpPayload(outFile);
             expect(payload.env?.[inheritedKey]).toBeUndefined();
+        } finally {
+            killIsolatedTmuxServer(socketPath);
+            await removeTmuxTempDir(dir);
+        }
+    });
+
+    it.each(['this command starts the server', "the Agent's shell had started the server"])("keeps the name of an Agent's Session out of a window: %s", async (how) => {
+        const dir = mkdtempSync(join(tmpdir(), 'happier-cli-tmux-it-'));
+        const socketPath = join(dir, 'tmux.sock');
+        const agentShell = { [SESSION_MCP_CONTEXT_FILE_ENV]: join(dir, 'session-mcp.json') };
+        const startsHere = how.startsWith('this');
+        const print = (file: string) => ['/bin/sh', '-c', `printf '%s' "[$${SESSION_MCP_CONTEXT_FILE_ENV}]" > "$1.part"; mv "$1.part" "$1"; sleep 5`, 'sh', join(dir, file)];
+        try {
+            if (!startsHere) expect(runTmux(['-S', socketPath, 'new-session', '-d', '-s', 'agent', 'sleep 120'], { env: agentShell }).status).toBe(0);
+            const result = await new TmuxUtilities('happy', agentShell, socketPath)
+                .spawnInTmux(print('window'), { sessionName: 'happy', windowName: 'agent', cwd: dir }, {});
+            expect(result.success).toBe(true);
+            await waitForFile(join(dir, 'window'), 2_000);
+            expect(readFileSync(join(dir, 'window'), 'utf8')).toBe('[]');
+            if (!startsHere) return;
+            // The person's next window on the same server.
+            expect(runTmux(['-S', socketPath, 'new-window', '-d', '-t', 'happy', ...print('later')]).status).toBe(0);
+            await waitForFile(join(dir, 'later'), 2_000);
+            expect(readFileSync(join(dir, 'later'), 'utf8')).toBe('[]');
         } finally {
             killIsolatedTmuxServer(socketPath);
             await removeTmuxTempDir(dir);

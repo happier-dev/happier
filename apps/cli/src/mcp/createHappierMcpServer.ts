@@ -50,7 +50,7 @@ import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
 import { registerMcpToolsChangedSource } from '@/mcp/sdk/protocolBoundary';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from '@/mcp/server/projectComputeToolExposure';
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
-import { SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_GUEST_TURN_CAPABILITY } from '@/mcp/runtime/sessionMcpLocalContext';
+import { SESSION_MCP_ACCOUNT_CAPABILITY, SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_GUEST_TURN_CAPABILITY } from '@/mcp/runtime/sessionMcpLocalContext';
 import { isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { McpWatchSession } from '@/mcp/resources/watchSubscriptions';
 import type { StoredCredentials } from '@/persistence';
@@ -1177,9 +1177,10 @@ export function createHappierMcpServer(
     version: '1.0.0',
   }, { capabilities: {
     resources: { subscribe: true },
-    ...(sessionToolsBootstrap || isGuestTurn ? { experimental: {
+    ...(sessionToolsBootstrap || isGuestTurn || client.ownAccountId ? { experimental: {
       ...(sessionToolsBootstrap ? { [SESSION_MCP_CODE_MODE_CAPABILITY]: { scriptRunner: codeMode?.scriptRunner === true } } : {}),
       ...(isGuestTurn ? { [SESSION_MCP_GUEST_TURN_CAPABILITY]: {} } : {}),
+      ...(client.ownAccountId ? { [SESSION_MCP_ACCOUNT_CAPABILITY]: { accountId: client.ownAccountId, serverId: configuration.activeServerId } } : {}),
     } } : {}),
   } });
 
