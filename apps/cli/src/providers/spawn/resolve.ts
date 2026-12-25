@@ -146,17 +146,13 @@ export type ProviderSpawnAuthorizationResult =
 type ProviderDispatchGrantAuthorization = (destination: AssessedProviderEndpoint) =>
   Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>;
 
-/** Consent for one Machine covers its exact origin, public or local. Consent for all Machines covers public addresses only. */
+/** A grant covers the exact origin the person gave, also when its name leads into a private network. */
 export function refuseProviderDispatchDestination(
   destination: AssessedProviderEndpoint,
   admittedUrl: string,
-  admittedScope: AssessedProviderEndpoint['scope'],
   context: Readonly<{ connectionId: ResolvedProviderConnectionRecord['connectionId']; machineId: string }>,
 ): ProviderErrorV1 | null {
-  if (destination.origin !== new URL(admittedUrl).origin) return createProviderErrorV1('provider_authorization_changed', context);
-  // The configured name led to a private address: only this Machine's own consent can cover it.
-  return admittedScope === 'machine' || destination.scope === 'account'
-    ? null : createProviderErrorV1('provider_not_enabled_on_machine', context);
+  return destination.origin === new URL(admittedUrl).origin ? null : createProviderErrorV1('provider_authorization_changed', context);
 }
 
 export function captureProviderDispatchGrantAuthorization(input: Readonly<{
@@ -203,7 +199,7 @@ export type ProviderDispatchAssessment =
 
 /**
  * The one dispatch check before a Provider request dials: resolve and assess
- * the actual destination, require it to match the admitted origin and scope,
+ * the actual destination, require it to match the admitted origin,
  * and apply the grant. Callers dial only the returned addresses.
  */
 export async function assessProviderDispatch(input: Readonly<{
@@ -222,7 +218,7 @@ export async function assessProviderDispatch(input: Readonly<{
     return { ok: false, error: createProviderErrorV1('provider_endpoint_unreachable', {
       ...context, failureCause: projectActionFailureCauseV1(error, 'providers.dispatch.resolve_host') }) };
   }
-  const refusal = refuseProviderDispatchDestination(destination, input.endpoint.normalizedUrl, input.record.scope, context);
+  const refusal = refuseProviderDispatchDestination(destination, input.endpoint.normalizedUrl, context);
   if (refusal) return { ok: false, error: refusal };
   const granted = captureProviderDispatchGrantAuthorization({ record: input.record, providerSettings: input.providerSettings,
     endpointTemplateId: input.endpoint.endpointTemplateId })(destination);
@@ -238,7 +234,6 @@ export type ProviderExternalProbeHostAuthorizationTicket = Readonly<{
   connectionSecurityFingerprint: string;
   endpointSetFingerprint: string;
   grantFingerprint: string;
-  connectionScope: 'account' | 'machine';
   endpointTemplateId: string;
   endpointUrl: string;
   protocol: ProviderProbeAuthorizationRequest['protocol'];
@@ -257,7 +252,6 @@ export type ProviderManagedProbeHostAuthorizationTicket = Readonly<{
   connectionSecurityFingerprint: string;
   endpointSetFingerprint: string;
   grantFingerprint: string;
-  connectionScope: 'machine';
   contributionKey: string;
   implementationIdentity: Readonly<{ pluginId: string; localId: string }>;
   managedRuntime: ResolvedProviderManagedRuntimeDeclarationV1;
@@ -298,7 +292,6 @@ export type ProviderModelLoadHostAuthorizationTicket = Readonly<{
   connectionSecurityFingerprint: string;
   endpointSetFingerprint: string;
   grantFingerprint: string;
-  connectionScope: 'account' | 'machine';
   endpointTemplateId: string;
   endpointUrl: string;
   protocol: ProviderCredentialTransportV1['protocols'][number];
@@ -549,7 +542,6 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
         connectionSecurityFingerprint: record.connectionSecurityFingerprint,
         endpointSetFingerprint: record.endpointSetFingerprint,
         grantFingerprint: record.authorization.grantFingerprint,
-        connectionScope: 'machine',
         contributionKey: record.source.contributionKey,
         implementationIdentity: record.deployment.implementationIdentity,
         managedRuntime: record.deployment.managedRuntime,
@@ -665,7 +657,6 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
       connectionSecurityFingerprint: record.connectionSecurityFingerprint,
       endpointSetFingerprint: record.endpointSetFingerprint,
       grantFingerprint: record.authorization.grantFingerprint,
-      connectionScope: record.scope,
       endpointTemplateId: endpoint.endpointTemplateId,
       endpointUrl,
       protocol: endpoint.protocol,
@@ -762,7 +753,6 @@ export async function resolveProviderModelLoadAuthorization(input: Readonly<{
     connectionSecurityFingerprint: record.connectionSecurityFingerprint,
     endpointSetFingerprint: record.endpointSetFingerprint,
     grantFingerprint: record.authorization.grantFingerprint,
-    connectionScope: record.scope,
     endpointTemplateId: endpoint.endpointTemplateId,
     endpointUrl: endpoint.normalizedUrl,
     protocol: endpoint.protocol,

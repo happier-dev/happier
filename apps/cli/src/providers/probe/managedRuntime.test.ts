@@ -93,7 +93,6 @@ describe('managed Provider catalog launch identity', () => {
         connectionSecurityFingerprint: 'connection:v1:example',
         endpointSetFingerprint: 'endpoints:v1:example',
         grantFingerprint: 'grant:v1:example',
-        connectionScope: 'machine',
         contributionKey: 'happier.provider.example/example',
         implementationIdentity,
         managedRuntime,

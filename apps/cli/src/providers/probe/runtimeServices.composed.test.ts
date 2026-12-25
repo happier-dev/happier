@@ -301,7 +301,7 @@ describe('runtime provider services', () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
-  it('says a company address needs this Machine when the Account consent cannot cover where it leads', async () => {
+  it('checks a company address that leads into the private network on the one yes for all Machines', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-company-address-'));
     temporaryPaths.push(happyHomeDir);
     const snapshot = providerSnapshot(grantedSettings());
@@ -311,15 +311,8 @@ describe('runtime provider services', () => {
       featureGate: { isEnabled: () => true },
       client: createProviderProbeHttpClient({ resolveAddresses: async () => ['10.20.0.5'], transport }),
     });
-    const identity = { connectionId, machineId: 'machine-a' };
-    await expect(services.probe(identity)).resolves.toMatchObject({ status: 'error', error: {
-      code: 'provider_not_enabled_on_machine', action: 'enable_on_machine', ...identity } });
-    expect(transport).not.toHaveBeenCalled();
-    // The connection keeps saying so after the check, instead of only calling itself enabled.
-    await expect(services.summary(identity)).resolves.toMatchObject({ status: 'success', summary: {
-      health: 'needs_attention', endpoints: [expect.objectContaining({ errorCode: 'provider_not_enabled_on_machine' })] } });
-    // Opening the connection checks again on its own; the next check joins that one.
-    await expect(services.probe(identity)).resolves.toMatchObject({ status: 'error', error: { code: 'provider_not_enabled_on_machine' } });
+    await expect(services.probe({ connectionId, machineId: 'machine-a' })).resolves.toMatchObject({ status: 'success' });
+    expect(transport).toHaveBeenCalled();
   });
 
   it('preserves catalog observation absence independently of a successful empty probe', async () => {

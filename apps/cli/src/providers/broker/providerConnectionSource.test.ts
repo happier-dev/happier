@@ -202,7 +202,7 @@ describe('Provider Connection Team broker source', () => {
   it.each([
     ['public', '1.1.1.1'],
     ['loopback', '127.0.0.1'],
-  ] as const)('uses the admitted network address for a resource Test after configuration-only grant resolution: %s', async (kind, address) => {
+  ] as const)('uses the admitted network address for a resource Test after configuration-only grant resolution: %s', async (_kind, address) => {
     const settings = accountSettings();
     installBrokerSavedSecretHome(brokerAccountToken, () => settings);
     const providerSettings = readProviderSettingsForCli(settings).settings;
@@ -230,12 +230,6 @@ describe('Provider Connection Team broker source', () => {
         endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
       signal: new AbortController().signal,
     });
-    if (kind === 'loopback') {
-      // Consent for all Machines covers public addresses only; this Machine has none of its own.
-      await expect(opening).rejects.toMatchObject({ failure: { reasonCode: 'shared_connection_off' } });
-      expect(requests).toEqual([]);
-      return;
-    }
     const outcome = await opening;
     if (!outcome || !('projection' in outcome)) throw new Error('Expected the admitted broker source');
     try {

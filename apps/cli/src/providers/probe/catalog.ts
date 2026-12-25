@@ -921,26 +921,8 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             await clearCheckingActivity();
             return { status: 'error', error: error.error };
           }
-          const recordFailure = (failure: Parameters<typeof providerProbeFailureHealthState>[0]) => {
-            const observedAt = now();
-            const failureHealthState = providerProbeFailureHealthState(failure, { observedAt });
-            return updateAuthorized([{ ticket: authorization.ticket, request: authorizationRequest }], (state) => (
-              failureHealthState === null ? state : {
-                ...state,
-                endpointHealth: [...replaceProviderRuntimeStateRecord('endpointHealth', state.endpointHealth, {
-                  key: {
-                    ...endpointKey,
-                  },
-                  state: failureHealthState,
-                  lastAccessedAt: observedAt,
-                })],
-              }
-            ), operationScope);
-          };
           if (error instanceof ProviderProbeDestinationAuthorizationError) {
-            // Where the address leads is a finding about this Machine, so the connection keeps showing it.
-            const { code } = error.error;
-            if (code !== 'provider_not_enabled_on_machine' || await recordFailure({ code })) await clearCheckingActivity();
+            await clearCheckingActivity();
             return { status: 'error', error: error.error };
           }
           if (error instanceof ProviderProbeCancelledError) {
@@ -951,7 +933,20 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             await clearCheckingActivity();
             throw error;
           }
-          const commitError = await recordFailure(error);
+          const observedAt = now();
+          const failureHealthState = providerProbeFailureHealthState(error, { observedAt });
+          const commitError = await updateAuthorized([{ ticket: authorization.ticket, request: authorizationRequest }], (state) => (
+            failureHealthState === null ? state : {
+              ...state,
+              endpointHealth: [...replaceProviderRuntimeStateRecord('endpointHealth', state.endpointHealth, {
+                key: {
+                  ...endpointKey,
+                },
+                state: failureHealthState,
+                lastAccessedAt: observedAt,
+              })],
+            }
+          ), operationScope);
           if (commitError) {
             await clearCheckingActivity();
             return { status: 'error', error: commitError };

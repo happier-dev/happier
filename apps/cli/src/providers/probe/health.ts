@@ -12,7 +12,7 @@ import type { ProviderProbeOperationScope } from './authorization';
  * Recording a health verdict from that would misreport a working endpoint.
  */
 export function providerProbeFailureHealthState(
-  error: Readonly<{ code: ProviderProbeClientError['code'] | 'provider_not_enabled_on_machine'; failureCause?: ProviderProbeClientError['failureCause'] }>,
+  error: ProviderProbeClientError,
   timing: Readonly<{ observedAt: number }>,
 ): ProviderEndpointRuntimeStateV1 | null {
   const common = { activity: 'idle' as const, observedAt: timing.observedAt,
@@ -26,7 +26,6 @@ export function providerProbeFailureHealthState(
       return { ...common, status: 'rate_limited', errorCode: error.code };
     case 'provider_endpoint_auth_required':
     case 'provider_endpoint_unauthorized':
-    case 'provider_not_enabled_on_machine':
       return { ...common, status: 'unauthorized', errorCode: error.code };
     case 'provider_probe_response_invalid':
       return { ...common, status: 'invalid_response', errorCode: error.code };

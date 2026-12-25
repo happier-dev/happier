@@ -999,9 +999,9 @@ saved and carries the typed reason. Other Machines still need their own
 enablement, and without a selected Machine no Machine is enabled.
 
 A public-looking address can lead to a private one, for example through a
-company network. Consent for all Machines doesn't cover that. The Machine's own
-check then answers `provider_not_enabled_on_machine`, keeps that finding on the
-connection, and the page and model picker lead to **Enable on machine**.
+company network. The person gave that address once for all of their Machines, so
+no Machine asks again. Only an address that is itself local or private is turned
+on per Machine, and cloud metadata addresses are never reached.
 
 In 0.3 development, Saved Secret readiness is decided by the materializer for
 the admitted Account snapshot. Connection descriptions, model picker projections,

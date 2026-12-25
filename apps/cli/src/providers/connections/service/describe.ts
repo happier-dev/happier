@@ -277,9 +277,6 @@ export async function describeProviderConnections(
           };
         }
       }
-      // Consent for all Machines covers public addresses only. This Machine's own check found a private one.
-      const machineConsentMissing = resolved?.record.scope === 'account'
-        && runtimeProjection.summary.endpoints.some(endpoint => endpoint.errorCode === 'provider_not_enabled_on_machine');
       const gatewayRuntime = connection.deployment.kind === 'managedLocal'
         && managedRuntimeDeclaration && managedRuntimeDeclaration.connectedAccounts.length > 0
         ? admission.scoped || isRemoteProviderGatewayPlacement(connection.gatewayPlacement, input.machineId)
@@ -393,9 +390,7 @@ export async function describeProviderConnections(
         scope: resolved?.record.scope ?? null,
         authorized: resolved?.record.authorization.authorized === true && runtimeError === null,
         authorizationError: runtimeError ?? (resolved?.record.authorization.authorized === true
-          ? machineConsentMissing
-            ? createProviderErrorV1('provider_not_enabled_on_machine', { connectionId: connection.id, machineId: input.machineId })
-            : null
+          ? null
           : errorForProviderResolution(resolution, input.machineId)),
         revision: connection.revision,
         probeObservationIdentity: runtimeProjection.probeObservationIdentity,

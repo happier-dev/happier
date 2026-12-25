@@ -530,26 +530,6 @@ describe('provider connection service', () => {
       expect(h.getProviderSettings().machineGrants).toHaveLength(1);
     });
 
-  it('allows a company address on this Machine after the Account consent that cannot cover it', async () => {
-    // The name looks public; only this Machine learns that it leads to a private address.
-    const h = harness();
-    h.collectDnsEvidence.mockImplementation(request =>
-      collectProviderConnectionDnsEvidence({ ...request, resolveAddresses: async () => ['10.20.0.5'] }));
-    expect(await h.service.create({ action: 'createContribution', machineId: 'machine-a', connectionId: 'pc_company',
-      contributionKey, displayName: null, savedSecretId: 'secret_api', enable: true })).toMatchObject({ status: 'success' });
-    expect(h.getProviderSettings()).toMatchObject({ accountGrants: [{ connectionId: 'pc_company' }], machineGrants: [] });
-    h.runtimeSummary.mockResolvedValue({ probeObservationIdentity: ProviderProbeObservationIdentityV1Schema.parse('probe-observation:v1:company'),
-      summary: { health: 'needs_attention', modelCount: null, checkedAt: 100, endpoints: [{ endpointTemplateId: 'responses',
-        status: 'unauthorized', activity: 'idle', observedAt: 100, errorCode: 'provider_not_enabled_on_machine', retryAt: null }] } });
-    expect(await h.service.describe({ machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_company') }))
-      .toMatchObject({ status: 'success', connections: [{ authorizationError: {
-        code: 'provider_not_enabled_on_machine', action: 'enable_on_machine', machineId: 'machine-a' } }] });
-    expect(await h.service.setEnabled({ action: 'setEnabled', machineId: 'machine-a', connectionId: 'pc_company',
-      enabled: true, scope: 'machine' })).toMatchObject({ status: 'success', scope: 'machine', authorized: true, authorizationError: null });
-    expect(h.getProviderSettings()).toMatchObject({ accountGrants: [{ connectionId: 'pc_company' }],
-      machineGrants: [{ connectionId: 'pc_company', machineId: 'machine-a' }] });
-  });
-
   it('binds only a declared billing slot at Machine scope and clears a removed declaration without touching inference', async () => {
     const h = harness();
     const base = contribution();

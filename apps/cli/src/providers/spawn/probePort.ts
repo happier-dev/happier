@@ -294,7 +294,7 @@ export function createRuntimeProviderProbeAuthorizationPort(input: Readonly<{
           }),
         };
       }
-      const refusal = refuseProviderDispatchDestination(destination, ticket.endpointUrl, ticket.connectionScope,
+      const refusal = refuseProviderDispatchDestination(destination, ticket.endpointUrl,
         { connectionId: ticket.connectionId, machineId: ticket.machineId });
       if (refusal) return { ok: false, error: refusal };
       const current = await active(request, scope);
@@ -405,7 +405,7 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
   return Object.freeze({
     authorize,
     authorizeDestination: async (ticket, request, destination, scope) => {
-      const refusal = refuseProviderDispatchDestination(destination, ticket.endpointUrl, ticket.connectionScope,
+      const refusal = refuseProviderDispatchDestination(destination, ticket.endpointUrl,
         { connectionId: ticket.connectionId, machineId: ticket.machineId });
       if (refusal) return { ok: false, error: refusal };
       if (scope?.lifetime.signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');

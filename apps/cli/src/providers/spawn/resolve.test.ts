@@ -258,12 +258,6 @@ describe('declared Provider usage authorization', () => {
     await expect(port.authorizeDestination(authorized.ticket, request, assess(`https://gateway.example${source.path}`))).resolves.toMatchObject({
       ok: false, error: { code: 'provider_authorization_changed' },
     });
-    const privateDestination = assessProviderEndpoint(`${origin}${source.path}`, {
-      purpose: 'configuration', privateNetworkConfirmed: true, resolvedAddresses: ['127.0.0.1'],
-    });
-    await expect(port.authorizeDestination(authorized.ticket, request, privateDestination)).resolves.toMatchObject({
-      ok: false, error: { code: 'provider_not_enabled_on_machine' },
-    });
     await expect(port.authorize({ ...request, endpointUrl: 'https://unrelated.example' })).resolves.toMatchObject({ ok: false });
 
     const resolved = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a', providerSettings: bound,

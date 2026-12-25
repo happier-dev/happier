@@ -56,14 +56,19 @@ describe('Provider dispatch assessment', () => {
       resolveAddresses: async () => [publicAddress] })).toMatchObject({ ok: true, addresses: [publicAddress] });
   });
 
+  // A company name can lead to a private address; the person typed it once, for all of their Machines.
   it.each([
-    { grant: 'this Machine', address: publicAddress, dials: true },
-    { grant: 'this Machine', address: privateAddress, dials: true },
-    { grant: 'all Machines', address: privateAddress, dials: false },
-  ] as const)('with a grant for $grant and the address $address, dials: $dials', async ({ grant, address, dials }) => {
+    { grant: 'this Machine', address: publicAddress },
+    { grant: 'this Machine', address: privateAddress },
+    { grant: 'all Machines', address: privateAddress },
+  ] as const)('with a grant for $grant, dials the address $address', async ({ grant, address }) => {
     const f = admittedConnection(grant);
     expect(await assessProviderDispatch({ ...f, lifetime: createProviderOperationLifetime({}),
-      resolveAddresses: async () => [address] })).toMatchObject(dials
-      ? { ok: true, addresses: [address] } : { ok: false, error: { code: 'provider_not_enabled_on_machine', connectionId, machineId } });
+      resolveAddresses: async () => [address] })).toMatchObject({ ok: true, addresses: [address] });
+  });
+
+  it('never dials a cloud metadata address, whatever was granted', async () => {
+    expect(await assessProviderDispatch({ ...admittedConnection('this Machine'), lifetime: createProviderOperationLifetime({}),
+      resolveAddresses: async () => ['169.254.169.254'] })).toMatchObject({ ok: false });
   });
 });

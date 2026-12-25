@@ -106,7 +106,7 @@ describe('inline suggestion admission', () => {
     expect(f.openHttp).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the admitted public DNS answer for the dial even when later DNS would be private', async () => {
+  it('dials exactly the address its own request resolved, also when a company name leads into the private network', async () => {
     const f = fixture();
     f.resolveAddresses.mockResolvedValueOnce([publicAddress]).mockResolvedValue([privateAddress]);
     const dialed: string[][] = [];
@@ -114,11 +114,8 @@ describe('inline suggestion admission', () => {
     expect(await f.query(request(), machineId)).toMatchObject({ status: 'ok', text: 'answer' });
     expect(dialed).toEqual([[publicAddress]]);
     expect(f.resolveAddresses).toHaveBeenCalledTimes(1);
-    // A new request gets the private answer and cannot borrow the public grant; the dispatch owner's
-    // typed refusal, which lets the person allow the address on this Machine, passes through unchanged.
-    expect(await f.query(request(), machineId)).toMatchObject({ status: 'error', errorCode: 'provider_error',
-      error: { code: 'provider_not_enabled_on_machine' } });
-    expect(dialed).toEqual([[publicAddress]]);
+    expect(await f.query(request(), machineId)).toMatchObject({ status: 'ok' });
+    expect(dialed).toEqual([[publicAddress], [privateAddress]]);
   });
 
   it('keeps a malformed Provider response out of the diagnostics log', async () => {

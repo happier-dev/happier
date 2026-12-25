@@ -1,6 +1,5 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { isProviderConnectionCredentialSlotDeclaredV1 } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
-import type { ProviderSettingsV1 } from '@happier-dev/protocol';
 import { z as zodMiniCore0 } from 'zod/mini';
 
 import type {
@@ -46,19 +45,16 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
     const connection = readSnapshotSettings(snapshot).connections.find((entry) => entry.id === input.connectionId);
     if (!connection) return { status: 'error', error: createProviderErrorV1('provider_connection_not_found', { connectionId: input.connectionId, machineId: input.machineId }) };
     const scope = input.scope;
-    // This Machine's consent follows where the address leads, not the Account consent that cannot cover it.
-    const withoutAccountGrant = (settings: ProviderSettingsV1): ProviderSettingsV1 => ({ ...settings,
-      accountGrants: settings.accountGrants.filter(grant => grant.connectionId !== input.connectionId) });
     let dnsEvidence: ProviderEndpointDnsEvidence = new Map();
     let previewResolution: Extract<ProviderConnectionResolution, { status: 'resolved' }> | null = null;
     if (input.enabled) {
       dnsEvidence = await deps.collectDnsEvidence({
-        providerSettings: withoutAccountGrant(snapshot.providerSettings), connectionId: input.connectionId,
+        providerSettings: snapshot.providerSettings, connectionId: input.connectionId,
         machineId: input.machineId, registry: snapshot.registry,
         lifetime,
       });
       const resolution = deps.resolveConnection({
-        providerSettings: withoutAccountGrant(snapshot.providerSettings), connectionId: input.connectionId,
+        providerSettings: snapshot.providerSettings, connectionId: input.connectionId,
         machineId: input.machineId, registry: snapshot.registry, dnsEvidence,
       });
       if (resolution.status !== 'resolved') return { status: 'error', error: errorForProviderResolution(resolution, input.machineId) };
@@ -71,7 +67,7 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
       const settings = readSettings(providerSettings);
       const resolution = input.enabled
         ? deps.resolveConnection({
-            providerSettings: withoutAccountGrant(settings), connectionId: input.connectionId,
+            providerSettings, connectionId: input.connectionId,
             machineId: input.machineId, registry: snapshot.registry, dnsEvidence,
           })
         : null;
