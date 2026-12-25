@@ -617,6 +617,23 @@ describe('What Voice asks aloud before it does something', () => {
                 expect(call.requests()).toEqual([]);
             });
 
+            it('commits and pushes in the Session a call from the top bar names, and in none by itself', async () => {
+                git_('remote', 'add', 'origin', remote);
+                await begin(shares);
+                call.speakExactWords();
+                expect(await call.calls('commitChanges', commitAll)).toMatchObject({ status: 'error', errorCode: 'session_not_selected' });
+                expect(git_('log', '-1', '--format=%s')).toBe('First');
+                expect(call.readBacks).toEqual([]);
+                const named = { sessionId: SESSION, cwd: '/made/up' };
+                const done = await call.calls('commitChanges', { ...commitAll, ...named });
+                expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
+                expect(call.readBacks).toEqual([`Commit all your changes in 1 file to main ${place()}.`]);
+                expect(git_('log', '-1', '--format=%s')).toBe('Fix the login button');
+                expect(await asks('scm.status.snapshot', named)).toMatchObject({ status: 'success' });
+                expect(await call.calls('pushCommits', { remote: 'origin', branch: 'main', ...named })).toMatchObject({ status: 'success' });
+                expect(git_('ls-remote', 'origin', 'refs/heads/main')).toContain(git_('rev-parse', 'HEAD'));
+            });
+
             it('reads back how many files it commits, the branch and the repository, and only then commits', async () => {
                 git_('checkout', '-b', 'fix/login/button');
                 writeFileSync(join(gitOnMachine.folder, 'pay.txt'), 'new\n');

@@ -617,13 +617,16 @@ export function createVoiceToolHandlers(
       : null;
     const defaultTarget = input && input.sessionId === undefined && !hasNaturalSessionReference
       && getActionSpec(actionId).sessionTarget?.field === 'sessionId' ? currentAddress : null;
+    const isGit = isScmActionIdV1(actionId) && !!getActionSpec(actionId).bindings?.voiceActionById;
+    // The Session named for a Git Action is where it runs, exactly like the Session of a call that has one.
+    const gitSessionId = isGit && !getActionSpec(actionId).sessionTarget ? normalizeId(input?.sessionId) || null : null;
     const memoryQuery = actionId === 'memory.search' ? asPlainObject(input?.query) : null;
     const serverId = boundAddress?.serverId ?? defaultTarget?.serverId
       ?? ctx?.serverId ?? capturedTargetServerId ?? (
       !hasNaturalSessionReference ? currentAddress?.serverId ?? deps.currentServerId : null
     ) ?? (actionId === 'session.list' ? getActiveServerSnapshot().serverId : null)
-      // A send that asks first asks on one Home: the named Session's own, as the send itself resolves it.
-      ?? (actionId === 'session.message.send' && typeof input?.sessionId === 'string'
+      // A send that asks first asks on one Home: the named Session's own, as the send itself resolves it. So does Git.
+      ?? ((actionId === 'session.message.send' || isGit) && typeof input?.sessionId === 'string'
         ? resolvePreferredServerIdForSessionId(input.sessionId.trim()) ?? null : null);
     let actionInput = boundAddress ? { ...input, returnToSessionId: boundAddress.sessionId }
       : defaultTarget ? { ...input, sessionId: defaultTarget.sessionId } : parameters;
@@ -678,11 +681,12 @@ export function createVoiceToolHandlers(
     const { executionPlacement, executionPlacements } = getActionSpec(actionId);
     if (executionPlacement === 'client' || executionPlacements?.includes('client')) actionInput = withoutClientActionInput(actionInput);
     // Git runs in the repository of the Session. A folder named here is made up, and the question would show it.
-    if (isScmActionIdV1(actionId) && getActionSpec(actionId).bindings?.voiceActionById) {
+    if (isGit) {
       const { cwd: _cwd, ...request } = asPlainObject(actionInput) ?? {};
+      if (gitSessionId) delete request.sessionId;
       actionInput = request;
     }
-    const defaultSessionId = currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null));
+    const defaultSessionId = gitSessionId ?? currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null));
     // Without a Session these are the Runs of all of them: the one list the Run forms choose from.
     const isRunAction = (ACTION_ID_FAMILIES_V1.execution_run_control as readonly ActionId[]).includes(actionId) && !normalizeId(input?.sessionId);
     const allRuns = actionId === 'execution.run.list' && isRunAction;

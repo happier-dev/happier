@@ -107,6 +107,14 @@ describe('actionCatalog action-definition adapter', () => {
       expect(route('named_only').ok).toBe(false);
     });
 
+  it('lets a call name the Session for every Git Action it offers, and nobody else', () => {
+    const offered = listActionSpecs().filter(spec => spec.surfaces.voice && spec.bindings?.voiceActionById && spec.bindings.rpcMethod?.startsWith('scm.'));
+    expect(offered.length).toBeGreaterThan(20);
+    const names = (schema: unknown) => 'sessionId' in (schema as { shape: object }).shape;
+    expect(offered.filter(spec => !names(spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema)).map(spec => spec.id)).toEqual([]);
+    expect(names(getActionSpec('scm.commit.create').inputSchema)).toBe(false);
+  });
+
   it('publishes the implicit Notify destination and explains it to Workflow authors', async () => {
     const id = NOTIFICATION_NOTIFY_ME_ACTION_ID;
     const result = await createActionExecutor({}).execute('action.spec.get', { id, includeOutputSchema: false },

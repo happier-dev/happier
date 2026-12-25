@@ -166,8 +166,15 @@ function defineScmActionSpec<
     outputSchema: spec.localRepository || spec.hostingCredentials
       ? lazyZodSchema(() => z.union([ScmNativeOperationRefusalSchema, spec.outputSchema]))
       : spec.outputSchema,
+    // A call without a Session of its own names the one that is meant. The host then runs Git in that Session's folder.
+    ...(spec.surfaces.voice && !spec.sessionTarget && (spec.bindings?.voiceActionById || !spec.bindings?.voiceClientToolName) ? { surfaceBindings: { ...spec.surfaceBindings, voice: {
+      inputSchema: lazyZodSchema(() => z.safeExtend(spec.inputSchema as unknown as z.ZodMiniObject, { sessionId: VoiceGitSessionIdSchema })),
+    } } } : {}),
   };
 }
+
+const VoiceGitSessionIdSchema = lazyZodSchema(() => z.optional(z.string().check(z.trim(), z.minLength(1),
+  z.describe('The Session whose folder is meant. Give it when the answer was session_not_selected: for "this", the openSession it names. Leave it out otherwise.'))));
 
 const ScmCommitCreateActionInputSchema = lazyZodSchema(() => z.safeExtend(scm.ScmCommitCreateRequestSchema, {
   workspace: z.optional(ManagedWorkspaceAddressV2Schema),
