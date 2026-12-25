@@ -2956,6 +2956,7 @@ export const ru: TranslationStructure = {
       typeOnce: "Ввести один раз",
       savedSecret: "Сохранённый секрет",
       commandVariable: "Переменная для команд сеанса",
+      commandGoesTo: ({ owner }: { owner: string }) => owner ? `Попадёт на машину пользователя ${owner}` : "Попадёт на машину другого человека",
       commandConsequence: "Агент сможет читать этот секрет в командах сеанса до его завершения.",
       commandConsequenceSharedComputer: "Агент сможет читать этот секрет в командах сеанса до его завершения. Люди с доступом к машине сеанса тоже смогут его прочитать.",
       sendPrivately: "Отправить приватно",

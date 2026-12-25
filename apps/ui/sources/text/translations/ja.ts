@@ -3101,6 +3101,7 @@ export const ja: TranslationStructure = {
       typeOnce: "一度だけ入力",
       savedSecret: "保存済みシークレット",
       commandVariable: "セッションコマンドの変数",
+      commandGoesTo: ({ owner }: { owner: string }) => owner ? `${owner} のマシンに送られます` : "別の人のマシンに送られます",
       commandConsequence: "エージェントはセッションが終了するまで、セッションコマンドでこのシークレットを読み取れます。",
       commandConsequenceSharedComputer: "エージェントはセッションが終了するまで、セッションコマンドでこのシークレットを読み取れます。セッションのマシンにアクセスできる人も読み取れます。",
       sendPrivately: "非公開で送信",

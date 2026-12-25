@@ -1,4 +1,4 @@
-import type { ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { RequestedSecretAnswerV1, ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -45,6 +45,8 @@ export type RequesterAccountActionContext = Readonly<{
   credentials: StoredCredentials;
   /** The key of the one Discussion this Review request writes to, when the person's Account is encrypted. */
   reviewRunKey?: ReviewRunKeyV1;
+  /** The value a guest's App sent beside this one decision; only that decision's own call reads it. */
+  secretAnswer?: RequestedSecretAnswerV1;
   /** Reads the one older encrypted Session a Plain Account's start names as its source; nothing is written with it. */
   olderSourceCredentials?: StoredCredentials;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;

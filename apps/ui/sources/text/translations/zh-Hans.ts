@@ -2935,6 +2935,7 @@ export const zhHans: TranslationStructure = {
       typeOnce: "输入一次",
       savedSecret: "已保存的密钥",
       commandVariable: "会话命令变量",
+      commandGoesTo: ({ owner }: { owner: string }) => owner ? `将发送到 ${owner} 的机器` : "将发送到他人的机器",
       commandConsequence: "在会话结束前，智能体可以在会话命令中读取此密钥。",
       commandConsequenceSharedComputer: "在会话结束前，智能体可以在会话命令中读取此密钥。有权访问该会话所在机器的人也能读取它。",
       sendPrivately: "私密发送",

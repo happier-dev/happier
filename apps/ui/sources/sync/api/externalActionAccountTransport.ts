@@ -49,7 +49,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
-    type ExternalActionRequesterInvocationV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+    type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2,
@@ -675,6 +675,8 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     invocation?: ExternalActionRequesterInvocationV1;
     /** The Ask a decide call approves on another person's Machine; this person's Settings decide its Action here. */
     approvedAsk?: ApprovedAskForForeignMachine;
+    /** The secret this person's Agent asked for, beside their signed approval; never part of the input. */
+    secretAnswer?: RequestedSecretAnswerV1;
     requesterContext?: ActionExecutorContext;
     reviewedChild?: ReviewedActionChildHttpProofV1;
     /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
@@ -1512,6 +1514,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
                         ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}),
                         ...(reviewRunKey ? { reviewRunKey } : {}), ...(installationXWing ? { installationXWing } : {}),
+                        ...(params.secretAnswer ? { secretAnswer: params.secretAnswer } : {}),
                         ...await prepareSyncRows(),
                         installationPublicKey: restrictedInstallationPublicKey ?? custody.installationPublicKey, randomBytes: getRandomBytes,
                         executorKeyPin: await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),
@@ -1790,8 +1793,8 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & Readonly<{
      * The full input when only another person's Machine needs more than `input`: asked for once custody is
      * known to be foreign, so that extra travels only in the box sealed to that Machine's installation.
      */
-    foreignCustodyInput?: (signal?: AbortSignal) => Promise<Readonly<{ input: unknown;
-        approvedAsk?: ApprovedAskForForeignMachine }> | ActionExecuteFailure | null>;
+    foreignCustodyInput?: (signal: AbortSignal | undefined, custodianAccountId: string) => Promise<Readonly<{ input: unknown;
+        approvedAsk?: ApprovedAskForForeignMachine; secretAnswer?: RequestedSecretAnswerV1 }> | ActionExecuteFailure | null>;
     /** The current mounted host retained this binding on the contributed dispatch. */
     pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
     signal?: AbortSignal;
@@ -2033,7 +2036,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     if (!telemetryRead && !deploymentCarrierDispatch && needsCustody && !custody?.installationId) return failure('content_unavailable');
     if (!restrictedSpawn && !telemetryRead && !deploymentCarrierDispatch
         && (foreignCustody || params.invocation) && !custody?.installationPublicKey) return failure('content_unavailable');
-    const foreignInput = foreignCustody && params.foreignCustodyInput ? await params.foreignCustodyInput(params.signal) : null;
+    const foreignInput = foreignCustody && params.foreignCustodyInput ? await params.foreignCustodyInput(params.signal, custody.custodian.accountId) : null;
     if (foreignInput && 'ok' in foreignInput) return foreignInput;
     const preparedSpawnInput = sessionInput
         ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : undefined;
@@ -2049,6 +2052,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(pluginInvocation ? { pluginInvocation } : {}),
         ...(params.invocation ? { invocation: params.invocation } : {}),
         ...(foreignInput?.approvedAsk ? { approvedAsk: foreignInput.approvedAsk } : {}),
+        ...(foreignInput?.secretAnswer ? { secretAnswer: foreignInput.secretAnswer } : {}),
         ...(params.requesterContext ? { requesterContext: params.requesterContext } : {}),
         ...(params.reviewedChild ? { reviewedChild: params.reviewedChild } : {}),
         ...(params.workflowRequesterDisclosure ? { workflowRequesterDisclosure: params.workflowRequesterDisclosure } : {}),

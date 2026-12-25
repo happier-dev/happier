@@ -2324,6 +2324,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       typeOnce: "輸入一次",
       savedSecret: "已儲存的密鑰",
       commandVariable: "工作階段命令變數",
+      commandGoesTo: ({ owner }: { owner: string }) => owner ? `將傳送到 ${owner} 的機器` : "將傳送到他人的機器",
       commandConsequence: "在工作階段結束前，智能體可以在工作階段命令中讀取這個密鑰。",
       commandConsequenceSharedComputer: "在工作階段結束前，智能體可以在工作階段命令中讀取這個密鑰。有權存取該工作階段所在機器的人也能讀取它。",
       sendPrivately: "私密傳送",

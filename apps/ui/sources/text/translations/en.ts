@@ -1810,6 +1810,7 @@ const enApprovals = {
       typeOnce: "Type once",
       savedSecret: "Saved secret",
       commandVariable: "Session command variable",
+      commandGoesTo: ({ owner }: { owner: string }) => owner ? `Goes to ${owner}’s Machine` : "Goes to another person’s Machine",
       commandConsequence: "The agent can read this secret in Session commands until the Session ends.",
       commandConsequenceSharedComputer: "The agent can read this secret in Session commands until the Session ends. People with access to the Session's Machine can read it too.",
       sendPrivately: "Send privately",

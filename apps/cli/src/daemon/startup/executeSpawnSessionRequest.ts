@@ -2432,8 +2432,10 @@ export async function executeSpawnSessionRequest(
                     }
                     // This is the runtime's admitted Account and OS placement, not a
                     // Session metadata or a later Action caller's path selection.
-                    if (catalogAgentId && requesterAccountId && (!sessionTarget || controllerWorkspace)) {
-                        trackedSession.commandSecretCustody = projectSessionCommandSecretCustody({ accountId: requesterAccountId,
+                    // A Session without a sign-in of its own still belongs to the person who started it, never to this Machine's owner.
+                    const secretsAccountId = scopedSession ? scopedSessionRequester?.attribution.accountId : requesterAccountId;
+                    if (catalogAgentId && secretsAccountId && (!sessionTarget || controllerWorkspace)) {
+                        trackedSession.commandSecretCustody = projectSessionCommandSecretCustody({ accountId: secretsAccountId,
                             daemonAccountId: credentialAccountId, native: preparedAgentIsolationIdentity.requesterNativeIdentity,
                             nativeStateRoot: agentLaunchMaterials?.runtimeHome });
                     }

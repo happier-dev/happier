@@ -107,6 +107,7 @@ import { isSessionPresetMadeByHomeV1 } from '@happier-dev/protocol/auth/apiToken
 import { deliverAdmittedExternalActionRoot, projectSessionActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import { OpenedTargetActionAskV1Schema } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
 import { isAxiosError } from 'axios';
+import { projectRequestedSecretAnswer } from './requestedSecretAnswer';
 
 type DaemonExternalActionExecutor = Pick<ReturnType<typeof createCliActionExecutorFromCredentials>,
   'execute' | 'prepare' | 'continueConfidentialApprovalRequest'> & Readonly<{ replayApprovedApprovalRequest: ExternalActionApprovalReplay;
@@ -1947,10 +1948,18 @@ resolveServerFeaturesSnapshot?: () =>
             settle(prepared);
             return prepared.kind === 'settled' ? prepared.result : { ok: true, result: null };
           };
+          const secretAnswer = actionId === 'approval.request.decide' ? requesterAccountContext?.secretAnswer : undefined;
+          const answerRequestedSecret = async (answer: NonNullable<typeof secretAnswer>): Promise<ActionExecuteResult> => {
+            const continuation = await projectRequestedSecretAnswer({ answer, decision: input,
+              accountEncryptionMode: requesterAccountContext!.accountEncryptionCurrentness.mode,
+              readRequest: artifactId => decisionApprovalStore!.approvalsGet({ artifactId, serverId: null }) });
+            return 'ok' in continuation ? continuation : await executor.continueConfidentialApprovalRequest(continuation, acceptedContext);
+          };
           const execute = () => confidential
             ? executor.continueConfidentialApprovalRequest(confidential.input, acceptedContext)
             : replay ? executor.replayApprovedApprovalRequest(replay, replayIngress)
               : preparation ? prepareAccepted(preparation.settle)
+                : secretAnswer ? answerRequestedSecret(secretAnswer)
                 : executor.execute(actionId, input, acceptedContext);
           return requesterAccountContext
             ? await runWithServerHttpBaseUrl(requesterAccountContext.serverHttpBaseUrl,

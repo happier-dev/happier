@@ -3,12 +3,17 @@ import { PrivateSecretContinuationV1Schema, PrivateActionInputContinuationV1Sche
 import { ActionExecuteResultSchema, projectUnexpectedActionFailureV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SecretFillSettlementV1Schema, type SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { runTeamAction } from '@/sync/ops/teams/teamActionClient';
+import { randomUUID } from '@/platform/randomUUID';
+import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { carriedAskForeignCustodyInput } from './targetActionApprovalReplay';
 
 export type ConfidentialSecretContinuationResult = Readonly<{
   fill: SecretFillSettlementV1;
@@ -27,6 +32,34 @@ type PrivateDispatchResult = Readonly<{ kind: 'received'; result: unknown }>
   | Readonly<{ kind: 'refused'; code: 'approval_changed' | 'target_unavailable' }>
   | Readonly<{ kind: 'canceled' }>
   | Readonly<{ kind: 'unknown' }>;
+
+/**
+ * The secret this person's own Agent asked for on another person's computer: their signed approval, and beside it,
+ * sealed, only the value. This device opens a saved secret, so that computer never does. Null on an own computer.
+ */
+async function answerSecretOnAnotherPersonsMachine(account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>,
+  continuation: PrivateActionInputContinuationV1, signal: AbortSignal | undefined, onDispatched: () => void): Promise<ActionExecuteResult | null> {
+  const { artifactId, machineId } = continuation;
+  const input = { artifactId, decision: 'approve', ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}) };
+  const refused = (code: string) => ({ ok: false as const, errorCode: code, error: code, effectAttempted: false });
+  return await executeOriginalAccountMachineAction({ account, machineId, actionId: 'approval.request.decide', requestId: randomUUID(),
+    input, foreignTargetOnly: true, onTransportIssued: onDispatched, ...(signal ? { signal } : {}),
+    foreignCustodyInput: async (signal, custodianAccountId) => {
+      const choice = continuation.choices[0]?.choice;
+      if (!choice) return refused('approval_changed');
+      let value: string;
+      if (choice.kind === 'once') value = choice.value;
+      else {
+        const secret = (await readSavedSecretValuesInContext(account, [choice.ref], custodianAccountId, signal)).get(choice.ref);
+        if (!secret) return refused('saved_secret_unavailable');
+        // A secret somebody else shared with this person goes only to this person's own computer.
+        if (!secret.sendable) return refused('saved_secret_forbidden');
+        value = secret.value;
+      }
+      const carried = await carriedAskForeignCustodyInput(account, artifactId, input)(signal);
+      return carried && 'ok' in carried ? carried : { ...(carried ?? { input }), secretAnswer: { value } };
+    } });
+}
 
 /** Account capture and private transport have one policy for both continuation forms. */
 async function dispatchConfidentialContinuation(continuation: PrivateConfidentialContinuationV1,
@@ -56,6 +89,9 @@ async function dispatchConfidentialContinuation(continuation: PrivateConfidentia
         ? { kind: 'canceled' } : { kind: 'refused', code: 'target_unavailable' };
     }
     try {
+      const answered = 'kind' in continuation && continuation.actionId === SECRET_REQUEST_ACTION_ID_V1
+        ? await answerSecretOnAnotherPersonsMachine(account, continuation, input.signal, () => { dispatched = true; }) : null;
+      if (answered) return { kind: 'received', result: answered };
       const result = await machineRpcWithServerScope<unknown, PrivateConfidentialContinuationV1>({
         machineId: target.machineId, serverId: input.scope.serverId,
         accountId: input.scope.accountId, method: RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE,

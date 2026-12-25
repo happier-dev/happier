@@ -11288,6 +11288,15 @@ The direct CLI uses its existing hidden terminal or stdin reader for these
 fields. Remember is a separate Saved Secret write after successful consumption;
 its failure must not replay the consuming Action.
 
+When a person's own Agent asks for a Session command secret (`secret.request`)
+on another person's Machine, their App answers with the signed
+`approval.request.decide` they use for every other approval there. The value
+travels beside it in the sealed requester context (`secretAnswer`), never in the
+Action input, and names nothing: the signed decision's request and revision
+decide where it goes. The Machine hands it to the same private continuation and
+never opens a saved secret for that person; their App opens it and sends only the
+value. A secret somebody else shared with them is neither offered nor sent there.
+
 `widget: 'secret'` is the only confidentiality declaration. A built-in secret
 field may add `multiline: true` when its value is a pasted document (the
 `review.import` saved review). The form then draws a several-line box without

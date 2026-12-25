@@ -54,6 +54,7 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
@@ -72,7 +73,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('expo-router/build/react-navigation/native/index', async (importOriginal) => ({
     ...await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>(), useIsFocused: () => true,
 }));
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key: string) => key }));
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    translate: (key: string, params?: Readonly<Record<string, unknown>>) => key === 'approvals.confidential.commandGoesTo' ? `${key}:${params?.owner}` : key }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
@@ -94,9 +96,12 @@ let rememberOutcomeUnknown = false;
 let holdPrivateReply: Promise<void> | null = null;
 let rememberedResource: SharedSavedSecretCreateInputV1 | null = null;
 let savedResourceForChoice = false;
+/** Beside this person's own saved secret, one that somebody else shared with them. */
+let othersResourceForChoice = false;
 let materialReads = 0;
 let legacySettingsUnavailable = false;
 const savedResourceRef = formatSharedSavedSecretRefV1('secret-1');
+const othersResourceRef = formatSharedSavedSecretRefV1('secret-2');
 let sessionInventory: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>[] = [];
 
 const presentMachine = (active: boolean) => createAnsweredMachineFixture({ storageMode: 'plain', active, activeAt: active ? Date.now() : 1 });
@@ -204,6 +209,7 @@ describe('confidential approval human continuation', () => {
     beforeAll(loadSyncSingletonForTests);
     beforeEach(async () => {
         savedResourceForChoice = false;
+        othersResourceForChoice = false;
         materialReads = 0;
         legacySettingsUnavailable = false;
         sessionInventory = [];
@@ -276,7 +282,13 @@ describe('confidential approval human continuation', () => {
                         name: personal[0].name, kind: personal[0].kind, encryptionMode: 'plain', revision: 1,
                         materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                     storedContent: { t: 'plain', v: { v: 1, name: personal[0].name, kind: personal[0].kind, value: personal[0].encryptedValue.value } },
-                    }] : [] });
+                    }, ...(othersResourceForChoice ? [{
+                    resourceId: 'secret-2', encryptionMode: 'plain', recipientEnvelope: null,
+                    entry: { ref: othersResourceRef, source: 'shared_resource', relationship: 'recipient',
+                        name: 'Shared by Kim', kind: personal[0].kind, encryptionMode: 'plain', revision: 1,
+                        materialStatus: 'ready', capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Shared by Kim', kind: personal[0].kind, value: 'kims-value' } },
+                    }] : [])] : [] });
                     return Response.json(path === '/v1/account/saved-secrets/resources'
                         ? SharedSavedSecretListOutputV1Schema.parse({ resources: material.resources.map(resource => resource.entry) })
                         : material);
@@ -1310,6 +1322,28 @@ describe('confidential approval human continuation', () => {
             expect(shown.findByTestId('approvals.secret-command-consequence')?.props.children).toBe(expected);
             expect(shown.findByTestId('approvals.secret-continue')?.props.accessibilityHint).toBe(expected);
         }
+        expect(deliveries).toEqual([]);
+    });
+
+    it.each([
+        { computer: 'another person\u2019s', custodian: { accountId: 'avery', displayName: 'Avery' }, foreign: true },
+        { computer: 'this person\u2019s own', custodian: { accountId: 'account-a', displayName: 'Me' }, foreign: false },
+    ] as const)('on $computer computer, names whose computer gets the secret and offers only what may go there', async ({ custodian, foreign }) => {
+        savedResourceForChoice = true;
+        othersResourceForChoice = true;
+        const request = applyCommandSecretRequest();
+        await act(async () => storage.getState().applyMachines([{ ...presentMachine(true), id: 'machine-1', isShared: foreign,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } }], false, { sourceServerId: request.serverId }));
+        const { screen } = await renderSecretTray(request);
+        await settleTray(screen);
+        const consequence = 'approvals.confidential.commandConsequence';
+        const expected = joinHappierFacts(foreign ? 'approvals.confidential.commandGoesTo:Avery' : null, consequence);
+        expect(screen.findByTestId('approvals.secret-command-consequence')?.props.children).toBe(expected);
+        expect(screen.findByTestId('approvals.secret-continue')?.props.accessibilityHint).toBe(expected);
+
+        await screen.pressByTestIdAsync('approvals.secret-mode:saved');
+        await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${savedResourceRef}`)).toBeTruthy());
+        expect(Boolean(screen.findByTestId(`saved-secret:${othersResourceRef}`))).toBe(!foreign);
         expect(deliveries).toEqual([]);
     });
 

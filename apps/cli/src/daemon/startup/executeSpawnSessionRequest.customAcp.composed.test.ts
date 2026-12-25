@@ -5738,7 +5738,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
       }
       return { result: await request, launched, homeCalls, ownerReads, accountTargets, teamReads,
         teamModelMaterial: [...prepared.trackedSessionsByKey.values()][0]?.lentTeamModelMaterial,
-        lentAccounts: [...prepared.trackedSessionsByKey.values()][0]?.lentConnectedAccounts };
+        lentAccounts: [...prepared.trackedSessionsByKey.values()][0]?.lentConnectedAccounts,
+        secretCustody: [...prepared.trackedSessionsByKey.values()][0]?.commandSecretCustody };
     } finally {
       runner?.emit('exit', 0, null);
       storage.runnerWrapperPid = 0;
@@ -5794,6 +5795,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
       getRefreshCoordinator: () => null,
     });
     expect(stopped).toEqual([]);
+  });
+
+  it("lets the person who started the Session receive its requested secrets, not the Machine owner", async () => {
+    const { result, secretCustody } = await launchWithPickedAccount({ grant: 'served', runs: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+    expect(secretCustody).toMatchObject({ kind: 'local', accountId: 'another-person' });
   });
 
   it("refuses another person's start whose picked account has no grant, without falling back to the Machine owner's", async () => {

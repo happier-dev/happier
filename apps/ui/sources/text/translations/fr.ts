@@ -2948,6 +2948,7 @@ export const fr: TranslationStructure = {
       typeOnce: "Saisir une fois",
       savedSecret: "Secret enregistré",
       commandVariable: "Variable de commande de session",
+      commandGoesTo: ({ owner }: { owner: string }) => owner ? `Va sur la machine de ${owner}` : "Va sur la machine d’une autre personne",
       commandConsequence: "L’agent peut lire ce secret dans les commandes de la session jusqu’à sa fin.",
       commandConsequenceSharedComputer: "L’agent peut lire ce secret dans les commandes de la session jusqu’à sa fin. Les personnes ayant accès à la machine de la session peuvent aussi le lire.",
       sendPrivately: "Envoyer en privé",

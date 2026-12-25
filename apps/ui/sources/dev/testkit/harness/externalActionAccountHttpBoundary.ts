@@ -41,7 +41,7 @@ import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protoc
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
-    type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+    type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -164,6 +164,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
         execute(input: unknown, context: Readonly<{
             target: MachineTarget;
             requesterAccountContext: NonNullable<ReturnType<typeof openExternalActionRequesterAccountContextV1>>;
+            secretAnswer?: RequestedSecretAnswerV1;
             requestId?: string;
             /** Actual network headers, for policy assertions at the HTTP boundary. */
             requestHeaders: Headers;
@@ -425,6 +426,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         requestId: envelope.requestId, signal: init?.signal, requestHeaders });
                 } else if (params.requesterInvocation === 'credentials') result = await params.execute(input, {
                     target: machineTarget, requesterAccountContext: opened.credentials, requestId: envelope.requestId, signal: init?.signal, requestHeaders,
+                    ...(opened.secretAnswer ? { secretAnswer: opened.secretAnswer } : {}),
                 });
                 else {
                     if (!invocation) throw new Error('Missing private requester invocation');

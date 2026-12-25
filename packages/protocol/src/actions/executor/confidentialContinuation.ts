@@ -95,7 +95,9 @@ export function createConfidentialApprovalContinuation(deps: Pick<ActionExecutor
       if (callerGrant && !isApiTokenGrantTargetMemberV1(callerGrant, target, origin.machineId)) {
         return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
       }
-      if (!deps.isActionEnabled(continuation.actionId, { ...ctx, surface: origin.surface })) {
+      // A requester whose Settings this computer can't open sent their decision for exactly this Ask along.
+      if (!deps.isActionEnabled(continuation.actionId, { ...ctx, surface: origin.surface,
+        approvedActionReplay: { artifactId: continuation.artifactId } })) {
         return { ok: false, errorCode: 'action_disabled', error: 'action_disabled' };
       }
       if (!await deps.isOriginCurrent(request, ctx.signal) || !await isDecidingHumanAdmissionCurrent(ctx)) {

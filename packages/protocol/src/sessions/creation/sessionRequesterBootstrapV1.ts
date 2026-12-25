@@ -67,7 +67,7 @@ import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.
 import { isBackupReceiverSetupChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { HostReviewedParentV1Schema, type HostReviewedParentV1 } from '../../actions/approvedOperationV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1 } from '../../machines/managed/actionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
 import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '../../local/services/actionIdsV1.js';
@@ -531,6 +531,10 @@ export const ReviewRunKeyV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type ReviewRunKeyV1 = Readonly<z.infer<typeof ReviewRunKeyV1Schema>>;
 
+/** The value a person sends for one requested secret. It names no request: the signed decision it travels with does. */
+const RequestedSecretAnswerV1Schema = lazyZodSchema(() => z.strictObject({ value: z.string().check(z.minLength(1)) }));
+export type RequestedSecretAnswerV1 = Readonly<z.infer<typeof RequestedSecretAnswerV1Schema>>;
+
 /** One Sync link's rows travel only for an encrypted person whose link runs on another person's computer. */
 function admitsWorkspaceSyncRowsV1({ authorization: { binding }, workspaceSyncRows }: Readonly<{
   authorization: Pick<ExternalActionExecutionAuthorizationV1, 'binding'>; workspaceSyncRows?: WorkspaceSyncRequestRowsV1 | undefined;
@@ -551,6 +555,8 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   reviewRunKey: z.optional(ReviewRunKeyV1Schema),
   /** The one Sync link this Action is about, opened by an encrypted guest's own device. */
   workspaceSyncRows: z.optional(WorkspaceSyncRequestRowsV1Schema),
+  /** Never an Action input: whoever records or answers with the decision doesn't have it. */
+  secretAnswer: z.optional(RequestedSecretAnswerV1Schema),
 }).check(z.refine(({ authorization }) => !readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'),
   { message: 'This Action binding cannot carry requester Account credentials' }),
 z.refine(({ authorization, purpose, workflowRunBirth }) =>
@@ -559,6 +565,8 @@ z.refine(({ workflowRunSources, workflowRunBirth }) => !workflowRunSources || wo
 z.refine(({ authorization, purpose, runSignIns, reviewRunKey }) =>
   !runSignIns && !reviewRunKey || purpose.kind === 'external_action' && startsEncryptedForeignRunV1(authorization.binding)),
 z.refine(admitsWorkspaceSyncRowsV1),
+z.refine(({ authorization: { binding }, purpose, secretAnswer }) => !secretAnswer || purpose.kind === 'external_action'
+  && binding.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && binding.accountId !== binding.custodianAccountId),
 z.refine(({ credentials, workflowRunBirth }) => !workflowRunBirth || credentials.accountXWingPublicKey !== undefined)));
 const invocationTransportBindingShape = () => ({
   serverIdentityId: z.string(), accountId: z.string(), machineId: z.string(), installationId: z.string(),
@@ -1180,6 +1188,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   runSignIns?: WorkflowRunSignInsV1;
   reviewRunKey?: ReviewRunKeyV1;
+  secretAnswer?: RequestedSecretAnswerV1;
   /** The verified installation recipient; a Run's key, its lent accounts and a Review's key have no classical form. */
   installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
   transportMaterial?: ExternalActionInvocationMaterialV2;
@@ -1223,6 +1232,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     ...(input.runSignIns ? { runSignIns: input.runSignIns } : {}),
     ...(input.reviewRunKey ? { reviewRunKey: input.reviewRunKey } : {}),
     ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
+    ...(input.secretAnswer ? { secretAnswer: input.secretAnswer } : {}),
     ...(invocation ? { invocation } : {}) });
   const holdsKey = isRequesterKeyPacketV1(authorization.binding, input.purpose.kind);
   const installationXWing = holdsKey ? input.installationXWing : undefined;
@@ -1281,14 +1291,14 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
   Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>; invocation?: ExternalActionRequesterInvocationV1;
     provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1; workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
     runSignIns?: WorkflowRunSignInsV1; reviewRunKey?: ReviewRunKeyV1;
-    workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
+    workspaceSyncRows?: WorkspaceSyncRequestRowsV1; secretAnswer?: RequestedSecretAnswerV1;
   }> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput): z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation?: boolean }>):
   z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>;
     invocation?: ExternalActionRequesterInvocationV1; provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1;
     workflowRunSources?: readonly WorkflowRunSavedSourceV1[]; runSignIns?: WorkflowRunSignInsV1; workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
-    reviewRunKey?: ReviewRunKeyV1 }> | null {
+    reviewRunKey?: ReviewRunKeyV1; secretAnswer?: RequestedSecretAnswerV1 }> | null {
   const plaintext = openInstallationContext(input);
   if (!plaintext || !('credentials' in plaintext)) return null;
   if (!input.includeInvocation) return plaintext.credentials;
@@ -1299,6 +1309,7 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     ...(plaintext.runSignIns ? { runSignIns: plaintext.runSignIns } : {}),
     ...(plaintext.reviewRunKey ? { reviewRunKey: plaintext.reviewRunKey } : {}),
     ...(plaintext.workspaceSyncRows ? { workspaceSyncRows: plaintext.workspaceSyncRows } : {}),
+    ...(plaintext.secretAnswer ? { secretAnswer: plaintext.secretAnswer } : {}),
     ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}) };
 }
 

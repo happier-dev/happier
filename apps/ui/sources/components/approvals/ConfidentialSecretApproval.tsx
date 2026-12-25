@@ -24,6 +24,8 @@ import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalo
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { continueConfidentialActionInputs, continueConfidentialSecretFill, type ConfidentialActionInputsContinuationResult,
     type ConfidentialSecretContinuationResult } from '@/sync/ops/actions/confidentialSecretContinuation';
+import { readOtherMachineOwner } from '@/components/machines/setup/machineSignInScope';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { t } from '@/text';
@@ -36,13 +38,16 @@ type SelectSaved = (choice: SavedChoice, name: string | null) => void;
 
 /** The picker consumes the captured Account's resource catalog directly. */
 function SavedChoicePicker(props: Readonly<{ account: Account;
-    selected: SavedChoice | null; disabled: boolean; onSelect: SelectSaved; referenceOnly?: boolean }>) {
+    selected: SavedChoice | null; disabled: boolean; onSelect: SelectSaved; referenceOnly?: boolean; ownOnly?: boolean }>) {
     const catalog = useSavedSecretCatalog({ scope: props.account.accountLifetime.scope });
+    // A secret somebody else shared with this person never goes to another person's Machine.
+    const sharedEntries = React.useMemo(() => props.ownOnly ? catalog.sharedEntries.filter(entry => entry.relationship === 'owner')
+        : catalog.sharedEntries, [catalog.sharedEntries, props.ownOnly]);
     if (props.referenceOnly && catalog.status === 'ready' && !catalog.stale
-        && catalog.personalSecrets.length === 0 && catalog.sharedEntries.length === 0) {
+        && catalog.personalSecrets.length === 0 && sharedEntries.length === 0) {
         return <Item title={t('approvals.confidential.noSavedChoices')} titleLines={0} mode="info" showChevron={false} />;
     }
-    return <SecretsList secrets={catalog.personalSecrets} sharedEntries={catalog.sharedEntries}
+    return <SecretsList secrets={catalog.personalSecrets} sharedEntries={sharedEntries}
         resolveSharedReference={catalog.resolveReference} sharedCatalogError={catalog.errorCause}
                 sharedCatalogStale={catalog.stale}
         onRetrySharedCatalog={() => { void catalog.reload().catch(() => undefined); }}
@@ -107,13 +112,13 @@ function AskedField(props: Readonly<{ children: React.ReactNode }>) {
  */
 function CredentialEntry(props: Readonly<{ input: ConfidentialActionInput; draft: Draft; testIDSuffix: string;
     prepared: Readonly<{ account: Account }> | null; disabled: boolean; defaultName: string;
-    typeOnly?: boolean; onSubmit?: () => void;
+    typeOnly?: boolean; ownSavedOnly?: boolean; onSubmit?: () => void;
     onEditingChange?: (editing: boolean) => void;
     onChange: (next: Draft) => void }>) {
     const { draft, onChange, testIDSuffix: x } = props;
     return <>
         {draft.mode === 'saved' ? props.prepared ? <SavedChoicePicker account={props.prepared.account} selected={draft.saved?.choice ?? null}
-            disabled={props.disabled} referenceOnly={props.typeOnly}
+            disabled={props.disabled} referenceOnly={props.typeOnly} ownOnly={props.ownSavedOnly}
             onSelect={(choice, savedName) => onChange({ ...EMPTY_DRAFT, mode: 'saved', saved: { choice, name: savedName } })} />
             : <Item title={t('approvals.confidential.loading')} mode="info" showChevron={false} /> : <>
         <AskedField><Item title={t('secrets.fields.value')} mode="info" showChevron={false} accessoryLayout="stacked"
@@ -189,8 +194,6 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     // status/bodyVersion. Normal executing/executed receipts cannot cancel Remember.
     const [reviewed] = React.useState(() => props.approval);
     const command = isActionInputs(reviewed) ? reviewed.commandDelivery : undefined;
-    const commandConsequence = command ? t(command.sharedComputerUser
-        ? 'approvals.confidential.commandConsequenceSharedComputer' : 'approvals.confidential.commandConsequence') : undefined;
     const inputs: readonly ConfidentialActionInput[] = isActionInputs(reviewed) ? reviewed.inputs
         : [{ path: FILL_INPUT_PATH, label: t('secrets.fields.value') }];
     const [prepared, setPrepared] = React.useState<Readonly<{ account: Account; mode: 'plain' | 'e2ee' }> | null>(null);
@@ -205,6 +208,9 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     const { theme } = useUnistyles();
     const trayRowPaddingPx = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity()];
     const machineId = isActionInputs(reviewed) ? reviewed.machineId : null;
+    const otherOwner = useServerScopedMachine(props.serverId, machineId, readOtherMachineOwner);
+    const commandConsequence = command ? joinHappierFacts(otherOwner === null ? null : t('approvals.confidential.commandGoesTo', { owner: otherOwner }),
+        t(command.sharedComputerUser ? 'approvals.confidential.commandConsequenceSharedComputer' : 'approvals.confidential.commandConsequence')) : undefined;
     // Only a Machine known to be away blocks entry; an unanswered presence does not.
     const machineOffline = useMachinePresenceSummary(props.serverId, machineId, undefined, samePresence).presenceOnline === false;
     const homeIds = React.useMemo(() => props.serverId ? [props.serverId] : NO_HOMES, [props.serverId]);
@@ -385,7 +391,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     };
     const entry = (input: ConfidentialActionInput, index: number) => <CredentialEntry input={input} draft={draftFor(input.path)}
         testIDSuffix={suffix(index)} prepared={prepared} disabled={disabled} defaultName={defaultName(input)}
-        typeOnly={Boolean(command)} onSubmit={command ? () => { setEditing(false); void continueFill(); } : undefined}
+        typeOnly={Boolean(command)} ownSavedOnly={Boolean(command) && otherOwner !== null} onSubmit={command ? () => { setEditing(false); void continueFill(); } : undefined}
         onEditingChange={command && props.tray ? setEditing : undefined}
         onChange={next => updateDraft(input, next)} />;
     const modeChoice = (input: ConfidentialActionInput, index: number) => <CredentialModeChoice draft={draftFor(input.path)}

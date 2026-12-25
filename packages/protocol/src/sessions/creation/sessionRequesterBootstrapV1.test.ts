@@ -1246,6 +1246,32 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it.each([
+    { label: 'with their decision on another person\'s computer', changed: {}, admitted: true },
+    { label: 'of a plain Account with that decision', changed: { accountEncryptionMode: 'plain' }, admitted: true },
+    { label: 'beside any other Action', changed: { actionId: 'secrets.request' }, admitted: false },
+    { label: 'to the person\'s own computer', changed: { custodianAccountId: 'requester', accountEncryptionMode: 'plain' }, admitted: false },
+  ])('carries the answer to a requested secret $label: $admitted', ({ changed, admitted }) => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const request = { authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'approval.request.decide', requestId: 'press', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' }, ...changed } }),
+      credentials: { token: 'guest-sign-in' }, purpose: { kind: 'external_action' as const },
+      transportMaterial: 'accountEncryptionMode' in changed ? undefined
+        : { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) },
+      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes };
+    const secretAnswer = { value: 'typed-secret' };
+    const seal = () => bootstrap.sealExternalActionRequesterAccountContextV1({ ...request, secretAnswer });
+    if (!admitted) { expect(seal).toThrow(); return; }
+    const sealed = seal();
+    expect(JSON.stringify(sealed)).not.toContain(secretAnswer.value);
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ authorization: sealed, machineId: 'machine', installationId: 'installation',
+      serverIdentityId: 'home', installationPrivateKey: installation.secretKey, purpose: request.purpose, includeInvocation: true }))
+      .toMatchObject({ secretAnswer });
+  });
+
+  it.each([
     { label: 'on another person\'s computer', changed: {}, admitted: true },
     { label: 'for a plain Account', changed: { accountEncryptionMode: 'plain' }, admitted: false },
     { label: 'on the person\'s own computer', changed: { custodianAccountId: 'requester' }, admitted: false },

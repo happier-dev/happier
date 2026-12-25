@@ -11078,7 +11078,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   const continueConfidentialApprovalRequest = createConfidentialApprovalContinuation({
     approvalsGet: deps.approvalsGet,
     approvalsUpdate: deps.approvalsUpdate,
-    isActionEnabled: (actionId, context) => isActionEnabled(getActionSpec(actionId), context),
+    // As in execute: a requester's decision for this Ask stands in for Settings this computer can't read.
+    isActionEnabled: (actionId, context) => resolveAvailabilityForContext(getActionSpec(actionId), context, false, undefined,
+      readExternalActionRequesterPolicy(actionId, context) ? () => null : readHostActionsSettings)?.available ?? false,
     declaredInputPaths: (actionId, input) => readConfidentialActionInputPaths(actionId, input, deps.listContributedActionDefinitions, { includeInactive: true }),
     isOriginCurrent: (request, signal) => isApprovalExecutionOriginCurrentForRequest({ request, ...(signal ? { signal } : {}) }),
     approveAutomaticChecks: approveApprovalAutomaticChecks,
