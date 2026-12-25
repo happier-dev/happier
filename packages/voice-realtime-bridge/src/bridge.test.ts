@@ -87,40 +87,46 @@ async function lostNetworkFixture() {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
   cleanup.push(() => vi.useRealTimers());
   const exp = (Date.now() + 600_000) / 1000;
-  const home = { socket: null as string | null, endedAt: null as number | null, seconds: 0, claims: 0, closes: [] as number[] };
-  const bridge = bridgeModule.createVoiceRealtimeBridge({
-    verifyLease: token => token === 'lease-token' ? { leaseId: 'lease', exp }
-      : token === 'expired-token' ? { leaseId: 'lease', exp: Date.now() / 1000 - 1 } : null,
-    async claimLease({ sessionId }) {
-      if (home.socket !== null && home.endedAt === null) return { ok: false, reason: 'already_claimed' };
-      if (home.endedAt !== null && home.endedAt + 30_000 <= Date.now()) return { ok: false, reason: 'not_found' };
-      Object.assign(home, { socket: sessionId, endedAt: null, claims: home.claims + 1 });
-      return { ok: true, reservedSeconds: 600, attestedDurationSeconds: home.seconds };
-    },
-    async heartbeatLease({ sessionId, durationSeconds }) {
-      if (sessionId !== home.socket || home.endedAt !== null) return 'not_found';
-      home.seconds = Math.max(home.seconds, durationSeconds);
-    },
-    async closeLease({ sessionId, endedAtMs, durationSeconds }) {
-      await realTurns(); // The Home answers later; a claim sent before that is refused.
-      if (sessionId !== home.socket || home.endedAt !== null) return;
-      home.endedAt = endedAtMs;
-      home.seconds = Math.max(home.seconds, durationSeconds);
-      home.closes.push(durationSeconds);
-    },
-    stt() { throw new Error('No audio requested'); },
-    async *llm() { throw new Error('No reply requested'); },
-    async *tts() { throw new Error('No synthesis requested'); },
-  });
-  cleanup.push(() => bridge.close());
-  const url = (await listen(bridge.server)).replace('http', 'ws') + '/v1/realtime';
-  const dial = (token = 'lease-token') => {
-    const socket = new WebSocket(url, { headers: { authorization: 'Bearer ' + token } });
+  const home = { socket: null as string | null, endedAt: null as number | null, seconds: 0, claims: 0, closes: [] as number[],
+    answersCloses: Promise.resolve() };
+  // Another bridge process of the same Home.
+  const another = async () => {
+    const bridge = bridgeModule.createVoiceRealtimeBridge({
+      verifyLease: token => token === 'lease-token' ? { leaseId: 'lease', exp }
+        : token === 'expired-token' ? { leaseId: 'lease', exp: Date.now() / 1000 - 1 } : null,
+      async claimLease({ sessionId }) {
+        if (home.socket !== null && home.endedAt === null) return { ok: false, reason: 'already_claimed' };
+        if (home.endedAt !== null && home.endedAt + 30_000 <= Date.now()) return { ok: false, reason: 'not_found' };
+        Object.assign(home, { socket: sessionId, endedAt: null, claims: home.claims + 1 });
+        return { ok: true, reservedSeconds: 600, attestedDurationSeconds: home.seconds };
+      },
+      async heartbeatLease({ sessionId, durationSeconds }) {
+        if (sessionId !== home.socket || home.endedAt !== null) return 'not_found';
+        home.seconds = Math.max(home.seconds, durationSeconds);
+      },
+      async closeLease({ sessionId, endedAtMs, durationSeconds }) {
+        await home.answersCloses;
+        await realTurns(); // The Home answers later; a claim sent before that is refused.
+        if (sessionId !== home.socket || home.endedAt !== null) return;
+        home.endedAt = endedAtMs;
+        home.seconds = Math.max(home.seconds, durationSeconds);
+        home.closes.push(durationSeconds);
+      },
+      stt() { throw new Error('No audio requested'); },
+      async *llm() { throw new Error('No reply requested'); },
+      async *tts() { throw new Error('No synthesis requested'); },
+    });
+    cleanup.push(() => bridge.close());
+    return (await listen(bridge.server)).replace('http', 'ws') + '/v1/realtime';
+  };
+  const url = await another();
+  const dial = (token = 'lease-token', at = url) => {
+    const socket = new WebSocket(at, { headers: { authorization: 'Bearer ' + token } });
     cleanup.push(() => socket.terminate());
     socket.on('error', () => {});
     return socket;
   };
-  return { home, dial, async open() { const socket = dial(); await once(socket, 'message'); return socket; } };
+  return { home, dial, another, async open(at = url) { const socket = dial('lease-token', at); await once(socket, 'message'); return socket; } };
 }
 const realTurns = async () => { for (let turn = 0; turn < 40; turn++) await new Promise(resolve => setImmediate(resolve)); };
 const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await realTurns(); };
@@ -135,11 +141,10 @@ it('lets the App back into its call at once when its network was lost without a 
   await pass(3_000);
 
   await open();
-  expect(home.closes).toEqual([4]);
+  expect(home.closes).toEqual([7]);
   await pass(5_000);
   await open();
-  // The second connection was heard at its opening only: silence before a return is not charged.
-  expect(home).toMatchObject({ claims: 3, endedAt: null, seconds: 4 });
+  expect(home).toMatchObject({ claims: 3, endedAt: null, seconds: 12 });
 
   // Both ask at once: one gets the call, the other one is refused and the call goes on.
   const both = [dial(), dial()].map(socket => once(socket, 'message').then(() => 'in', () => 'refused'));
@@ -172,11 +177,68 @@ it('ends a call nobody answers at the second report, and leaves the App its time
   await pass(15_000);
   expect(home.endedAt).toBeNull();
   await pass(15_000);
-  // The Home counts the time to come back from the end, so the end is now; the silence isn't added to the seconds.
-  expect(home).toMatchObject({ endedAt: Date.now(), closes: [0], seconds: 15 });
+  // The Home counts the time to come back from this end.
+  expect(home).toMatchObject({ endedAt: Date.now(), closes: [30], seconds: 30 });
   await pass(29_000);
   await open();
-  expect(home).toMatchObject({ claims: 2, endedAt: null, seconds: 15 });
+  expect(home).toMatchObject({ claims: 2, endedAt: null, seconds: 30 });
+});
+
+it('never counts more than 30 seconds without a sign of life', async () => {
+  const worst = await lostNetworkFixture();
+  const lost = await worst.open();
+  await pass(15_001);
+  lost.send('{"type":"input_audio_buffer.clear"}');
+  await realTurns();
+  lost.pause(); // Last heard just after a report: the longest silence there can be.
+  await pass(29_999);
+  expect(worst.home.closes).toEqual([45]);
+
+  const late = await lostNetworkFixture();
+  (await late.open()).pause();
+  await pass(15_000);
+  vi.setSystemTime(Date.now() + 20_000); // The bridge itself stood still.
+  await pass(15_000);
+  expect(late.home.closes).toEqual([30]);
+});
+
+it.each(['before', 'after'] as const)('counts no second twice when the old bridge settles late, %s another one has the call', async settles => {
+  const { home, dial, another, open } = await lostNetworkFixture();
+  const second = await another();
+  let answer = () => {};
+  home.answersCloses = new Promise<void>(resolve => { answer = resolve; });
+  const startedAt = Date.now();
+  (await open()).pause();
+  await pass(30_000); // The old bridge drops the socket, and its settlement is under way.
+  expect(String((await once(dial('lease-token', second), 'error'))[0])).toContain('409');
+  if (settles === 'before') answer();
+  else {
+    await pass(60_000);
+    home.endedAt = Date.now(); // The Home itself ends a call it heard nothing of for 75 seconds.
+  }
+  await realTurns();
+  const back = await open(second);
+  answer();
+  await realTurns();
+  await pass(10_000);
+  back.close();
+  await once(back, 'close');
+  await realTurns();
+  const passed = (Date.now() - startedAt) / 1_000;
+  // Reported by the old bridge: 15 seconds, and 30 with its settlement. The new one adds its own ten.
+  expect(home.seconds).toBe(settles === 'after' ? 25 : 40);
+  expect(home.seconds).toBeLessThanOrEqual(passed);
+  expect(home.claims).toBe(2);
+});
+
+it.each([14, 29])('counts a call that only listens and comes back every %i seconds by the clock', async seconds => {
+  const { home, open } = await lostNetworkFixture();
+  for (let turn = 0; turn < 4; turn++) {
+    (await open()).pause(); // A changed App: it takes the sound and answers nothing.
+    await pass(seconds * 1_000);
+  }
+  await open();
+  expect(home).toMatchObject({ claims: 5, seconds: 4 * seconds });
 });
 
 it('keeps the call of a person who says nothing, as long as the App answers', async () => {

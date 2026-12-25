@@ -115,8 +115,8 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
     const providerUsage = createProviderUsage(claim.providerUsage);
     const startedAtMs = Math.min(Date.now(), deadline);
     deadline = Math.min(deadline, startedAtMs + (claim.reservedSeconds - alreadyAttested) * 1000);
-    const closeLease = (endedAtMs: number, connectedUntilMs = endedAtMs) => {
-      const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.ceil((connectedUntilMs - startedAtMs) / 1000));
+    const closeLease = (endedAtMs: number) => {
+      const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.ceil((endedAtMs - startedAtMs) / 1000));
       return options.closeLease({ ...lease, startedAtMs, endedAtMs, durationSeconds, providerUsage: { ...providerUsage } }).catch(() => {});
     };
     if (closing || connection.destroyed || !connection.writable || Date.now() >= Math.min(deadline, claimSentAt + voiceHeartbeatGraceMs)) {
@@ -143,7 +143,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         const sentAt = Date.now();
         if (heardAt < checkedAt) {
           // Not even a pong since the last report: the App's network is gone. It has its time to come back from now on.
-          finish(sentAt, heardAt);
+          finish(sentAt);
           socket.terminate();
           return;
         }
@@ -162,14 +162,15 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
           }
         }).catch(() => {}).finally(() => { heartbeat = undefined; });
       }, voiceHeartbeatIntervalMs);
-      const finish = (endedAt: number, connectedUntil = endedAt) => {
+      const finish = (endedAt: number) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
         clearInterval(heartbeatTimer);
-        const inCall = (at: number) => Math.max(startedAtMs, Math.min(at, deadline));
         try { dispose?.(); } finally {
-          settled = closeLease(inCall(endedAt), inCall(connectedUntil)).finally(() => {
+          // A call counts until it ends. Two reports without a sign of life end it, also when this process was late to look.
+          const latestEnd = Math.min(deadline, heardAt + 2 * voiceHeartbeatIntervalMs);
+          settled = closeLease(Math.max(startedAtMs, Math.min(endedAt, latestEnd))).finally(() => {
             if (held.get(lease.leaseId) === end) held.delete(lease.leaseId);
           });
         }
@@ -184,11 +185,11 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         }
         socket.send(frame);
       };
-      const stop = (code: HostedVoiceConversationStopCause, endedAt: number, closeCode: number, connectedUntil = endedAt) => {
+      const stop = (code: HostedVoiceConversationStopCause, endedAt: number, closeCode: number) => {
         if (finished) return;
         console.warn('[voice-bridge] call ended:', code);
         try {
-          finish(endedAt, connectedUntil);
+          finish(endedAt);
         } finally {
           sendFrame('error', { error: { code } });
           socket.close(closeCode, code);
@@ -196,7 +197,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
       };
       // An App still listening takes this close as final, so two of them can't take the call from each other in turns.
       const end = () => {
-        stop('voice_lease_expired', Date.now(), 4001, heardAt);
+        stop('voice_lease_expired', Date.now(), 4001);
         return settled;
       };
       held.set(lease.leaseId, end);
