@@ -1084,7 +1084,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { await fixture.attachment.release(); await backend.dispose(); }
     });
 
-    it.each(['Stop while waiting', 'native cancel refusal', 'native wait refusal'] as const)(
+    it.each(['Stop while waiting', 'native cancel refusal', 'native cancel with explanation', 'native wait refusal'] as const)(
         'settles a retained replacement before native dispatch on %s',
         async (scenario) => {
             const waiting = Promise.withResolvers<void>();
@@ -1104,6 +1104,9 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 onSendPrompt: send,
                 async onCancel() {
                     if (scenario === 'native cancel refusal') throw refusal;
+                    if (scenario === 'native cancel with explanation') throw new PluginError({
+                        code: 'cancel_refused', message: 'A Workspace administrator locked this turn. Bearer fake-cancel-token',
+                    });
                 },
                 async onWaitForTurnCompletion() {
                     waiting.resolve();
@@ -1132,6 +1135,13 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                         status: 'rejected_before_effect',
                         diagnostic: { code: 'execution_run_not_provisioned' },
                     });
+                } else if (scenario === 'native cancel with explanation') {
+                    const outcome = await replacement;
+                    expect(outcome).toMatchObject({ status: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
+                        diagnostic: { code: 'cancel_refused', details: { failureCause: {
+                            phase: 'turn', providerErrorMessage: expect.stringContaining('A Workspace administrator locked this turn.'),
+                        } } }, retryable: false });
+                    expect(JSON.stringify(outcome)).not.toContain('fake-cancel-token');
                 } else {
                     expect(await replacement).toMatchObject({
                         status: 'rejected_before_effect',

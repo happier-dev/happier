@@ -6713,6 +6713,12 @@ with a known cause keeps the cause's own line. Detached Run sends carry the same
 as the existing Action failure reason `provider_rejected_before_acceptance`.
 The issue code `input_stopped_before_read` names one such refusal: the person stopped
 the turn before the Agent read the message. Older readers show their general refusal line.
+When the host has a specific refusal to show, it stores the redacted sentence in
+the transcript body and writes optional `runtimeIssueHasNativeReason: true` in the
+message metadata. Matching Apps use that body for the refusal row. Older stored
+readers may discard the indicator and show their usual localized refusal. The
+requester-only ACP Run error read may carry the redacted authentication reason
+alongside its native request error code and the host's classification.
 The outer issue keeps its additive-open/drop read policy: absence remains valid. Older
 readers that accept the surrounding issue discard the leaf while retaining its
 code and safe preview; existing Agent-vocabulary adaptation is unchanged.

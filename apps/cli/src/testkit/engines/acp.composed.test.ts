@@ -1,10 +1,33 @@
 import { withGeminiEngine, withKiloEngine } from './acp';
 import { expect, it, vi } from 'vitest';
 import { describeEngine } from './engineContract';
-import { openSession } from './host';
+import { openSession, startRun } from './host';
 
 describeEngine('Gemini', withGeminiEngine);
 describeEngine('Kilo', withKiloEngine);
+
+it('keeps the ACP sign-in refusal reason and code in a failed background Run', async () => {
+  await withGeminiEngine(async engine => {
+    const reason = 'Use the company account selected in your browser.';
+    const secret = 'fake-acp-auth-secret-token';
+    engine.vendor.refuseStart(`${reason} Bearer ${secret}`, -32000);
+    const run = await startRun(engine, 'First message');
+    try {
+      expect((await run.outcome()).status).toBe('failed');
+      expect(run.readRun()?.error).toMatchObject({
+        message: expect.stringContaining(reason),
+        runtimeIssueV1: { source: 'auth_error', failureCause: {
+          failureReason: 'authentication_required', providerErrorCode: -32000,
+          providerErrorMessage: expect.stringContaining(reason),
+        } },
+      });
+      expect(run.shown()).not.toContain(secret);
+      expect(engine.vendor.prompts).toEqual([]);
+    } finally {
+      await run.dispose();
+    }
+  });
+});
 
 it('leaves no turn running when the Agent refuses a message it already holds, and takes the next one', async () => {
   await withGeminiEngine(async engine => {

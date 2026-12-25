@@ -1,4 +1,5 @@
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
+import { ACP_AUTH_REQUIRED } from '@/agent/acp/connection/acpRequestErrorCodes';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -21,7 +22,17 @@ export function projectNativeTurnFailureReason(cause: SessionRuntimeIssueV1['fai
 
 export function projectNativeStartupFailureCauseMessage(cause: SessionRuntimeIssueV1['failureCause']): string | undefined {
   if (cause?.phase !== 'client_start' && cause?.phase !== 'thread_open') return undefined;
-  return projectNativeStartupFailureMessage(redactTranscriptSecrets(cause.providerErrorMessage ?? ''))
+  return projectNativeCauseMessage(cause.providerErrorMessage);
+}
+
+export function projectNativeAcpAuthenticationFailureMessage(cause: SessionRuntimeIssueV1['failureCause']): string | undefined {
+  if (cause?.phase !== 'authentication' || cause.failureReason !== 'authentication_required'
+    || cause.providerErrorCode !== ACP_AUTH_REQUIRED) return undefined;
+  return projectNativeCauseMessage(cause.providerErrorMessage);
+}
+
+function projectNativeCauseMessage(message: string | undefined): string | undefined {
+  return projectNativeStartupFailureMessage(redactTranscriptSecrets(message ?? ''))
     ?.slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
 }
 

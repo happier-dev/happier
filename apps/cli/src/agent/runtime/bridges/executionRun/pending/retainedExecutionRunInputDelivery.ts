@@ -12,6 +12,7 @@ import type { ExecutionRunBackendController } from '@/agent/executionRuns/contro
 import { beginExecutionRunTurn } from '@/agent/executionRuns/controllers/beginTurn';
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { nameTurnStoppedByPerson } from '@/agent/runtime/session/turn/nameTurnStoppedByPerson';
+import { readStopAndSendRefusal } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
@@ -422,11 +423,13 @@ export function createRetainedExecutionRunInputDelivery(
                 }
                 await controller.pendingHostBarrier;
             } catch (cause) {
+                interruptedTurnId = null;
+                const refusal = readStopAndSendRefusal(cause);
                 const error = projectExecutionRunError(cause, { runId });
                 return {
                     status: 'rejected_before_effect',
                     reason: 'provider_rejected_before_acceptance',
-                    diagnostic: {
+                    diagnostic: refusal ?? {
                         code: error.code,
                         message: error.message,
                         severity: 'error',

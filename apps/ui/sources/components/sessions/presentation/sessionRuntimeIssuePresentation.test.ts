@@ -76,6 +76,18 @@ it('localizes a message stopped before the Agent read it in the Session transcri
     }
 });
 
+it('shows the signed-out Agent’s own reason on a failed Run', async () => {
+    await useLanguage('en');
+    const reason = 'Use the company account selected in your browser.';
+    const runtimeIssueV1 = issue({ code: 'provider_endpoint_auth_required', agentId: 'gemini', source: 'auth_error',
+        sanitizedPreview: 'Authentication failed',
+        failureCause: { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: -32000,
+            providerErrorMessage: reason } });
+    const run = { code: 'execution_run_failed', runtimeIssueV1 };
+    expect(presentExecutionRunFailure(run)?.message).toContain(reason);
+    expect(presentExecutionRunFailureSummary(run).summary).toContain(reason);
+});
+
 it('shows a background Run its known start refusal, and the closed line only without one', async () => {
     await useLanguage('en');
     const reason = 'Your plan does not include this model.';
@@ -104,8 +116,10 @@ it('shows the Agent’s own reason for a failed Run turn instead of a line that 
     const failed = issue({ code: 'acp_turn_failed', source: 'agent_session_error', sanitizedPreview: 'Provider session failed' });
     const failureCause = { phase: 'turn' as const, failureReason: 'unclassified_provider_error' as const, providerErrorMessage: reason };
     const run = { code: 'acp_turn_failed', runtimeIssueV1: { ...failed, failureCause } };
-    expect(presentExecutionRunFailure(run)?.message).toBe(reason);
-    expect(presentExecutionRunFailureSummary(run).summary).toBe(reason);
+    for (const runtimeIssueV1 of [run.runtimeIssueV1, { ...failed, failureCause: { ...failureCause, httpStatus: 403 } }]) {
+        expect(presentExecutionRunFailure({ ...run, runtimeIssueV1 })?.message).toBe(reason);
+        expect(presentExecutionRunFailureSummary({ ...run, runtimeIssueV1 }).summary).toBe(reason);
+    }
     const { providerErrorMessage: _reason, ...unexplained } = failureCause;
     expect(presentExecutionRunFailureSummary({ ...run, runtimeIssueV1: { ...failed, failureCause: unexplained } }).summary)
         .toBe(t('errors.agentStoppedWithError'));

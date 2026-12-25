@@ -52,6 +52,8 @@ export const INPUT_STOPPED_PREVIEW = 'Not sent: the turn was stopped';
 export const SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW =
   'This session can’t go back to its Team model. Choose another model, or start a new session with the Team model.';
 
+export const PROVIDER_REQUEST_REFUSED_PREVIEW = 'The provider refused this request. Check what your plan and region allow there, or choose another model.';
+
 /** The closed line for an issue without a more specific one. */
 export function presentSessionRuntimeIssueSourcePreview(
   source: SessionRuntimeIssueSourceV1,
@@ -73,7 +75,7 @@ export function presentSessionRuntimeIssueSourcePreview(
     }
     // A sign-in fault has its own source, so this one is about what the provider allows.
     if (failureCause?.httpStatus === 403) {
-      return 'The provider refused this request. Check what your plan and region allow there, or choose another model.';
+      return PROVIDER_REQUEST_REFUSED_PREVIEW;
     }
   }
   if (source === 'usage_limit' && failureCause?.providerErrorCode === 'FreeUsageLimitError') {

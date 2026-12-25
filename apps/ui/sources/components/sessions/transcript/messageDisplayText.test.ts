@@ -295,6 +295,21 @@ describe('known-cause failure rows whose Agent line carries only the code', () =
 
 describe('rows about what the provider refused', () => {
     it.each([
+        { httpStatus: 403 },
+        { inputRejected: true },
+    ])('shows the specific reason in a refusal row (%j)', ({ httpStatus, inputRejected }) => {
+        const reason = 'A Workspace administrator locked this turn.';
+        const normalized = normalizeRawMessage('refused', 'refused', 100, {
+            role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'message', message: reason } },
+            meta: { source: 'runtime', runtimeIssueHasNativeReason: true,
+                runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                    code: 'agent_session_error', source: 'agent_session_error', occurredAt: 100, agentId: 'claude', inputRejected,
+                    failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus } } },
+        });
+        expect(resolveTranscriptMessageDisplayText(agent({ meta: normalized?.meta, text: reason })).text).toContain(reason);
+    });
+
+    it.each([
         ['billing', { code: 'claude_billing_error', failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 400 } }, 'Provider session failed'],
         ['the request', { code: 'claude_permission_error', failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 403 } }, 'The provider refused this request.'],
     ])('says %s in the App\'s own words, not the line the computer stored', (_name, issue, stored) => {

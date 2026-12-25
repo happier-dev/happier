@@ -144,7 +144,7 @@ import { createSessionReviewAnswerDescriber } from '@/agent/reviews/normalize/se
 import { stampTurnFacts } from '@/agent/runtime/session/turn/stampTurnFacts';
 import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
-import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
+import { createRuntimeFailureTranscriptProjector, readStopAndSendRefusal } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import { configuration } from '@/configuration';
 import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
@@ -272,7 +272,7 @@ export type SessionLoopLifecycleParams = Readonly<{
   runtimeState: {
     thinking: boolean;
   };
-  setAbortRequestedCallback: (callback: (() => void | Promise<void>) | null, readSignal?: () => AbortSignal) => void;
+  setAbortRequestedCallback: (callback: ((inputIds?: readonly string[]) => void | Promise<void>) | null, readSignal?: () => AbortSignal) => void;
   transitionModelSelection: (
     selection: SessionModelRef,
     source: 'metadata' | 'prompt',
@@ -1304,7 +1304,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     await params.startupCoordinator.start();
   };
 
-  const cancelCurrentTurn = (permissionScope: 'foreground' | 'session', reason: RuntimeTurnCancelReason) => {
+  const cancelCurrentTurn = (permissionScope: 'foreground' | 'session', reason: RuntimeTurnCancelReason, replacementInputIds?: readonly string[]) => {
     logger.debug(`${params.config.uiLogPrefix} Abort requested`);
     resetAssistantTextSnapshotTurnScope(params.session, 'abort');
     abortController.abort();
@@ -1348,15 +1348,24 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           logger.infoFile(`${params.config.uiLogPrefix} Failed to cancel current operation`, {
             error: errorCode,
           });
+          if (replacementInputIds?.length) {
+            const diagnostic = readStopAndSendRefusal(error);
+            if (diagnostic) {
+              void runtimeFailureTranscriptProjector({ kind: 'input-rejected', sessionId: params.session.sessionId,
+                inputIds: replacementInputIds, emittedAtMs: Date.now(), diagnostic, retryable: false })?.catch(() => {
+                logger.infoFile(`${params.config.uiLogPrefix} Failed to record the reason Stop and send was refused`);
+              });
+            }
+          }
           throw new RpcError('The active turn could not be interrupted', errorCode);
         }
       })(),
     ]).then(() => undefined);
     return { permissions, completed, isExplicitStop: () => explicitStop };
   };
-  const handleAbort = () => {
+  const handleAbort = (replacementInputIds?: readonly string[]) => {
     turnStoppedByPerson = activeRuntimeTranscriptTurnId;
-    return cancelCurrentTurn('foreground', 'user').completed;
+    return cancelCurrentTurn('foreground', 'user', replacementInputIds).completed;
   };
   const settleExplicitlyStoppedTurn = async (): Promise<void> => {
     if (!sessionTurnLifecycle.hasActiveTurn() || !activeRuntimeTranscriptTurnId) return;

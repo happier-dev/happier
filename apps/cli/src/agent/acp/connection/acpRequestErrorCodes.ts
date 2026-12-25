@@ -1,0 +1,2 @@
+export const ACP_AUTH_REQUIRED = -32000;
+export const ACP_RESOURCE_NOT_FOUND = -32002;

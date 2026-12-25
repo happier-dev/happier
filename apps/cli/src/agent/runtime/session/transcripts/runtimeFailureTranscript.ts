@@ -1,10 +1,12 @@
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import { isPluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ExecutionRunRefusedToolSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { classifyPrimarySessionRuntimeIssue } from '../errors/classifyPrimarySessionRuntimeIssue';
+import { projectNativeTurnFailureReason } from '../errors/nativeStartupFailureDetail';
 import { isForegroundTurnRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { commitRequiredRuntimeTranscriptMessage, commitRuntimeTurnFailureMarker,
   type RuntimeTranscriptProjectionSession, type RuntimeTranscriptProjectionResult } from './projectRuntimeTranscriptEvent';
@@ -36,6 +38,15 @@ function formatRuntimeIssueTranscriptMessage(
   if (issue.source === 'permission_blocked' || issue.source === 'team_credential'
     || readSessionRuntimeIssueNativeAuthAgentId(issue)) return detail;
   return `${providerLabel} ${kind === 'input-rejected' ? 'input rejected' : 'turn failed'}: ${nativeReason ?? detail}`;
+}
+
+/** Only the Agent's explicit cancellation diagnostic can explain a refused Stop and send. */
+export function readStopAndSendRefusal(error: unknown): PluginDiagnosticData | undefined {
+  if (!isPluginError(error) || !error.data.message || error.data.message === error.code) return undefined;
+  const cause = { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: error.code } as const;
+  const reason = projectNativeTurnFailureReason({ ...cause, providerErrorMessage: error.data.message });
+  if (!reason) return undefined;
+  return { code: error.code, severity: 'error', details: { failureCause: { ...cause, providerErrorMessage: reason } } };
 }
 
 /** The host's single failure-history writer, including rejections that never start a turn. */
@@ -90,7 +101,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
     const ids = event.kind === 'turn-failed' ? [event.turnId] : event.inputIds;
     return (async () => {
       const failureCause = params.explainCause ? await params.explainCause(failure.failureCause) : failure.failureCause;
-      const nativeReason = readNativeFailureReason({ ...failure, failureCause }, issue)?.line;
+      const native = readNativeFailureReason({ ...failure, failureCause }, issue);
       for (const id of ids) {
         // A failed turn still needs its cause after a partial assistant reply.
         const diagnosticId = `${id}:runtime_issue`;
@@ -98,8 +109,9 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
           await commitRequiredRuntimeTranscriptMessage({
             session: params.session, provider: params.provider,
             body: { type: 'message', message: (refusedTool && event.diagnostic.message)
-              || formatRuntimeIssueTranscriptMessage(issue, params.providerName, event.kind, nativeReason) },
-            localId: diagnosticId, meta,
+              || formatRuntimeIssueTranscriptMessage(issue, params.providerName, event.kind, native?.line) },
+            localId: diagnosticId,
+            meta: native?.isRefusal && !refusedTool ? { ...meta, runtimeIssueHasNativeReason: true } : meta,
             provenance: { kind: 'non_dependent', source: 'background' }, eventKind: event.kind,
           });
           projectedDiagnostics.add(diagnosticId);

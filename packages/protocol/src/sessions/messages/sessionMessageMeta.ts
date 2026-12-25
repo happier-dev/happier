@@ -211,6 +211,7 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       // including for collaborators without the owner's Session metadata.
       runtimeIssueSource: zod.catch(zod.optional(SessionRuntimeIssueSourceV1Schema), undefined),
       runtimeIssueV1: zod.catch(zod.optional(SessionRuntimeIssueV1Schema), undefined),
+      runtimeIssueHasNativeReason: zod.catch(zod.optional(zod.literal(true)), undefined),
       // The tool a background Run ended its turn on, so the reader words the refusal in their own language.
       runtimeRefusedToolV1: z.catch(z.optional(ExecutionRunRefusedToolSchema), undefined),
     }).check(zod.superRefine((value, ctx) => {

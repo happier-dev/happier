@@ -32,17 +32,15 @@ import { buildAgentResumeStateMissingDiagnostic } from '@happier-dev/plugin-sdk/
 import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes } from '@happier-dev/protocol/bugs/reports/redaction';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 
+import { ACP_AUTH_REQUIRED, ACP_RESOURCE_NOT_FOUND } from './acpRequestErrorCodes';
 import type { AcpClientConnectionOptions } from './types';
 import { projectAcpPromptFailureCause } from './projectAcpPromptFailureCause';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 
 const ACP_ERROR_DIAGNOSTIC_MAX_BYTES = 16_384;
 
-/** What a request was for, where the same ACP error code means something only there. */
+/** Agents also use the sign-in code for refused settings. It counts only for a conversation or message. */
 type AcpRequestPurpose = 'open' | 'reopen' | 'prompt';
-/** ACP's own codes. Agents also answer a refused setting with -32000, so it counts only for a conversation or a message. */
-const ACP_AUTH_REQUIRED = -32000;
-const ACP_RESOURCE_NOT_FOUND = -32002;
 
 function cloneErrorWithSanitizedData(
   error: Error,

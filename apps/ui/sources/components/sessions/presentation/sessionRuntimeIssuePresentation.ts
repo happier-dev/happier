@@ -365,7 +365,8 @@ export function presentExecutionRunTurnFailure(
 /** A published line that names no cause only says that the Agent failed or refused; the Agent's own reason, where it gave one, says why. */
 export function readUnexplainedTurnReason(presented: Readonly<{ unexplained: boolean; summary: string | null }>, issue: SessionRuntimeIssueV1): string | null {
     const refused = issue.inputRejected && presented.summary === t('session.runtimeFailure.inputRejected');
-    const reason = (presented.unexplained || refused) && issue.failureCause?.providerErrorMessage
+    const providerRefused = issue.failureCause?.httpStatus === 403 && presented.summary === t('session.runtimeFailure.providerRefused');
+    const reason = (presented.unexplained || refused || providerRefused) && issue.failureCause?.providerErrorMessage
         ? presentExecutionRunTurnFailure(issue.failureCause) : null;
     return reason && refused ? `${presented.summary} ${reason}` : reason;
 }
@@ -377,6 +378,14 @@ export function readLegacyExecutionRunFailureMessage(code: string, error: unknow
     const message = error instanceof Error ? error.message : undefined;
     if (!message || message === code) return undefined;
     return redactBugReportSensitiveText(message).trim() || undefined;
+}
+
+function readExecutionRunIssueReason(presented: Parameters<typeof readUnexplainedTurnReason>[0], issue: SessionRuntimeIssueV1): string | null {
+    if (issue.source === 'auth_error' && issue.failureCause?.phase === 'authentication'
+        && issue.failureCause.providerErrorMessage) {
+        return redactBugReportSensitiveText(issue.failureCause.providerErrorMessage).trim() || null;
+    }
+    return readUnexplainedTurnReason(presented, issue);
 }
 
 type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'runtimeIssueV1' | 'details' | 'refusedTool'>>;
@@ -417,7 +426,7 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
         message: t('runs.runDetails.ownAgentUnavailable', { agent }) };
     if (error.runtimeIssueV1) {
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
-        const message = readUnexplainedTurnReason(issue, error.runtimeIssueV1)
+        const message = readExecutionRunIssueReason(issue, error.runtimeIssueV1)
             ?? issue.message ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
         if (message) return { message, reset: issue.reset, recovery: issue.recovery };
     }
@@ -443,7 +452,7 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
         const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
         if (teamCredentialFailure) return { summary: teamCredentialFailure, reset: null };
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
-        if (issue.summary && !readUnexplainedTurnReason(issue, error.runtimeIssueV1)) return { summary: issue.summary.split('\n')[0]!, reset: issue.reset };
+        if (issue.summary && !readExecutionRunIssueReason(issue, error.runtimeIssueV1)) return { summary: issue.summary.split('\n')[0]!, reset: issue.reset };
     }
     const presented = presentExecutionRunFailure(error, agent);
     return presented ? { summary: presented.message.split('\n')[0]!, reset: presented.reset } : null;

@@ -19,6 +19,15 @@ describe('stored message model intent', () => {
       .toEqual({ source: 'runtime', runtimeIssueCode: 'resource_forbidden' });
   });
 
+  it('keeps the native explanation indicator without requiring it in older transcript rows', () => {
+    const reader = createStoredReadSchema(SessionMessageMetaSchema);
+    expect(reader.parse({ source: 'runtime', runtimeIssueHasNativeReason: true }))
+      .toEqual({ source: 'runtime', runtimeIssueHasNativeReason: true });
+    expect(reader.parse({ source: 'runtime' })).toEqual({ source: 'runtime' });
+    expect(reader.parse({ source: 'runtime', runtimeIssueHasNativeReason: 'true' }).runtimeIssueHasNativeReason)
+      .toBeUndefined();
+  });
+
   it('preserves admitted and malformed provider-bound intent for the canonical reader', () => {
     const selection = { v: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
       providerConnectionId: null, modelId: 'restricted-model' }, updatedAt: 1000 };

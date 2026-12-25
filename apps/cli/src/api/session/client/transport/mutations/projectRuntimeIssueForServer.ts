@@ -11,6 +11,7 @@ import { projectNativeStartupFailureCauseMessage, projectNativeTurnFailureReason
 import {
     INPUT_REFUSED_PREVIEW,
     INPUT_STOPPED_PREVIEW,
+    PROVIDER_REQUEST_REFUSED_PREVIEW,
     presentRefusedInput,
     SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE,
     presentNativeSessionSignInPreview,
@@ -31,16 +32,16 @@ const REASON_SOURCES: ReadonlySet<SessionRuntimeIssueV1['source']> = new Set(
  */
 export function readNativeFailureReason(
     issue: SessionRuntimeIssueV1, published: SessionRuntimeIssueV1,
-): Readonly<{ reason: string; line: string }> | undefined {
+): Readonly<{ reason: string; line: string; isRefusal: boolean }> | undefined {
     const startup = projectNativeStartupFailureCauseMessage(issue.failureCause);
-    if (startup) return { reason: startup, line: startup };
-    const unexplained = published.inputRejected
-        || (REASON_SOURCES.has(issue.source)
+    if (startup) return { reason: startup, line: startup, isRefusal: false };
+    const isRefusal = published.inputRejected === true || published.sanitizedPreview === PROVIDER_REQUEST_REFUSED_PREVIEW;
+    const unexplained = isRefusal || (REASON_SOURCES.has(issue.source)
             && published.sanitizedPreview === SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[published.source]);
     const reason = unexplained ? projectNativeTurnFailureReason(issue.failureCause) : undefined;
     if (!reason) return undefined;
     // The Agent's words may not name the limit.
-    return { reason, line: published.inputRejected ? presentRefusedInput(reason)
+    return { reason, isRefusal, line: published.inputRejected ? presentRefusedInput(reason)
         : published.source === 'usage_limit' ? `${published.sanitizedPreview}: ${reason}` : reason };
 }
 

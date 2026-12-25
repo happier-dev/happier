@@ -109,8 +109,8 @@ export function prepareTranscriptMessageBody(
         : usageLimitIssue
         // Worded like the usage card's cause; the card owns the recovery action.
         ? formatSessionFailureLine([usageLimitIssue.summary, usageLimitIssue.reset])
-        : presentedIssue?.transcriptSummary
-        ? formatSessionFailureLine([presentedIssue.transcriptSummary])
+        : runtimeIssue && presentedIssue?.transcriptSummary
+        ? formatSessionFailureLine([message.meta?.runtimeIssueHasNativeReason ? message.text : presentedIssue.transcriptSummary])
         : readAgentStartupFailureCode(runtimeIssue?.code) !== null
         ? formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage)
         // A refused model change reads as its status; the Agent's own words wait in the row's Details.

@@ -14,7 +14,7 @@ import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protoc
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { INPUT_REFUSED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
-import { projectNativeStartupFailureMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { projectNativeAcpAuthenticationFailureMessage, projectNativeStartupFailureMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
@@ -224,7 +224,9 @@ export function projectExecutionRunError(
   }
   const issue = readExecutionRunRuntimeIssue(error);
   const metadataIssue = issue ? projectRuntimeIssueForServer(context?.inputRejected ? { ...issue, inputRejected: true } : issue) : undefined;
-  const native = issue && metadataIssue ? readNativeFailureReason(issue, metadataIssue) : undefined;
+  const authentication = issue?.source === 'auth_error' ? projectNativeAcpAuthenticationFailureMessage(issue.failureCause) : undefined;
+  const native = authentication ? { reason: authentication, line: authentication }
+    : issue && metadataIssue ? readNativeFailureReason(issue, metadataIssue) : undefined;
   // Run reads are requester-scoped. The Session socket separately projects their metadata-only state.
   const runtimeIssueV1 = native && metadataIssue?.failureCause ? { ...metadataIssue,
     failureCause: { ...metadataIssue.failureCause, providerErrorMessage: native.reason },

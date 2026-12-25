@@ -168,7 +168,7 @@ export type InFlightSteerController = Readonly<{
     userMessageSeq: number | null;
     userMessageSeqs?: readonly number[];
   }>) => void;
-  interruptActiveTurn?: () => Promise<InFlightInterruptOutcome>;
+  interruptActiveTurn?: (replacementInputIds: readonly string[]) => Promise<InFlightInterruptOutcome>;
   /**
    * OPTIONAL capability (lane Q): apply a config delta to the RUNNING turn so a config-carrying
    * message can still steer. Backends that cannot own mid-turn config changes (e.g. turn-boundary
@@ -542,7 +542,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           }
           let outcome: InFlightInterruptOutcome;
           try {
-            outcome = await interruptActiveTurn();
+            outcome = await interruptActiveTurn(localIds);
           } catch {
             rejectUnsupportedInterrupt();
             return;

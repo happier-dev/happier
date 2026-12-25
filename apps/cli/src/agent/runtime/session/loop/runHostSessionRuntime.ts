@@ -1324,7 +1324,7 @@ async function runHostedSessionRuntime(
   let session: ApiSessionClient;
   let initialPermissionMode: PermissionMode;
   let permissionHandler: ProviderEnforcedPermissionHandler;
-  let abortRequestedCallback: (() => void | Promise<void>) | null = null;
+  let abortRequestedCallback: ((inputIds?: readonly string[]) => void | Promise<void>) | null = null;
   let readHostTurnAbortSignal: (() => AbortSignal) | undefined;
   let currentControlRpcRegistrar: ReturnType<typeof createSwapAwareRpcHandlerRegistrar> | null = null;
   let rebindPermissionModeQueueSession: ((session: ApiSessionClient) => void) | null = null;
@@ -2656,7 +2656,7 @@ async function runHostedSessionRuntime(
         ...info,
       });
     },
-    interruptActiveTurn: async () => {
+    interruptActiveTurn: async (replacementInputIds) => {
       if (runtimeForInFlightSteer?.canInterruptForPendingInput?.() === false) {
         return { status: 'deferred_until_turn_end' };
       }
@@ -2664,7 +2664,7 @@ async function runHostedSessionRuntime(
       if (!interrupt) {
         return { status: 'unsupported', reason: 'runtime_without_interrupt' };
       }
-      await interrupt();
+      await interrupt(replacementInputIds);
       return { status: 'interrupted' };
     },
     onPromptQueuedDuringTurn: () => {

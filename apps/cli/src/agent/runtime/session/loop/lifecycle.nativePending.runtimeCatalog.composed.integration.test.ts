@@ -42,7 +42,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const openedWithDefaultPermission = { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
   permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: {} };
 
-it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('drains real Pending after a native turn started during %s', async startPhase => {
+it.each(['presentation', 'runtime', 'model-readback', 'send-now', 'send-now-refused'] as const)('drains real Pending after a native turn started during %s', async startPhase => {
   const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
   const registry = await pluginReloadController.acquireRuntimeRegistry({
     resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry(), pluginIds: [] }),
@@ -56,8 +56,10 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
   let materializations = 0;
   let nativeTurnActive = false;
   let interruptions = 0;
-  let abortRequested: (() => void | Promise<void>) | null = null;
-  const requestedAction = { v: 1, kind: startPhase === 'send-now' ? 'send_now' : 'enqueue' } as const;
+  const refuseCancel = startPhase === 'send-now-refused';
+  const sendNow = startPhase === 'send-now' || refuseCancel;
+  let abortRequested: ((inputIds?: readonly string[]) => void | Promise<void>) | null = null;
+  const requestedAction = { v: 1, kind: sendNow ? 'send_now' : 'enqueue' } as const;
   const receipts: unknown[] = [];
   const activity = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1' });
   // Home and the external Agent are the boundaries; Pending custody, queue,
@@ -119,6 +121,7 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
     transport: { serverId: 'pending-home', serverUrl: 'https://pending.example.test',
       createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
   });
+  const transcript = vi.spyOn(session, 'enqueueAgentMessageCommitted');
   await vi.waitFor(() => expect(socket.getHandler('session')).toBeTypeOf('function'));
   await session.claimCurrentSessionPublisherAuthorityForStartup();
   await session.activateDurableMutationDelivery();
@@ -177,8 +180,10 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
   const nativeOperations = createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, openedWithDefaultPermission, undefined, {
     // This Agent fixture uses no optional host service.
     context: {} as AgentSessionRuntimeContext, cwd: '/tmp/project', connectedAccounts: [],
-    capabilities: { open: ['resume'], delivery: ['newTurn'], cancel: false },
-    cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+    capabilities: { open: ['resume'], delivery: ['newTurn'], cancel: refuseCancel },
+    cancellation: refuseCancel ? { declared: true, cancel: async () => ({ status: 'unavailable', diagnostic: {
+      code: 'cancel_refused', severity: 'error', message: 'A Workspace administrator locked this turn. Bearer fake-cancel-token',
+    } }) } : { declared: false }, configuration: { declared: false }, compaction: { capability: null },
   });
   const runtime = {
     ...nativeOperations,
@@ -196,9 +201,9 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
     inFlightSteer: { isTurnInFlight: () => nativeTurnActive, supportsInFlightSteer: () => false,
       steerText: async () => { throw Error('No steer requested'); },
       registerProviderAcceptedEffect: outcomes.registerProviderAcceptedEffect,
-      interruptActiveTurn: async () => {
+      interruptActiveTurn: async (inputIds?: readonly string[]) => {
         interruptions += 1;
-        await abortRequested?.();
+        await abortRequested?.(inputIds);
         emit({ kind: 'turn-cancelled', turnId: 'native-resume', cause: 'user' });
         return { status: 'interrupted' };
       } },
@@ -208,7 +213,7 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
   let prepared = false;
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
   const params = { ...base, session, runtime, hookRuntime: runtime,
-    setAbortRequestedCallback: (callback: (() => void | Promise<void>) | null) => { abortRequested = callback; },
+    setAbortRequestedCallback: (callback: ((inputIds?: readonly string[]) => void | Promise<void>) | null) => { abortRequested = callback; },
     registerProviderAcceptedEffect: outcomes.registerProviderAcceptedEffect,
     opts: { ...base.opts, credentials: { token, encryption: null } },
     async prepareStartupPresentation() {
@@ -222,7 +227,7 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
       onAfterStart: async () => {
         if (startPhase !== 'presentation') {
           emit({ kind: 'turn-start', turnId: 'native-resume', startedBy: 'provider' });
-          if (startPhase === 'model-readback' || startPhase === 'send-now') {
+          if (startPhase === 'model-readback' || sendNow) {
             await modelEvidence.apply({ model: { id: selection.modelId } });
             await vi.waitFor(async () => expect(await coordinator.readAppliedTarget()).toMatchObject({ status: 'applied' }));
             await modelEvidence.applyModelEvidence({ modelId: 'claude-haiku-4-5-20251001', source: 'assistant' });
@@ -241,7 +246,22 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
   try {
     await vi.waitFor(() => expect(prepared).toBe(true));
     await setImmediate();
-    if (startPhase !== 'send-now') {
+    if (refuseCancel) {
+      await vi.waitFor(() => expect(transcript.mock.calls).toContainEqual([
+        expect.anything(),
+        expect.objectContaining({ type: 'message', message: expect.stringContaining('A Workspace administrator locked this turn.') }),
+        expect.objectContaining({ meta: expect.objectContaining({
+          runtimeIssueHasNativeReason: true,
+          runtimeIssueV1: expect.objectContaining({
+            failureCause: expect.objectContaining({ providerErrorCode: 'cancel_refused' }),
+          }),
+        }) }),
+      ]));
+      expect(JSON.stringify(transcript.mock.calls)).not.toContain('fake-cancel-token');
+      expect({ interruptions, delivered, receipts, nativeTurnActive }).toEqual({ interruptions: 1, delivered: [], receipts: [], nativeTurnActive: true });
+      return;
+    }
+    if (!sendNow) {
       expect({ materializations, delivered }).toEqual({ materializations: 0, delivered: [] });
       emit({ kind: 'turn-complete', turnId: 'native-resume' });
     }
@@ -253,9 +273,10 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
         acceptedTurn: expect.objectContaining({ kind: 'newTurn' }) })]);
       expect(session.hasPendingProviderInput('pending-input')).toBe(false);
       expect(session.getPendingQueueState()).toMatchObject({ pendingCount: 0 });
-      expect(interruptions).toBe(startPhase === 'send-now' ? 1 : 0);
+      expect(interruptions).toBe(sendNow ? 1 : 0);
     });
   } finally {
+    if (refuseCancel && nativeTurnActive) emit({ kind: 'turn-complete', turnId: 'native-resume' });
     termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
     await running.catch(() => undefined);
     unbindOutcomes();
