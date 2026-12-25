@@ -7,6 +7,7 @@ import {
   codexExternalSessionTakeoverContribution,
   resolveCodexExternalSessionTakeoverPlan,
 } from './takeover.js';
+import { supportsCodexProviderResume } from '../resume/support.js';
 
 // Codex mints these ids; taking over `  x  ` must not resume `x`.
 const EXACT_PROVIDER_SESSION_ID = '  provider\nses/AB+cd==  ';
@@ -147,6 +148,23 @@ describe('Codex External Sessions takeover launch derivation', () => {
     expect(plan).not.toHaveProperty('backendTarget');
     expect(plan).not.toHaveProperty('backendModeHint');
     expect(plan).not.toHaveProperty('transcriptStorage');
+  });
+
+  it('launches a conversation listed from the Codex files, whose link records no mode, on the app server', () => {
+    const source = { kind: 'codexHome' as const, home: 'user' as const, homePath: '/home/user/.codex' };
+    const plan = resolveCodexExternalSessionTakeoverPlan({
+      remoteSessionId: 'native-session-current',
+      source,
+      linkData: { source },
+      linkedDirectory: '/repo/project',
+      transcriptStorage: 'persisted',
+    });
+
+    expect(plan?.runtimeDescriptorV1?.agent).toMatchObject({
+      backendMode: 'appServer', providerSessionId: 'native-session-current', homePath: '/home/user/.codex',
+    });
+    // The host asks this before it starts the Agent.
+    expect(supportsCodexProviderResume({ runtimeDescriptorV1: plan?.runtimeDescriptorV1 })).toBe(true);
   });
 
   it('fails closed on an incomplete home, inconsistent fresh source, or unsupported mode', () => {

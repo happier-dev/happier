@@ -427,7 +427,7 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         expect(mocks.resolveExternalLinkedTakeoverWriterSafety).not.toHaveBeenCalled();
     });
 
-    it('does not expose an unknown marker PID as trusted or takeover-safe', async () => {
+    it('offers takeover for an unknown marker without trusting its PID', async () => {
         mocks.listSessionMarkers.mockResolvedValue([{
             pid: process.pid,
             happySessionId: 'session-other',
@@ -454,8 +454,8 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         expect(response).toMatchObject({
             ok: true,
             runnerActive: false,
-            canTakeOverDirect: false,
-            canTakeOverPersist: false,
+            canTakeOverDirect: true,
+            canTakeOverPersist: true,
             canForceStop: false,
             trustedPid: null,
         });
@@ -495,7 +495,7 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         });
     });
 
-    it('offers direct takeover only for exact verified-stopped protocol evidence', async () => {
+    it('offers takeover for exact verified-stopped protocol evidence', async () => {
         setVerifiedStoppedOwnerMarker();
         const { context } = actionContext(snapshot('unknown'));
 
@@ -731,6 +731,8 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         status,
         activity,
     ) => {
+        // Only the observation reads the registry here, not a launch plan.
+        mocks.resolveExternalLinkedTakeoverWriterSafety.mockResolvedValue('unsupported');
         const owner = actionContext(snapshot(status));
 
         const response = await executeExternalSessionStatusGetAction(
@@ -840,6 +842,7 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
                 },
             },
         });
+        mocks.resolveExternalLinkedTakeoverWriterSafety.mockResolvedValue('unsupported');
         const owner = actionContext(snapshot('working'));
 
         const response = await executeExternalSessionStatusGetAction(

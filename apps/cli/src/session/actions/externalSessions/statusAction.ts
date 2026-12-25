@@ -4,7 +4,10 @@ import type { ExternalAgentObservationSnapshotV1, ExternalSessionStatusGetRespon
 import {
     resolveExternalSessionObservationLinkInput,
 } from '@/api/session/external/leases/resolveExternalSessionObservationLinkInput';
-import { inspectExternalSessionDestructiveQuiescence } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
+import {
+    inspectExternalSessionDestructiveQuiescence,
+    readExternalSessionTakeoverRefusal,
+} from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
 import {
     loadLinkedExternalSession,
     type LoadedLinkedExternalSession,
@@ -47,8 +50,9 @@ function mapExternalAgentSnapshotToLegacyActivity(
     }
 }
 
-async function reconcileExternalAgentStatus(params: Readonly<{
-    context: ExternalSessionActionContext;
+/** The Agent's own report about the conversation, for the status row and the takeover check. */
+export async function reconcileExternalAgentStatus(params: Readonly<{
+    context: Pick<ExternalSessionActionContext, 'observationProjection'>;
     linked: LoadedLinkedExternalSession;
     sessionId: string;
 }>): Promise<ExternalAgentObservationSnapshotV1 | null> {
@@ -143,8 +147,9 @@ export async function executeExternalSessionStatusGetAction(
     const trustedPid = runnerActive
         ? quiescence.ownerMarker?.pid ?? null
         : null;
+    const mayBeTakenOver = quiescence !== null && readExternalSessionTakeoverRefusal(quiescence) === null;
     let canTakeOverDirect = false;
-    if (linked?.sessionPath && quiescence?.permitsAdmission === true) {
+    if (linked?.sessionPath && mayBeTakenOver) {
         try {
             if (await resolveExternalLinkedTakeoverWriterSafety(linked.agentId) === 'native_prevention') {
                 const plan = await resolveExternalTakeoverLaunchPlan({
@@ -160,7 +165,7 @@ export async function executeExternalSessionStatusGetAction(
         }
     }
     let persistedTakeoverActivationAdmitted = false;
-    if (canTakeOverPersist && quiescence?.permitsAdmission === true) {
+    if (canTakeOverPersist && mayBeTakenOver) {
         try {
             persistedTakeoverActivationAdmitted =
                 isExternalSessionHostedAdmissionAvailable(

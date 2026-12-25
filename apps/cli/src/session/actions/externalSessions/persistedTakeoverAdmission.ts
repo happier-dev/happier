@@ -6,6 +6,7 @@ import type {
   PersistedTakeoverAdmissionWaiter,
   PersistedTakeoverAdmissionContext,
 } from '@/daemon/spawn/persistedTakeoverAdmission';
+import type { ExternalSessionAgentStatusReader } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import {
   resolveExternalTakeoverSpawnOptions,
@@ -29,6 +30,7 @@ import type {
 } from './materializeAction';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
+  externalSessionTakeoverRefusalError,
   ExternalSessionTakeoverLaunchRefusal,
   TAKEOVER_LAUNCH_REFUSAL_MESSAGE,
 } from './persistedTakeoverPreflightError';
@@ -113,12 +115,16 @@ type PersistedTakeoverAdmissionOwnerDependencies = Readonly<{
     requirement?: 'allow_advanced_for_catch_up' | 'already_current_for_admission',
     context?: PersistedTakeoverAdmissionContext,
     provisionalTargetTrackingKey?: SessionTrackingKey,
+    readAgentStatus?: ExternalSessionAgentStatusReader,
   ): Promise<PreparedExternalSessionPersistedTakeoverSource>;
   loadExternalLinkedCurrent?(
     record: ExternalLinkedTakeoverRecord,
     admittedSource?: Pick<PreparedExternalSessionExternalLinkedTakeoverSource, 'linked'>,
     credentials?: PersistedTakeoverAdmissionContext['credentials'],
+    provisionalTargetTrackingKey?: SessionTrackingKey,
+    readAgentStatus?: ExternalSessionAgentStatusReader,
   ): Promise<PreparedExternalSessionExternalLinkedTakeoverSource>;
+  readAgentStatus?: ExternalSessionAgentStatusReader;
   loadCanonicalTarget?(
     record: ExternalSessionPersistedTakeoverImportRecord,
     context?: PersistedTakeoverAdmissionContext,
@@ -513,6 +519,7 @@ function isExternalLinkedTakeoverRecord(
     && record.request.targetStorageMode === 'external-linked';
 }
 
+/** The Home doesn't send a Session's publication id; it compares that one itself when it admits the takeover. */
 function externalLinkedStableStorageMatches(
   record: ExternalLinkedTakeoverRecord,
   raw: Readonly<Record<string, unknown>>,
@@ -523,7 +530,6 @@ function externalLinkedStableStorageMatches(
       && record.publication === undefined
       && raw.currentStorageState === 'machine_only'
       && raw.acceptedThroughServerSeq === null
-      && raw.materializationPublicationId === null
       && raw.materializedThroughSourceAt === null
       && raw.publishedThroughServerSeq === null;
   }
@@ -537,8 +543,6 @@ function externalLinkedStableStorageMatches(
       === stable.publication.publishedThroughServerSeq
     && raw.currentStorageState === 'snapshot_complete'
     && raw.acceptedThroughServerSeq === null
-    && raw.materializationPublicationId
-      === stable.publication.materializationPublicationId
     && raw.materializedThroughSourceAt
       === stable.publication.materializedThroughSourceAt
     && raw.publishedThroughServerSeq
@@ -571,15 +575,12 @@ function assertExternalLinkedAdmissionRecord(
         ? {
             currentStorageState: 'machine_only',
             acceptedThroughServerSeq: null,
-            materializationPublicationId: null,
             materializedThroughSourceAt: null,
             publishedThroughServerSeq: null,
           }
         : {
             currentStorageState: 'snapshot_complete',
             acceptedThroughServerSeq: null,
-            materializationPublicationId:
-              raw.priorStableStorage.publication.materializationPublicationId,
             materializedThroughSourceAt:
               raw.priorStableStorage.publication.materializedThroughSourceAt,
             publishedThroughServerSeq:
@@ -602,9 +603,9 @@ function assertExternalLinkedCurrentAuthority(
   const raw = current.linked.rawSession as Readonly<Record<string, unknown>>;
   const metadataVersion = readNonnegativeInteger(raw, 'metadataVersion');
   const seq = readNonnegativeInteger(raw, 'seq');
+  if (current.takeoverRefusal) throw externalSessionTakeoverRefusalError(current.takeoverRefusal);
   if (
-    !current.permitsAdmission
-    || current.externalLinkedTakeoverWriterSafety !== 'native_prevention'
+    current.externalLinkedTakeoverWriterSafety !== 'native_prevention'
     || current.linked.machineId !== record.request.source.machineId
     || current.linked.remoteSessionId !== record.request.source.remoteSessionId
     || current.linked.linkGeneration !== record.request.source.linkGeneration
@@ -749,6 +750,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
     'already_current_for_admission',
     await refreshAdmissionContext(record, context),
     provisionalTargetTrackingKey,
+    dependencies.readAgentStatus,
   );
   const resolveSpawnOptions = dependencies.resolveSpawnOptions
     ?? resolveExternalTakeoverSpawnOptions;
@@ -986,10 +988,14 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         throw new Error('external_linked_takeover_admission_follow_not_suspended');
       }
       const context = await refreshAdmissionContext(record, input.context);
+      const provisionalTargetTrackingKey = dependencies.admissionWaiter.getRegistration?.(correlation)
+        ?.provisionalTargetMarker?.read(input.sessionId);
       const current = await loadExternalLinkedCurrent(
         record,
         context?.linked ? { linked: context.linked } : undefined,
         input.context?.credentials,
+        provisionalTargetTrackingKey,
+        dependencies.readAgentStatus,
       );
       const authority = assertExternalLinkedCurrentAuthority(
         record,
@@ -1028,7 +1034,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
       }
       const authorityRecord = prepared.record as ExternalLinkedTakeoverAdmissionRecord;
       const finalCurrent = await loadExternalLinkedCurrent(
-        authorityRecord, { linked: current.linked }, input.context?.credentials,
+        authorityRecord, { linked: current.linked }, input.context?.credentials, provisionalTargetTrackingKey, dependencies.readAgentStatus,
       );
       const finalAuthority = assertExternalLinkedCurrentAuthority(
         authorityRecord,
@@ -1120,6 +1126,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         errorCode: error instanceof Error
           ? error.message
           : 'external_linked_takeover_admission_failed',
+        ...(error instanceof ExternalSessionPersistedTakeoverPreflightError ? { preflightRefusal: error } : {}),
       });
       throw error;
     } finally {
@@ -1351,6 +1358,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         linked,
         sessionId: input.sessionId,
         targetDirectory: record.request.targetDirectory,
+        transcriptStorage: 'persisted',
         ...(record.request.terminal ? { terminal: record.request.terminal } : {}),
         ...(signal ? { signal } : {}),
       });

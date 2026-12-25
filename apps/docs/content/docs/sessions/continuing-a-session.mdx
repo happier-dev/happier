@@ -81,11 +81,15 @@ Happier asks how:
 - **Take over + import** — bring the transcript into Happier and continue as a
   normal Happier session, synced across your devices.
 
-There is a third option you will only see sometimes. When Happier finds a
+Close the conversation in the other program first: two programs writing at once
+can mix it up. In 0.3 development builds, Happier refuses while it knows the
+conversation is still in use, by one of its own sessions or because the agent
+says it is working on it. No agent can say whether some other program still has
+it open, so the takeover sheet reminds you and otherwise goes on.
+
+Released 0.2 has a third option you will only see sometimes. When Happier finds a
 trusted local process still attached to that session, it offers **Try to stop
-the local process first**, confirmed with **Stop and take over**. That is the
-one to reach for when a terminal somewhere is still holding the conversation and
-your takeover would otherwise be fighting it.
+the local process first**, confirmed with **Stop and take over**.
 
 Choosing between the first two is really a question about where you want the
 history to live afterwards. Import when you want the session on your phone

@@ -1355,6 +1355,11 @@ export function createExternalSessionMaterializeActionExecutor(
     if (ready.kind === 'discarded') {
       return await settleDiscarded();
     }
+    if (ready.kind === 'error' && ready.errorCode === 'session_active') {
+      throw new ExternalSessionMaterializeRecoverableInterruptionError(
+        'historical_import_failed', ready.message, ready.errorCode,
+      );
+    }
     if (ready.kind !== 'ready') {
       throw new Error(`historical_${commandKind}:${ready.kind === 'error' ? ready.errorCode : 'invalid'}`);
     }
@@ -2410,8 +2415,8 @@ export function createExternalSessionMaterializeActionExecutor(
       }
       const result = await continueHistoricalImport(
         record,
-        record.fence.kind === 'incomplete_update'
-          && (!record.bindings.historicalImportJobId || operationKind === 'persisted_takeover')
+        !record.bindings.historicalImportJobId
+          || (record.fence.kind === 'incomplete_update' && operationKind === 'persisted_takeover')
           ? 'begin'
           : 'resume',
         (next) => {

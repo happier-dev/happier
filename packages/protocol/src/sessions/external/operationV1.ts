@@ -431,6 +431,7 @@ export const ExternalSessionOperationSocketResponseErrorCodeV1Schema = lazyZodSc
   'batch_conflict',
   'source_changed',
   'storage_mode_conflict',
+  'session_active',
   'internal_error',
 ]));
 export type ExternalSessionOperationSocketResponseErrorCodeV1 = z.infer<

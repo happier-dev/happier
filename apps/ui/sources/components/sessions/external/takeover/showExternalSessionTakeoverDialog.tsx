@@ -87,11 +87,13 @@ function takeoverFacts(choice: TakeoverConsequence, machine: string): readonly (
         case 'direct': return [
             ['link', t('chatFooter.takeoverFactHistoryStaysWithAgent')],
             ['cloud-slash', t('chatFooter.takeoverFactNeedsMachineOnline', { machine })],
+            ['x', t('externalSessions.takeoverCloseElsewhereFirst')],
         ];
         case 'persisted': return [
             ['copy', t('chatFooter.takeoverFactFullCopy')],
             ['users', t('chatFooter.takeoverFactShareAndReadOffline')],
             ['check-circle', t('chatFooter.takeoverFactOriginalUntouched')],
+            ['x', t('externalSessions.takeoverCloseElsewhereFirst')],
         ];
         case 'native': return [
             ['link', t('chatFooter.takeoverFactHistoryStaysWithAgent')],

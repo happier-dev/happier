@@ -456,6 +456,21 @@ describe('presentExternalSessionOperationProgress', () => {
         expect(presentation.publishedThroughServerSeq).toBe(24);
     });
 
+    it('tells the person to stop the Session when the import was refused because it is running', () => {
+        const presentation = presentExternalSessionOperationProgress(createProgress({
+            status: 'awaiting_user_resume',
+            phase: 'importing',
+            retryTargetPhase: 'importing',
+            error: {
+                code: 'historical_import_failed', publicationErrorCode: 'session_active',
+                retryable: true, occurredAtMs: 1_700_000_000_000,
+            },
+        }), { observationContext: 'live', originAvailability: 'online' });
+
+        expect(presentation.detailKey).toBe('externalSessions.operationErrorSessionRunning');
+        expect(presentation.actions.map((action) => action.kind)).toContain('resume');
+    });
+
     it.each([
         'admission_failed', 'source_changed', 'required_items_failed',
     ] as const)('offers Resume for the persisted-takeover admission failure %s', (code) => {

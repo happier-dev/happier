@@ -7156,6 +7156,7 @@ const externalSessionOperationTranslations = { fr: {
     operationErrorCapacity: 'Cette machine n’a pas assez de capacité de staging pour continuer.',
     operationErrorRequiredItems: 'Certains éléments de session requis n’ont pas pu être importés.',
     operationErrorImport: 'L’import des messages a été interrompu.',
+    operationErrorSessionRunning: 'Arrête d’abord cette session, puis reprends l’importation.',
     operationErrorPublication: 'Le snapshot importé n’a pas pu être publié.',
     operationErrorAdmission: 'Happier n’a pas pu prendre le contrôle de cette session en toute sécurité.',
     operationErrorAdmissionRetryable: 'Happier n’a pas pu prendre le contrôle de cette session cette fois-ci. Réessaie.',
@@ -7187,6 +7188,8 @@ const externalSessionOperationTranslations = { fr: {
     operationActionErrorStaleRevision: 'L’opération a changé. Vérifie sa progression la plus récente, puis réessaie.',
     operationActionErrorInvalidState: 'Cette action n’est pas disponible dans l’état actuel de l’opération.',
     operationActionErrorNotAllowed: 'Tu n’as pas la permission de contrôler cette opération.',
+    operationActionErrorInUse: 'Cette conversation est encore utilisée dans un autre programme ou une autre session. Ferme-la là-bas, puis réessaie.',
+    takeoverCloseElsewhereFirst: 'Si cette conversation est ouverte dans un autre programme, ferme-la d’abord là-bas : si deux programmes écrivent en même temps, elle peut se mélanger.',
     operationActionErrorUnavailable: 'L’action sur l’opération n’a pas pu être effectuée. Réessaie depuis sa progression la plus récente.',
     nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
         `${agent} n’est pas installé sur ${machine}. Installez-le sur cette machine, puis réessayez, ou choisissez un autre agent.`,

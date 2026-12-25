@@ -54,6 +54,7 @@ describe('External session takeover sheet', () => {
         // The selected choice says what it means; the folder is the one the session continues in.
         expect(screen.findByTestId('direct-session-takeover-dialog-facts')).not.toBeNull();
         expect(screen.getTextContent()).toContain('chatFooter.takeoverFactHistoryStaysWithAgent');
+        expect(screen.getTextContent()).toContain('externalSessions.takeoverCloseElsewhereFirst');
         expect(screen.getTextContent()).toContain('/Users/tester/selected-workspace');
         await screen.pressByTestIdAsync('direct-session-takeover-dialog-choice:persisted');
         expect(screen.getTextContent()).toContain('chatFooter.takeoverFactOriginalUntouched');
@@ -71,6 +72,7 @@ describe('External session takeover sheet', () => {
         await screen.pressByTestIdAsync('direct-session-takeover-dialog-choice:import');
         expect(screen.findByTestId('direct-session-takeover-dialog-target')).toBeNull();
         expect(screen.getTextContent()).toContain('chatFooter.takeoverFactNoAgentStarts');
+        expect(screen.getTextContent()).not.toContain('externalSessions.takeoverCloseElsewhereFirst');
         await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
         expect(onResolve).toHaveBeenCalledWith({ action: 'import' });
     });

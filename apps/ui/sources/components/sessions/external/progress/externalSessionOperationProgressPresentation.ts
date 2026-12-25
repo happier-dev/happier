@@ -64,6 +64,7 @@ export type ExternalSessionOperationTranslationKey =
     | 'externalSessions.operationErrorCapacity'
     | 'externalSessions.operationErrorRequiredItems'
     | 'externalSessions.operationErrorImport'
+    | 'externalSessions.operationErrorSessionRunning'
     | 'externalSessions.operationErrorPublication'
     | 'externalSessions.operationErrorAdmission'
     | 'externalSessions.operationErrorAdmissionRetryable'
@@ -293,7 +294,9 @@ function resolveErrorDetailKey(
         case 'required_items_failed':
             return 'externalSessions.operationErrorRequiredItems';
         case 'historical_import_failed':
-            return 'externalSessions.operationErrorImport';
+            return progress.error.publicationErrorCode === 'session_active'
+                ? 'externalSessions.operationErrorSessionRunning'
+                : 'externalSessions.operationErrorImport';
         case 'publication_failed':
             return 'externalSessions.operationErrorPublication';
         case 'admission_failed':

@@ -360,6 +360,7 @@ export function logExternalSessionsInternalError(context: string, error: unknown
     if (error instanceof ExternalSessionPersistedTakeoverPreflightError
         && (error.actionCode === 'source_unavailable'
             || error.actionCode === 'not_allowed'
+            || error.actionCode === 'external_process_active'
             || error.actionCode === 'reconciliation_required')) {
         logger.debug('[externalSessions][internal_error]', {
             context: safeContext,

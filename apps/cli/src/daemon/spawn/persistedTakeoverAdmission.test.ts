@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
 import {
@@ -41,6 +42,16 @@ describe('persisted takeover admission child handoff', () => {
     } finally {
       envScope.restore();
     }
+  });
+
+  it.each(['persisted', 'external_linked'] as const)('names the runner a %s takeover started itself, so the last look does not call it another writer', (mode) => {
+    const waiter = createPersistedTakeoverAdmissionWaiter();
+    const admission = { mode, operationId: 'operation-1', attemptId: 'attempt-1' };
+    const ownRunner = legacyPidSessionTrackingKey(4201);
+
+    waiter.register(admission).provisionalTargetMarker?.bind(sessionId => sessionId === 'session-1' ? ownRunner : undefined);
+
+    expect(waiter.getRegistration(admission)?.provisionalTargetMarker?.read('session-1')).toBe(ownRunner);
   });
 
   it('round-trips bounded opaque correlation and consumes it exactly once', () => {

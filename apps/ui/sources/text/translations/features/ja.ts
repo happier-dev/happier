@@ -7080,6 +7080,7 @@ const externalSessionOperationTranslations = { ja: {
     operationErrorCapacity: 'このマシンには続行に必要な一時保存容量がありません。',
     operationErrorRequiredItems: '必須のセッション項目を一部インポートできませんでした。',
     operationErrorImport: 'メッセージのインポートが中断されました。',
+    operationErrorSessionRunning: '先にこのセッションを停止してから、インポートを続けてください。',
     operationErrorPublication: 'インポートしたスナップショットを公開できませんでした。',
     operationErrorAdmission: 'Happier はこのセッションを安全に引き継げませんでした。',
     operationErrorAdmissionRetryable: 'Happier は今回このセッションを引き継げませんでした。再試行してください。',
@@ -7111,6 +7112,8 @@ const externalSessionOperationTranslations = { ja: {
     operationActionErrorStaleRevision: '処理内容が変更されました。最新の進行状況を確認してから再試行してください。',
     operationActionErrorInvalidState: '現在の処理状態ではこの操作を使用できません。',
     operationActionErrorNotAllowed: 'この処理を制御する権限がありません。',
+    operationActionErrorInUse: 'この会話は、まだ別のプログラムまたはセッションで使用中です。そちらで閉じてから、もう一度お試しください。',
+    takeoverCloseElsewhereFirst: 'この会話をほかのプログラムで開いている場合は、先にそちらで閉じてください。2 つのプログラムが同時に書き込むと、会話が混ざることがあります。',
     operationActionErrorUnavailable: '操作を完了できませんでした。最新の進行状況から再試行してください。',
     nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
         `${machine} に ${agent} がインストールされていません。そのマシンにインストールして再試行するか、別のエージェントを選んでください。`,

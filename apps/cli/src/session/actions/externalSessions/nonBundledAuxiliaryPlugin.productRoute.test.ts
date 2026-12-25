@@ -892,7 +892,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       expect(externalLinked.linked.canonicalResolvedSourceKey).toBe(
         sourceKeyOwner.sourceKey,
       );
-      expect(externalLinked.permitsAdmission).toBe(false);
+      expect(externalLinked.takeoverRefusal).toBeNull();
       expect(listSessionMarkersMock).toHaveBeenCalled();
       listSessionMarkersMock.mockClear();
 
@@ -906,7 +906,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
         externalLinked,
       )).resolves.toMatchObject({
         linked: externalLinked.linked,
-        permitsAdmission: false,
+        takeoverRefusal: null,
       });
       expect(fetchSessionByIdMock).toHaveBeenCalledTimes(admissionReadCount);
       expect(readCredentialsMock).toHaveBeenCalledTimes(credentialReadCount);
@@ -962,7 +962,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
 
       await expect(loadCurrentExternalSessionPersistedTakeoverSource(
         persistedRecord,
-      )).rejects.toMatchObject({ actionCode: 'not_allowed' });
+      )).resolves.toMatchObject({ quiescence: null });
       expect(listSessionMarkersMock).toHaveBeenCalled();
       listSessionMarkersMock.mockClear();
 
@@ -1080,7 +1080,12 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
     }
   });
 
-  it('returns a final competing-writer refusal to persisted Resume after the ordinary startup acknowledgement', async () => {
+  it.each([
+    { held: 'a stopped Happier process', stopped: true, meanwhile: 'happier_process' },
+    { held: 'nothing Happier knows', stopped: false, meanwhile: 'happier_process' },
+    { held: 'nothing Happier knows', stopped: false, meanwhile: 'agent_working' },
+    { held: 'nothing Happier knows', stopped: false, meanwhile: 'nothing' },
+  ] as const)('resumes a persisted takeover after $held and looks again before the point of no return ($meanwhile)', async ({ stopped, meanwhile }) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-takeover-live-writer-home-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-takeover-live-writer-plugin-'));
     let unownedRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
@@ -1168,7 +1173,8 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       };
       const competingProcess = await readProcessIdentityByPid(process.pid);
       if (!competingProcess?.processStartTimeMs) throw new Error('Expected a real process birth identity');
-      listSessionMarkersMock.mockReset().mockResolvedValue([stoppedMarker]);
+      listSessionMarkersMock.mockReset().mockResolvedValue(stopped ? [stoppedMarker] : []);
+      let agentStatus: 'idle' | 'working' = 'idle';
       vi.mocked(readProcessRunState).mockReset().mockImplementation(async (pid) => pid === competingProcess.pid ? 'servable' : 'dead');
 
       const waiter = createPersistedTakeoverAdmissionWaiter();
@@ -1186,6 +1192,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
         isFollowSuspended: () => true,
         suspendFollow: async () => undefined,
         sendHistoricalCommand,
+        readAgentStatus: async () => agentStatus,
       });
       const control = app = createDaemonControlApp({
         getChildren: () => [...trackedSessionsByKey.values()],
@@ -1251,7 +1258,8 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
             if (trackedSessionsByKey.get(trackingKey)?.happySessionId !== sessionId) {
               throw new Error('Ordinary startup did not bind the exact tracked Session');
             }
-            listSessionMarkersMock.mockResolvedValue([{
+            if (meanwhile === 'agent_working') agentStatus = 'working';
+            if (meanwhile === 'happier_process') listSessionMarkersMock.mockResolvedValue([{
               ...stoppedMarker,
               pid: competingProcess.pid,
               trackingKey: legacyPidSessionTrackingKey(competingProcess.pid),
@@ -1297,11 +1305,16 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
         statusCode: 503,
         body: { status: 'error', errorCode: 'persisted_takeover_admission_failed' },
       });
+      if (meanwhile === 'nothing') {
+        // Past the second look: what stops this fixture is the owner metadata it doesn't have.
+        expect(admissionRefusal).toMatchObject({ message: 'External Session metadata is not eligible for tuple conversion' });
+        return;
+      }
       expect(admissionRefusal).toBeInstanceOf(ExternalSessionPersistedTakeoverPreflightError);
-      expect(admissionRefusal).toMatchObject({ actionCode: 'not_allowed', message: expect.stringContaining('external process to stop') });
+      expect(admissionRefusal).toMatchObject({ actionCode: 'external_process_active' });
       expect(result, 'Resume must preserve the accepted attempt’s typed preflight refusal').toMatchObject({
         ok: true,
-        result: { ok: false, error: { code: 'not_allowed', message: expect.stringContaining('external process to stop') } },
+        result: { ok: false, error: { code: 'external_process_active' } },
       });
       await expect(readExternalSessionOperationRecord(happyHomeDir, record.operationId, accountScope)).resolves.toMatchObject({
         status: 'awaiting_user_resume', phase: 'admitting', currentStorageState: 'snapshot_complete',
@@ -1346,7 +1359,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       const terminal = { mode: 'tmux' as const, tmux: { sessionName: 'takeover-retry', isolated: true } };
       const record = {
         ...initial,
-        request: { ...initial.request, terminal },
+        request: { ...initial.request, terminal, targetDirectory: happyHomeDir },
         status: 'running' as const,
         phase: 'spawning' as const,
         currentStorageState: 'hosted' as const,

@@ -7018,6 +7018,7 @@ const externalSessionOperationTranslations = { es: {
     operationErrorCapacity: 'Esta máquina no tiene suficiente capacidad temporal para continuar.',
     operationErrorRequiredItems: 'No se pudieron importar algunos elementos obligatorios de la sesión.',
     operationErrorImport: 'La importación de mensajes se interrumpió.',
+    operationErrorSessionRunning: 'Detén primero esta sesión y luego continúa la importación.',
     operationErrorPublication: 'No se pudo publicar la instantánea importada.',
     operationErrorAdmission: 'Happier no pudo tomar el control de esta sesión de forma segura.',
     operationErrorAdmissionRetryable: 'Esta vez Happier no pudo tomar el control de esta sesión. Inténtalo de nuevo.',
@@ -7049,6 +7050,8 @@ const externalSessionOperationTranslations = { es: {
     operationActionErrorStaleRevision: 'La operación cambió. Revisa el progreso más reciente e inténtalo de nuevo.',
     operationActionErrorInvalidState: 'Esta acción no está disponible en el estado actual de la operación.',
     operationActionErrorNotAllowed: 'No tienes permiso para controlar esta operación.',
+    operationActionErrorInUse: 'Esta conversación todavía se está usando en otro programa o sesión. Ciérrala allí e inténtalo de nuevo.',
+    takeoverCloseElsewhereFirst: 'Si esta conversación está abierta en otro programa, ciérrala allí primero: si dos programas escriben a la vez, puede mezclarse.',
     operationActionErrorUnavailable: 'No se pudo completar la acción. Inténtalo de nuevo desde el progreso más reciente.',
     nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
         `${agent} no está instalado en ${machine}. Instálalo allí y vuelve a intentarlo, o elige otro agente.`,

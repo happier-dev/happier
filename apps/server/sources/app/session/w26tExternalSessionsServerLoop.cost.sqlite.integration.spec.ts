@@ -45,6 +45,28 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
         await harness?.close();
     });
 
+    it('refuses to begin an import while the Session is running, and begins it once the Session is stopped', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({
+            data: { accountId: owner.id, tag: `running-import-${randomUUID()}`, metadata: '{}', currentStorageState: 'machine_only', active: true },
+        });
+        const begin = async () => await executeExternalSessionHistoricalImportCommand({
+            actorUserId: owner.id,
+            transportMachineId: 'running-import-machine',
+            limits: { maxItems: 200, maxSerializedBytes: 512 * 1024 },
+            command: {
+                v: 1, kind: 'begin', expectedRevision: 1, expectedPriorStableStorage: { state: 'machine_only' },
+                claim: { sessionId: session.id, operationId: 'running-import', operationClaimId: 'running-import-claim' },
+            },
+        });
+
+        await expect(begin()).resolves.toMatchObject({ kind: 'error', errorCode: 'session_active' });
+        await expect(db.sessionSystemRecord.count({ where: { sessionId: session.id } })).resolves.toBe(0);
+
+        await db.session.update({ where: { id: session.id }, data: { active: false } });
+        await expect(begin()).resolves.toMatchObject({ kind: 'ready' });
+    });
+
     it('historical import resume & empty finalize reuse observed SessionSystemRecord and skip empty SessionMessage aggregate', async () => {
         const owner = await db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: 'plain' },

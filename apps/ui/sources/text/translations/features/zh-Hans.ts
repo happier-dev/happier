@@ -7020,6 +7020,7 @@ const externalSessionOperationTranslations = { zhHans: {
     operationErrorCapacity: '此机器没有足够的暂存空间继续操作。',
     operationErrorRequiredItems: '部分必需的会话项目无法导入。',
     operationErrorImport: '消息导入已中断。',
+    operationErrorSessionRunning: '请先停止此会话，然后继续导入。',
     operationErrorPublication: '无法发布已导入的快照。',
     operationErrorAdmission: 'Happier 无法安全接管此会话。',
     operationErrorAdmissionRetryable: 'Happier 这次无法接管此会话。请重试。',
@@ -7051,6 +7052,8 @@ const externalSessionOperationTranslations = { zhHans: {
     operationActionErrorStaleRevision: '操作已发生变化。请查看最新进度后重试。',
     operationActionErrorInvalidState: '当前操作状态下无法使用此操作。',
     operationActionErrorNotAllowed: '你没有控制此操作的权限。',
+    operationActionErrorInUse: '此对话仍在其他程序或会话中使用。请先在那里关闭，然后重试。',
+    takeoverCloseElsewhereFirst: '如果此对话在其他程序中打开，请先在那里关闭：两个程序同时写入可能会使对话混乱。',
     operationActionErrorUnavailable: '无法完成此操作。请从最新进度重试。',
     nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
         `${machine} 上未安装 ${agent}。请在该机器上安装后重试，或选择其他智能体。`,

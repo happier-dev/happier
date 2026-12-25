@@ -1575,6 +1575,124 @@ describe('external session materialize action', () => {
     }));
   });
 
+  it('stays resumable when the Home refuses to import a running Session, and imports it once stopped', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-running-session-'));
+    roots.push(activeServerDir);
+    const operationExclusion = createExternalSessionOperationExclusion({
+      activeServerDir,
+      ownerId: 'materialize-running-session-owner',
+    });
+    let running = true;
+    const executor = createExternalSessionMaterializeActionExecutor({
+      activeServerDir,
+      operationExclusion,
+      staging: createExternalSessionOperationPrivateStagingStore({
+        activeServerDir,
+      }),
+      describeSource: async () => ({
+        capturedSource: {
+          sourceIdentity: 'source-identity-running-session',
+          sourceGeneration: 'source-1',
+          revision: 'revision-1',
+          boundary: 'boundary-1',
+        },
+        priorStableStorage: machineOnlyPriorStableStorage,
+        linkedSessionRevision: 1,
+      }),
+      readNewestFirstPages: async function* () {
+        yield {
+          groupId: 'running-session-page',
+          items: [item('running-session')],
+          sourceRead: {
+            availability: 'reachable',
+            sourceIdentity: 'source-identity-running-session',
+            sourceGeneration: 'source-1',
+            revision: 'revision-1',
+            relationshipToCapture: 'same',
+            eof: true,
+          },
+        } as const;
+      },
+      readFinalCatchUpPages: noFinalCatchUpPages,
+      sendHistoricalCommand: async (command) => {
+        const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
+        if (authority) return authority;
+        if (command.kind === 'begin' && running) {
+          return { v: 1, kind: 'error', errorCode: 'session_active', message: 'Stop the Session first.' };
+        }
+        if (command.kind === 'begin') {
+          return {
+            v: 1,
+            kind: 'ready',
+            claim: command.claim,
+            revision: command.expectedRevision,
+            historicalImportJobId: 'job-running-session',
+            limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+            priorStableStorage: machineOnlyPriorStableStorage,
+          };
+        }
+        if (command.kind === 'batch') {
+          return {
+            v: 1,
+            kind: 'batch_accepted',
+            claim: command.claim,
+            revision: command.expectedRevision,
+            batchId: command.batchId,
+            acceptedThroughServerSeq: 1,
+          };
+        }
+        if (command.kind === 'finalize') {
+          return {
+            v: 1,
+            kind: 'finalized',
+            claim: command.claim,
+            revision: command.expectedRevision,
+            acceptedThroughServerSeq: command.expectedAcceptedThroughServerSeq,
+            publication: {
+              materializationPublicationId: 'publication-running-session',
+              materializedThroughSourceAt: 100,
+              publishedThroughServerSeq: 1,
+            },
+          };
+        }
+        return {
+          v: 1,
+          kind: 'error',
+          errorCode: 'invalid_state',
+          message: `Unexpected command ${command.kind}.`,
+        };
+      },
+      publishProgress: async () => undefined,
+    });
+
+    const result = await executor.start({
+      request: {
+        ...request(),
+        idempotencyKey: 'materialize-running-session',
+      },
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      progress: {
+        status: 'awaiting_user_resume',
+        currentStorageState: 'machine_only',
+        error: { code: 'historical_import_failed', publicationErrorCode: 'session_active', retryable: true },
+      },
+    });
+    if (!result.ok) throw new Error('Expected a resumable import.');
+
+    running = false;
+    await expect(executor.resume({
+      sessionId: request().sessionId,
+      operationId: result.progress.operationId,
+      revision: result.progress.revision,
+    })).resolves.toMatchObject({
+      ok: true,
+      progress: { status: 'completed', currentStorageState: 'snapshot_complete' },
+    });
+  });
+
   it('claims, stages newest-first pages, replays oldest-first, publishes, and never spawns', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-action-'));
     roots.push(activeServerDir);

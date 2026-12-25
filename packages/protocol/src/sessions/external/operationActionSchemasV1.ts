@@ -178,6 +178,7 @@ export const ExternalSessionOperationActionErrorCodeV1Schema = lazyZodSchema(() 
   'stale_revision',
   'invalid_state',
   'not_allowed',
+  'external_process_active',
   'reconciliation_required',
   'source_unavailable',
   'source_changed',

@@ -190,7 +190,6 @@ describe('sessionSidechainMessageRetentionRule', () => {
                 metadata: '{}',
                 encryptionMode: 'plain',
                 currentStorageState: 'machine_only',
-                active: true,
                 lastActiveAt: recent,
                 updatedAt: recent,
             },

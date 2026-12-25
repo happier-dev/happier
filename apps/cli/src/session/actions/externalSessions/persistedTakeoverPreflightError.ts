@@ -1,5 +1,6 @@
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
+import type { ExternalSessionTakeoverRefusal } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
 
 type TakeoverSourceRefusalCode = 'source_unavailable' | 'source_changed' | 'read_failed' | 'required_items_failed';
 
@@ -30,12 +31,24 @@ export class ExternalSessionPersistedTakeoverPreflightError extends Error {
     readonly actionCode:
       | TakeoverSourceRefusalCode
       | 'not_allowed'
+      | 'external_process_active'
       | 'reconciliation_required',
     message: string,
   ) {
     super(message);
     this.name = 'ExternalSessionPersistedTakeoverPreflightError';
   }
+}
+
+export function externalSessionTakeoverRefusalError(
+  refusal: ExternalSessionTakeoverRefusal,
+): ExternalSessionPersistedTakeoverPreflightError {
+  return new ExternalSessionPersistedTakeoverPreflightError(
+    refusal,
+    refusal === 'source_unavailable'
+      ? 'The linked conversation could not be checked.'
+      : 'The conversation is still in use. Close it in the other program or stop its Session, then try again.',
+  );
 }
 
 export class ExternalSessionPersistedTakeoverSourceAdvancedError extends ExternalSessionPersistedTakeoverPreflightError {
@@ -50,6 +63,6 @@ export function readTakeoverSourceRefusal(error: unknown): Readonly<{
 }> | undefined {
   if (!(error instanceof ExternalSessionPersistedTakeoverPreflightError)) return undefined;
   const { actionCode: code, message } = error;
-  if (code === 'not_allowed' || code === 'reconciliation_required') return undefined;
+  if (code === 'not_allowed' || code === 'reconciliation_required' || code === 'external_process_active') return undefined;
   return { code, message };
 }

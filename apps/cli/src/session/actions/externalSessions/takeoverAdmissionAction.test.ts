@@ -484,8 +484,10 @@ describe('external-session persisted takeover admission action', () => {
     } as never;
     try {
       const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
-      const resolveSpawnOptions = vi.fn(async (): Promise<ExternalTakeoverSpawnResolution> => {
+      const resolveSpawnOptions = vi.fn(async (request: Readonly<{ transcriptStorage?: string }>): Promise<ExternalTakeoverSpawnResolution> => {
         order.push('resolve');
+        // An Agent may allow a takeover only with an import.
+        if (request.transcriptStorage !== 'persisted') return { ok: false, code: 'unsupported' };
         return {
           ok: true,
           value: {
@@ -626,9 +628,8 @@ describe('external-session persisted takeover admission action', () => {
           linked,
           occurrenceId: 'plugin-occurrence-1',
           quiescenceIdentity: 'verified-source-and-process',
-          permitsAdmission: true,
+          takeoverRefusal: null,
           externalLinkedTakeoverWriterSafety: 'native_prevention',
-          hostedOwnerSessionId: null,
         }),
         nowMs: () => 20,
       });
@@ -704,16 +705,14 @@ describe('external-session persisted takeover admission action', () => {
         linked,
         occurrenceId: 'plugin-occurrence-1',
         quiescenceIdentity: 'verified-source-and-process',
-        permitsAdmission: true,
-        hostedOwnerSessionId: null,
+        takeoverRefusal: null,
         externalLinkedTakeoverWriterSafety: 'native_prevention',
       })
       .mockResolvedValueOnce({
         linked,
         occurrenceId: 'plugin-occurrence-1',
         quiescenceIdentity: 'verified-source-and-process',
-        permitsAdmission: true,
-        hostedOwnerSessionId: null,
+        takeoverRefusal: null,
         externalLinkedTakeoverWriterSafety: 'unsupported',
       });
     const sendHistoricalCommand = vi.fn();

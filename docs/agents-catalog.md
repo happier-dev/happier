@@ -3482,8 +3482,16 @@ processes must be verified stopped; a newer stopped marker cannot hide another l
 owner. Running, reused, unknown, or mismatched process/source identity cannot be
 admitted using an earlier observation. This
 evidence is omitted from owner progress and shared presentation; marker cleanup remains
-owned by the daemon lifecycle. An unreadable or malformed marker inventory fails
-this destructive admission check closed rather than being treated as an absent marker.
+owned by the daemon lifecycle. An unreadable or malformed marker inventory is unknown
+rather than an absent marker.
+
+`inspectExternalSessionDestructiveQuiescence` is the one owner of whether a conversation
+may be taken over, and has three answers. Known busy (a live matching process, or the
+Agent's own observation says `working` or `retrying`) always refuses with
+`external_process_active`. Proven stopped and unknown go on: the person who asked for the
+takeover decided it, and the App's takeover sheet tells them to close the conversation in the
+other program first. Every look before the server admission still refuses a busy conversation.
+A link without a qualified identity or a current source key can't be checked and is refused.
 
 `services.sessions.external` is the opposite direction: an authorized plugin-to-host mapping to the canonical product operations. It is not an Agent capability declaration or a second source registry.
 

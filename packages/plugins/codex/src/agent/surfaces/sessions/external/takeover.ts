@@ -110,7 +110,8 @@ export function resolveCodexExternalSessionTakeoverPlan(
   if (runtimeDescriptor?.backendMode && linkMode && runtimeDescriptor.backendMode !== linkMode) {
     return null;
   }
-  const backendMode = runtimeDescriptor?.backendMode ?? linkMode;
+  // A conversation listed from the Codex files records no mode; search and import name the app server too.
+  const backendMode = runtimeDescriptor?.backendMode ?? linkMode ?? 'appServer';
   const appServerTransport = runtimeDescriptor?.appServerTransport;
   if (identity.transcriptStorage === 'direct' && appServerTransport !== 'daemonProxy') {
     return null;
@@ -121,20 +122,16 @@ export function resolveCodexExternalSessionTakeoverPlan(
     && appServerTransport !== 'daemonProxy';
 
   return Object.freeze({
-    ...(backendMode
-      ? {
-          runtimeDescriptorV1: buildCodexAgentRuntimeDescriptorV1({
-            backendMode,
-            providerSessionId: remoteSessionId,
-            appServerTransport,
-            home: source.home,
-            homePath: source.homePath,
-            connectedServiceId: source.connectedServiceId,
-            connectedServiceProfileId: source.connectedServiceProfileId,
-            connectedServiceGroupId: source.connectedServiceGroupId,
-          }),
-        }
-      : {}),
+    runtimeDescriptorV1: buildCodexAgentRuntimeDescriptorV1({
+      backendMode,
+      providerSessionId: remoteSessionId,
+      appServerTransport,
+      home: source.home,
+      homePath: source.homePath,
+      connectedServiceId: source.connectedServiceId,
+      connectedServiceProfileId: source.connectedServiceProfileId,
+      connectedServiceGroupId: source.connectedServiceGroupId,
+    }),
     environmentVariables: Object.freeze({
       CODEX_HOME: source.homePath,
     }),

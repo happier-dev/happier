@@ -16,6 +16,9 @@ import {
 } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
 import {
   inspectExternalSessionDestructiveQuiescence,
+  readExternalSessionTakeoverRefusal,
+  type ExternalSessionAgentStatusReader,
+  type ExternalSessionTakeoverRefusal,
 } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
 import {
   resolveExternalTakeoverSpawnOptions,
@@ -54,6 +57,7 @@ import type {
 import {
   ExternalSessionPersistedTakeoverPreflightError,
   TAKEOVER_LAUNCH_REFUSAL_MESSAGE,
+  externalSessionTakeoverRefusalError,
   projectTakeoverLaunchRefusal,
   readTakeoverSourceRefusal,
 } from './persistedTakeoverPreflightError';
@@ -151,8 +155,7 @@ export type PreparedExternalSessionExternalLinkedTakeoverSource = Readonly<{
   linked: LoadedLinkedExternalSession;
   occurrenceId: string;
   quiescenceIdentity: string;
-  permitsAdmission: boolean;
-  hostedOwnerSessionId: string | null;
+  takeoverRefusal: ExternalSessionTakeoverRefusal | null;
   externalLinkedTakeoverWriterSafety:
     PluginAgentExternalLinkedTakeoverWriterSafetyV1;
 }>;
@@ -238,6 +241,8 @@ export async function loadCurrentExternalSessionExternalLinkedTakeoverSource(
   record: ExternalLinkedTakeoverRecord,
   admittedSource?: Pick<PreparedExternalSessionExternalLinkedTakeoverSource, 'linked'>,
   credentials?: StoredCredentials,
+  provisionalTargetTrackingKey?: SessionTrackingKey,
+  readAgentStatus?: ExternalSessionAgentStatusReader,
 ): Promise<PreparedExternalSessionExternalLinkedTakeoverSource> {
   const linked = admittedSource?.linked
     ?? await loadCurrentExternalSessionTakeoverTarget(record, credentials);
@@ -266,8 +271,10 @@ export async function loadCurrentExternalSessionExternalLinkedTakeoverSource(
     linked,
     linkedSessionId: record.request.sessionId,
     machineId: record.request.source.machineId,
+    provisionalTargetTrackingKey,
+    agentStatus: await readAgentStatus?.({ linked, sessionId: record.request.sessionId }),
   });
-  const sourceIdentity = quiescence.protocolResult?.sourceIdentity ?? null;
+  const { sourceIdentity } = quiescence;
   const currentLink = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(linked.metadata);
   if (
     sourceIdentity
@@ -299,11 +306,7 @@ export async function loadCurrentExternalSessionExternalLinkedTakeoverSource(
       sourceIdentity,
       processIdentity: quiescence.protocolResult?.processIdentity ?? null,
     }),
-    permitsAdmission: quiescence.permitsAdmission,
-    hostedOwnerSessionId:
-      quiescence.status === 'verified_running'
-        ? quiescence.ownerMarker?.happySessionId ?? null
-        : null,
+    takeoverRefusal: readExternalSessionTakeoverRefusal(quiescence),
     externalLinkedTakeoverWriterSafety:
       linked.externalLinkedTakeoverWriterSafety ?? 'unsupported',
   };
@@ -452,7 +455,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
       attemptId,
       context: admission,
     });
-    return reconciled ? operationSuccess(reconciled) : null;
+    return reconciled ? operationSuccess(await publishBestEffort(reconciled, admission)) : null;
   };
 
   const phaseForAdmissionFailure = (
@@ -634,11 +637,9 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         'External-linked takeover finalization is owned by the admitted child runtime.',
       );
     }
-    if (!prepared.permitsAdmission) {
-      return operationFailure(
-        'not_allowed',
-        'External-linked takeover requires exact verified quiescence.',
-      );
+    if (prepared.takeoverRefusal) {
+      const refusal = externalSessionTakeoverRefusalError(prepared.takeoverRefusal);
+      return operationFailure(refusal.actionCode, refusal.message);
     }
 
     const acquired = await dependencies.operationExclusion.acquire({
@@ -662,6 +663,32 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
     let retainFollowSuspension = false;
     let admissionWait: PersistedTakeoverAdmissionWaitRegistration | null = null;
     let admissionSpawnStarted = false;
+    // The conversation became busy before anything was committed: the same
+    // control stays available, and the next press starts a fresh attempt.
+    const undoAttempt = async (
+      attemptId: string,
+      refusal: ExternalSessionPersistedTakeoverPreflightError,
+    ): Promise<ExternalSessionOperationActionResponseV1> => {
+      const latest = await readExternalSessionOperationRecord(admission.recordsDirectory, record.operationId);
+      const undone = isExternalLinkedTakeoverRecord(latest)
+        && latest.status === 'running'
+        && latest.bindings.targetRuntimeAttemptId === attemptId
+        ? await mutate(latest, (fresh) => ({
+            ...fresh,
+            revision: fresh.revision + 1,
+            updatedAtMs: nowMs(),
+            retryTargetPhase: fresh.phase,
+            bindings: { ...fresh.bindings, targetRuntimeAttemptId: reusableAdmissionRecovery ?? undefined },
+            canonicalOwnerEvidence: record.canonicalOwnerEvidence,
+            ...(fresh.phase === 'spawning'
+              ? { status: 'failed', error: record.error }
+              : { status: 'awaiting_user_resume' }),
+          }), admission)
+        : null;
+      return undone
+        ? operationFailure(refusal.actionCode, refusal.message)
+        : operationFailure('stale_revision', 'External-linked takeover operation revision is stale.');
+    };
     try {
       const fenced = await readExternalSessionOperationRecord(
         admission.recordsDirectory,
@@ -717,11 +744,13 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         reason: 'takeover',
       });
       const afterSuspension = await dependencies.loadCurrent(active, prepared);
+      if (afterSuspension.takeoverRefusal) {
+        return await undoAttempt(attemptId, externalSessionTakeoverRefusalError(afterSuspension.takeoverRefusal));
+      }
       const afterSuspensionSourceChanged = afterSuspension.occurrenceId !== prepared.occurrenceId
         || afterSuspension.quiescenceIdentity !== prepared.quiescenceIdentity;
       if (
         afterSuspensionSourceChanged
-        || !afterSuspension.permitsAdmission
         || afterSuspension.externalLinkedTakeoverWriterSafety !== 'native_prevention'
       ) {
         return await failPreSpawn(
@@ -784,13 +813,15 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         active = admitting;
       }
       const beforeSpawn = await dependencies.loadCurrent(active, afterSuspension);
+      if (beforeSpawn.takeoverRefusal) {
+        return await undoAttempt(attemptId, externalSessionTakeoverRefusalError(beforeSpawn.takeoverRefusal));
+      }
       const beforeSpawnSourceChanged = beforeSpawn.occurrenceId !== afterSuspension.occurrenceId
         || beforeSpawn.quiescenceIdentity
           !== afterSuspension.quiescenceIdentity
         || resolved.value.origin.occurrenceId !== beforeSpawn.occurrenceId;
       if (
         beforeSpawnSourceChanged
-        || !beforeSpawn.permitsAdmission
         || beforeSpawn.externalLinkedTakeoverWriterSafety !== 'native_prevention'
       ) {
         return await failPreSpawn(
@@ -856,6 +887,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         spawnSession: dependencies.spawnSession,
       });
       if (!spawned.ok || spawned.value.type !== 'success') {
+        const refused = admissionWait.readOutcome();
         admissionWait.cancel();
         admissionWait = null;
         const reconciled = await reconcileCommittedRuntimeBindingFailure(
@@ -864,6 +896,9 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
           admission,
         );
         if (reconciled) return reconciled;
+        if (refused?.status === 'failed' && refused.preflightRefusal) {
+          return await undoAttempt(attemptId, refused.preflightRefusal);
+        }
         const failure = spawned.ok && spawned.value.type === 'error' ? projectSessionSpawnFailure(spawned.value) : undefined;
         const cause = failure && 'launchError' in failure
           ? readSessionRuntimeFailureCause(failure.launchError, 'client_start')
@@ -890,7 +925,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         active.operationId,
       );
       if (admissionOutcome.status === 'committed' && admittedRecord) {
-        return operationSuccess(admittedRecord);
+        return operationSuccess(await publishBestEffort(admittedRecord, admission));
       }
       if (
         admissionOutcome.status === 'failed'
@@ -906,6 +941,9 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         admission,
       );
       if (reconciled) return reconciled;
+      if (admissionOutcome.status === 'failed' && admissionOutcome.preflightRefusal) {
+        return await undoAttempt(attemptId, admissionOutcome.preflightRefusal);
+      }
       if (
         admittedRecord
         && admittedRecord.request.targetStorageMode === 'external-linked'
@@ -914,7 +952,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         && admittedRecord.phase === 'spawning'
         && admittedRecord.error?.code === 'spawn_failed'
       ) {
-        return operationSuccess(admittedRecord);
+        return operationSuccess(await publishBestEffort(admittedRecord, admission));
       }
       return await failPreSpawn(
         active,
@@ -942,7 +980,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
             )
           )
         ) {
-          return operationSuccess(latest);
+          return operationSuccess(await publishBestEffort(latest, admission));
         }
         const attemptId = active.bindings.targetRuntimeAttemptId;
         if (attemptId) {
@@ -1138,7 +1176,7 @@ export type PreparedExternalSessionPersistedTakeoverSource = Readonly<{
   linked: LoadedLinkedExternalSession;
   occurrenceId: string;
   quiescenceIdentity: string;
-  quiescence: ExternalSessionDestructiveQuiescenceResultV1;
+  quiescence: ExternalSessionDestructiveQuiescenceResultV1 | null;
 }>;
 
 function sameQualifiedIdentity(
@@ -1394,6 +1432,7 @@ export async function loadCurrentExternalSessionPersistedTakeoverSource(
     'allow_advanced_for_catch_up',
   context?: PersistedTakeoverAdmissionContext,
   provisionalTargetTrackingKey?: SessionTrackingKey,
+  readAgentStatus?: ExternalSessionAgentStatusReader,
 ): Promise<PreparedExternalSessionPersistedTakeoverSource> {
   const request = record.request;
   let linked = context?.linked;
@@ -1430,21 +1469,17 @@ export async function loadCurrentExternalSessionPersistedTakeoverSource(
     machineId: request.source.machineId,
     retainedQuiescence: record.canonicalOwnerEvidence.destructiveQuiescence,
     provisionalTargetTrackingKey,
+    agentStatus: await readAgentStatus?.({ linked, sessionId: request.sessionId }),
   });
-  if (!quiescence.permitsAdmission || !quiescence.protocolResult) {
-    throw new ExternalSessionPersistedTakeoverPreflightError(
-      'not_allowed',
-      quiescence.status === 'verified_running'
-        ? 'Persisted takeover requires the external process to stop.'
-        : 'Persisted takeover quiescence could not be verified.',
-    );
-  }
+  const refusal = readExternalSessionTakeoverRefusal(quiescence);
+  if (refusal) throw externalSessionTakeoverRefusalError(refusal);
   const currentLink = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(
     linked.metadata,
   );
-  const sourceIdentity = quiescence.protocolResult.sourceIdentity;
+  const { sourceIdentity } = quiescence;
   if (
     !currentLink?.qualifiedIdentity
+    || !sourceIdentity
     || sourceIdentity.machineId !== request.source.machineId
     || sourceIdentity.linkedSessionId !== request.sessionId
     || sourceIdentity.remoteSessionId !== request.source.remoteSessionId
@@ -1466,7 +1501,7 @@ export async function loadCurrentExternalSessionPersistedTakeoverSource(
     quiescence: quiescence.protocolResult,
     quiescenceIdentity: JSON.stringify({
       sourceIdentity,
-      processIdentity: quiescence.protocolResult.processIdentity,
+      processIdentity: quiescence.protocolResult?.processIdentity ?? null,
     }),
   };
 }
@@ -1476,6 +1511,7 @@ export function createExternalSessionPersistedTakeoverPreparation(input: Readonl
     ReturnType<typeof createExternalSessionFollowLeaseManager>,
     'suspendSession' | 'resumeSession'
   >;
+  readAgentStatus?: ExternalSessionAgentStatusReader;
   loadCurrent?: (
     record: ExternalSessionPersistedTakeoverImportRecord,
     admittedSource?: PreparedExternalSessionPersistedTakeoverSource,
@@ -1492,7 +1528,7 @@ export function createExternalSessionPersistedTakeoverPreparation(input: Readonl
 }>): ExternalSessionPersistedTakeoverPreparation {
   const loadCurrent = input.loadCurrent
     ?? ((record, admittedSource, sourceAdmission) => loadCurrentExternalSessionPersistedTakeoverSource(
-      record, undefined, admittedSource ? { ...sourceAdmission, linked: admittedSource.linked } : sourceAdmission,
+      record, undefined, admittedSource ? { ...sourceAdmission, linked: admittedSource.linked } : sourceAdmission, undefined, input.readAgentStatus,
     ));
   const resolveSpawn = input.resolveSpawn
     ?? resolveExternalTakeoverSpawnOptions;
@@ -1539,7 +1575,7 @@ export function createExternalSessionPersistedTakeoverPreparation(input: Readonl
         workingDirectory: spawn.value.options.directory,
         // The private Session retirement is the durable keyed evidence.
         // Only OS evidence can be replayed as a standalone process tuple.
-        ...(afterSuspension.quiescence.evidence.kind === 'operating_system_process_state'
+        ...(afterSuspension.quiescence?.evidence.kind === 'operating_system_process_state'
           ? { destructiveQuiescence: afterSuspension.quiescence }
           : {}),
         resumeFollowOnFailure: async () => {

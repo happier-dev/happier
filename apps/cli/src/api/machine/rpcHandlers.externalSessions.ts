@@ -90,6 +90,7 @@ import {
   type ExternalSessionOperationAccountScope,
 } from '@/session/actions/externalSessions/operationRecordStore';
 import type { ExternalSessionMaterializeActionExecutor, ExternalSessionMaterializeContinuationContext } from '@/session/actions/externalSessions/materializeAction';
+import type { ExternalSessionAgentStatusReader } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
 import { acknowledgeExternalSessionOperationAdmission } from '@/session/actions/externalSessions/operationAdmission';
 import {
   createExternalSessionExternalLinkedTakeoverPhaseRunner,
@@ -640,6 +641,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     isTranscriptRefreshDemanded: (input) =>
       followLeaseManager.hasTranscriptDemand(input),
   });
+  const readAgentStatus: ExternalSessionAgentStatusReader = async (input) =>
+    (await (await import('@/session/actions/externalSessions/statusAction')).reconcileExternalAgentStatus({ context: { observationProjection }, ...input }))?.status ?? null;
   const nativeUsage = params.nativeUsage
     ? createNativeUsageDaemonRuntime({ ...params.nativeUsage, observation: observationProjection })
     : null;
@@ -953,6 +956,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       preparePersistedTakeover:
         createExternalSessionPersistedTakeoverPreparation({
           followLeaseManager,
+          readAgentStatus,
         }),
     })
     : null;
@@ -1030,6 +1034,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       ? createExternalSessionPersistedTakeoverAdmissionOwner({
           activeServerDir: configuration.activeServerDir,
           admissionWaiter: params.persistedTakeoverAdmissionWaiter,
+          readAgentStatus,
           isFollowSuspended: (input) =>
             followLeaseManager.isSessionSuspended(input),
           suspendFollow: async (input) => {
@@ -1058,8 +1063,10 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     ? createExternalSessionExternalLinkedTakeoverPhaseRunner({
       activeServerDir: configuration.activeServerDir,
       operationExclusion,
-      loadCurrent:
-        loadCurrentExternalSessionExternalLinkedTakeoverSource,
+      loadCurrent: async (record, admittedSource, credentials) =>
+        await loadCurrentExternalSessionExternalLinkedTakeoverSource(
+          record, admittedSource, credentials, undefined, readAgentStatus,
+        ),
       followLeaseManager,
       resolveSpawn: resolveExternalTakeoverSpawnOptions,
       spawnResolvedTakeoverSession:

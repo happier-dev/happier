@@ -6,16 +6,27 @@ import axios from 'axios';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 
-import { SessionMetadataTuplePatchV1Schema, type ExternalSessionsSource } from '@happier-dev/protocol';
+import {
+  EXTERNAL_SESSION_RUNTIME_BOUND_ADMISSION_VERSION_V3,
+  FeaturesResponseSchema,
+  SessionMetadataTuplePatchV1Schema,
+  type ExternalSessionsSource,
+} from '@happier-dev/protocol';
 
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { executeExternalSessionStatusGetAction } from '@/session/actions/externalSessions/statusAction';
 import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 
 import { loadLinkedExternalSession, loadPersistedLinkedExternalSession } from './loadLinkedExternalSession';
 
 const credentials = { token: 'released-link-owner', encryption: null };
+
+vi.mock('@/persistence', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
+  readStoredCredentials: async () => credentials,
+}));
 
 /** The metadata a released 0.2.29 Home holds after a conversation was opened there; the link doesn't name the Agent's plugin. */
 function serveReleasedLink(providerId: string, configDir = '/tmp/claude-config') {
@@ -150,6 +161,28 @@ describe('opening a link made in release 0.2', () => {
 
     await expect(openLink(completed.source)).resolves.toMatchObject({ ok: true, session: { source: completed.source } });
     expect(home.writes).toHaveLength(writesOfFirstOpening);
+  });
+
+  it('offers Take over for a conversation release 0.2 only opened and no Session of ours ever ran', async () => {
+    const configDir = await createClaudeConfigDir('present');
+    serveReleasedLink('claude', configDir);
+    vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const { features, capabilities } = FeaturesResponseSchema.parse({ features: {}, capabilities: {
+      session: { externalImport: { publicationFenceVersion: EXTERNAL_SESSION_RUNTIME_BOUND_ADMISSION_VERSION_V3 } },
+    } });
+
+    const status = await executeExternalSessionStatusGetAction({
+      sessionId: 'sess-released-link', machineId: 'machine-1', agentId: 'claude', remoteSessionId: 'remote-1',
+      source: { kind: 'claudeConfig', configDir },
+    }, {
+      observationProjection: { reconcileStatusLink: async () => ({
+        reconciliation: { state: 'reconciled', requestedLinkKeys: 1 }, snapshot: null,
+      }) },
+      getServerFeaturesSnapshot: () => ({ status: 'ready', features: { features, capabilities } }),
+    } as never);
+
+    expect(status, JSON.stringify(status)).toMatchObject({ ok: true, runnerActive: false, canTakeOverPersist: true });
   });
 
   it('refuses and writes nothing when the conversation is no longer on the computer', async () => {

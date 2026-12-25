@@ -127,11 +127,13 @@ Depending on the Agent, machine, and session state, you may also be able to:
 - continue sending prompts
 - move from observe-only mode into a controlled mode
 
-Takeover choices appear only when Happier can prove the required writer safety. A linked takeover keeps the provider transcript as the source of truth. If Happier cannot prevent or reliably detect another writer, that mode is unavailable and the session remains read-only.
+Takeover choices don't appear while Happier knows the conversation is still in use. It can't always tell whether another program has it open, so close it there first. A linked takeover keeps the provider transcript as the source of truth. It is only available for agents that prevent a second writer themselves.
 
 ## How import and takeover work
 
 When you choose **Import and take over**, Happier uses a durable operation to read and import the provider history, verify the current source, transfer the session to Happier, and start the Agent. It does not assume those steps complete without interruption.
+
+Stop a running session before you import its conversation. In 0.3 development builds, Happier refuses the import until it is stopped; then press **Resume** on the progress card.
 
 After a restart or interruption, the progress card may show **Awaiting your resume** with **Resume**, **Retry**, or **Cancel**. **Discard partial session** is available only for an incomplete initial import that is safe to remove. Reopening the app never resumes the operation automatically.
 

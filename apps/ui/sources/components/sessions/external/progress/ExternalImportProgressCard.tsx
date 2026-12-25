@@ -91,8 +91,9 @@ export const ExternalImportProgressCard = React.memo(function ExternalImportProg
     const pendingAction = pendingActionState?.scope === actionScope
         ? pendingActionState.kind
         : null;
+    const publicationErrorCode = props.progress.error?.publicationErrorCode;
     const detail = presentation.detailKey
-        ? [t(presentation.detailKey), props.progress.error?.publicationErrorCode].filter(Boolean).join(' · ')
+        ? [t(presentation.detailKey), publicationErrorCode === 'session_active' ? undefined : publicationErrorCode].filter(Boolean).join(' · ')
         : undefined;
     const importProgress = presentation.importProgress;
     const importProgressLabel = importProgress

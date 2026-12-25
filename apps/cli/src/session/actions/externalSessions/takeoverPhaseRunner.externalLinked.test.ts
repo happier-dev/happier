@@ -140,8 +140,7 @@ describe('external-linked durable takeover continuation', () => {
       linked: {} as never,
       occurrenceId: occurrenceId('account-pin-occurrence'),
       quiescenceIdentity: 'exact-source-and-process',
-      permitsAdmission: true,
-      hostedOwnerSessionId: null,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
     };
     try {
@@ -254,8 +253,7 @@ describe('external-linked durable takeover continuation', () => {
       linked: {} as never,
       occurrenceId: occurrenceId('account-pin-occurrence'),
       quiescenceIdentity: 'exact-source-and-process',
-      permitsAdmission: true,
-      hostedOwnerSessionId: null,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
     };
     const spawnSession = vi.fn(async () => ({ type: 'error' as const, errorCode: 'SPAWN_FAILED' as const, errorMessage: 'private', errorDetail }));
@@ -327,8 +325,7 @@ describe('external-linked durable takeover continuation', () => {
       linked: {} as never,
       occurrenceId: occurrenceId('plugin-occurrence-1'),
       quiescenceIdentity: 'verified-source-and-process',
-      permitsAdmission: true,
-      hostedOwnerSessionId: null,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'unsupported' as const,
     }));
     const suspendSession = vi.fn();
@@ -400,9 +397,8 @@ describe('external-linked durable takeover continuation', () => {
       linked: {} as never,
       occurrenceId: occurrenceId('contribution-1'),
       quiescenceIdentity: 'verified-source-and-process-1',
-      permitsAdmission: true,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-      hostedOwnerSessionId: null,
     };
     const loadCurrent = vi.fn()
       .mockResolvedValueOnce(prepared)
@@ -479,9 +475,8 @@ describe('external-linked durable takeover continuation', () => {
       linked: {} as never,
       occurrenceId: occurrenceId('contribution-1'),
       quiescenceIdentity: 'verified-source-and-process-1',
-      permitsAdmission: true,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-      hostedOwnerSessionId: null,
     };
     const spawnSession = vi.fn();
     try {
@@ -547,9 +542,8 @@ describe('external-linked durable takeover continuation', () => {
       linked: {} as never,
       occurrenceId: occurrenceId('contribution-1'),
       quiescenceIdentity: 'verified-source-and-process-1',
-      permitsAdmission: true,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-      hostedOwnerSessionId: null,
     };
     const loadCurrent = vi.fn()
       .mockResolvedValueOnce(prepared)
@@ -625,9 +619,8 @@ describe('external-linked durable takeover continuation', () => {
       linked: {} as never,
       occurrenceId: occurrenceId('contribution-1'),
       quiescenceIdentity: 'verified-source-and-process-1',
-      permitsAdmission: true,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-      hostedOwnerSessionId: null,
     };
     const loadCurrent = vi.fn(async () => prepared);
     const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
@@ -713,6 +706,164 @@ describe('external-linked durable takeover continuation', () => {
     }
   });
 
+  it.each([
+    { busyAt: 'before the claim', look: 0 },
+    { busyAt: 'after the claim', look: 1 },
+    { busyAt: 'immediately before launch', look: 2 },
+    { busyAt: 'the started Agent asks for admission', look: 3 },
+    { busyAt: 'the point of no return', look: 4 },
+  ])('keeps Resume available when the conversation is in use at $busyAt', async ({ look }) => {
+    const activeServerDir = await mkdtemp(
+      join(tmpdir(), 'happier-external-linked-takeover-busy-'),
+    );
+    const record = externalLinkedRecord();
+    const operationExclusion = createExternalSessionOperationExclusion({
+      activeServerDir,
+      ownerId: 'external-linked-busy-owner',
+    });
+    const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
+    const linked = {
+      rawSession: {
+        id: record.request.sessionId,
+        metadataVersion: 4,
+        seq: 3,
+        pendingVersion: 2,
+        pendingCount: 0,
+        pendingBlockedCount: 0,
+        currentStorageState: 'machine_only',
+        acceptedThroughServerSeq: null,
+        materializedThroughSourceAt: null,
+        publishedThroughServerSeq: null,
+        active: true,
+        thinking: false,
+      },
+      metadata: {},
+      sessionPath: '/workspace',
+      agentId: 'example',
+      machineId: record.request.source.machineId,
+      remoteSessionId: record.request.source.remoteSessionId,
+      linkGeneration: record.request.source.linkGeneration,
+      source: { kind: 'jsonl', path: '/tmp/session.jsonl' },
+    } as never;
+    const prepared = {
+      linked,
+      occurrenceId: occurrenceId('plugin-occurrence-1'),
+      quiescenceIdentity: 'verified-source-and-process-1',
+      takeoverRefusal: null,
+      externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
+    };
+    let looks = 0;
+    const loadCurrent = async () => ({ ...prepared, takeoverRefusal: looks++ === look ? 'external_process_active' as const : null });
+    const sendHistoricalCommand = vi.fn(async () => ({
+      v: 1 as const,
+      kind: 'error' as const,
+      errorCode: 'storage_mode_conflict' as const,
+      message: 'The server rejected this exact admission attempt.',
+    }));
+    // One shared monotonic clock: the runner and the admission owner write the
+    // same record, and a non-monotonic test clock would be rejected by the
+    // record store rather than by the behaviour under test.
+    let clock = 38;
+    const nowMs = () => (clock += 1);
+    const admissionOwner = createExternalSessionPersistedTakeoverAdmissionOwner({
+      activeServerDir,
+      admissionWaiter,
+      isFollowSuspended: () => true,
+      suspendFollow: async () => undefined,
+      sendHistoricalCommand,
+      loadExternalLinkedCurrent: loadCurrent,
+      nowMs,
+    });
+    let admitError: unknown = null;
+    const spawnSession = vi.fn(async (options) => {
+      const correlation = options.persistedTakeoverAdmission;
+      if (!correlation || correlation.mode !== 'external_linked') {
+        throw new Error('expected external-linked admission correlation');
+      }
+      await admissionOwner.admit({
+        mode: 'external_linked',
+        sessionId: record.request.sessionId,
+        operationId: correlation.operationId,
+        attemptId: correlation.attemptId,
+        context: admissionWaiter.getRegistration(correlation)?.context,
+        publisherPrecondition: {
+          machineId: record.request.source.machineId,
+          committedFenceMs: 1,
+          publisherGeneration: '1',
+        },
+      }).catch((error: unknown) => { admitError = error; });
+      return {
+        type: 'success' as const,
+        sessionId: record.request.sessionId,
+      };
+    });
+    try {
+      await writeExternalSessionOperationRecord(activeServerDir, record);
+      const runner = createExternalSessionExternalLinkedTakeoverPhaseRunner({
+        activeServerDir,
+        operationExclusion,
+        loadCurrent,
+        followLeaseManager: {
+          suspendSession: async () => true,
+          resumeSession: async () => ({ resumed: true, leaseAcquired: false }),
+        },
+        resolveSpawn: async () => ({
+          ok: true,
+          value: {
+            options: { directory: '/tmp/session' },
+            remoteSessionId: record.request.source.remoteSessionId,
+            origin: {
+              agentId: 'example',
+              pluginId: 'example.plugin',
+              occurrenceId: occurrenceId('plugin-occurrence-1'),
+            },
+          },
+        }),
+        spawnResolvedTakeoverSession: async (input) => ({
+          ok: true as const,
+          value: await input.spawnSession({
+            ...input.resolved.options,
+            ...input.options,
+          }),
+        }),
+        spawnSession,
+        admissionWaiter,
+        reconcileRuntimeBindingFailure:
+          admissionOwner.reconcileRuntimeBindingFailure,
+        publishProgress: async () => undefined,
+        createAttemptId: () => 'attempt-a',
+        nowMs,
+      });
+
+      const result = await runner.resume({
+        sessionId: record.request.sessionId,
+        operationId: record.operationId,
+        revision: record.revision,
+      });
+      expect(result).toMatchObject({ ok: false, error: { code: 'external_process_active' } });
+      expect(looks).toBe(look + 1);
+      expect(sendHistoricalCommand).not.toHaveBeenCalled();
+      if (look < 3) expect(spawnSession).not.toHaveBeenCalled();
+      else expect(admitError).toMatchObject({ actionCode: 'external_process_active' });
+      const waiting = await readExternalSessionOperationRecord(activeServerDir, record.operationId);
+      expect(waiting).toMatchObject({
+        status: 'awaiting_user_resume',
+        retryTargetPhase: waiting?.phase,
+        canonicalOwnerEvidence: record.canonicalOwnerEvidence,
+      });
+      expect(waiting?.bindings.targetRuntimeAttemptId).toBeUndefined();
+      // The next press goes past every look.
+      await runner.resume({
+        sessionId: record.request.sessionId,
+        operationId: record.operationId,
+        revision: waiting!.revision,
+      });
+      expect(sendHistoricalCommand).toHaveBeenCalledOnce();
+    } finally {
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it('recovers a definitively rejected precommit admission instead of stranding it running/admitting', async () => {
     const activeServerDir = await mkdtemp(
       join(tmpdir(), 'happier-external-linked-takeover-precommit-rejection-'),
@@ -733,7 +884,6 @@ describe('external-linked durable takeover continuation', () => {
         pendingBlockedCount: 0,
         currentStorageState: 'machine_only',
         acceptedThroughServerSeq: null,
-        materializationPublicationId: null,
         materializedThroughSourceAt: null,
         publishedThroughServerSeq: null,
         active: true,
@@ -751,9 +901,8 @@ describe('external-linked durable takeover continuation', () => {
       linked,
       occurrenceId: occurrenceId('plugin-occurrence-1'),
       quiescenceIdentity: 'verified-source-and-process-1',
-      permitsAdmission: true,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-      hostedOwnerSessionId: null,
     };
     // The Server definitively refuses this exact attempt. The admission owner
     // has already committed refreshed authority evidence at revision + 1, so a
@@ -891,9 +1040,8 @@ describe('external-linked durable takeover continuation', () => {
       linked: {} as never,
       occurrenceId: occurrenceId('plugin-occurrence-1'),
       quiescenceIdentity: 'verified-source-and-process-1',
-      permitsAdmission: true,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-      hostedOwnerSessionId: null,
     };
     let firstSpawned!: () => void;
     const firstSpawn = new Promise<void>((resolve) => {
@@ -1095,15 +1243,13 @@ describe('external-linked durable takeover continuation', () => {
   it.each([
     {
       phase: 'quiescing',
-      hostedOwnerSessionId: null,
     },
     {
       phase: 'admitting',
-      hostedOwnerSessionId: null,
     },
   ] as const)(
     'passively repairs a crash after durable $phase and lets only exact Resume continue once',
-    async ({ phase, hostedOwnerSessionId }) => {
+    async ({ phase }) => {
       const activeServerDir = await mkdtemp(
         join(tmpdir(), `happier-external-linked-${phase}-restart-`),
       );
@@ -1123,9 +1269,8 @@ describe('external-linked durable takeover continuation', () => {
         linked: {} as never,
         occurrenceId: occurrenceId('plugin-occurrence-1'),
         quiescenceIdentity: 'verified-source-and-process-1',
-        permitsAdmission: hostedOwnerSessionId === null,
+        takeoverRefusal: null,
         externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-        hostedOwnerSessionId,
       }));
       const acquire = vi.fn();
       const suspendSession = vi.fn(async () => true);
@@ -1329,7 +1474,6 @@ describe('external-linked durable takeover continuation', () => {
   );
 
   it('does not let phase recovery finalize an external-linked takeover without its child runtime', async () => {
-    const hostedOwnerSessionId = 'session-1';
     const activeServerDir = await mkdtemp(
       join(tmpdir(), 'happier-external-linked-takeover-finalizing-recovery-'),
     );
@@ -1355,9 +1499,8 @@ describe('external-linked durable takeover continuation', () => {
       linked: {} as never,
       occurrenceId: occurrenceId('plugin-occurrence-1'),
       quiescenceIdentity: 'verified-source-and-process-1',
-      permitsAdmission: hostedOwnerSessionId === null,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-      hostedOwnerSessionId,
     }));
     const suspendSession = vi.fn();
     const resolveSpawn = vi.fn();
@@ -1610,9 +1753,8 @@ describe('external-linked durable takeover continuation', () => {
       } as never,
       occurrenceId: occurrenceId('contribution-1'),
       quiescenceIdentity: 'verified-source-and-process-1',
-      permitsAdmission: true,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-      hostedOwnerSessionId: null,
     };
     const loadCurrent = vi.fn(async () => prepared);
     const suspendSession = vi.fn(async () => true);
@@ -1753,7 +1895,11 @@ describe('external-linked durable takeover continuation', () => {
         }),
       }));
       expect(resumeSession).toHaveBeenCalledTimes(2);
-      expect(publishProgress).toHaveBeenCalledTimes(3);
+      // The Session itself says that the takeover has ended, not only this answer.
+      expect(publishProgress).toHaveBeenLastCalledWith(expect.objectContaining({
+        sessionId: record.request.sessionId,
+        progress: expect.objectContaining({ revision: 4, status: 'completed' }),
+      }));
       const completed = await readExternalSessionOperationRecord(
         activeServerDir,
         record.operationId,
@@ -1785,9 +1931,8 @@ describe('external-linked durable takeover continuation', () => {
       linked: {} as never,
       occurrenceId: occurrenceId('plugin-occurrence-1'),
       quiescenceIdentity: 'verified-source-and-process-1',
-      permitsAdmission: true,
+      takeoverRefusal: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-      hostedOwnerSessionId: null,
     };
     const admissionLinked = {
       rawSession: {
@@ -1799,7 +1944,6 @@ describe('external-linked durable takeover continuation', () => {
         pendingBlockedCount: 0,
         currentStorageState: 'machine_only',
         acceptedThroughServerSeq: null,
-        materializationPublicationId: null,
         materializedThroughSourceAt: null,
         publishedThroughServerSeq: null,
         active: true,
@@ -1826,9 +1970,8 @@ describe('external-linked durable takeover continuation', () => {
         linked: admissionLinked,
         occurrenceId: occurrenceId('plugin-occurrence-1'),
         quiescenceIdentity: 'verified-source-and-process-1',
-        permitsAdmission: true,
+        takeoverRefusal: null,
         externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
-        hostedOwnerSessionId: null,
       }),
       nowMs: () => 60,
     });

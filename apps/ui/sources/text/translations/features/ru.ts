@@ -7155,6 +7155,7 @@ const externalSessionOperationTranslations = { ru: {
     operationErrorCapacity: 'На этой машине недостаточно временного пространства для продолжения.',
     operationErrorRequiredItems: 'Некоторые обязательные элементы сессии не удалось импортировать.',
     operationErrorImport: 'Импорт сообщений был прерван.',
+    operationErrorSessionRunning: 'Сначала остановите эту сессию, затем продолжите импорт.',
     operationErrorPublication: 'Не удалось опубликовать импортированный снимок.',
     operationErrorAdmission: 'Happier не смог безопасно взять эту сессию под управление.',
     operationErrorAdmissionRetryable: 'В этот раз Happier не смог взять эту сессию под управление. Повторите попытку.',
@@ -7186,6 +7187,8 @@ const externalSessionOperationTranslations = { ru: {
     operationActionErrorStaleRevision: 'Операция изменилась. Проверьте актуальный прогресс и повторите попытку.',
     operationActionErrorInvalidState: 'Это действие недоступно в текущем состоянии операции.',
     operationActionErrorNotAllowed: 'У вас нет разрешения управлять этой операцией.',
+    operationActionErrorInUse: 'Этот разговор ещё используется в другой программе или сессии. Закройте его там и повторите попытку.',
+    takeoverCloseElsewhereFirst: 'Если этот разговор открыт в другой программе, сначала закройте его там: если две программы пишут одновременно, разговор может перемешаться.',
     operationActionErrorUnavailable: 'Не удалось выполнить действие. Повторите попытку с актуального состояния.',
     nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
         `${agent} не установлен на машине ${machine}. Установите его на этой машине и повторите попытку или выберите другого агента.`,

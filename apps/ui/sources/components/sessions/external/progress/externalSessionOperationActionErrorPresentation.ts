@@ -12,6 +12,7 @@ export type ExternalSessionOperationActionErrorTranslationKey =
     | 'externalSessions.operationActionErrorStaleRevision'
     | 'externalSessions.operationActionErrorInvalidState'
     | 'externalSessions.operationActionErrorNotAllowed'
+    | 'externalSessions.operationActionErrorInUse'
     | 'externalSessions.operationStatusNeedsReview'
     | 'externalSessions.nativeImportNoIdentity'
     | 'externalSessions.operationErrorSourceUnavailable'
@@ -32,6 +33,7 @@ const ERROR_TRANSLATION_KEYS: Readonly<
     stale_revision: 'externalSessions.operationActionErrorStaleRevision',
     invalid_state: 'externalSessions.operationActionErrorInvalidState',
     not_allowed: 'externalSessions.operationActionErrorNotAllowed',
+    external_process_active: 'externalSessions.operationActionErrorInUse',
     reconciliation_required: 'externalSessions.operationStatusNeedsReview',
     source_unavailable: 'externalSessions.operationErrorSourceUnavailable',
     source_changed: 'externalSessions.operationErrorSourceChanged',

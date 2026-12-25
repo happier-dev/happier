@@ -14,7 +14,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { DaemonSessionMarker } from '@/daemon/sessionRegistry';
 import { createExternalSessionSourceKeyOwnerFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
 
-import { inspectExternalSessionDestructiveQuiescence } from './inspectExternalSessionDestructiveQuiescence';
+import { inspectExternalSessionDestructiveQuiescence, readExternalSessionTakeoverRefusal } from './inspectExternalSessionDestructiveQuiescence';
 
 const qualifiedIdentity = {
   v: 1 as const,
@@ -391,12 +391,43 @@ describe('inspectExternalSessionDestructiveQuiescence', () => {
     });
   });
 
+  const processes = {
+    'live Happier process': { markers: [marker()], liveness: 'verified_running' },
+    'stopped Happier process': { markers: [marker()], liveness: 'verified_stopped' },
+    'no process Happier knows': { markers: [], liveness: 'verified_stopped' },
+  } as const;
+
+  it.each([
+    { held: 'live Happier process', agent: 'idle', refusal: 'external_process_active' },
+    { held: 'stopped Happier process', agent: 'idle', refusal: null },
+    { held: 'stopped Happier process', agent: 'working', refusal: 'external_process_active' },
+    { held: 'no process Happier knows', agent: 'working', refusal: 'external_process_active' },
+    { held: 'no process Happier knows', agent: 'retrying', refusal: 'external_process_active' },
+    { held: 'no process Happier knows', agent: null, refusal: null },
+    { held: 'no process Happier knows', agent: 'idle', refusal: null },
+  ] as const)('answers $refusal for $held, Agent $agent', async ({ held, agent, refusal }) => {
+    const result = await inspectExternalSessionDestructiveQuiescence({
+      linked: linkedSession(),
+      linkedSessionId: 'session-1',
+      machineId: 'machine-1',
+      agentStatus: agent,
+      listSessionMarkersFn: async () => [...processes[held].markers],
+      verifySessionMarkerProcessLivenessFn: async () => ({
+        status: processes[held].liveness,
+        pid: 4_242,
+        processStartTimeMs: 1_717_171_717_000,
+      }),
+    });
+
+    expect(readExternalSessionTakeoverRefusal(result)).toBe(refusal);
+  });
+
   it.each([
     { name: 'no marker', markers: [] },
     { name: 'legacy marker without start identity', markers: [marker({ processStartTimeMs: undefined })] },
     { name: 'legacy link without qualified identity', markers: [marker()], qualified: false },
     { name: 'link without a current declaration-owned source key', markers: [marker()], sourceKey: false },
-  ])('fails closed for $name', async ({ markers, qualified, sourceKey }) => {
+  ])('proves nothing for $name and refuses only a link that can\'t be checked', async ({ markers, qualified, sourceKey }) => {
     const linked = linkedSession();
     if (qualified === false) {
       delete (linked.metadata.externalSessionV1 as { qualifiedIdentity?: unknown }).qualifiedIdentity;
@@ -424,5 +455,7 @@ describe('inspectExternalSessionDestructiveQuiescence', () => {
       permitsAdmission: false,
       protocolResult: null,
     });
+    expect(readExternalSessionTakeoverRefusal(result))
+      .toBe(qualified === false || sourceKey === false ? 'source_unavailable' : null);
   });
 });

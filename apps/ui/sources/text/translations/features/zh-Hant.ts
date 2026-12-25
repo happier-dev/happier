@@ -7040,6 +7040,7 @@ const externalSessionOperationTranslations = { zhHant: {
     operationErrorCapacity: '此機器沒有足夠的暫存空間繼續操作。',
     operationErrorRequiredItems: '部分必要的工作階段項目無法匯入。',
     operationErrorImport: '訊息匯入已中斷。',
+    operationErrorSessionRunning: '請先停止此工作階段，然後繼續匯入。',
     operationErrorPublication: '無法發布已匯入的快照。',
     operationErrorAdmission: 'Happier 無法安全接管此工作階段。',
     operationErrorAdmissionRetryable: 'Happier 這次無法接管此工作階段。請再試一次。',
@@ -7071,6 +7072,8 @@ const externalSessionOperationTranslations = { zhHant: {
     operationActionErrorStaleRevision: '操作已變更。請查看最新進度後再試一次。',
     operationActionErrorInvalidState: '目前的操作狀態下無法使用此操作。',
     operationActionErrorNotAllowed: '你沒有控制此操作的權限。',
+    operationActionErrorInUse: '此對話仍在其他程式或工作階段中使用。請先在那裡關閉，然後重試。',
+    takeoverCloseElsewhereFirst: '如果此對話在其他程式中開啟，請先在那裡關閉：兩個程式同時寫入可能會使對話混亂。',
     operationActionErrorUnavailable: '無法完成此操作。請從最新進度再試一次。',
     nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
         `${machine} 上尚未安裝 ${agent}。請在該機器上安裝後重試，或選擇其他代理程式。`,

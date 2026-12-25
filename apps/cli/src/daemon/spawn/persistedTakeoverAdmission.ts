@@ -137,17 +137,15 @@ export function createPersistedTakeoverAdmissionWaiter(): PersistedTakeoverAdmis
         ...(options.context ? { context: options.context } : {}),
         outcome,
         readOutcome: () => pending.settledOutcome,
-        ...(parsed.mode === 'persisted' ? {
-          provisionalTargetMarker: {
-            bind(read: ProvisionalTargetMarkerReader) {
-              readProvisionalTargetMarker ??= read;
-            },
-            read(sessionId: string) {
-              if (pending.state !== 'pending' || pending.settledOutcome !== null) return;
-              return readProvisionalTargetMarker?.(sessionId);
-            },
+        provisionalTargetMarker: {
+          bind(read: ProvisionalTargetMarkerReader) {
+            readProvisionalTargetMarker ??= read;
           },
-        } : {}),
+          read(sessionId: string) {
+            if (pending.state !== 'pending' || pending.settledOutcome !== null) return;
+            return readProvisionalTargetMarker?.(sessionId);
+          },
+        },
         cancel,
       });
       const pending: PendingAdmission = {

@@ -7147,6 +7147,7 @@ const externalSessionOperationTranslations = { pl: {
     operationErrorCapacity: 'Ta maszyna nie ma wystarczającej pojemności tymczasowej, aby kontynuować.',
     operationErrorRequiredItems: 'Nie udało się zaimportować niektórych wymaganych elementów sesji.',
     operationErrorImport: 'Import wiadomości został przerwany.',
+    operationErrorSessionRunning: 'Najpierw zatrzymaj tę sesję, a potem wznów import.',
     operationErrorPublication: 'Nie udało się opublikować zaimportowanej migawki.',
     operationErrorAdmission: 'Happier nie mógł bezpiecznie przejąć kontroli nad tą sesją.',
     operationErrorAdmissionRetryable: 'Tym razem Happier nie mógł przejąć kontroli nad tą sesją. Spróbuj ponownie.',
@@ -7178,6 +7179,8 @@ const externalSessionOperationTranslations = { pl: {
     operationActionErrorStaleRevision: 'Operacja uległa zmianie. Sprawdź najnowszy postęp i spróbuj ponownie.',
     operationActionErrorInvalidState: 'Ta akcja nie jest dostępna w bieżącym stanie operacji.',
     operationActionErrorNotAllowed: 'Nie masz uprawnień do sterowania tą operacją.',
+    operationActionErrorInUse: 'Ta rozmowa jest nadal używana w innym programie lub sesji. Zamknij ją tam i spróbuj ponownie.',
+    takeoverCloseElsewhereFirst: 'Jeśli ta rozmowa jest otwarta w innym programie, najpierw ją tam zamknij: gdy dwa programy piszą jednocześnie, rozmowa może się pomieszać.',
     operationActionErrorUnavailable: 'Nie udało się wykonać akcji. Spróbuj ponownie od najnowszego postępu.',
     nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
         `${agent} nie jest zainstalowany na maszynie ${machine}. Zainstaluj go na tej maszynie i spróbuj ponownie albo wybierz innego agenta.`,

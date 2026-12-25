@@ -20,6 +20,7 @@ import {
     writeExternalSessionHistoricalImportRecordInTx,
     type ExactHostSessionSystemRecordLookup,
 } from "@/app/session/systemRecords/sessionSystemRecordService";
+import { activityCache } from "@/app/presence/sessionCache";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { deleteMessageReactionsForMessageIdsInTx } from "@/app/expressions/deleteMessageReactions";
@@ -1208,6 +1209,14 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                     "Historical import prior storage authority changed before begin.",
                 );
             }
+        }
+        // From here on the Home refuses the runner's messages, so a running Session is stopped first.
+        if (
+            isNewBegin
+            && session.currentStorageState !== "snapshot_complete"
+            && (session.active || activityCache.isSessionObservedActive(session.id))
+        ) {
+            return errorResponse("session_active", "Stop the Session before importing its conversation.");
         }
         if (
             session.currentStorageState === "hosted"

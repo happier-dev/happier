@@ -65,7 +65,7 @@ In released 0.2, a session started as **Direct**, or an agent conversation you t
 
 ## Take over or import a direct session
 
-When you open a direct session, Happier may offer **Take over**. Available choices depend on the agent, session state, and whether Happier can verify that no other writer is still changing the session. If safety cannot be established, takeover stays unavailable and the session remains read-only—stop the external CLI when prompted and choose **Re-check** (there is no "take over anyway" override).
+When you open a direct session, Happier may offer **Take over**. Available choices depend on the agent and session state. While Happier knows that the conversation is still in use, takeover stays unavailable: close it there, then choose **Re-check**. Happier can't always tell whether another program has it open, so close it there first: two programs writing at once can mix it up.
 
 In 0.3 development, a direct session that Happier has already run doesn't need takeover: send a message and Happier starts the agent again on that machine. Close the conversation in other programs first. If you took the conversation over without importing it, what was said before that stays with the agent. What you type later in your own terminal can be added when Happier starts the agent again, after the messages already there.
 

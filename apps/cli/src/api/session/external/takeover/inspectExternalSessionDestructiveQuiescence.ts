@@ -4,7 +4,7 @@ import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identit
 import { doesExternalSessionDestructiveQuiescencePermitAdmissionV1, ExternalSessionDestructiveQuiescenceResultV1Schema, type ExternalSessionDestructiveQuiescenceEvidenceV1 } from '@happier-dev/protocol/sessions/external/takeoverV1';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
-import type { ExternalSessionDestructiveQuiescenceResultV1, ExternalSessionDestructiveQuiescenceStatusV1, ExternalSessionTakeoverResultV1 } from '@happier-dev/protocol';
+import type { ExternalSessionDestructiveQuiescenceResultV1, ExternalSessionDestructiveQuiescenceStatusV1, ExternalAgentObservationSnapshotV1 } from '@happier-dev/protocol';
 
 import {
   verifySessionMarkerProcessLiveness,
@@ -36,9 +36,17 @@ export type ExternalSessionDestructiveQuiescenceInspection = Readonly<{
   status: ExternalSessionDestructiveQuiescenceStatusV1;
   permitsAdmission: boolean;
   protocolResult: ExternalSessionDestructiveQuiescenceResultV1 | null;
+  /** The conversation this answer is about; null when the link itself can't be checked. */
+  sourceIdentity: ExternalSessionDestructiveQuiescenceResultV1['sourceIdentity'] | null;
   ownerMarker: DaemonSessionMarker | null;
   observedAtMs: number;
 }>;
+
+/** What the Agent itself reports about the conversation, where it offers that. */
+export type ExternalSessionAgentStatusReader = (input: Readonly<{
+  linked: LoadedLinkedExternalSession;
+  sessionId: string;
+}>) => Promise<ExternalAgentObservationSnapshotV1['status'] | null>;
 
 function readStoppedNativeWriter(
   linked: DestructiveQuiescenceLinkedSession,
@@ -62,6 +70,10 @@ function readStoppedNativeWriter(
   return { pid: writer.pid, startedAtMs: writer.startedAtMs, managedKind: managedWriter?.kind };
 }
 
+/**
+ * The one answer to "is this conversation in use": known busy, proven stopped,
+ * or unknown. No Agent can tell whether another program has it open.
+ */
 export async function inspectExternalSessionDestructiveQuiescence(params: Readonly<{
   linked: DestructiveQuiescenceLinkedSession;
   linkedSessionId: string;
@@ -69,6 +81,7 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
   observedAtMs?: number;
   retainedQuiescence?: ExternalSessionDestructiveQuiescenceResultV1;
   provisionalTargetTrackingKey?: SessionTrackingKey;
+  agentStatus?: ExternalAgentObservationSnapshotV1['status'] | null;
   listSessionMarkersFn?: typeof listSessionMarkers;
   verifySessionMarkerProcessLivenessFn?: (
     marker: DaemonSessionMarker,
@@ -81,6 +94,7 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
     status: 'unknown',
     permitsAdmission: false,
     protocolResult: null,
+    sourceIdentity: null,
     ownerMarker,
     observedAtMs,
   });
@@ -90,6 +104,32 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
   if (!persistedLink?.qualifiedIdentity) return unknown(null);
   const sourceKey = params.linked.canonicalResolvedSourceKey ?? null;
   if (!sourceKey) return unknown(null);
+  const sourceIdentity = {
+    machineId: params.machineId,
+    linkedSessionId: params.linkedSessionId,
+    remoteSessionId: params.linked.remoteSessionId,
+    linkGeneration: params.linked.linkGeneration,
+    sourceKey,
+    qualifiedIdentity: persistedLink.qualifiedIdentity,
+  };
+  const inspection = await inspectOwnerProcesses(params, sourceIdentity, observedAtMs);
+  if (inspection.status !== 'verified_running'
+    && (params.agentStatus === 'working' || params.agentStatus === 'retrying')) {
+    return { ...unknown(null), status: 'verified_running', sourceIdentity };
+  }
+  return inspection;
+}
+
+async function inspectOwnerProcesses(
+  params: Parameters<typeof inspectExternalSessionDestructiveQuiescence>[0],
+  sourceIdentity: ExternalSessionDestructiveQuiescenceResultV1['sourceIdentity'],
+  observedAtMs: number,
+): Promise<ExternalSessionDestructiveQuiescenceInspection> {
+  const unknown = (
+    ownerMarker: DaemonSessionMarker | null,
+  ): ExternalSessionDestructiveQuiescenceInspection => ({
+    status: 'unknown', permitsAdmission: false, protocolResult: null, sourceIdentity, ownerMarker, observedAtMs,
+  });
 
   const markers = await (params.listSessionMarkersFn ?? listSessionMarkers)({ requireComplete: true }).catch(() => null);
   if (!markers) return unknown(null);
@@ -102,14 +142,6 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
     agentId: params.linked.agentId,
     remoteSessionId: params.linked.remoteSessionId,
   });
-  const sourceIdentity = {
-    machineId: params.machineId,
-    linkedSessionId: params.linkedSessionId,
-    remoteSessionId: params.linked.remoteSessionId,
-    linkGeneration: params.linked.linkGeneration,
-    sourceKey,
-    qualifiedIdentity: persistedLink.qualifiedIdentity,
-  };
   const inspectionFromEvidence = (
     ownerMarker: DaemonSessionMarker | null,
     kind: ExternalSessionDestructiveQuiescenceEvidenceV1['kind'],
@@ -126,6 +158,7 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
       status: parsed.data.status,
       permitsAdmission: doesExternalSessionDestructiveQuiescencePermitAdmissionV1(parsed.data),
       protocolResult: parsed.data,
+      sourceIdentity,
       ownerMarker,
       observedAtMs,
     } : unknown(ownerMarker);
@@ -185,31 +218,12 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
   return admitted ?? unknown(null);
 }
 
-export function externalSessionTakeoverSafetyFailureFromInspection(
+export type ExternalSessionTakeoverRefusal = 'external_process_active' | 'source_unavailable';
+
+/** The person asked for the takeover, so only a conversation known to be busy, or a link that can't be checked, refuses. */
+export function readExternalSessionTakeoverRefusal(
   inspection: ExternalSessionDestructiveQuiescenceInspection,
-  params: Readonly<{
-    machineId: string;
-    sourceKind?: string;
-  }>,
-): Extract<ExternalSessionTakeoverResultV1, Readonly<{ ok: false }>> {
-  const errorCode = inspection.status === 'verified_running'
-    ? 'external_process_active'
-    : 'external_process_unknown';
-  return {
-    ok: false,
-    errorCode,
-    error: errorCode,
-    // Outside Agent writers are not force-stopped. A future Agent-native graceful
-    // stop capability must be supplied by its typed contribution, not inferred here.
-    gracefulStopAvailable: false,
-    details: {
-      machineId: params.machineId,
-      observedAtMs: inspection.observedAtMs,
-      evidenceKind: 'operating_system_process_state',
-      ...(inspection.protocolResult
-        ? { process: inspection.protocolResult.processIdentity }
-        : {}),
-      ...(params.sourceKind ? { sourceKind: params.sourceKind } : {}),
-    },
-  };
+): ExternalSessionTakeoverRefusal | null {
+  if (inspection.status === 'verified_running') return 'external_process_active';
+  return inspection.sourceIdentity ? null : 'source_unavailable';
 }

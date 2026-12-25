@@ -7123,6 +7123,7 @@ const externalSessionOperationTranslations = { ca: {
     operationErrorCapacity: 'Aquesta màquina no té prou capacitat d’emmagatzematge temporal per continuar.',
     operationErrorRequiredItems: 'Alguns elements obligatoris de la sessió no s’han pogut importar.',
     operationErrorImport: 'La importació dels missatges s’ha interromput.',
+    operationErrorSessionRunning: 'Atura primer aquesta sessió i després continua la importació.',
     operationErrorPublication: 'No s’ha pogut publicar la instantània importada.',
     operationErrorAdmission: 'Happier no ha pogut prendre el control d’aquesta sessió de manera segura.',
     operationErrorAdmissionRetryable: 'Happier no ha pogut prendre el control d’aquesta sessió aquesta vegada. Torna-ho a provar.',
@@ -7154,6 +7155,8 @@ const externalSessionOperationTranslations = { ca: {
     operationActionErrorStaleRevision: 'L’operació ha canviat. Revisa el progrés més recent i torna-ho a provar.',
     operationActionErrorInvalidState: 'Aquesta acció no està disponible en l’estat actual de l’operació.',
     operationActionErrorNotAllowed: 'No tens permís per controlar aquesta operació.',
+    operationActionErrorInUse: 'Aquesta conversa encara s’està fent servir en un altre programa o sessió. Tanca-la allà i torna-ho a provar.',
+    takeoverCloseElsewhereFirst: 'Si aquesta conversa és oberta en un altre programa, tanca-la allà primer: si dos programes hi escriuen alhora, es pot barrejar.',
     operationActionErrorUnavailable: 'No s’ha pogut completar l’acció. Torna-ho a provar des del progrés més recent.',
     nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
         `${agent} no està instal·lat a ${machine}. Instal·la’l allà i torna-ho a provar, o tria un altre agent.`,

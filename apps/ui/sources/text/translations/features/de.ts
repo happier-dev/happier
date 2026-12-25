@@ -7132,6 +7132,7 @@ const externalSessionOperationTranslations = { de: {
     operationErrorCapacity: 'Dieser Rechner hat nicht genug Zwischenspeicher, um weiterzumachen.',
     operationErrorRequiredItems: 'Einige nötige Session-Einträge ließen sich nicht importieren.',
     operationErrorImport: 'Der Import der Nachrichten wurde unterbrochen.',
+    operationErrorSessionRunning: 'Stopp zuerst diese Session und setz dann den Import fort.',
     operationErrorPublication: 'Der importierte Snapshot ließ sich nicht veröffentlichen.',
     operationErrorAdmission: 'Happier konnte diese Session nicht sicher übernehmen.',
     operationErrorAdmissionRetryable: 'Happier konnte diese Session diesmal nicht übernehmen. Versuche es noch einmal.',
@@ -7163,6 +7164,8 @@ const externalSessionOperationTranslations = { de: {
     operationActionErrorStaleRevision: 'Die Operation hat sich geändert. Prüfe ihren aktuellen Fortschritt und versuche es dann noch einmal.',
     operationActionErrorInvalidState: 'Diese Aktion gibt es im aktuellen Zustand der Operation nicht.',
     operationActionErrorNotAllowed: 'Du darfst diese Operation nicht steuern.',
+    operationActionErrorInUse: 'Diese Unterhaltung wird noch in einem anderen Programm oder einer anderen Session verwendet. Schließe sie dort und versuche es erneut.',
+    takeoverCloseElsewhereFirst: 'Ist diese Unterhaltung in einem anderen Programm geöffnet, schließe sie dort zuerst: Wenn zwei Programme gleichzeitig schreiben, kann sie durcheinandergeraten.',
     operationActionErrorUnavailable: 'Die Aktion der Operation ließ sich nicht abschließen. Versuche es ab ihrem aktuellen Fortschritt noch einmal.',
     nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
         `${agent} ist auf ${machine} nicht installiert. Installiere den Agent dort und versuche es erneut oder wähle einen anderen Agent.`,
