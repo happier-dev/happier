@@ -422,3 +422,52 @@ test('a folder whose files are gone here is gone in the next run too, whichever 
   mkdirSync(join(mirrors, readdirSync(mirrors)[0], 'src/packages/a/third/deep'), { recursive: true });
   assert.deepEqual(folders(), ['package.json', 'src']);
 });
+
+test('a worker installs again only for what an installation reads, and keeps the copies of versions that take turns', { skip }, t => {
+  const { run, write } = checkout(t);
+  const manifest = (change = {}) => write('packages/a/package.json', JSON.stringify({ name: '@happier-dev/a', version: '1.0.0', main: 'src/index.js', ...change }));
+  const installs = () => {
+    const result = run('--target=w', '--', 'node', '-p', 'JSON.stringify(require("./packages/a/package.json"))');
+    assert.equal(result.status, 0, result.stderr);
+    return [/installing dependencies/.test(result.stderr), JSON.parse(result.stdout)];
+  };
+  const versions = ['one', 'two', 'three', 'four'];
+  for (const keywords of versions) { manifest({ keywords: [keywords] }); assert.equal(installs()[0], true); }
+  for (const keywords of versions) { manifest({ keywords: [keywords] }); assert.equal(installs()[0], false, keywords); }
+  manifest({ keywords: ['four'], scripts: { check: 'true' }, exports: { './*': './src/*' } });
+  const [again, seen] = installs();
+  assert.equal(again, false);
+  assert.deepEqual([seen.scripts, seen.exports], [{ check: 'true' }, { './*': './src/*' }]);
+  manifest({ keywords: ['four'], scripts: { postinstall: 'true' } });
+  assert.equal(installs()[0], true);
+});
+
+test('runs with an installed copy do not wait for the installation of another run', { skip }, async t => {
+  const { run, start, write, base } = checkout(t);
+  const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'worker-bin/pnpm'),
+    `#!/bin/sh\n[ "$1" != install ] || [ ! -e ${base}/hold ] || { touch ${base}/held; while [ -e ${base}/hold ]; do sleep 0.1; done; }\nexec '${pnpm}' "$@"\n`, { mode: 0o755 });
+  const show = ['--target=w', '--', 'sh', '-c', 'cat gone.txt; node -p "require(\'./packages/b/node_modules/@happier-dev/a\')"'];
+  assert.equal(run(...show).stdout, 'herecommitted\n');
+  const manifest = readFileSync(join(base, 'repo/packages/c/package.json'), 'utf8');
+  writeFileSync(join(base, 'hold'), '');
+  write('packages/c/package.json', manifest.replace('{', '{"keywords":["new"],'));
+  write('gone.txt', 'with the new installation ');
+  const installing = start(...show);
+  let output = '';
+  installing.stdout.on('data', chunk => { output += chunk; });
+  const ended = new Promise(resolve => installing.once('close', resolve));
+  for (let i = 0; i < 300 && !existsSync(join(base, 'held')); i++) await sleep(100);
+  assert.equal(existsSync(join(base, 'held')), true);
+  // The checkout goes back to the first state and changes another file meanwhile.
+  write('packages/c/package.json', manifest);
+  write('gone.txt', 'later ');
+  const other = spawnSync('timeout', ['30', ...[join(base, 'repo/apps/stack/bin/hstack-exec'), ...show, 'a.test.js']],
+    { cwd: join(base, 'repo'), env: { ...process.env, CI: '', HSTACK_RUNNING: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_HSTACK_EXECUTION: '', PATH: `${join(base, 'bin')}:${process.env.PATH}` }, encoding: 'utf8' });
+  rmSync(join(base, 'hold'));
+  await ended;
+  assert.equal(other.stdout, 'later committed\n', other.stderr);
+  assert.equal(output, 'with the new installation committed\n');
+  const places = execFileSync('find', [base, '-path', '*/places/*.sources'], { encoding: 'utf8' });
+  assert.equal(places, '', 'the sources taken along are gone');
+});
