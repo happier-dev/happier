@@ -147,11 +147,21 @@ function loggerReceivedIdentity(value: unknown): boolean {
   return loggerDebugMock.mock.calls.some((call) => call.some((argument) => argument === value));
 }
 
-/** The Agent is already open here, with no factory to reopen it, so its instructions come with the first prompt. */
-const openAgentRuntime: typeof createNativeAgentSessionOperations = (...args) => ({
-  ...createNativeAgentSessionOperations(...args),
+/**
+ * The Agent is already open here, with no factory to reopen it, so its instructions come with the first prompt.
+ * As in the real opening, it knows the permission it was opened in; a first message in another one reopens it.
+ */
+const openAgentRuntime: typeof createNativeAgentSessionOperations = (
+  session, sessionId, disposeScope, providerSessionId, usage, openedConfiguration = openedInPermission('default'), ...rest
+) => ({
+  ...createNativeAgentSessionOperations(session, sessionId, disposeScope, providerSessionId, usage, openedConfiguration, ...rest),
   readSessionStartupInstructionsSupport: () => false,
 });
+
+function openedInPermission(value: 'default' | 'yolo'): NonNullable<Parameters<typeof createNativeAgentSessionOperations>[5]> {
+  const unset = { value: null, updatedAtMs: 0 };
+  return { mode: unset, model: unset, permissionIntent: { value, updatedAtMs: 0 }, options: {} };
+}
 
 describe('runSessionLoopLifecycle presence renewal', () => {
   it.each([false, true])('uses the opened runtime cancel capability (%s) for the abort RPC', async (supported) => {
@@ -2509,7 +2519,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       dispose() {},
     };
     const runtimeLifetime = new AbortController();
-    const runtime = openAgentRuntime(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+    const runtime = openAgentRuntime(provider, 'session-1', undefined, undefined, undefined, openedInPermission('yolo'), undefined, {
       context: { signal: runtimeLifetime.signal } as AgentSessionRuntimeContext,
       cwd: '/workspace', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },

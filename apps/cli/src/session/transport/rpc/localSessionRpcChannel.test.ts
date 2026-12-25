@@ -334,9 +334,9 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       await expect(call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)).resolves.toEqual({ runs: [], echoed: { probe: 1 } });
       await expect(call(SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1)).resolves.toMatchObject({ runs: [] });
       expect(relay.calls).toBe(0);
-      // The host saw the same Session context the server mints for the Session's own Account.
+      // The host saw the same Session context the server mints for the Session's own Account; reading Runs names its owner.
       expect(live.seen.map(entry => entry.authorization)).toEqual([
-        { kind: 'session.write', sessionId: SESSION }, { kind: 'session.write', sessionId: SESSION }]);
+        { kind: 'session.write', sessionId: SESSION, authority: 'sessionOwner' }, { kind: 'session.write', sessionId: SESSION }]);
       expect(live.seen[0]!.callerAuthority).toBe('present_user');
     } finally { await live.retire(); }
   });
