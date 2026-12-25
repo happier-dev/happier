@@ -19,6 +19,9 @@ import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 
 type ExecuteChild = (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 function failure(errorCode: string): ActionExecuteResult { return { ok: false, errorCode, error: errorCode }; }
+function toFailureResult({ automationNotices, ...cause }: ActionExecuteFailure) {
+  return { ...cause, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) };
+}
 function refuse(errorCode: string): never { throw Object.assign(new Error(errorCode), { code: errorCode }); }
 
 /** Preview sends identities only. Passage text stays with its key-holding source reader. */
@@ -145,7 +148,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
   let discussion: DiscussionAddressV1 | undefined;
   let stage: 'grant' | 'create' | 'invite' | 'ask' | 'workflow' = 'grant';
   const pending = (cause: string | ActionExecuteFailure): ActionExecuteResult => ({ ok: true, result: {
-    status: 'pending', stage, ...(typeof cause === 'string' ? { errorCode: cause } : { errorCode: cause.errorCode, failure: cause }), grantedAccountIds, ...(discussion ? { discussion } : {}),
+    status: 'pending', stage, ...(typeof cause === 'string' ? { errorCode: cause } : { errorCode: cause.errorCode, failure: toFailureResult(cause) }), grantedAccountIds, ...(discussion ? { discussion } : {}),
   } satisfies DiscussionSecondOpinionStartResultV1 });
   // Every mutating child either settles or yields to its own approval; an
   // approval request is never an output to parse or a step to skip.
