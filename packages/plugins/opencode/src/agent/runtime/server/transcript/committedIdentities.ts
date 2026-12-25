@@ -40,10 +40,13 @@ export const openCodeTranscriptIdentityCodec = Object.freeze({
       if (row.role === 'user') unmappedUsers += 1;
       else unmappedAgents += 1;
     }
-    // A saved prompt carries no native id; the Agent's own record names the native messages Happier sent.
-    for (const fact of facts) {
+    // A saved prompt carries no native id; the Agent's own record names the native messages this computer sent.
+    // Another computer's record stays there when the Session moves. Before an answer that is already saved
+    // Happier was still following the conversation, so an unknown prompt there is one of the saved ones.
+    const lastSavedAnswer = facts.map((fact) => fact.role === 'assistant' && committed.has(fact.sourceMessageId)).lastIndexOf(true);
+    for (const [index, fact] of facts.entries()) {
       if (unmappedUsers === 0) break;
-      if (!fact.hostAuthored || committed.has(fact.sourceMessageId)) continue;
+      if (committed.has(fact.sourceMessageId) || !(fact.hostAuthored || (fact.role === 'user' && index < lastSavedAnswer))) continue;
       committed.add(fact.sourceMessageId);
       authored.add(fact.sourceMessageId);
       unmappedUsers -= 1;

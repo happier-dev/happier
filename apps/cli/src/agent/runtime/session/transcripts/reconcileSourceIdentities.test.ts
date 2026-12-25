@@ -19,7 +19,7 @@ import { buildOpenCodeRuntimeTranscriptLocalId } from '../../../../../../../pack
 import { fetchCommittedTranscriptLocalIdBaseline } from '@/api/session/transcriptQueries';
 
 describe('native cold history reconciliation at the admitted Session scope', () => {
-  it.each(['plain', 'e2ee', 'streamed-plain', 'streamed-e2ee', 'opaque-spaces', 'stopped-host', 'stopped-turn', 'legacy-incomplete', 'failed-read', 'malformed-native'] as const)('reconciles exact predecessor identities on cold resume (%s)', async (kind) => {
+  it.each(['plain', 'e2ee', 'streamed-plain', 'streamed-e2ee', 'opaque-spaces', 'stopped-host', 'stopped-turn', 'moved', 'legacy-incomplete', 'failed-read', 'malformed-native'] as const)('reconciles exact predecessor identities on cold resume (%s)', async (kind) => {
     const streamed = kind.startsWith('streamed-');
     const e2ee = kind.endsWith('e2ee');
     // The answer's last write before its host died, or was stopped, never got its native message id.
@@ -38,7 +38,7 @@ describe('native cold history reconciliation at the admitted Session scope', () 
         content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', provider: 'opencode', data: { type: 'message', message: 'ui answer' } },
           meta: cutOffState ? { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState: cutOffState, segmentLocalId: 'agent-local' } } : streamed ? { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState: 'complete', segmentLocalId: 'agent-local',
             sourceMessageId: buildOpenCodeRuntimeTranscriptLocalId(nativeSessionId, 'msg:ui:assistant') } }
-            : { opencodeMessageId: 'msg:ui:assistant', opencodeRemoteSessionId: nativeSessionId } } } },
+            : kind === 'legacy-incomplete' ? {} : { opencodeMessageId: 'msg:ui:assistant', opencodeRemoteSessionId: nativeSessionId } } } },
       ...['user', 'assistant'].map((role, index) => ({ id: `h_imported_${role}`, seq: 2 - index,
         localId: role === 'user' ? `opencode:import:history:${nativeSessionId}:msg:imported:${role}`
           : `opencode:import:v2:${JSON.stringify(['history', nativeSessionId, null, `msg:imported:${role}`])}`, createdAt: 11 + index, updatedAt: 11 + index,
@@ -87,7 +87,8 @@ describe('native cold history reconciliation at the admitted Session scope', () 
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const fixture = createContextFixture({ managedServerBaseUrl: baseUrl });
     const metadata = { ...createTestMetadata({ flavor: 'opencode' }),
-      ...(kind === 'legacy-incomplete' || cutOffState ? {} : { opencodeUserMessageIdMapV1: { v: 1, byLocalId: { 'ui-local': 'msg:ui:user' } } }),
+      // A computer the Session moved to has no record of the prompts another computer sent.
+      ...(kind === 'legacy-incomplete' || kind === 'moved' || cutOffState ? {} : { opencodeUserMessageIdMapV1: { v: 1, byLocalId: { 'ui-local': 'msg:ui:user' } } }),
     };
     // The previous host saves its own prompt before it sends it; the new host reads that record.
     if (cutOffState) createOpenCodeHappierAuthoredProviderUserMessageIds({ ctx: fixture, readProviderSessionId: () => nativeSessionId })
@@ -217,6 +218,22 @@ describe('exact identity scope and predecessor correlation', () => {
     // A native prompt nobody accounts for may be the saved one.
     expect(reconcile([{ sourceMessageId: 'unknown', role: 'user' as const, localId: 'opencode:s:unknown' }]))
       .toMatchObject({ coverage: { complete: false, unmappedUsers: 1 } });
+  });
+
+  it('counts a prompt before a saved answer as one of the saved prompts, and one after it as unknown', () => {
+    const facts = ['first', 'second'].flatMap((turn) => [
+      { sourceMessageId: `${turn}-prompt`, role: 'user' as const, localId: `opencode:s:${turn}-prompt` },
+      { sourceMessageId: `${turn}-answer`, role: 'assistant' as const, localId: `opencode:s:${turn}-answer` },
+    ]);
+    const reconcile = (rows: readonly string[]) => openCodeTranscriptIdentityCodec.reconcile({
+      providerSessionId: 's', facts, metadata: {},
+      baseline: { complete: true, rows: rows.map((localId) => ({ localId, role: localId.endsWith('answer') ? 'agent' as const : 'user' as const, meta: {} })) },
+    });
+    expect(reconcile(['opencode:s:second-answer', 'phone-2', 'opencode:s:first-answer', 'phone-1'])).toMatchObject({
+      hostAuthoredUserMessageIds: ['first-prompt', 'second-prompt'], coverage: { complete: true } });
+    // The second turn was typed in OpenCode while the Session was closed; the waiting prompt is not it.
+    expect(reconcile(['waiting', 'opencode:s:first-answer', 'phone-1'])).toMatchObject({
+      hostAuthoredUserMessageIds: ['first-prompt'], coverage: { complete: false, unmappedUsers: 1 } });
   });
 
   it('rejects a held baseline when the admitted native Session changes, and rejects absent codec authority', async () => {
