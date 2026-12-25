@@ -25,6 +25,7 @@ import { AutomationEligibleEventsCatalogV1Schema } from '@happier-dev/protocol/d
 import {
   buildSep3415EventSourceInstanceIdV1,
   MCP_EVENTS_EXTENSION_ID,
+  MCP_PROTOCOL_VERSION_2026_07_28,
   SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
   McpEventsListRequestSchema,
   McpEventsPollRequestSchema,
@@ -57,6 +58,7 @@ import {
   type Sep3415ObserverStatusEvent,
   type Sep3415SubscriptionSpec,
 } from './sep3415EventObserver';
+import type { OutboundMcpListen } from '@/mcp/bridges/outboundMcpTransport';
 import { configuration } from '@/configuration';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
@@ -91,7 +93,8 @@ function createInMemoryCheckpointStore(): Sep3415CheckpointStore & {
 }
 
 async function createStubSep3415McpPair(handlers: Readonly<{
-  listEvents: () => McpEventDefinitionV1[];
+  listEvents: () => McpEventDefinitionV1[] | Promise<McpEventDefinitionV1[]>;
+  listen?: OutboundMcpListen;
   pollEvents?: (params: { name: string; arguments?: Record<string, unknown>; cursor?: string | null; maxEvents?: number }) =>
     McpEventsPollResult | Promise<McpEventsPollResult>;
   onStreamRequest?: (params: { name: string; arguments?: Record<string, unknown>; cursor?: string | null }, requestId: string | number) => void;
@@ -100,7 +103,7 @@ async function createStubSep3415McpPair(handlers: Readonly<{
     { name: 'stub-sep3415-server', version: '1.0.0' },
     {
       capabilities: {
-        experimental: {
+        [handlers.listen ? 'extensions' : 'experimental']: {
           [MCP_EVENTS_EXTENSION_ID]: { listChanged: true },
         },
       },
@@ -108,7 +111,7 @@ async function createStubSep3415McpPair(handlers: Readonly<{
   );
 
   server.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({
-    events: handlers.listEvents(),
+    events: await handlers.listEvents(),
   }));
 
   server.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async (request) => {
@@ -125,6 +128,7 @@ async function createStubSep3415McpPair(handlers: Readonly<{
 
   const client = new Client({ name: 'happier-daemon-test', version: '1.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  if (handlers.listen) Object.assign(clientTransport, { protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28, listen: handlers.listen });
   await Promise.all([
     server.connect(serverTransport),
     client.connect(clientTransport),
@@ -469,6 +473,98 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(manager.getActiveSubscriptionCount()).toBe(0);
       expect(manager.getOpenConnectionCount()).toBe(0);
     } finally {
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
+  it('publishes the latest catalog when list_changed arrives after a refresh took its snapshot', async () => {
+    const original: McpEventDefinitionV1 = { name: 'task.created', delivery: ['push'] };
+    const added: McpEventDefinitionV1 = { name: 'task.updated', delivery: ['push'] };
+    let advertisedEvents = [original];
+    const snapshotTaken = Promise.withResolvers<void>();
+    const finishFirstRead = Promise.withResolvers<void>();
+    let reads = 0;
+    const pair = await createStubSep3415McpPair({
+      async listEvents() {
+        const snapshot = advertisedEvents;
+        if (++reads === 1) {
+          snapshotTaken.resolve();
+          await finishFirstRead.promise;
+        }
+        return snapshot;
+      },
+    });
+    const catalogs: number[] = [];
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence: async () => {},
+      onCatalogRefreshed: (_serverId, catalog) => { catalogs.push(catalog.length); },
+    });
+    try {
+      await manager.reconcileSubscriptions([{
+        serverId: 'tasks', subscriptionId: 'task-trigger', eventName: original.name, mode: 'stream',
+      }]);
+      await pair.emitListChangedNotification();
+      await snapshotTaken.promise;
+      advertisedEvents = [original, added];
+      for (let i = 0; i < 3; i += 1) await pair.emitListChangedNotification();
+      finishFirstRead.resolve();
+      await vi.waitFor(() => expect(catalogs).toEqual([1, 2]));
+      expect(reads).toBe(2);
+    } finally {
+      finishFirstRead.resolve();
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
+  it.each(['ends', 'fails'] as const)('catches up and listens for catalog changes at the next event stream demand when listen %s', async (outcome) => {
+    const attempts: Array<Parameters<OutboundMcpListen>[1]> = [];
+    const firstListen = Promise.withResolvers<Record<string, never>>();
+    let advertisedEvents: McpEventDefinitionV1[] = [{ name: 'task.updated', delivery: ['push'] }];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => advertisedEvents,
+      listen: async (_params, options) => {
+        attempts.push(options);
+        if (attempts.length === 1) return firstListen.promise;
+        await new Promise<void>(resolve => options.signal.addEventListener('abort', () => resolve(), { once: true }));
+        return {};
+      },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const catalogs: number[] = [];
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence: async () => {},
+      onCatalogRefreshed: (_serverId, catalog) => { catalogs.push(catalog.length); },
+    });
+    const spec = { serverId: 'tasks', subscriptionId: 'task-trigger', eventName: 'task.updated', mode: 'stream' } as const;
+    const notify = (options: Parameters<OutboundMcpListen>[1]) => options.onNotification({
+      method: 'notifications/events/list_changed', params: {},
+    });
+    try {
+      await manager.reconcileSubscriptions([spec]);
+      await notify(attempts[0]!);
+      await vi.waitFor(() => expect(catalogs).toEqual([1]));
+      if (outcome === 'ends') firstListen.resolve({});
+      else firstListen.reject(new Error('peer closed watch'));
+      await firstListen.promise.catch(() => undefined);
+      advertisedEvents = [...advertisedEvents, { name: 'task.created', delivery: ['push'] }];
+      await manager.reconcileSubscriptions([spec, { ...spec, subscriptionId: 'second-trigger' }]);
+      await vi.waitFor(() => expect(attempts).toHaveLength(2));
+      await attempts[1]!.onNotification({
+        method: 'notifications/subscriptions/acknowledged', params: { notifications: { eventsListChanged: true } },
+      });
+      await vi.waitFor(() => expect(catalogs).toEqual([1, 2]));
+      advertisedEvents = [...advertisedEvents, { name: 'task.closed', delivery: ['push'] }];
+      await notify(attempts[1]!);
+      await vi.waitFor(() => expect(catalogs).toEqual([1, 2, 3]));
+    } finally {
+      firstListen.resolve({});
       await manager.dispose();
       await pair.close();
     }

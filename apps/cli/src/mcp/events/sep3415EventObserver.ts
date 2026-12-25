@@ -208,6 +208,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
   let eventListCurrent = false;
 
   const listEvents: Sep3415ClientTransport['listEvents'] = async (params, signal) => {
+    if (!signal?.aborted) watchEventList();
     const raw = await client.request(
       {
         method: 'events/list',
@@ -242,21 +243,27 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     }
   }
 
-  /** Current peers announce a changed event list only on a stream that asked for it. */
-  function watchEventList(): AbortController | undefined {
+  /** Current peers announce changes on a listen stream. Existing demand reopens a settled watch. */
+  function watchEventList(refreshOnAcknowledgement = false): void {
+    if (catalogWatch || listChangedListeners.size === 0) return;
     const events = client.getServerCapabilities()?.extensions?.[MCP_EVENTS_EXTENSION_ID] as { listChanged?: unknown } | undefined;
-    if (!listen || events?.listChanged !== true) return undefined;
+    if (!listen || events?.listChanged !== true) return;
     const controller = new AbortController();
+    catalogWatch = controller;
     void listen({ notifications: { eventsListChanged: true } }, {
       signal: controller.signal,
       async onNotification(notification) {
-        if (notification.method === McpSubscriptionAcknowledgedNotificationSchema.shape.method.value) return;
-        if (McpEventsListChangedNotificationSchema.safeParse(notification).success) notifyListChanged();
+        if (controller.signal.aborted) return;
+        if (notification.method === McpSubscriptionAcknowledgedNotificationSchema.shape.method.value) {
+          // A reopened watch can have missed changes while it was disconnected.
+          if (refreshOnAcknowledgement) notifyListChanged();
+        } else if (McpEventsListChangedNotificationSchema.safeParse(notification).success) {
+          notifyListChanged();
+        }
       },
-    }).catch(() => {
-      // Event delivery does not depend on list announcements; a reconnect asks again.
+    }).catch(() => undefined).finally(() => {
+      if (catalogWatch === controller) catalogWatch = undefined;
     });
-    return controller;
   }
 
   const projectCursor = (cursor: string | null | undefined) => typeof cursor === 'string'
@@ -386,6 +393,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     },
 
     async openEventStream(params, handlers, signal) {
+      if (!signal.aborted) watchEventList(true);
       await prepareArgumentHeaders(params.arguments, signal);
       ensureNotificationHandlers();
 
@@ -563,7 +571,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     onListChanged(listener) {
       ensureNotificationHandlers();
       listChangedListeners.add(listener);
-      catalogWatch ??= watchEventList();
+      watchEventList();
       return () => {
         listChangedListeners.delete(listener);
         if (listChangedListeners.size > 0) return;
@@ -729,21 +737,27 @@ export function createSep3415EventObserverManager(
     unregister?: () => void;
     subscriptionIds: Set<string>;
     inFlightRefresh?: Promise<void>;
+    refreshPending?: boolean;
   };
   const serverCatalogWatchers = new Map<string, ServerCatalogWatcher>();
 
   function triggerServerCatalogRefresh(serverId: string): void {
     const watcher = serverCatalogWatchers.get(serverId);
     if (!watcher || watcher.abortController.signal.aborted || !options.onCatalogRefreshed) return;
-    if (watcher.inFlightRefresh) return;
+    if (watcher.inFlightRefresh) {
+      watcher.refreshPending = true;
+      return;
+    }
     const run = refreshServerCatalog(
       watcher.serverId,
       watcher.serverTitle,
       watcher.transport,
       watcher.abortController.signal,
     ).finally(() => {
-      if (watcher.inFlightRefresh === run) {
-        watcher.inFlightRefresh = undefined;
+      watcher.inFlightRefresh = undefined;
+      if (watcher.refreshPending && !watcher.abortController.signal.aborted) {
+        watcher.refreshPending = false;
+        triggerServerCatalogRefresh(serverId);
       }
     });
     watcher.inFlightRefresh = run;
