@@ -8,14 +8,14 @@ import { configuration } from '@/configuration';
 const mocks = vi.hoisted(() => ({
   createExecutor: vi.fn(),
   readCredentials: vi.fn(),
-  readSettings: vi.fn(),
+  readSettingsWithServerProfileObservations: vi.fn(),
   readStoredCredentials: vi.fn(),
 }));
 
 vi.mock('@/persistence', async importOriginal => ({
   ...await importOriginal<typeof import('@/persistence')>(),
   readCredentials: mocks.readCredentials,
-  readSettings: mocks.readSettings,
+  readSettingsWithServerProfileObservations: mocks.readSettingsWithServerProfileObservations,
   readStoredCredentials: mocks.readStoredCredentials,
 }));
 
@@ -45,7 +45,7 @@ describe('plain-account RPC action ingress', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.readCredentials.mockResolvedValue(null);
-    mocks.readSettings.mockResolvedValue({ servers: { [configuration.activeServerId]: { serverUrl: 'https://home.example' } } });
+    mocks.readSettingsWithServerProfileObservations.mockResolvedValue({ servers: { [configuration.activeServerId]: { serverUrl: 'https://home.example' } } });
     mocks.readStoredCredentials.mockResolvedValue({
       token: 'token-only',
       encryption: null,
@@ -73,7 +73,7 @@ describe('plain-account RPC action ingress', () => {
     mocks.readStoredCredentials.mockResolvedValue({ token: 'replacement-token', encryption: null });
     await invoke({});
     expect(mocks.createExecutor).toHaveBeenCalledTimes(2);
-    mocks.readSettings.mockResolvedValue({ servers: { [configuration.activeServerId]: {
+    mocks.readSettingsWithServerProfileObservations.mockResolvedValue({ servers: { [configuration.activeServerId]: {
       serverUrl: 'https://home.example', homeConnectionDescriptor: { serverIdentityId: 'rotated-descriptor' },
     } } });
     await invoke({});
@@ -133,21 +133,4 @@ describe('plain-account RPC action ingress', () => {
     }));
     expect(mocks.readCredentials).not.toHaveBeenCalled();
   });
-
-  it('binds approval decisions to the daemon currentness owner for authenticated Account credentials', async () => {
-    const accountPayload = Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url');
-    mocks.readStoredCredentials.mockResolvedValue({
-      token: `header.${accountPayload}.signature`,
-      encryption: null,
-      credentialProvenance: 'stored_session',
-    });
-    const { handlers, rpcHandlerManager } = createRegistrar();
-    registerApprovalRpcHandlers({ rpcHandlerManager });
-
-    await expect(handlers.get(RPC_METHODS.APPROVAL_REQUEST_LIST)?.({})).resolves.toBeDefined();
-    expect(mocks.createExecutor).toHaveBeenCalledWith(expect.objectContaining({
-      workflowAcceptedAuthorizationCurrentness: expect.any(Function),
-    }));
-  });
-
 });

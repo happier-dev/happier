@@ -1524,7 +1524,13 @@ describe('createCliActionExecutor', () => {
       },
     });
     // The computer that runs the Session answers itself; any other one asks it.
-    const executor = createPlainExecutor({ runtimeActionMachineId: 'machine-1' });
+    const executor = createPlainExecutor({
+      runtimeActionMachineId: 'machine-1',
+      machineActionDirectTargetTransport: {
+        machineId: 'machine-1',
+        invoke: async method => { throw new Error(`Unexpected local Machine RPC: ${method}`); },
+      },
+    });
 
     const result = await executor.execute(
       'action.options.resolve',
@@ -1536,7 +1542,7 @@ describe('createCliActionExecutor', () => {
       { surface: 'mcp', defaultSessionId: 'sess-1' },
     );
 
-    expect(result).toMatchObject({
+    expect(result, result.ok ? undefined : `${result.errorCode}: ${result.error}`).toMatchObject({
       ok: true,
       result: {
         actionId: 'review.start',

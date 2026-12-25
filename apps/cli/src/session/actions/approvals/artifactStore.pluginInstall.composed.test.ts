@@ -640,7 +640,17 @@ describe('plugin install approval Artifact rejoin', () => {
             fields: [{ id: 'key', title: 'Fixture key', schema: { type: 'string' }, secret: true }] }],
         } }] } }),
       });
-      await writeFile(source, `export const manifest = ${JSON.stringify(manifest)};\nexport function activate() {}\n`);
+      const activate = entry === 'cold-dev' ? `
+        export function activate(api) {
+          api.connectedAccounts.register('ledger-account', {
+            authentication: { modes: { fixture: { kind: 'manual', async complete() { return { status: 'connected' }; } } } },
+            async refresh() { return { status: 'connected' }; },
+            async revoke() { return { status: 'remoteUnsupported' }; },
+            async status() { return { status: 'connected' }; },
+            async materialize() { return { kind: 'environment', env: {} }; },
+          });
+        }` : 'export function activate() {}';
+      await writeFile(source, `export const manifest = ${JSON.stringify(manifest)};\n${activate}\n`);
     }
     const origin = { machineId: 'machine-1', serverIdentityId: 'srv_saved_home' };
     const installationIdentityFile = join(root, 'installation.json');
@@ -810,8 +820,8 @@ describe('plugin install approval Artifact rejoin', () => {
     const accountPost = http.post.getMockImplementation()!;
     const settingsContent = sealAccountSettingsV2RawContent({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      credentials: storedCredentials, raw: entry === 'archive'
-        // The person wants to be asked for their own installs too.
+      credentials: storedCredentials, raw: entry !== 'typed-dev'
+        // The person wants these installs to ask, including after the development review rejoins the Action.
         ? { actionsSettingsV1: { v: 1, actions: { 'plugins.install': { approvalRequiredSurfaces: ['cli'] } } } } : {}, envelopeKind: encryption ? 'encrypted' : 'plain',
       randomBytes: length => new Uint8Array(length).fill(9),
     });

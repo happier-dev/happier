@@ -46,14 +46,14 @@ it.runIf(process.platform === 'linux').each(['exit on EOF', 'survive EOF', 'reje
         retirementSignal: new AbortController().signal, isCurrent: () => true,
       }),
     };
-    // Reproduce native termination reporting a survivor. Only signal delivery to
-    // these fixture children is suppressed. Census, RPC, EOF and wait are real.
+    // Simulate an OS refusal for these fixture children. Reporting successful
+    // SIGKILL delivery would leave the supervisor waiting for their actual exit.
     const kill = process.kill.bind(process);
     const survivors = new Set<number>();
     const signalDelivery = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
       if (signal !== 0 && existsSync(launches) && readFileSync(launches, 'utf8').trim().split('\n').includes(String(pid))) {
         survivors.add(pid);
-        return true;
+        throw Object.assign(new Error('Fixture signal refused'), { code: 'EPERM' });
       }
       return kill(pid, signal);
     });
@@ -82,7 +82,7 @@ it.runIf(process.platform === 'linux').each(['exit on EOF', 'survive EOF', 'reje
         expect(survivors).toContain(pids[0]);
         expect(kill(pids[0]!, 0)).toBe(true);
         expect(processDiagnostics).toHaveBeenCalledWith('[process-tree] Owned process cleanup could not be verified', {
-          code: 'plugin_exec_termination_incomplete', outcomes: ['survived'], reasons: [],
+          code: 'plugin_exec_termination_incomplete', outcomes: ['refused'], reasons: ['permission_denied'],
         });
         expect(diagnostics).toHaveBeenCalledWith('[agent-preflight] JSON-RPC cleanup failed', {
           agentId: 'muse', phase: 'process_cleanup', code: 'plugin_exec_termination_incomplete', retryable: true,

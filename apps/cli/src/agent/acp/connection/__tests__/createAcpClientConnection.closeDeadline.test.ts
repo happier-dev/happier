@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
-import { isPidAlive, spawnInlineNodeParentWithChild } from '@/testkit/process/spawn';
+import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
+import { isPidAlive } from '@/testkit/process/spawn';
 import { AcpBackend } from '../../AcpBackend';
 
 const sdkBoundary = vi.hoisted(() => {
@@ -75,9 +75,10 @@ describe('createAcpClientConnection explicit close deadline', () => {
   });
 
   it('allows backend disposal to finish after its process grace period when SDK closed never settles', async () => {
-    if (process.platform === 'win32') return;
-
-    const { parent, childPid } = await spawnInlineNodeParentWithChild();
+    const supervised = spawnSupervisedPluginProcess({
+      command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+    });
     const connection = createAcpClientConnection({
       name: 'backend-close-deadline-client',
       transport: {
@@ -96,23 +97,17 @@ describe('createAcpClientConnection explicit close deadline', () => {
     });
 
     try {
-      (backend as any).connection = connection;
-      (backend as any).process = parent;
-
-      expect(isPidAlive(parent.pid!)).toBe(true);
-      expect(isPidAlive(childPid)).toBe(true);
+      Object.assign(backend, { connection, process: supervised.child, supervised });
+      const { pid } = supervised.child;
+      if (!pid) throw new Error('Expected the supervised ACP fixture to spawn');
+      expect(isPidAlive(pid)).toBe(true);
 
       await backend.dispose();
 
-      expect(isPidAlive(parent.pid!)).toBe(false);
+      expect(isPidAlive(pid)).toBe(false);
       expect(sdkBoundary.close).toHaveBeenCalledTimes(1);
     } finally {
-      await terminateProcessTree(parent, { graceMs: 250 });
-      try {
-        process.kill(childPid, 'SIGKILL');
-      } catch {
-        // process already exited
-      }
+      await supervised.dispose('caller');
     }
   }, 15_000);
 });
