@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { randomUUID } from 'node:crypto';
 import {
   access,
@@ -138,20 +139,6 @@ import { prepareProjectAgentLaunch } from '@/workspaces/projectSetup/projectAgen
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-
-// Keep Undici paired with its dispatcher for real loopback requests. A test
-// that stubs global fetch still replaces only the external transport.
-vi.mock('undici/index.js', async (importOriginal) => {
-  const runtime = await importOriginal<typeof import('undici')>();
-  const nativeFetch = globalThis.fetch;
-  return {
-    ...runtime,
-    fetch: (...args: Parameters<typeof globalThis.fetch>) =>
-      globalThis.fetch === nativeFetch
-        ? runtime.fetch(...(args as Parameters<typeof runtime.fetch>))
-        : globalThis.fetch(...args),
-  };
-});
 
 const codexProcessCleanups = new Set<() => Promise<void>>();
 const requesterAttribution = {
@@ -537,7 +524,8 @@ async function createScenario() {
   let providerExchanges = 0;
   let providerGate: Promise<void> | null = null;
   let providerEntered: (() => void) | null = null;
-  const hostFetch = globalThis.fetch;
+  const { fetch: fetchLoopback } =
+    await vi.importActual<typeof import('undici')>('undici/index.js');
   // Only the external provider transport is substituted; the production HTTP
   // policy, Connected Account runtime, refresh CAS and native-home writes stay real.
   const providerFetch = async (
@@ -547,7 +535,7 @@ async function createScenario() {
     const parsedUrl = new URL(url);
     // Daemon control stays on real loopback HTTP beneath the composed client.
     if (parsedUrl.protocol === 'http:' && parsedUrl.hostname === '127.0.0.1')
-      return hostFetch(input, options);
+      return fetchLoopback(url, options as Parameters<typeof fetchLoopback>[1]);
     if (url !== 'https://auth.openai.com/oauth/token')
       throw new Error('Unexpected provider transport');
     providerExchanges += 1;
@@ -3766,7 +3754,7 @@ describe('composed finite Run model recovery', () => {
           target,
           timeoutMs: 100,
         });
-      await gate.entered;
+      expect(await Promise.race([gate.entered, settlement])).toBeUndefined();
       expect(await acknowledgment).toEqual({
         status: 'pending',
         refreshAttemptId: request.refreshAttemptId,
