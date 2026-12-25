@@ -266,7 +266,7 @@ async function types({ entry, sha, tell }) {
   let until = Infinity;
   const slowest = Promise.all(due.filter(({ folder }) => SLOWEST.includes(folder)).map(({ folder }) => read(folder))).then(() => { until = Date.now() + FILL * MINUTE; });
   const line = async () => { for (let one = others.shift(); one; one = others.shift()) if (one.changed || Date.now() < until) await read(one.folder); };
-  await Promise.all([slowest, line(), line()]);
+  await Promise.all([slowest, line(), slowest.then(line)]); // never more than three at once
 }
 
 /** Who imports a file, over all source files. Reading them takes about ten seconds, once in a step. */
