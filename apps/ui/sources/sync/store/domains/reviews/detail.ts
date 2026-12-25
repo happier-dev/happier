@@ -16,7 +16,7 @@ export type ReviewDetailData = Readonly<{
     record?: ReviewArtifactV1 | null;
     /** A failed body read keeps its typed cause beside the admitted metadata. */
     recordFailure?: HomeActionFailure;
-    /** The same opened record's authenticated Artifact authority, for its detail controls. */
+    /** The same opened record's authenticated Artifact authority, for its detail controls; locked while its key is missing. */
     artifact?: DecryptedArtifact | null;
     /** The same opened record's codec, minted for this Review under this Account, for its comment reads. */
     openedContent?: OpenedArtifactViewContent;

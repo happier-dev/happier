@@ -74,7 +74,7 @@ export function ReviewRoundChanges(
   if (!scope || !record) {
     const failure = detail.error ?? detail.data?.recordFailure;
     if (failure && failure.code !== 'review_not_found') {
-      return <ReviewReadFailure testID="review-round-changes:failed" failure={failure} onRetry={detail.refresh} size="line" />;
+      return <ReviewReadFailure testID="review-round-changes:failed" failure={failure} artifact={detail.data?.artifact} onRetry={detail.refresh} size="line" />;
     }
     if (!failure && (detail.status === 'idle' || detail.status === 'loading')) {
       return <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />;

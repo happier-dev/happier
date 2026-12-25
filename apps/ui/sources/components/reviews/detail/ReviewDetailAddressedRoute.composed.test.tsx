@@ -16,6 +16,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { t } from '@/text';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -115,6 +116,42 @@ it('recovers the addressed Home from a device credential read failure and keeps 
     }
 });
 
+
+it('says what a teammate waits for while a shared Review has no key for them yet', async () => {
+    const id = 'waiting-review';
+    const home = await addReviewHome(id, 'bea', 'Team round', true);
+    // The Home refuses the content it holds no key for and answers the Review's row as locked.
+    const { header: _header, body: _body, dataEncryptionKey: _key, ...row } = projectArtifactBoundaryReadRow(home.artifact);
+    homes.answer(home.serverId, `GET /v1/artifacts/${id}`, { status: 409, body: { error: 'artifact_content_unavailable' } });
+    homes.answer(home.serverId, 'POST /v1/artifacts/read', { body: { projection: 'headers', items: [{ artifactId: id, ok: true,
+        artifact: { ...row, ownerAccountId: 'ann', access: 'view', encryptionMode: 'e2ee',
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } }] } });
+    const sealed = { t: 'encrypted' as const, c: 'c2VhbGVk' };
+    homes.answer(home.serverId, `POST ${detailPath}`, { body: {
+        review: { reviewId: id, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+            counts: { total: 0, needsDecision: 0 } },
+        // Another teammate already answered: their words are sealed with the same key.
+        human: { reviewId: id, roundOrdinal: 1, requests: [],
+            verdicts: [{ roundOrdinal: 1, accountId: 'cat', verdict: 'approve', revision: 1, submittedAt: 2, content: sealed }],
+            needsYou: { reviewId: id, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+    } });
+    const previous = storage.getState();
+    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    navigator.params = { id, serverId: home.serverId };
+    const screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:failed')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.title'));
+        expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.body'));
+        expect(screen.getTextContent()).not.toContain(t('common.error'));
+    } finally {
+        await screen.unmount();
+        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+    }
+});
 
 it('opens a cold Review link in its named Home with one bundled detail and a parallel comments read', async () => {
     const id = 'cold-review-link';

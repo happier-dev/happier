@@ -1,8 +1,10 @@
 import * as React from 'react';
 
+import { presentLockedArtifact } from '@/components/artifacts/presentLockedArtifact';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import { t } from '@/text';
 
@@ -10,6 +12,8 @@ import { t } from '@/text';
 export function ReviewReadFailure(props: Readonly<{
     failure: HomeActionFailure;
     onRetry: () => void | Promise<void>;
+    /** The Review's Artifact when it is known; a locked one says what the person is waiting for. */
+    artifact?: DecryptedArtifact | null;
     testID?: string;
     size?: React.ComponentProps<typeof SurfaceStateCard>['size'];
     replacesContent?: boolean;
@@ -18,6 +22,10 @@ export function ReviewReadFailure(props: Readonly<{
     /** A reassurance under the actions (what the failure did not stop). */
     note?: string;
 }>) {
+    if (props.artifact?.isDecrypted === false) {
+        const locked = presentLockedArtifact(props.artifact);
+        return <SurfaceStateCard testID={props.testID} kind="warning" size={props.size} title={locked.title} reason={locked.body} />;
+    }
     const failure = homeDomainActionFailureFromDomainFailure(props.actionId ?? 'review.get', props.failure);
     const presentation = presentActionExecutionFailure(failure, t('common.error'), { safeToRetry: props.failure.retryable });
     return <SurfaceStateCard testID={props.testID} kind="error" size={props.size} replacesContent={props.replacesContent} note={props.note}

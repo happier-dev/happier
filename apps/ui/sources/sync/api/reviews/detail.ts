@@ -1,6 +1,6 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReviewGetResponseV1Schema, computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
-import { openReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
+import { openReviewHumanStateV1, reviewVerdictKeyUnavailableError } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import { openReviewArtifactV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -10,7 +10,7 @@ import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExe
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
-import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, readLockedArtifact, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ReviewDetailData } from '@/sync/store/domains/reviews/detail';
 
 export type ReviewDetailReadResult = Readonly<{ kind: 'completed'; value: ReviewDetailData }>
@@ -64,21 +64,28 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
             else if (warm) reusedContent = (await (await readAccount()).prepareArtifactView(warm, signal)).openedReviewContent;
         }
         const human = await openReviewHumanStateV1(value.human, async () => {
-            if (!contentArtifact && !borrowed && !reusedContent) {
-                return (await readAccount()).resolveReviewResourceContext(reviewId, signal);
+            try {
+                if (!contentArtifact && !borrowed && !reusedContent) {
+                    return await (await readAccount()).resolveReviewResourceContext(reviewId, signal);
+                }
+                const content = await readArtifact();
+                if (!content?.openAssociatedContent || !content.sealAssociatedContent) {
+                    throw Object.assign(new Error('review_verdict_content_unavailable'), { code: 'review_verdict_content_unavailable' });
+                }
+                return { mode: content.storageMode, open: content.openAssociatedContent, seal: content.sealAssociatedContent };
+            } catch (error) {
+                // A verdict's words open with the Review's own key. Without it they stay locked and the rest still shows.
+                throw readLockedArtifact(error) ? reviewVerdictKeyUnavailableError() : error;
             }
-            const content = await readArtifact();
-            if (!content?.openAssociatedContent || !content.sealAssociatedContent) {
-                throw Object.assign(new Error('review_verdict_content_unavailable'), { code: 'review_verdict_content_unavailable' });
-            }
-            return { mode: content.storageMode, open: content.openAssociatedContent, seal: content.sealAssociatedContent };
         });
         // Reviewer names and outcomes live in the opened Review body. A body the
         // Account cannot open leaves the already-admitted aggregate available.
         const includeRecord = options?.includeRecord() === true
             || Boolean(knownContentArtifactTag && (reusedContent || bundledArtifact));
         let recordFailure: HomeActionFailure | undefined;
+        let lockedArtifact: DecryptedArtifact | undefined;
         const content = includeRecord || value.review.state === 'partial' ? await readArtifact().catch((error: unknown) => {
+            lockedArtifact = readLockedArtifact(error);
             recordFailure = homeDomainFailureFromActionFailure(normalizeActionExecutorThrownError(error), 'artifact.get');
             return null;
         }) : undefined;
@@ -99,7 +106,7 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         return { kind: 'completed', value: { ...value, human, ...(partialRound ? { partialRound } : {}),
             ...(contentArtifactTag ? { contentArtifactTag } : {}),
             ...(recordFailure ? { recordFailure } : {}),
-            ...(includeRecord ? { record, artifact: content?.artifact ?? null, ...(openedContent ? { openedContent } : {}) } : {}) } };
+            ...(includeRecord ? { record, artifact: content?.artifact ?? lockedArtifact ?? null, ...(openedContent ? { openedContent } : {}) } : {}) } };
     } catch (error) {
         return { kind: 'failed', failure: homeDomainFailureFromActionFailure(
             normalizeActionExecutorThrownError(error), 'review.get',

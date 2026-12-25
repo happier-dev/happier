@@ -48,7 +48,7 @@ const loader = createScopedSnapshotLoader<Target>({
             applyReviewDetail(target.key, result.value, context.isCurrent());
             // The Review's Artifact this read opened is the one the page shows and its list row titles; it joins the
             // Artifact store as the Artifact view's own read does, so nothing reads its header a second time.
-            if (result.value.artifact && context.isCurrent() && isFocusedAccountStoreScope(target.scope)) {
+            if (result.value.artifact?.isDecrypted && context.isCurrent() && isFocusedAccountStoreScope(target.scope)) {
                 storage.getState().updateArtifact(result.value.artifact);
             }
         }

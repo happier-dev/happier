@@ -934,7 +934,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
     // route's "Artifacts" (G3b); the page header takes over once the record opens.
     const state = detail.data?.recordFailure ? <ReviewReadFailure testID="review-detail:failed"
-        failure={detail.data.recordFailure} onRetry={detail.refresh} />
+        failure={detail.data.recordFailure} artifact={artifact} onRetry={detail.refresh} />
       : props.bodyState === 'loading' ? <ReviewDetailState kind="loading" />
       : props.bodyState === 'failed' ? <ReviewDetailState kind="failed" onRetry={props.onRetry} />
       : <ReviewDetailState kind="missing" reason={t('reviewWalkthrough.detail.unreadable')} />;

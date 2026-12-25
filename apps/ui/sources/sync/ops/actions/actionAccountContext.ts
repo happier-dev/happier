@@ -110,6 +110,16 @@ function artifactContentUnavailable(): Error & Readonly<{ code: 'content_unavail
     return Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' as const });
 }
 
+/** The locked Artifact a refused open belongs to, so its page can say what the person is waiting for. */
+export function readLockedArtifact(error: unknown): Extract<DecryptedArtifact, { isDecrypted: false }> | undefined {
+    return error instanceof LockedArtifactError ? error.artifact : undefined;
+}
+
+class LockedArtifactError extends Error {
+    readonly code = 'content_unavailable' as const;
+    constructor(readonly artifact: Extract<DecryptedArtifact, { isDecrypted: false }>) { super('Artifact content is unavailable'); }
+}
+
 function readableArtifactHeader(artifact: DecryptedArtifact | null): ArtifactHeader {
     if (!artifact?.isDecrypted || !artifact.header) throw artifactContentUnavailable();
     return artifact.header;
@@ -1181,7 +1191,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             if (!artifact) throw createActionExecuteFailureError({
                 ok: false, errorCode: 'artifact_not_found', error: 'Artifact not found', details: { httpStatus: 404 },
             });
-            if (!artifact.isDecrypted) throw artifactContentUnavailable();
+            if (!artifact.isDecrypted) throw new LockedArtifactError(artifact);
             const mode = artifact.storageMode;
             const dataKey = artifactDataKeys.get(reviewId)?.dataKey;
             if (!mode || (mode === 'e2ee' && !dataKey)) throw artifactContentUnavailable();
@@ -1194,6 +1204,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 if (!detail) return null;
                 const { artifact } = detail;
                 const artifactId = artifact.id;
+                if (!artifact.isDecrypted) throw new LockedArtifactError(artifact);
                 const header = readableRawArtifactHeader(artifact);
                 const storageMode = artifact.storageMode;
                 if (!storageMode || artifact.bodyVersion === undefined || (artifact.body !== null && typeof artifact.body !== 'string')) throw artifactContentUnavailable();
