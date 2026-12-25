@@ -20,6 +20,15 @@ function isMountedCanvasDiscussionWithoutInvitations(input: unknown): boolean {
       .some(part => part.t === 'mention' && part.participant.kind === 'session');
 }
 
+/** The person's own answer on a design comment. A message to a Session starts work, so that still asks. */
+function isMountedCanvasCommentReplyWithoutSessions(input: unknown): boolean {
+  const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reply'].safeParse(input);
+  if (!parsed.success) return false;
+  const { content, mentionedSessionIds } = parsed.data;
+  return 'kind' in content && content.kind === 'canvas_node_comment' && !mentionedSessionIds?.length
+    && !readDiscussionMessagePartsV1(content).some(part => part.t === 'mention' && part.participant.kind === 'session');
+}
+
 function presentDiscussionReply(input: unknown, context?: ApprovalPresentationContext) {
   const value = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reply'].parse(input);
   const destination = context?.discussionReplyDestination;
@@ -84,19 +93,25 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   const fromChannel = { op: 'eq', path: 'content.externalSource.kind', value: 'channel' } as const;
   // A message reads as its words; only a document proposal keeps the structured value row (audit F11).
   const contentIsDocProposal = { op: 'eq', path: 'content.kind', value: 'doc_edit_proposal' } as const;
+  const contentIsCanvasComment = { op: 'eq', path: 'content.kind', value: 'canvas_node_comment' } as const;
   const contentIsMessage = { op: 'not', predicate: contentIsDocProposal } as const;
   const messageContentFields = (title: string) => [
     { path: 'content.parts.[].text', title, widget: 'textarea', visibleWhen: contentIsMessage },
     { path: 'content.parts.[].participant', title: 'Mention', widget: 'json', visibleWhen: contentIsMessage },
     { path: 'content.parts.[].reference', title: 'Reference', widget: 'json', visibleWhen: contentIsMessage },
     { path: 'content.parts.[].attachment', title: 'Attachment', widget: 'json', visibleWhen: contentIsMessage },
+    // A comment on a design carries its message one level down.
+    { path: 'content.content.parts.[].text', title, widget: 'textarea', visibleWhen: contentIsCanvasComment },
+    { path: 'content.content.parts.[].participant', title: 'Mention', widget: 'json', visibleWhen: contentIsCanvasComment },
+    { path: 'content.content.parts.[].reference', title: 'Reference', widget: 'json', visibleWhen: contentIsCanvasComment },
+    { path: 'content.content.parts.[].attachment', title: 'Attachment', widget: 'json', visibleWhen: contentIsCanvasComment },
     { path: 'content.proposal', title, widget: 'json', required: true, visibleWhen: contentIsDocProposal },
   ] as const;
   return Object.freeze(defineActionSpecs([
   {
     id: 'discussion.second_opinion.start',
     title: 'Get a second opinion',
-    description: 'Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. The preview shares nothing. To Ask, send the same input with intent ask and the returned preview as confirmedPreview. For an answer in a Session, messageId is the id of its item in session.transcript.get. Retry retains the original create, quote, question and participant identities. Multiple reviewers run the ordinary Fresh opinions Workflow with the accepted participants and source context.',
+    description: 'Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. The preview shares nothing. To Ask, send the same input with intent ask and the returned preview as confirmedPreview. For an answer in a Session, messageId is the id of its item in session.transcript.get. retry holds three different ids you make up; keep them when you repeat the call, so nothing is asked twice. Multiple reviewers run the ordinary Fresh opinions Workflow with the accepted participants and source context.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: (input: unknown) => readRecord(input).intent === 'ask', executionPlacement: 'account',
     safetyForInput: (input: unknown) => {
       const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].safeParse(input);
@@ -362,7 +377,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: DISCUSSION_RENAME_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.archive', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
+    id: 'discussion.archive', executionPlacement: 'account', approvalPolicy: { mountedHostedUiDirect: true }, approval: {result: 'optional',flow: 'deferred'},
     contextualDefaults: { discussionId: 'current_discussion' },
     titleKey: "actionPresentation.titles.session_discussion_archive",
     title: 'Archive a discussion',
@@ -384,7 +399,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: DISCUSSION_ARCHIVE_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.restore', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
+    id: 'discussion.restore', executionPlacement: 'account', approvalPolicy: { mountedHostedUiDirect: true }, approval: {result: 'optional',flow: 'deferred'},
     contextualDefaults: { discussionId: 'current_discussion' },
     titleKey: "actionPresentation.titles.session_discussion_restore",
     title: 'Restore a discussion',
@@ -428,7 +443,8 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     cli: DISCUSSION_READ_STATE_SET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'discussion.reply', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
+    id: 'discussion.reply', executionPlacement: 'account',
+    approvalPolicy: { uiConfirmation: 'direct', mountedHostedUiDirect: isMountedCanvasCommentReplyWithoutSessions }, approval: { result: 'optional', flow: 'deferred' },
     title: 'Reply in a discussion',
     description: 'Reply to one committed message in this Discussion through the same admitted message writer. A reply to an Agent-produced message can address that participant and start a turn, subject to its answer policy and current delivery admission. Replying grants no source access or additional authority. Attachment leaves accept attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine and the same verified upload as discussion.post.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: false, placements: [],
