@@ -141,7 +141,7 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
         const clientId = clientIdRef.current;
         const boundHostNonce = new Map<string, string>();
         const boundBindings = new Map<string, PresentationSyncBinding>();
-        const bindSignatures = new Map<string, string>();
+        const bindSignatures = new Map<string, Readonly<{ inputs: string; observedHostNonce: string }>>();
         const inFlight = new Map<string, Promise<void>>();
         const reschedule = new Set<string>();
         const processedCommandsByBinding = new Map<string, Readonly<{
@@ -205,17 +205,15 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
                 CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY
             ];
             const observed = CurrentSessionPresentationStateV1Schema.safeParse(observedRaw);
-            // A daemon replacement publishes a new host nonce before this UI has
-            // rebound. Include that canonical state in the incumbent bind trigger;
-            // focus/draft stability alone must not strand every later command.
             const observedHostNonce = observed.success ? observed.data.hostNonce : '';
-            const signatureBase = `${sessionAddressKey(address)}:${scopeLifetime.scope.accountId}:${focused ? 1 : 0}:${draftRevision}`;
-            // A shared-only socket/list row can temporarily omit the owner
-            // AgentState between hydrated echoes. That absence is not a new
-            // daemon; keep the accepted host until an actual different nonce arrives.
-            const signature = `${signatureBase}:${observedHostNonce || boundHostNonce.get(bindingKey) || ''}`;
+            const inputs = `${sessionAddressKey(address)}:${scopeLifetime.scope.accountId}:${focused ? 1 : 0}:${draftRevision}`;
+            const lastBind = bindSignatures.get(bindingKey);
+            // After a bind succeeds, the Session row can still show the previous host until it receives the echo.
+            const hostChanged = observedHostNonce !== ''
+                && observedHostNonce !== lastBind?.observedHostNonce
+                && observedHostNonce !== boundHostNonce.get(bindingKey);
 
-            if (bindSignatures.get(bindingKey) !== signature) {
+            if (lastBind?.inputs !== inputs || hostChanged) {
                 const result = CurrentSessionPresentationBindResultV1Schema.parse(
                     await sessionRpcWithPreferredSessionScope({
                         serverId: address.serverId,
@@ -226,6 +224,7 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
                     }),
                 );
                 if (result.status === 'rejected') {
+                    bindSignatures.delete(bindingKey);
                     boundHostNonce.delete(bindingKey);
                     boundBindings.delete(bindingKey);
                     processedCommandsByBinding.delete(bindingKey);
@@ -251,7 +250,7 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
                 }
                 boundHostNonce.set(bindingKey, result.hostNonce);
                 boundBindings.set(bindingKey, acceptedBinding);
-                bindSignatures.set(bindingKey, `${signatureBase}:${result.hostNonce}`);
+                bindSignatures.set(bindingKey, { inputs, observedHostNonce });
             }
 
             const latest = storage.getState().sessions[sessionId];

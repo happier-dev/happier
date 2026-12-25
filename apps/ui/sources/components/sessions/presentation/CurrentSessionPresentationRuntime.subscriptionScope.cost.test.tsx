@@ -110,6 +110,50 @@ afterEach(async () => {
 });
 
 describe('CurrentSessionPresentationRuntime subscription scope cost contract', () => {
+    it('binds once while a mounted Session still shows its previous host, then reacts to a new host', async () => {
+        const serverId = 'home-presentation-host-echo';
+        const sessionId = 'pres-host-echo';
+        const scope = { serverId, accountId: 'acct-host-echo' };
+        activeScopeState.value = scope;
+        storage.setState({ profileScope: scope, sessions: {} });
+        const hostState = (hostNonce: string) => ({
+            [CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY]: { v: 1, hostNonce, revision: 1, statuses: [], widgets: [] },
+        });
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, active: true, serverId,
+            agentState: hostState('previous-host') })]);
+        setFocusedSessionId(sessionId, serverId);
+        const unregister = registerSessionComposerPresentationTarget({ serverId, sessionId }, createComposerTarget(sessionId));
+        let hostNonce = 'live-host';
+        sessionRpc.mockImplementation(async ({ method }) => method === CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD
+            ? { status: 'bound', sessionId, hostNonce, revision: 1 }
+            : { status: 'retired' });
+        const bindCount = () => sessionRpc.mock.calls.filter(([input]) =>
+            input.method === CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD).length;
+        const updateSession = async (nonce: string) => {
+            await act(async () => {
+                const session = storage.getState().sessions[sessionId]!;
+                storage.getState().applySessions([{ ...session, seq: session.seq + 1, thinking: !session.thinking,
+                    agentStateVersion: (session.agentStateVersion ?? 1) + 1, agentState: hostState(nonce) }]);
+            });
+            await flushHookEffects({ cycles: 4, turns: 2 });
+        };
+        const screen = await renderScreen(<CurrentSessionPresentationRuntime />);
+        try {
+            await flushHookEffects({ cycles: 4, turns: 2 });
+            expect(bindCount()).toBe(1);
+            for (let update = 0; update < 5; update += 1) await updateSession('previous-host');
+            expect(bindCount()).toBe(1);
+            await updateSession('live-host');
+            expect(bindCount()).toBe(1);
+            hostNonce = 'next-host';
+            await updateSession('next-host');
+            expect(bindCount()).toBe(2);
+        } finally {
+            await screen.unmount();
+            unregister();
+        }
+    });
+
     it('keeps 0 commits, 0 list-row wakes, and 0 full-session scans on unrelated churn while preserving changed-row, scope-switch, and recovery controls', async () => {
         const serverId1 = 'home-presentation-cost-1';
         const serverId2 = 'home-presentation-cost-2';
