@@ -1,29 +1,34 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 
 import { DEFAULT_CATALOG_AGENT_ID } from '@/agent/catalog/ids';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import {
-  bindApiSessionSocketMock,
-  createAvailableSessionSpawnMachineSnapshot,
-  createApiSessionSocketStub,
-  respondToExactMachineSessionSpawnRpc,
-  type ApiSessionSocketStub,
-} from '@/testkit/backends/apiSessionSocketHarness';
-import { deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
+import tweetnacl from 'tweetnacl';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { resolveBundledAgentRoutingIdForContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionKey';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { clearDaemonStateForTestTeardown, writeDaemonState } from '@/persistence';
 import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
 
-const { mockIo } = vi.hoisted(() => ({
-  mockIo: vi.fn(),
-}));
+const accountId = 'integration-create-owner';
+const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+  provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
 
-vi.mock('socket.io-client', () => ({
-  io: mockIo,
-}));
+const machineId = 'machine_integration';
+const installationId = 'installation_integration';
+const serverIdentityId = 'srv_create_integration';
+const sessionId = 'sess_integration_create_123';
+const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
 
 describe('happier session create (integration)', () => {
   const envKeys = [
@@ -35,50 +40,62 @@ describe('happier session create (integration)', () => {
   let server: Server | null = null;
   let happyHomeDir = '';
   let machineKeySeed: Uint8Array;
-  let observedInitialMessageAdmission = false;
-  let observedSpawnBody: Record<string, unknown> | null = null;
-  let observedMetadataUpdateCallCount = 0;
-  let sessionGetAttempts = 0;
-  let sessionGetNotFoundUntil = 0;
-  let sessionSocket: ApiSessionSocketStub;
+  let observedHttpRequests: string[];
+  let observedSpawnBody: ReturnType<typeof SessionSpawnNewMachineActionInputV2Schema.parse> | null;
+  let observedTarget: unknown;
+  let fixtureFailure: unknown;
 
   beforeEach(async () => {
     happyHomeDir = await createTempDir('happier-cli-session-create-');
 
-    const sessionId = 'sess_integration_create_123';
     machineKeySeed = new Uint8Array(32).fill(8);
-    const recipientPublicKey = deriveBoxPublicKeyFromSeed(machineKeySeed);
-    const dek = new Uint8Array(32).fill(3);
-    const envelope = sealEncryptedDataKeyEnvelopeV1({
-      purpose: 'session',
+    const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(machineKeySeed).publicKey;
+    const machineEnvelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
       suite: 'legacy',
-      dataKey: dek,
+      dataKey: machineKeySeed,
       recipientPublicKey,
-      randomBytes: (length) => new Uint8Array(length).fill(5),
+      randomBytes: (length) => new Uint8Array(length).fill(6),
     });
-    const { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } = await import('@/api/encryption');
-
-    let metadataCiphertext = encodeBase64(
-      encryptWithDataKey({ path: process.cwd(), host: 'spawn-host' }, dek),
-      'base64',
-    );
-    let metadataVersion = 0;
-    observedInitialMessageAdmission = false;
+    const { encodeBase64 } = await import('@/api/encryption');
+    const { createMachineContentCodec } = await import('@/api/machine/machineStoredContent');
+    const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: machineKeySeed });
+    const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey;
+    observedHttpRequests = [];
     observedSpawnBody = null;
-    observedMetadataUpdateCallCount = 0;
-    sessionGetAttempts = 0;
-    sessionGetNotFoundUntil = 0;
+    observedTarget = null;
+    fixtureFailure = null;
+
+    const currentness = await createAccountEncryptionCurrentnessRequestFixture({
+      token,
+      encryption: { type: 'dataKey', publicKey: recipientPublicKey, machineKey: machineKeySeed },
+    })();
 
     server = createServer(async (req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
 
+      observedHttpRequests.push(`${req.method} ${url.pathname}`);
       if (req.method === 'GET' && url.pathname === '/v1/machines/machine_integration') {
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({
-          machine: createAvailableSessionSpawnMachineSnapshot('machine_integration', {
-            dataEncryptionKey: encodeBase64(envelope, 'base64'),
-          }),
+          machine: {
+            ...createAvailableSessionSpawnMachineSnapshot('machine_integration', {
+              dataEncryptionKey: encodeBase64(machineEnvelope, 'base64'),
+            }),
+            active: true,
+            kind: 'persistent',
+            installationId,
+            installationPublicKey: encodeBase64(installationKey, 'base64'),
+            storageMode: 'e2ee',
+            access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
+            managedMachineRef: null,
+            metadata: codec.encodeStored({ host: 'fixture', platform: process.platform, happyCliVersion: '0.3.0',
+              homeDir: happyHomeDir, happyHomeDir, installationPublicKey: encodeBase64(installationKey, 'base64url') }),
+            metadataVersion: 0,
+            daemonState: null,
+            daemonStateVersion: 0,
+          },
         }));
         return;
       }
@@ -90,81 +107,84 @@ describe('happier session create (integration)', () => {
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === '/v1/account/profile') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ id: accountId }));
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v2/account/settings') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ version: 0, content: null }));
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v2/account/settings/history') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ snapshots: [] }));
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname.startsWith('/v1/features')) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v1/account/encryption') {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ mode: 'e2ee', updatedAt: 1 }));
+        return;
+      }
+
       if (req.method === 'GET' && url.pathname === '/v1/account/encryption/currentness') {
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({
-          mode: 'e2ee',
-          version: 1,
-          signingKeyFingerprint: 'integration-signing-key',
-          contentKeyFingerprint: 'integration-content-key',
-          updatedAt: 1,
-        }));
+        res.end(JSON.stringify(currentness.data));
         return;
       }
 
-      if (req.method === 'GET' && url.pathname === `/v2/sessions/${sessionId}`) {
-        sessionGetAttempts += 1;
-        if (sessionGetAttempts <= sessionGetNotFoundUntil) {
-          res.statusCode = 404;
-          res.setHeader('content-type', 'application/json');
-          res.end(JSON.stringify({ error: 'Not found', path: url.pathname, message: 'Not found' }));
-          return;
-        }
-        res.statusCode = 200;
+      if (req.method === 'POST' && (url.pathname === `/v1/actions/${actionId}` ||
+        url.pathname === `/v1/actions/${actionId}/execution-authorization`)) {
         res.setHeader('content-type', 'application/json');
-        res.end(
-          JSON.stringify({
-            session: {
-              id: sessionId,
-              seq: 1,
-              createdAt: 1,
-              updatedAt: 2,
-              active: true,
-              activeAt: 2,
-              archivedAt: null,
-              metadata: metadataCiphertext,
-              metadataVersion,
-              agentState: null,
-              agentStateVersion: 0,
-              pendingCount: 0,
-              pendingVersion: 0,
-              dataEncryptionKey: encodeBase64(envelope, 'base64'),
-              share: null,
-            }
-          }),
-        );
-        return;
-      }
-
-      if (req.method === 'PATCH' && url.pathname === `/v2/sessions/${sessionId}`) {
-        const chunks: Buffer[] = [];
-        for await (const c of req) chunks.push(Buffer.from(c));
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-          metadata?: { ciphertext?: unknown; expectedVersion?: unknown };
-        };
-        const metadata = body.metadata;
-        if (!metadata || typeof metadata.ciphertext !== 'string' || metadata.expectedVersion !== metadataVersion) {
-          res.statusCode = 200;
-          res.setHeader('content-type', 'application/json');
-          res.end(JSON.stringify({
-            success: false,
-            error: 'version-mismatch',
-            metadata: { version: metadataVersion, value: metadataCiphertext },
-          }));
-          return;
+        try {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) chunks.push(Buffer.from(chunk));
+          const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+          const { envelope } = request;
+          const binding = { accountId, authentication: { kind: 'account' as const, tokenEpoch: 1 },
+            serverIdentityId, actionId, requestId: envelope.requestId, target: envelope.target };
+          if (envelope.v !== 2) throw new Error('Expected encrypted Session create');
+          if (url.pathname.endsWith('/execution-authorization')) {
+            res.end(JSON.stringify({ v: 1, token: 'fixture-authorization', binding: { ...binding,
+              machineId, installationId, custodianAccountId: accountId, accountEncryptionMode: 'e2ee',
+              requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+              ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+            } }));
+            return;
+          }
+          if (request.executionAuthorization?.token !== 'fixture-authorization') throw new Error('Expected admitted Session create');
+          const material = { type: 'dataKey' as const, machineKey: machineKeySeed };
+          const opened = openExternalActionRequestV2({ envelope, binding, material,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+          if (!opened) throw new Error('Unable to open admitted Session create');
+          observedSpawnBody = SessionSpawnNewMachineActionInputV2Schema.parse(opened.input);
+          observedTarget = envelope.target;
+          res.end(JSON.stringify(prepareExternalActionResponseV2({ request: envelope, binding, material,
+            executedMachineId: machineId, randomBytes: tweetnacl.randomBytes, execution: { ok: true, result: {
+              type: 'success', sessionId, disposition: 'created',
+              executionTarget: { serverId: configuration.activeServerId, machineId },
+              organizationPlacement: { sectionId: null, tagIds: [] },
+              initialInput: observedSpawnBody.initialInput
+                ? { status: 'accepted', localId: 'fixture-first-input' }
+                : { status: 'notRequested' },
+            } },
+          }).response));
+        } catch (error) {
+          fixtureFailure = error;
+          res.statusCode = 500;
+          res.end('{}');
         }
-
-        const decrypted = decryptWithDataKey(decodeBase64(metadata.ciphertext, 'base64'), dek);
-        if (decrypted?.summary !== undefined) {
-          expect(decrypted?.summary?.text).toBe('My Title');
-        }
-        expect(decrypted?.tag).toBeUndefined();
-        metadataCiphertext = metadata.ciphertext;
-        metadataVersion += 1;
-        res.statusCode = 200;
-        res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ success: true, metadata: { version: metadataVersion } }));
         return;
       }
 
@@ -184,7 +204,6 @@ describe('happier session create (integration)', () => {
     process.env.HAPPIER_WEBAPP_URL = 'http://127.0.0.1:3000';
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
 
-    const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
 
     writeDaemonState({
@@ -194,63 +213,6 @@ describe('happier session create (integration)', () => {
       startedWithCliVersion: 'test',
       controlToken: 'test-token',
     });
-
-    sessionSocket = createApiSessionSocketStub({
-      emit: (event: string, args: unknown[]) => {
-        if (respondToExactMachineSessionSpawnRpc({
-          event,
-          args,
-          machineId: 'machine_integration',
-          sessionId,
-          rpcCodec: {
-            decode: (value) => decryptWithDataKey(decodeBase64(String(value), 'base64'), machineKeySeed),
-            encode: (value) => encodeBase64(encryptWithDataKey(value, machineKeySeed), 'base64'),
-          },
-          onSpawnRequest: (request) => {
-            observedSpawnBody = { ...request };
-            metadataCiphertext = encodeBase64(
-              encryptWithDataKey({
-                path: process.cwd(),
-                host: 'spawn-host',
-                sessionCreationCorrespondenceV1: request.sessionCreationCorrespondence,
-              }, dek),
-              'base64',
-            );
-          },
-        })) {
-          return;
-        }
-
-        if (event === 'update-metadata') {
-          const [data, callback] = args as [any, ((value: unknown) => void) | undefined];
-          observedMetadataUpdateCallCount += 1;
-          expect(data?.expectedVersion).toBe(metadataVersion);
-          const decrypted = decryptWithDataKey(decodeBase64(String(data?.metadata ?? ''), 'base64'), dek);
-          expect(decrypted?.tag).toBeUndefined();
-          if (decrypted?.summary !== undefined) {
-            expect(decrypted?.summary?.text).toBe('My Title');
-          }
-          metadataCiphertext = String(data.metadata);
-          metadataVersion += 1;
-          callback?.({ result: 'success', version: metadataVersion, metadata: metadataCiphertext });
-          return;
-        }
-
-        if (event === SOCKET_RPC_EVENTS.CALL) {
-          const [, callback] = args as [any, ((value: unknown) => void) | undefined];
-          callback?.({ ok: true });
-          return;
-        }
-
-        if (event === 'message') {
-          const [, callback] = args as [any, ((value: unknown) => void) | undefined];
-          observedInitialMessageAdmission = true;
-          callback?.({ ok: true, id: 'm1', seq: 1, localId: 'local-1' });
-          return;
-        }
-      },
-    });
-    bindApiSessionSocketMock(mockIo, sessionSocket);
   });
 
   afterEach(async () => {
@@ -269,7 +231,6 @@ describe('happier session create (integration)', () => {
     envScope.restore();
     envScope = createEnvKeyScope(envKeys);
 
-    const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
   });
 
@@ -281,10 +242,11 @@ describe('happier session create (integration)', () => {
     try {
       await handleSessionCommand(['create', '--machine-id', 'machine_integration', '--title', 'My Title', '--prompt', 'Plan the refactor', '--json'], {
         readCredentialsFn: async () => ({
-          token: 'token_test',
+          token,
+          credentialProvenance: 'stored_session',
           encryption: {
             type: 'dataKey',
-            publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
+            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKeySeed).publicKey,
             machineKey: machineKeySeed,
           },
         }),
@@ -292,48 +254,19 @@ describe('happier session create (integration)', () => {
 
       const parsed = output.json();
       expect(parsed.v).toBe(1);
-      expect(parsed.ok).toBe(true);
+      expect(parsed.ok, JSON.stringify({ parsed, observedHttpRequests, fixtureFailure: String(fixtureFailure) })).toBe(true);
       expect(parsed.kind).toBe('session_create');
       expect(parsed.data?.created).toBe(true);
       expect(parsed.data?.session?.id).toBe('sess_integration_create_123');
+      expect(resolveBundledAgentRoutingIdForContributionIdentityV1(observedSpawnBody?.agentTarget?.identity)).toBe(DEFAULT_CATALOG_AGENT_ID);
       expect(observedSpawnBody).toEqual(expect.objectContaining({
-        directory: process.cwd(),
-        machineId: 'machine_integration',
-        backendTarget: { kind: 'backend', backendId: DEFAULT_CATALOG_AGENT_ID, sourceKind: 'built_in' },
-        initialTitle: 'My Title',
-        spawnNonce: expect.any(String),
+        directory: { kind: 'path', path: process.cwd() },
+        initialInput: { text: 'Plan the refactor' },
+        title: 'My Title',
       }));
-      expect(observedInitialMessageAdmission).toBe(false);
-      expect(observedMetadataUpdateCallCount).toBe(0);
-    } finally {
-      output.restore();
-    }
-  });
-
-  it('retries fetching the spawned session until it becomes visible on the server', async () => {
-    const { handleSessionCommand } = await import('./index');
-
-    const output = captureConsoleJsonOutput();
-    sessionGetNotFoundUntil = 1;
-
-    try {
-      await handleSessionCommand(['create', '--machine-id', 'machine_integration', '--title', 'My Title', '--prompt', 'Plan the refactor', '--json'], {
-        readCredentialsFn: async () => ({
-          token: 'token_test',
-          encryption: {
-            type: 'dataKey',
-            publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
-            machineKey: machineKeySeed,
-          },
-        }),
-      });
-
-      const parsed = output.json();
-      expect(parsed.ok).toBe(true);
-      expect(parsed.kind).toBe('session_create');
-      expect(parsed.data?.session?.id).toBe('sess_integration_create_123');
-      expect(sessionGetAttempts).toBeGreaterThan(1);
-      expect(observedMetadataUpdateCallCount).toBe(0);
+      expect(observedTarget).toMatchObject({ kind: 'machine', machineId });
+      expect(observedHttpRequests).not.toContain(`GET /v2/sessions/${sessionId}`);
+      expect(observedHttpRequests.some(request => request.startsWith('PATCH /v2/sessions/'))).toBe(false);
     } finally {
       output.restore();
     }
@@ -347,21 +280,22 @@ describe('happier session create (integration)', () => {
     try {
       await handleSessionCommand(['create', '--machine-id', 'machine_integration', '--title', 'My Title', '--prompt', 'Plan the refactor', '--json'], {
         readCredentialsFn: async () => ({
-          token: 'token_test',
+          token,
+          credentialProvenance: 'stored_session',
           encryption: {
             type: 'dataKey',
-            publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
+            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKeySeed).publicKey,
             machineKey: machineKeySeed,
           },
         }),
       });
 
       const parsed = output.json();
-      expect(parsed.ok).toBe(true);
+      expect(parsed.ok, JSON.stringify({ parsed, observedHttpRequests, fixtureFailure: String(fixtureFailure) })).toBe(true);
       expect(parsed.kind).toBe('session_create');
       expect(parsed.data?.session?.id).toBe('sess_integration_create_123');
-      expect(observedSpawnBody).toEqual(expect.objectContaining({ initialTitle: 'My Title' }));
-      expect(observedMetadataUpdateCallCount).toBe(0);
+      expect(observedSpawnBody).toEqual(expect.objectContaining({ title: 'My Title' }));
+      expect(observedHttpRequests.some(request => request.startsWith('PATCH /v2/sessions/'))).toBe(false);
     } finally {
       output.restore();
     }
@@ -375,27 +309,27 @@ describe('happier session create (integration)', () => {
     try {
       await handleSessionCommand(['create', '--machine-id', 'machine_integration', '--title', 'My Title', '--message', 'Plan the refactor', '--json'], {
         readCredentialsFn: async () => ({
-          token: 'token_test',
+          token,
+          credentialProvenance: 'stored_session',
           encryption: {
             type: 'dataKey',
-            publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
+            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKeySeed).publicKey,
             machineKey: machineKeySeed,
           },
         }),
       });
 
       const parsed = output.json();
-      expect(parsed.ok).toBe(true);
+      expect(parsed.ok, JSON.stringify({ parsed, observedHttpRequests, fixtureFailure: String(fixtureFailure) })).toBe(true);
       expect(parsed.kind).toBe('session_create');
+      expect(resolveBundledAgentRoutingIdForContributionIdentityV1(observedSpawnBody?.agentTarget?.identity)).toBe(DEFAULT_CATALOG_AGENT_ID);
       expect(observedSpawnBody).toEqual(expect.objectContaining({
-        directory: process.cwd(),
-        machineId: 'machine_integration',
-        backendTarget: { kind: 'backend', backendId: DEFAULT_CATALOG_AGENT_ID, sourceKind: 'built_in' },
-        initialTitle: 'My Title',
-        spawnNonce: expect.any(String),
+        directory: { kind: 'path', path: process.cwd() },
+        initialInput: { text: 'Plan the refactor' },
+        title: 'My Title',
       }));
-      expect(observedInitialMessageAdmission).toBe(false);
-      expect(observedMetadataUpdateCallCount).toBe(0);
+      expect(observedTarget).toMatchObject({ kind: 'machine', machineId });
+      expect(observedHttpRequests.some(request => request.startsWith('PATCH /v2/sessions/'))).toBe(false);
     } finally {
       output.restore();
     }
@@ -409,25 +343,24 @@ describe('happier session create (integration)', () => {
     try {
       await handleSessionCommand(['create', '--machine-id', 'machine_integration', '--agent', 'codex', '--prompt', 'Plan the refactor', '--json'], {
         readCredentialsFn: async () => ({
-          token: 'token_test',
+          token,
+          credentialProvenance: 'stored_session',
           encryption: {
             type: 'dataKey',
-            publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
+            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKeySeed).publicKey,
             machineKey: machineKeySeed,
           },
         }),
       });
 
       const parsed = output.json();
-      expect(parsed.ok).toBe(true);
+      expect(parsed.ok, JSON.stringify({ parsed, observedHttpRequests, fixtureFailure: String(fixtureFailure) })).toBe(true);
       expect(parsed.kind).toBe('session_create');
+      expect(resolveBundledAgentRoutingIdForContributionIdentityV1(observedSpawnBody?.agentTarget?.identity)).toBe('codex');
       expect(observedSpawnBody).toEqual(expect.objectContaining({
-        directory: process.cwd(),
-        machineId: 'machine_integration',
-        backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-        spawnNonce: expect.any(String),
+        directory: { kind: 'path', path: process.cwd() },
       }));
-      expect(observedInitialMessageAdmission).toBe(false);
+      expect(observedTarget).toMatchObject({ kind: 'machine', machineId });
     } finally {
       output.restore();
     }
@@ -440,10 +373,11 @@ describe('happier session create (integration)', () => {
     try {
       await handleSessionCommand(['create', '--machine-id', 'machine_integration', '--title', 'My Title', '--no-load-existing', '--json'], {
         readCredentialsFn: async () => ({
-          token: 'token_test',
+          token,
+          credentialProvenance: 'stored_session',
           encryption: {
             type: 'dataKey',
-            publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
+            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKeySeed).publicKey,
             machineKey: machineKeySeed,
           },
         }),
@@ -454,7 +388,7 @@ describe('happier session create (integration)', () => {
       expect(parsed.kind).toBe('session_create');
       expect(parsed.error?.code).toBe('invalid_arguments');
       expect(observedSpawnBody).toBeNull();
-      expect(observedMetadataUpdateCallCount).toBe(0);
+      expect(observedHttpRequests.some(request => request.startsWith('PATCH /v2/sessions/'))).toBe(false);
     } finally {
       output.restore();
     }
@@ -467,10 +401,11 @@ describe('happier session create (integration)', () => {
     try {
       await handleSessionCommand(['create', '--backend', 'claude,codex', '--json'], {
         readCredentialsFn: async () => ({
-          token: 'token_test',
+          token,
+          credentialProvenance: 'stored_session',
           encryption: {
             type: 'dataKey',
-            publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
+            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKeySeed).publicKey,
             machineKey: machineKeySeed,
           },
         }),
