@@ -1673,6 +1673,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const {
         backendTarget,
         authoredBackendTarget,
+        isDeviceDefault: agentIsDeviceDefault,
         previewStart,
         setBackendTarget,
         selectedCatalogAgentId: staticAgentId,
@@ -3510,7 +3511,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         [hydratedInitialSessionFacts, draftId],
     );
     // A permission, mode or effort chosen here belongs to the Agent on screen, so the draft names that Agent with it.
+    // A computer still to be made is set up for the Agent on screen, so a reload must not guess another one.
     const draftAgentTarget = authoredBackendTarget || permissionModeExplicit || Object.keys(authoredEngineOptions).length > 0
+        || (managedMachineSelection && agentIsDeviceDefault && !poolMaySupplyLaunchRoute)
         ? canonicalAgentTarget : null;
     const {
         currentAuthoringDraft,

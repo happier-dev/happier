@@ -67,6 +67,8 @@ export function useNewSessionBackendTargetState(params: Readonly<{
 }>): Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
     authoredBackendTarget: PersistedBackendTargetRefV2 | null;
+    /** The Agent shown is only this device's guess: used last, or the default. */
+    isDeviceDefault: boolean;
     previewStart: ReturnType<typeof resolveSessionStartV1> | null;
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     selectedCatalogAgentId: AgentId | null;
@@ -293,6 +295,7 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     return {
         backendTarget,
         authoredBackendTarget,
+        isDeviceDefault: followsAccountPurposeDefault && purposeDefaultTargets.length === 0 && backendTarget === baseTarget,
         previewStart,
         setBackendTarget,
         selectedCatalogAgentId,

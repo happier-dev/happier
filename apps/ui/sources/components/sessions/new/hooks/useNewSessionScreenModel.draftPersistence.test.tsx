@@ -1528,6 +1528,59 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }
     });
 
+    it.each([
+        { where: 'a new computer', newComputer: true, reopened: 'codex' },
+        // On an own computer nothing was promised: the draft goes on following the Agent used last.
+        { where: 'an own computer', newComputer: false, reopened: 'claude' },
+    ])('reopens a draft for $where on $reopened after another Session used Claude', async ({ newComputer, reopened }) => {
+        useRealDraftRepository.value = true;
+        useRealDraftAutoPersist.value = true;
+        const adapter = await vi.importActual<typeof import('@/components/sessions/composer/newSessionDraftRepositoryAdapter')>(
+            '@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { createManagedMachineSelectionDraft } = await import('@/components/sessions/new/components/machineSelection/managedMachineSelection');
+        const scope = activeServerAccountScopeState.value;
+        if (!scope) throw new Error('Expected the fixture Account scope');
+        const draftId = `shown-agent-${newComputer}`;
+        const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+        const use = (lastUsedAgent: string | null) => rememberLastUsedBackendSelection(scope, { lastUsedAgent, lastUsedBackendTarget: null });
+        onTestFinished(() => use(null));
+        use('codex');
+        adapter.writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: 'Say hello', selectedMachineId: newComputer ? null : persistedDraft.selectedMachineId, selectedPath: '/repo/custom',
+            selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+            ...(newComputer ? { managedMachineSelection: createManagedMachineSelectionDraft({
+                selection: { kind: 'preset', homeId: scope.serverId, id: 'docker', revision: 1 },
+                receipt: { launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                    controller: { machineId: 'machine-2', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
+                    billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['delete'] },
+                    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            }) } : {}),
+        } });
+        let model!: ReturnType<typeof useNewSessionScreenModel>;
+        const mount = () => renderNewSessionScreenModel((next) => { model = next as typeof model; }, { draftId });
+        const composer = () => {
+            if (model.variant !== 'simple') throw new Error('Expected a mounted simple composer');
+            return model.simpleProps;
+        };
+        const { resolveNewSessionDraftAutoPersistDelayMs } = await import('@/components/sessions/new/hooks/useNewSessionDraftAutoPersist');
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const first = await mount();
+            expect(composer().agentType).toBe('codex');
+            await act(async () => { composer().setSessionPrompt('Say hello twice'); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(resolveNewSessionDraftAutoPersistDelayMs({ platformOS: 'web' })); });
+            await first.unmount();
+
+            use('claude');
+            const second = await mount();
+            expect(composer().promptStore?.getPrompt()).toBe('Say hello twice');
+            expect(composer().agentType).toBe(reopened);
+            await second.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('answers Send with "Which Machine should join?" while the Home has no computer, and keeps the message', async () => {
         useRealDraftRepository.value = true;
         activeMachinesState.value = [];
