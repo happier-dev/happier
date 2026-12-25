@@ -682,7 +682,7 @@ function projectApiTokenSummary(
 }
 
 type CreateApiTokenParams = Readonly<{
-    accountId: string; tokenId: string; label: PrivateLabelStoredV1; expiresAt?: Date | null;
+    accountId: string; tokenId: string; expiresAt?: Date | null;
     signedCredential?: Pick<SignedCredentialIdentity, 'tokenEpoch' | 'signInId' | 'legacySignIn'> & Readonly<{
         /** Home verified an ordinary, direct terminal sign-in for token creation. */
         directMachineSignIn?: true;
@@ -708,6 +708,8 @@ type ApiTokenEmbedParentRecipient = Readonly<{ grant: ApiTokenGrantV1; binding: 
     limitedToken: boolean;
     /** The owner's statement lets it start Sessions, so the computer that started one may deliver its key. */
     startsSessions: boolean }>;
+/** An Embed or limited token its owner made: its own address is always stored. */
+type ApiTokenEmbedRootRecipient = ApiTokenEmbedParentRecipient & Readonly<{ recipientPublicKey: string }>;
 
 export type ApiTokenRevocation = Readonly<{ revoked: boolean; revokedTokenIds: readonly string[] }>;
 export type ApiTokenRevokeAllResult = Readonly<{ revokedCount: number; revokedTokenIds: readonly string[] }>;
@@ -2561,7 +2563,7 @@ class AuthModule {
         serverIdentityId: string;
         tokenId?: string;
         fromTokenId?: string;
-    }>): Promise<ReadonlyMap<string, ApiTokenEmbedParentRecipient>> {
+    }>): Promise<ReadonlyMap<string, ApiTokenEmbedRootRecipient>> {
         const rows = await tx.accountApiToken.findMany({
             where: { accountId: input.accountId, parentTokenId: null,
                 encryptionAccess: { not: getActivePrismaRuntime().DbNull },
@@ -2572,7 +2574,7 @@ class AuthModule {
                 status: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true,
             } } },
         });
-        const parents = new Map<string, ApiTokenEmbedParentRecipient>();
+        const parents = new Map<string, ApiTokenEmbedRootRecipient>();
         const account = rows[0]?.Account;
         if (!account || !isActiveHomeAccountStatus(account.status)) return parents;
         const contentPublicKey = readApiTokenAccountContentBinding(account);

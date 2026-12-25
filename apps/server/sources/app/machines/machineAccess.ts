@@ -1345,12 +1345,14 @@ function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissionRow 
     input: MachineAdmissionInput & Readonly<{ purpose?: never }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
     storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
-    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission>;
+    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>,
+    accessClassesByActor?: ReadonlyMap<string, MachineAccessClassV1>): Promise<RequesterStartAdmission>;
 function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissionRow | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
     storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
-    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission | WorkflowMachineAdmission>;
+    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>,
+    accessClassesByActor?: ReadonlyMap<string, MachineAccessClassV1>): Promise<RequesterStartAdmission | WorkflowMachineAdmission>;
 async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissionRow | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,

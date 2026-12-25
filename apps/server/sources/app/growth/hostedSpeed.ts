@@ -7,8 +7,10 @@ import { createHostedGrowthStore, readGrowthPlacementForAdmissionInTx } from '@/
 import { HostedGrowthPlacementPlanError, reserveHostedGrowthUsageInTx } from '@/app/plans/accountPlanEntitlement';
 import { inTx } from '@/storage/inTx';
 
+type HostedGrowthUsageRefusal = Extract<Awaited<ReturnType<typeof reserveHostedGrowthUsageInTx>>, { ok: false }>['error'];
+
 class HostedSpeedRefused extends Error {
-    constructor(readonly code: 'placement_conflict' | 'bucket_limit_exceeded') {
+    constructor(readonly code: 'placement_conflict' | HostedGrowthUsageRefusal) {
         super(code);
         this.name = 'HostedSpeedRefused';
     }

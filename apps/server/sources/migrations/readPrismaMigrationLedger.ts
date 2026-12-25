@@ -29,7 +29,7 @@ export async function readFinishedPrismaMigrationNames(params: Readonly<{
 }>): Promise<ReadonlySet<string>> {
     if (params.migrationNames.length === 0) return new Set();
     params.migrationNames.forEach(assertPrismaMigrationName);
-    const createClient = params.createClient ?? (await import("@/storage/prismaClientConstruction")).createDbMaintenanceClient;
+    const createClient: CreatePrismaMigrationLedgerClient = params.createClient ?? (await import("@/storage/prismaClientConstruction")).createDbMaintenanceClient;
     const client = await createClient(params.provider, params.databaseUrl);
     let failed = false;
     try {

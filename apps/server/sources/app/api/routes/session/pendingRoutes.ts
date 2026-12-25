@@ -85,6 +85,7 @@ import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWork
 
 type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSchema>;
 const pendingUsageTimingSchema = z.optional(z.nullable(UsageTimingBoundsV1Schema));
+const PendingWithdrawBodySchema = z.strictObject({ reason: z.optional(SessionPendingWithdrawReasonV1Schema) });
 
 let resolvedPendingRequestedActionSchema: typeof PendingRequestedActionV1Schema | null = null;
 function getResolvedPendingRequestedActionSchema(): typeof PendingRequestedActionV1Schema {
@@ -1052,7 +1053,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             preHandler: app.authenticate,
             schema: {
                 params: z.object({ runId, sessionId: z.string(), localId: PendingLocalIdSchema }),
-                ...(withdraw ? { body: z.strictObject({ reason: z.optional(SessionPendingWithdrawReasonV1Schema) }) } : {}),
+                ...(withdraw ? { body: PendingWithdrawBodySchema } : {}),
             },
             config: {
                 rateLimit: resolveApiHotEndpointRateLimit(process.env, "session.pending"),
@@ -1062,7 +1063,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
         handler: async (request, reply) => {
             const { sessionId, localId } = request.params;
             const res = await deletePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId,
-                ...(withdraw ? { withdraw: true, withdrawReason: request.body?.reason } : {}) });
+                ...(withdraw ? { withdraw: true, withdrawReason: PendingWithdrawBodySchema.parse(request.body).reason } : {}) });
             if (!res.ok) {
                 const authenticationStatus = pendingAuthenticationStatus(res.error);
                 if (authenticationStatus) return reply.code(authenticationStatus).send({ error: res.error });

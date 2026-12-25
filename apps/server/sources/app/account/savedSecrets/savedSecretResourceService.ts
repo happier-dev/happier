@@ -1023,7 +1023,7 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
     const automationScopesResourceId = input.automationScopesResourceId;
     if (input.sharedWithTeamId === undefined && input.cursor === undefined && input.limit === undefined
         && !input.includeHostedWorkerConsents && automationScopesResourceId === undefined) {
-        return { ok: true as const, value: { resources: await listSavedSecretResourcesForAccountInTx(tx, input.actorAccountId, input.authentication) } };
+        return { ok: true as const, value: { resources: [...await listSavedSecretResourcesForAccountInTx(tx, input.actorAccountId, input.authentication)] } };
     }
     let rows: readonly StoredResourceRow[];
     let qualifiedTeamIds: ReadonlySet<string>;
