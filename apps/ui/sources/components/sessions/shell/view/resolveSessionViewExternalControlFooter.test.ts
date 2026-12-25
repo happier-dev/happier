@@ -58,7 +58,7 @@ describe('resolveSessionViewExternalControlFooter', () => {
                 machineOnline: true, runnerActive, activity: 'idle', canTakeOverDirect: true, canTakeOverPersist: true,
             } },
             externalSessionTakeover: {
-                writerSafety: 'native_prevention', takeoverInFlight: null, takeoverPreflightInFlight: false, requestTakeoverPreflight: vi.fn(),
+                takeoverInFlight: null, takeoverPreflightInFlight: false, requestTakeoverPreflight: vi.fn(),
             },
             externalSessionMaterialize: { materializeInFlight: false, requestMaterialize: vi.fn() },
             externalSessionContinueInNewSession: { available: true, inFlight: false, requestContinue: vi.fn() },
@@ -70,7 +70,7 @@ describe('resolveSessionViewExternalControlFooter', () => {
         expect(Boolean(footer?.materialize)).toBe(importOffered);
     });
 
-    it('withholds takeover preflight when the linked Machine cannot supply writer safety', () => {
+    it('offers no Take over before the linked Machine has answered', () => {
         const footer = resolveFooter({
             externalSessionLink: { machineId: 'offline-machine' },
             externalSessionRuntime: { status: null },
@@ -86,7 +86,7 @@ describe('resolveSessionViewExternalControlFooter', () => {
         expect(footer).toBeNull();
     });
 
-    it('offers Claude persisted takeover from the owner status with linked takeover unsupported', async () => {
+    it('offers Take over when only the import is available', async () => {
         const requestTakeoverPreflight = vi.fn(async () => false);
         const footer = resolveFooter({
             externalSessionLink: { machineId: 'claude-machine' },
@@ -101,7 +101,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
                 },
             },
             externalSessionTakeover: {
-                writerSafety: 'unsupported',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight,
@@ -118,7 +117,7 @@ describe('resolveSessionViewExternalControlFooter', () => {
         expect(requestTakeoverPreflight).toHaveBeenCalledOnce();
     });
 
-    it('withholds linked takeover when writer safety is unsupported and persisted takeover is unavailable', () => {
+    it('offers Take over when only going on without an import is available', () => {
         const footer = resolveFooter({
             externalSessionLink: { machineId: 'claude-machine' },
             externalSessionRuntime: {
@@ -131,7 +130,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
                 },
             },
             externalSessionTakeover: {
-                writerSafety: 'unsupported',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: vi.fn(),
@@ -139,7 +137,7 @@ describe('resolveSessionViewExternalControlFooter', () => {
             isHiddenSystemSessionSession: false,
         });
 
-        expect(footer).toBeNull();
+        expect(footer?.onRequestTakeoverPreflight).toEqual(expect.any(Function));
     });
 
     it.each([
@@ -164,9 +162,8 @@ describe('resolveSessionViewExternalControlFooter', () => {
                     agentLabel: 'Codex',
                     machineLabel: 'MacBook Pro',
                 },
-                externalSessionRuntime: { status: null },
+                externalSessionRuntime: { status: { machineOnline: true, runnerActive: false, activity: 'idle', canTakeOverDirect: true } },
                 externalSessionTakeover: {
-                    writerSafety: 'native_prevention',
                     takeoverInFlight: null,
                     takeoverPreflightInFlight: false,
                     requestTakeoverPreflight: vi.fn(),
@@ -187,9 +184,8 @@ describe('resolveSessionViewExternalControlFooter', () => {
     it('treats a missing pushed presentation as a calm unknown state', () => {
         const footer = resolveFooter({
             externalSessionLink: { machineId: 'machine-1' },
-            externalSessionRuntime: { status: null },
+            externalSessionRuntime: { status: { machineOnline: true, runnerActive: false, activity: 'idle', canTakeOverDirect: true } },
             externalSessionTakeover: {
-                writerSafety: 'native_prevention',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: vi.fn(),
@@ -403,7 +399,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
             externalSessionLink: { machineId: 'machine-1' },
             externalSessionIdentity: { agentLabel: 'Muse', machineLabel: 'NLDW4' },
             externalSessionTakeover: {
-                writerSafety: 'unsupported',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: vi.fn(),
@@ -424,7 +419,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
             hasWriteAccess: true,
             externalSessionRuntime: { status: null },
             externalSessionTakeover: {
-                writerSafety: 'unsupported',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: vi.fn(),
@@ -474,7 +468,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
                 },
             },
             externalSessionTakeover: {
-                writerSafety: 'native_prevention',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: vi.fn(),
@@ -483,37 +476,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
         });
 
         expect(footer?.activity).toBe('unknown');
-    });
-
-    it('offers one explicit takeover preflight before status is fetched when writer safety is known', async () => {
-        const requestTakeoverPreflight = vi.fn(async () => false);
-        const footer = resolveFooter({
-            externalSessionLink: {
-                machineId: 'machine-1',
-            },
-            externalSessionRuntime: {
-                status: null,
-            },
-            externalSessionTakeover: {
-                writerSafety: 'native_prevention',
-                takeoverInFlight: null,
-                takeoverPreflightInFlight: false,
-                requestTakeoverPreflight,
-            },
-            isHiddenSystemSessionSession: false,
-        });
-
-        expect(footer).toEqual(expect.objectContaining({
-            statusKnown: false,
-            machineOnline: false,
-            runnerActive: false,
-            activity: 'unknown',
-            takeoverPreflightInFlight: false,
-            onRequestTakeoverPreflight: expect.any(Function),
-        }));
-
-        await footer?.onRequestTakeoverPreflight?.();
-        expect(requestTakeoverPreflight).toHaveBeenCalledTimes(1);
     });
 
     it('keeps takeover preflight callbacks pointed at the latest request handler', async () => {
@@ -534,7 +496,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
                 },
             },
             externalSessionTakeover: {
-                writerSafety: 'native_prevention',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: firstRequestTakeoverPreflight,
@@ -556,7 +517,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
                 },
             },
             externalSessionTakeover: {
-                writerSafety: 'native_prevention',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: secondRequestTakeoverPreflight,
@@ -586,7 +546,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
                 },
             },
             externalSessionTakeover: {
-                writerSafety: 'native_prevention',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight,
@@ -619,7 +578,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
                 },
             },
             externalSessionTakeover: {
-                writerSafety: 'native_prevention',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: firstRequestTakeoverPreflight,
@@ -641,7 +599,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
                 },
             },
             externalSessionTakeover: {
-                writerSafety: 'native_prevention',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: secondRequestTakeoverPreflight,
@@ -672,7 +629,6 @@ describe('resolveSessionViewExternalControlFooter', () => {
                 },
             },
             externalSessionTakeover: {
-                writerSafety: 'native_prevention',
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: vi.fn(),

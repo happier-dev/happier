@@ -203,8 +203,7 @@ fs.appendFileSync(${JSON.stringify(nativeRecord)},JSON.stringify({pid:process.pi
                 const terminal = buildTerminalMetadataFromHostHandle(attachment.handle);
                 const baseMetadata = createTestMetadata({ flavor: 'claude', path: directory, happyHomeDir: directory, terminal, startedBy: 'terminal', machineId });
                 if (!lease.externalSessions) throw new Error('Claude transcript reader did not activate');
-                const externalSession = createAgentExternalSessionsExecutionSurface(lease.externalSessions,
-                    agent.richDefinition?.definition.surfaces?.externalSession.externalLinkedTakeover?.writerSafety ?? 'unsupported', false);
+                const externalSession = createAgentExternalSessionsExecutionSurface(lease.externalSessions);
                 if (!externalSession.resolveLinkIdentity) throw new Error('Claude linked identity producer is unavailable');
                 const linkedIdentity = await externalSession.resolveLinkIdentity({
                     source: { kind: 'claudeConfig', configDir }, remoteSessionId: nativeSessionId });

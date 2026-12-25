@@ -61,7 +61,6 @@ export type PluginExternalSessionsProviderOps = Pick<
   'validateSource' | 'listCandidates' | 'pageTranscript'
 > & Partial<Pick<
   ExternalSessionProviderOps,
-  | 'externalLinkedTakeoverWriterSafety'
   | 'externalSessionTakeoverAdmitted'
   | 'readAfterTranscript'
   | 'hydrateCandidates'

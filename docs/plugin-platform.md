@@ -11651,7 +11651,7 @@ Cursor has two conversation stores, and the plugin labels each row with its sour
   - **Unrecognised store:** a store without `composerHeaders` or `cursorDiskKV`, or with unreadable conversation JSON, fails with `format_unsupported` and token `cursor_app_store_format_unsupported` instead of an empty list. A missing `state.vscdb` (no Cursor app) lists nothing.
   - **No content search:** content search does not cover the app store.
   - **No resume:** an app conversation id is not a Cursor CLI/ACP session id, so the CLI cannot resume it.
-    - Cursor declares no takeover contribution and `writerSafety: 'unsupported'`, so the footer never offers a resume or takeover.
+    - Cursor declares no takeover contribution, so the footer never offers a resume or takeover.
     - Continuing it means a new session seeded by the existing replay owner: Import (materialize, which reads this source's `pageTranscript`/`readAfterTranscript`), then a Replay fork.
     - The footer's one-step "Continue in a new session" does both. It is generic, not Cursor-specific: `resolveSessionViewExternalControlFooter` offers it when the status is known, the outside Agent is not running and neither `canTakeOverDirect` nor `canTakeOverPersist` holds, and only while `sessionReplayEnabled` is on. `useExternalSessionContinueInNewSession` first opens the takeover sheet with only its import choice when the transcript is machine-only, and copies nothing unless the person chooses it. Then it calls the existing materialize owner, waits for the published snapshot, then opens the fork strategy modal with `autoSubmitRoute: 'replay'`, which stays the one progress/approval/failure surface.
 

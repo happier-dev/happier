@@ -1,6 +1,6 @@
 import { buildLinkedExternalSessionMetadataV1, normalizeLinkedExternalSessionMetadataV1, resolveExternalHistoryImportV1FromMetadata, readNonAuthoritativeLinkedExternalSessionV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
-import type { LinkedExternalSessionV1, RuntimeDescriptorV1, ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalSessionLinkData, PluginAgentExternalLinkedTakeoverWriterSafetyV1 } from '@happier-dev/protocol';
+import type { LinkedExternalSessionV1, RuntimeDescriptorV1, ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalSessionLinkData } from '@happier-dev/protocol';
 import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
 import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
@@ -50,8 +50,6 @@ type LoadLinkedExternalSessionDeps = Readonly<{
     source: ExternalSessionsSource;
   }>) => Promise<Readonly<{
     source: ExternalSessionsSource;
-    externalLinkedTakeoverWriterSafety:
-      PluginAgentExternalLinkedTakeoverWriterSafetyV1;
   }> | null>;
 }>;
 
@@ -104,8 +102,6 @@ export type LoadedLinkedExternalSession = Readonly<{
   source: ExternalSessionsSource;
   canonicalResolvedSourceKey?: string;
   linkData?: PluginAgentExternalSessionLinkData;
-  externalLinkedTakeoverWriterSafety?:
-    PluginAgentExternalLinkedTakeoverWriterSafetyV1;
 }>;
 
 export type ExpectedCurrentExternalSessionLinkIdentity = Readonly<{
@@ -721,12 +717,6 @@ async function loadInspectedLinkedExternalSession(
       linkGeneration: rawSession.id,
       source: canonicalized.source,
       ...(linkData === undefined ? {} : { linkData }),
-      ...(admitted
-        ? {
-            externalLinkedTakeoverWriterSafety:
-              admitted.externalLinkedTakeoverWriterSafety,
-          }
-        : {}),
     };
     const source = await resolveExpectedCurrentLinkSourceKey({
       session: loadedSession,
@@ -810,12 +800,6 @@ async function loadInspectedLinkedExternalSession(
     remoteSessionId: canonicalized.remoteSessionId,
     linkGeneration: String(direct.linkedAtMs),
     source: canonicalized.source,
-    ...(admitted
-      ? {
-          externalLinkedTakeoverWriterSafety:
-            admitted.externalLinkedTakeoverWriterSafety,
-        }
-      : {}),
     ...(direct.linkData === undefined
       ? {}
       : { linkData: direct.linkData }),

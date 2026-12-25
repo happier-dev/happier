@@ -1023,16 +1023,15 @@ authority for both linked and persisted takeover flows.
 The host only advertises takeover when the Agent's current runtime
 occurrence admitted this facet; an occurrence without it reports takeover
 unavailable (`plugin_external_agent_unavailable`) instead of advertising a
-takeover that could only fail at launch. Registering the facet does not by
-itself advertise external-linked takeover. That mode additionally requires the
-Agent manifest's
-`surfaces.externalSession.externalLinkedTakeover.writerSafety` to be
-`native_prevention`. Use `unsupported` when the native Agent cannot prove that
-another writer to the same native session is excluded. These are the only
-accepted values. Observation, quiet files, process presentation, and the
-defensive `external_writer_conflict` error are not writer-safety capability
-evidence; a future detection-based mode would require a separately approved
-contract and consumed host fence.
+takeover that could only fail at launch. Registering the facet offers both
+modes, with and without an import. When your Agent can't go on without an import,
+answer `{ ok: false, code: 'unsupported' }` from `resolveLaunch` for
+`transcriptStorage: 'direct'`; Happier then offers only the import.
+
+The manifest still requires
+`surfaces.externalSession.externalLinkedTakeover.writerSafety`
+(`unsupported` or `native_prevention`). In 0.3 development builds it no longer
+decides anything.
 
 ## Optional observation facet
 

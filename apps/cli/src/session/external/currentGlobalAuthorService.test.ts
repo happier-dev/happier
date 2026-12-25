@@ -188,16 +188,13 @@ function createCurrentOwner(
     bindAuthorService: () => authorService,
     resolveAuthorSource: vi.fn(async () => Object.freeze({
       source: Object.freeze({ kind: 'testSource' }),
-      externalLinkedTakeoverWriterSafety: 'unsupported' as const,
     })),
     admitPersistedTakeoverSource: vi.fn(async () => Object.freeze({
       source: Object.freeze({ kind: 'testSource' }),
-      externalLinkedTakeoverWriterSafety: 'unsupported' as const,
     })),
     takeoverSourceOps: Object.freeze({
       resolveCurrentSource: vi.fn(async () => Object.freeze({
         source: Object.freeze({ kind: 'testSource' }),
-        externalLinkedTakeoverWriterSafety: 'unsupported' as const,
       })),
       ensureLink: vi.fn(async () => Object.freeze({ sessionId: 'test-session' })),
       resolveAgentRoutingId: vi.fn(async () => null),
@@ -944,7 +941,6 @@ describe('current-global External Sessions takeover source resolution', () => {
         }),
       }));
       const surface: ExternalSessionExecutionSurface = Object.freeze({
-        externalLinkedTakeoverWriterSafety: 'native_prevention',
         // This synthetic runtime admitted a takeover contribution, so its
         // current-global author service may advertise takeover.
         externalSessionTakeoverAdmitted: true as const,
@@ -1076,7 +1072,6 @@ describe('current-global External Sessions takeover source resolution', () => {
       mocks.ensureExternalSessionLink.mockReset();
       mocks.loadLinkedExternalSession.mockReset();
       const surface: ExternalSessionExecutionSurface = Object.freeze({
-        externalLinkedTakeoverWriterSafety: 'native_prevention',
         validateSource: async ({ source }) => ({ ok: true as const, source }),
         listCandidates: async () => ({
           candidates: [{ remoteSessionId: 'remote-1', updatedAtMs: 1 }],

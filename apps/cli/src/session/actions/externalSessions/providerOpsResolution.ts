@@ -67,7 +67,7 @@ async function resolveExternalSessionSurfaceOpsAfterDemand(
         ? runtimeLease.bindExternalSessionsHttpPurpose?.(connectedHttpPurpose)
         : nativeHome ? runtimeLease.bindExternalSessionsNativeHome?.(nativeHome) : runtimeLease.externalSessions;
     if (!sessions) throw new ExternalSessionFollowFailureError('agent_unavailable', `Missing connected External Session reader for ${agentId}`);
-    return createAgentExternalSessionsExecutionSurface(sessions, 'unsupported', false, recordedNativeSource);
+    return createAgentExternalSessionsExecutionSurface(sessions, false, recordedNativeSource);
 }
 
 export async function resolveExternalSessionSurfaceOps(agentId: ExternalSessionsAgentId): Promise<ExternalSessionExecutionSurface> {

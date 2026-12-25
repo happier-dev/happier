@@ -63,7 +63,6 @@ describe('resolveExternalSessionSurfaceOps', () => {
     const { resolveExternalSessionSurfaceOps } = await import('./providerOpsResolution');
     const resolved = await resolveExternalSessionSurfaceOps('opencode');
     expect(resolved).not.toBe(fallbackOps);
-    expect(resolved.externalLinkedTakeoverWriterSafety).toBe('unsupported');
     expect(activateAgentRuntimeContributionOnDemandMock).toHaveBeenCalledWith(
       registry,
       'opencode',
@@ -313,7 +312,6 @@ describe('resolveExternalSessionSurfaceOps', () => {
       'link-generation-1',
     );
     expect(resolved.providerOps).not.toBe(fallbackOps);
-    expect(resolved.providerOps.externalLinkedTakeoverWriterSafety).toBe('unsupported');
     expect(resolved.resource).toEqual({
       linkGeneration: 'link-generation-1',
       occurrenceId: 'occurrence-1',

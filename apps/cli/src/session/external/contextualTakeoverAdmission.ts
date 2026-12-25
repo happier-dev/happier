@@ -1,7 +1,7 @@
 import { ExternalSessionOperationAuthorIntentV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { ExternalSessionRefSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalSessionTakeoverStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
-import type { ExternalSessionOperationAuthorIntentV1, ExternalSessionOperationReferenceV1, ExternalSessionTakeoverStartInputV1, ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalLinkedTakeoverWriterSafetyV1, PluginContributionIdentityV1 } from '@happier-dev/protocol';
+import type { ExternalSessionOperationAuthorIntentV1, ExternalSessionOperationReferenceV1, ExternalSessionTakeoverStartInputV1, ExternalSessionsAgentId, ExternalSessionsSource, PluginContributionIdentityV1 } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import {
@@ -25,15 +25,6 @@ export type ContextualExternalSessionTakeoverRequest = Readonly<{
 
 export type ContextualExternalSessionTakeoverResolution = Readonly<{
   source: ExternalSessionsSource;
-  /**
-   * Static Agent-leaf evidence for the continuing single-writer contract of an
-   * external-linked takeover (C2). It is resolved with the source because both
-   * are facts of the same current configured source, and it must be known
-   * before any link or durable Start effect: an `unsupported` Agent may never
-   * reach the admitting phase runner with a committed link behind it.
-   */
-  externalLinkedTakeoverWriterSafety:
-    PluginAgentExternalLinkedTakeoverWriterSafetyV1;
 }>;
 
 export type ContextualExternalSessionTakeoverAdapter = Readonly<{
@@ -177,18 +168,6 @@ export function createContextualExternalSessionTakeoverAdapter(
           },
         ),
       );
-      // Writer safety is a precondition of the requested storage mode, not a
-      // late phase-runner check. Resolving it here keeps an unsupported
-      // external-linked takeover from committing a canonical link and a
-      // durable operation it can never legally admit.
-      if (
-        request.targetStorageMode === 'external-linked'
-        && resolved.externalLinkedTakeoverWriterSafety !== 'native_prevention'
-      ) {
-        throw pluginFailure(
-          'plugin_external_takeover_writer_safety_unsupported',
-        );
-      }
       const linked = await runWhileNotStopped(
         options,
         async () => await sourceOps.ensureLink({

@@ -245,18 +245,17 @@ describe('ChatFooter (local control)', () => {
     });
 
     it.each([
-        ['Codex', 'native_prevention', true],
-        ['Muse', 'unsupported', false],
-        ['Muse with no Machine catalog', undefined, false],
-    ] as const)('shows the Take over action for a completed %s import only when supported', async (agentLabel, writerSafety, offered) => {
+        ['Codex', { canTakeOverDirect: true, canTakeOverPersist: false }, true],
+        ['Muse', { canTakeOverDirect: false, canTakeOverPersist: false }, false],
+        ['Muse before its Machine answered', null, false],
+    ] as const)('shows the Take over action for a completed %s import only when its Machine offers it', async (agentLabel, takeover, offered) => {
         const input = {
             takeoverRequired: true,
             externalSessionLink: { machineId: 'machine-1' },
             externalSessionIdentity: { agentLabel, machineLabel: 'Dev machine' },
             externalSessionRuntimePresentation: null,
-            externalSessionRuntime: { status: null },
+            externalSessionRuntime: { status: takeover && { machineOnline: true, runnerActive: false, activity: 'idle', ...takeover } },
             externalSessionTakeover: {
-                writerSafety,
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,
                 requestTakeoverPreflight: vi.fn(),

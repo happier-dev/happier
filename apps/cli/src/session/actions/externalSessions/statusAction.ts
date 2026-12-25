@@ -16,9 +16,6 @@ import {
     isExternalTakeoverLaunchAvailable,
     resolveExternalTakeoverLaunchPlan,
 } from '@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions';
-import {
-    resolveExternalLinkedTakeoverWriterSafety,
-} from '@/api/session/external/takeover/resolveExternalLinkedTakeoverWriterSafety';
 import { validateExternalMachineSource } from '@/api/session/external/security/validateExternalMachineSource';
 import { readStoredCredentials } from '@/persistence';
 
@@ -151,15 +148,13 @@ export async function executeExternalSessionStatusGetAction(
     let canTakeOverDirect = false;
     if (linked?.sessionPath && mayBeTakenOver) {
         try {
-            if (await resolveExternalLinkedTakeoverWriterSafety(linked.agentId) === 'native_prevention') {
-                const plan = await resolveExternalTakeoverLaunchPlan({
-                    linked,
-                    sessionId: parsed.data.sessionId,
-                    targetDirectory: linked.sessionPath,
-                    transcriptStorage: 'direct',
-                });
-                canTakeOverDirect = plan.ok;
-            }
+            const plan = await resolveExternalTakeoverLaunchPlan({
+                linked,
+                sessionId: parsed.data.sessionId,
+                targetDirectory: linked.sessionPath,
+                transcriptStorage: 'direct',
+            });
+            canTakeOverDirect = plan.ok;
         } catch {
             canTakeOverDirect = false;
         }

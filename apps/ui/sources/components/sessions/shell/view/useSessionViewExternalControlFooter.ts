@@ -154,7 +154,7 @@ export function useSessionViewExternalControlFooter(
     externalSessionLink && materializeNeeded ? [externalSessionLink.machineId] : [],
     params.sessionAccountLifetime,
   );
-  const { writerSafety: takeoverWriterSafety, materializeAvailable, nativeImportTargets } = useExternalSessionAgentCapabilities({
+  const { materializeAvailable, nativeImportTargets } = useExternalSessionAgentCapabilities({
     link: externalSessionLink,
     serverId: externalServerId,
     sourceMachineOnline: sourcePresence?.reachability === 'reachable',
@@ -204,7 +204,6 @@ export function useSessionViewExternalControlFooter(
             : null,
         },
         externalSessionTakeover: {
-          writerSafety: takeoverWriterSafety,
           takeoverInFlight: externalSessionTakeover.takeoverInFlight,
           takeoverPreflightInFlight:
             externalSessionTakeover.takeoverPreflightInFlight,
@@ -249,7 +248,6 @@ export function useSessionViewExternalControlFooter(
       requestExternalSessionTakeoverPreflight,
       session.active,
       takeoverRequired,
-      takeoverWriterSafety,
     ],
   );
 }

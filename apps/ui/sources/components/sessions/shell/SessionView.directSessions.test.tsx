@@ -4927,16 +4927,15 @@ describe('SessionView (direct sessions)', () => {
     }
   });
 
-  it('withholds the direct Session footer when its Machine catalog has no writer safety', async () => {
+  it('offers the takeover without an import that its Machine allows', async () => {
     machineDirectSessionStatusGetSpy.mockResolvedValue({ ok: true, machineOnline: true, runnerActive: false,
       activity: 'running', canTakeOverDirect: true, canTakeOverPersist: false, canForceStop: false });
     await renderSessionViewAndSettle();
 
     const latestChatListProps = sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0];
-    // Without writer safety only a persisted takeover may be offered; the Machine refuses it here, so the row
-    // would only repeat the header's Agent and Machine.
     expect(machineDirectSessionStatusGetSpy).toHaveBeenCalled();
-    expect(latestChatListProps?.externalControl).toBeNull();
+    expect(latestChatListProps?.externalControl).toMatchObject({ canTakeOverDirect: true, canTakeOverPersist: false,
+      onRequestTakeoverPreflight: expect.any(Function) });
     expect(machineDirectSessionTakeoverSpy).not.toHaveBeenCalled();
   });
 

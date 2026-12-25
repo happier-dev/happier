@@ -2,7 +2,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { ExternalSessionsAgentIdSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalSessionTakeoverTargetDirectoryV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import type { ExternalSessionsSource, PluginAgentExternalLinkedTakeoverWriterSafetyV1, PluginSourceCustodyV1 } from '@happier-dev/protocol';
+import type { ExternalSessionsSource, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { configuredExternalSessionSettingsRevision, subscribeConfiguredExternalSessionSettings, type ConfiguredExternalSessionSettings } from './configuredSourceSettings';
 
@@ -89,8 +89,6 @@ export type CurrentGlobalExternalSessionsTakeoverSourceOps = ContextualExternalS
 
 export type PersistedTakeoverSourceAdmission = Readonly<{
   source: ExternalSessionsSource;
-  externalLinkedTakeoverWriterSafety:
-    PluginAgentExternalLinkedTakeoverWriterSafetyV1;
 }>;
 
 export type CurrentGlobalExternalSessionsAuthorService =
@@ -440,12 +438,6 @@ function readProviderOps(runtime: CurrentAgentRuntime | null) {
     readAfterTranscript: surface.readAfterTranscript,
     ...(surface.resolveLinkIdentity
       ? { resolveLinkIdentity: surface.resolveLinkIdentity }
-      : {}),
-    ...(surface.externalLinkedTakeoverWriterSafety
-      ? {
-          externalLinkedTakeoverWriterSafety:
-            surface.externalLinkedTakeoverWriterSafety,
-        }
       : {}),
     ...(surface.externalSessionTakeoverAdmitted
       ? {

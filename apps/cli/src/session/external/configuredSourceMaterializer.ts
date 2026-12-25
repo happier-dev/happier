@@ -906,8 +906,6 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
         }
       },
       validatedAtAdmission: true as const,
-      externalLinkedTakeoverWriterSafety: ops?.externalLinkedTakeoverWriterSafety
-        ?? 'unsupported',
       externalSessionTakeoverAdmitted:
         ops?.externalSessionTakeoverAdmitted === true,
       supportsFollow: declaresExplicitTerminalFollow({
@@ -1000,8 +998,7 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
    * The one per-candidate takeover capability projection. Every advertised
    * storage mode requires this generation's admitted takeover authority: the
    * Agent's own `externalSessionTakeover` contribution (its launch resolution
-   * is what runs after durable admission), plus, for external-linked, the
-   * declared native writer-safety contract on top.
+   * is what runs after durable admission).
    */
   const takeoverStorageModes = (
     contextualTakeover: ContextualExternalSessionTakeoverAdapter | undefined,
@@ -1014,15 +1011,7 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
     const takeoverLaunchAdmitted = sources.some((source) => (
       forAgent(source) && source.externalSessionTakeoverAdmitted === true
     ));
-    if (!takeoverLaunchAdmitted) return Object.freeze([]);
-    const supportsExternalLinked = sources.some((source) => (
-      forAgent(source)
-      && source.externalLinkedTakeoverWriterSafety === 'native_prevention'
-    ));
-    return Object.freeze([
-      ...(supportsExternalLinked ? ['external-linked' as const] : []),
-      'persisted' as const,
-    ]);
+    return Object.freeze(takeoverLaunchAdmitted ? ['external-linked' as const, 'persisted' as const] : []);
   };
 
   const bindAuthorService = (
@@ -1449,8 +1438,6 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
     assertNotStopped();
     return Object.freeze({
       source: identity.source,
-      externalLinkedTakeoverWriterSafety:
-        ops.externalLinkedTakeoverWriterSafety ?? 'unsupported',
     });
   };
   const admitPersistedTakeoverSource = async (input: Readonly<{
@@ -1479,13 +1466,7 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
     );
     if (!entry || !preservesExternalSessionSourceIdentity(entry.source, target.source)) return null;
     qualifySourceAccount(entry.accountScopeKey, input.accountScopeKey);
-    const declaration = params.agents.find((agent) => agent.id === agentId.data)
-      ?.richDefinition?.definition.surfaces?.externalSession;
-    return Object.freeze({
-      source: target.source,
-      externalLinkedTakeoverWriterSafety:
-        declaration?.externalLinkedTakeover?.writerSafety ?? 'unsupported',
-    });
+    return Object.freeze({ source: target.source });
   };
   const compositionPort: ExternalSessionsCompositionPort = Object.freeze({
     resolveSourceIdentity: async (input: CompositionResolveIdentityInput) => await domain.compositionPort.resolveSourceIdentity(input),

@@ -18,7 +18,6 @@ const mocks = vi.hoisted(() => ({
     listSessionMarkers: vi.fn(),
     loadLinkedExternalSession: vi.fn(),
     readCredentials: vi.fn(),
-    resolveExternalLinkedTakeoverWriterSafety: vi.fn(),
     resolveSource: vi.fn(),
     resolveLinkedIdentity: vi.fn(),
     isExternalTakeoverLaunchAvailable: vi.fn(),
@@ -45,10 +44,6 @@ vi.mock('@/api/session/external/takeover/loadLinkedExternalSession', () => ({
 vi.mock('@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions')>(),
     isExternalTakeoverLaunchAvailable: mocks.isExternalTakeoverLaunchAvailable,
-}));
-vi.mock('@/api/session/external/takeover/resolveExternalLinkedTakeoverWriterSafety', () => ({
-    resolveExternalLinkedTakeoverWriterSafety:
-        mocks.resolveExternalLinkedTakeoverWriterSafety,
 }));
 vi.mock('@/plugins/runtime/reload/runtimeLease', () => ({
     acquireAuthoritativePluginRuntimeRegistryLease: mocks.acquireRuntimeRegistryLease,
@@ -239,9 +234,6 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
             },
         });
         mocks.isExternalTakeoverLaunchAvailable.mockResolvedValue(true);
-        mocks.resolveExternalLinkedTakeoverWriterSafety.mockResolvedValue(
-            'native_prevention',
-        );
         mocks.resolveLinkedIdentity.mockResolvedValue({
             ok: true,
             value: {
@@ -395,7 +387,6 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         expect(owner.reconcileStatusLink).not.toHaveBeenCalled();
         expect(mocks.listSessionMarkers).not.toHaveBeenCalled();
         expect(mocks.isExternalTakeoverLaunchAvailable).not.toHaveBeenCalled();
-        expect(mocks.resolveExternalLinkedTakeoverWriterSafety).not.toHaveBeenCalled();
     });
 
     it('fails closed before status or takeover effects when the persisted source is no longer configured', async () => {
@@ -424,7 +415,6 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         expect(mocks.resolveSource).not.toHaveBeenCalled();
         expect(mocks.listSessionMarkers).not.toHaveBeenCalled();
         expect(mocks.isExternalTakeoverLaunchAvailable).not.toHaveBeenCalled();
-        expect(mocks.resolveExternalLinkedTakeoverWriterSafety).not.toHaveBeenCalled();
     });
 
     it('offers takeover for an unknown marker without trusting its PID', async () => {
@@ -590,53 +580,6 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         }
     });
 
-    it('does not advertise external-linked takeover without writer safety while keeping persisted takeover independently truthful', async () => {
-        setVerifiedStoppedOwnerMarker();
-        mocks.resolveExternalLinkedTakeoverWriterSafety.mockResolvedValue(
-            'unsupported',
-        );
-        const { context } = actionContext(snapshot('unknown'));
-
-        const response = await executeExternalSessionStatusGetAction(
-            request,
-            context as never,
-        );
-
-        expect(
-            mocks.resolveExternalLinkedTakeoverWriterSafety,
-        ).toHaveBeenCalledWith('opencode');
-        expect(response).toMatchObject({
-            ok: true,
-            runnerActive: false,
-            canTakeOverDirect: false,
-            canTakeOverPersist: true,
-            canForceStop: false,
-            trustedPid: null,
-        });
-    });
-
-    it('fails direct takeover availability closed when writer-safety resolution fails', async () => {
-        setVerifiedStoppedOwnerMarker();
-        mocks.resolveExternalLinkedTakeoverWriterSafety.mockRejectedValue(
-            new Error('projection unavailable'),
-        );
-        const { context } = actionContext(snapshot('unknown'));
-
-        const response = await executeExternalSessionStatusGetAction(
-            request,
-            context as never,
-        );
-
-        expect(response).toMatchObject({
-            ok: true,
-            runnerActive: false,
-            canTakeOverDirect: false,
-            canTakeOverPersist: true,
-            canForceStop: false,
-            trustedPid: null,
-        });
-    });
-
     it.each(failClosedPersistedTakeoverServerSnapshots)(
         'keeps persisted takeover unavailable for %s without changing direct takeover',
         async (
@@ -731,8 +674,9 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         status,
         activity,
     ) => {
-        // Only the observation reads the registry here, not a launch plan.
-        mocks.resolveExternalLinkedTakeoverWriterSafety.mockResolvedValue('unsupported');
+        // Without a folder no launch plan is asked for, so only the observation reads the registry here.
+        const loaded = await mocks.loadLinkedExternalSession();
+        mocks.loadLinkedExternalSession.mockResolvedValueOnce({ ...loaded, session: { ...loaded.session, sessionPath: null } });
         const owner = actionContext(snapshot(status));
 
         const response = await executeExternalSessionStatusGetAction(
@@ -828,6 +772,7 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
             ...loaded,
             session: {
                 ...loaded.session,
+                sessionPath: null,
                 metadata: {
                     externalSessionV1: {
                         ...loaded.session.metadata.externalSessionV1,
@@ -842,7 +787,6 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
                 },
             },
         });
-        mocks.resolveExternalLinkedTakeoverWriterSafety.mockResolvedValue('unsupported');
         const owner = actionContext(snapshot('working'));
 
         const response = await executeExternalSessionStatusGetAction(

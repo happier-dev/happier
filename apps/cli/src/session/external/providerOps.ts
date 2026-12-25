@@ -2,7 +2,6 @@ import type {
   ExternalSessionCandidateV1,
   ExternalSessionsSource,
   ExternalSessionTranscriptRawMessageV1,
-  PluginAgentExternalLinkedTakeoverWriterSafetyV1,
   PluginAgentExternalSessionLinkData,
   RuntimeDescriptorV1,
 } from '@happier-dev/protocol';
@@ -94,11 +93,6 @@ export type ExternalSessionProviderOps = Readonly<{
   localHistory?: ExternalSessionLocalHistoryOperations;
   /** Positive source-declaration evidence; missing is unsupported. */
   contentSearch?: boolean;
-  /**
-   * Static Agent-leaf evidence for continuing single-writer safety after an
-   * external-linked takeover. Absence always degrades to unsupported.
-   */
-  externalLinkedTakeoverWriterSafety?: PluginAgentExternalLinkedTakeoverWriterSafetyV1;
   /**
    * Whether the Agent's current runtime generation admitted an External
    * Session takeover contribution (`externalSessionTakeover`). Both takeover

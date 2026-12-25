@@ -461,13 +461,6 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
     const retainedExternalSessionProviderOps:
         ExternalSessionExecutionSurface =
             Object.freeze({
-                get externalLinkedTakeoverWriterSafety() {
-                    return (claimed?.agentContribution
-                        ?? bootstrapAgentContribution).richDefinition?.definition
-                        .surfaces?.externalSession
-                        .externalLinkedTakeover?.writerSafety
-                        ?? 'unsupported';
-                },
                 async validateSource(params) {
                     return await requireRetainedExternalSessionProviderOps()
                         .validateSource!(params);
@@ -1025,10 +1018,6 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
     // composition and the daemon-forwarded provider requests of an already
     // admitted private follow read this single surface, so no second
     // decision-maker can answer for the same Session.
-    const retainedExternalLinkedTakeoverWriterSafety =
-        verifiedAgentContribution.richDefinition?.definition
-            .surfaces?.externalSession.externalLinkedTakeover?.writerSafety
-        ?? 'unsupported';
     let retainedExternalSessionSurfacePromise:
         Promise<ExternalSessionExecutionSurface | null> | null = null;
     const resolveRetainedExternalSessionSurface = async () => {
@@ -1069,7 +1058,6 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             signal,
                         }),
                 }),
-                retainedExternalLinkedTakeoverWriterSafety,
             );
         })();
         return await retainedExternalSessionSurfacePromise;
@@ -1098,8 +1086,6 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
     };
     const retainedExternalSessionProviderOps:
         ExternalSessionExecutionSurface = Object.freeze({
-            externalLinkedTakeoverWriterSafety:
-                retainedExternalLinkedTakeoverWriterSafety,
             async validateSource(request) {
                 return await (
                     await requireRetainedExternalSessionSurface('validateSource')

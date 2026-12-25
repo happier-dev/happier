@@ -831,7 +831,7 @@ describe('configured external-session source materializer', () => {
         // not grant that separate capability to the accounting consumer.
         follow: { status: 'unavailable' },
         accounting: { status: 'resolved', ref: expectedRef, source: expectedSource },
-        takeover: { source: { ...expectedSource, sessionFile }, externalLinkedTakeoverWriterSafety: 'unsupported' },
+        takeover: { source: { ...expectedSource, sessionFile } },
       });
       expect(await resolveAt(rootB)).toMatchObject({
         follow: { status: 'unavailable' }, accounting: { status: 'unavailable' }, takeover: null,
@@ -2019,7 +2019,6 @@ describe('configured external-session source materializer', () => {
         home: 'user',
         conversationId: 'takeover-current',
       },
-      externalLinkedTakeoverWriterSafety: 'unsupported',
     });
     expect(listCandidates).not.toHaveBeenCalled();
   });
@@ -2237,7 +2236,6 @@ describe('configured external-session source materializer', () => {
       revision: 1,
     }));
     const ops: ExternalSessionProviderOps = {
-      externalLinkedTakeoverWriterSafety: 'native_prevention',
       externalSessionTakeoverAdmitted: true,
       validateSource: async ({ source }) => ({ ok: true, source }),
       listCandidates: async () => ({
@@ -2300,12 +2298,10 @@ describe('configured external-session source materializer', () => {
       operationId: 'external-takeover:operation-1',
       revision: 1,
     }));
-    // External Sessions sources list normally and even declare native
-    // external-linked writer safety, but this Agent leaf never registered an
+    // External Sessions sources list normally, but this Agent leaf never registered an
     // `externalSessionTakeover` contribution (the Antigravity shape): its
     // takeover launch would always fail after durable admission.
     const ops: ExternalSessionProviderOps = {
-      externalLinkedTakeoverWriterSafety: 'native_prevention',
       validateSource: async ({ source }) => ({ ok: true, source }),
       listCandidates: async () => ({
         candidates: [{ remoteSessionId: 'remote-1', updatedAtMs: 1 }],
@@ -2427,7 +2423,6 @@ describe('configured external-session source materializer', () => {
       revision: 1,
     }));
     const ops: ExternalSessionProviderOps = {
-      externalLinkedTakeoverWriterSafety: 'native_prevention',
       validateSource: async ({ source }) => ({ ok: true, source }),
       listCandidates: async () => ({
         candidates: [{ remoteSessionId: ref.remoteSessionId, updatedAtMs: 1 }],
@@ -4229,11 +4224,11 @@ describe('configured external-session source materializer', () => {
       releaseNativeRead.resolve();
 
       expect([...(await settledA), ...(await settledNext)]).toEqual([
-        { status: 'fulfilled', value: { source: { kind: 'codexHome', home: 'user', homePath: '/account-a' }, externalLinkedTakeoverWriterSafety: 'unsupported' } },
+        { status: 'fulfilled', value: { source: { kind: 'codexHome', home: 'user', homePath: '/account-a' } } },
         path === 'persisted'
           ? { status: 'fulfilled', value: null }
           : { status: 'rejected', reason: expect.objectContaining({ code: 'plugin_external_sources_unavailable' }) },
-        { status: 'fulfilled', value: { source: { kind: 'codexHome', home: 'user', homePath: '/account-b' }, externalLinkedTakeoverWriterSafety: 'unsupported' } },
+        { status: 'fulfilled', value: { source: { kind: 'codexHome', home: 'user', homePath: '/account-b' } } },
       ]);
     } finally {
       releaseNativeRead.resolve();
@@ -4417,7 +4412,6 @@ describe('configured external-session source materializer', () => {
         source: { kind: 'codexHome', home: 'user' },
       })).resolves.toEqual({
         source: { kind: 'codexHome', home: 'user' },
-        externalLinkedTakeoverWriterSafety: 'unsupported',
       });
       expect(lifecycle.sourceRefusals).toEqual([]);
       const listed = await lifecycle.authorService.list({ agentId: 'codex' });

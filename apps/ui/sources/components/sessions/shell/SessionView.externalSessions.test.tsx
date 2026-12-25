@@ -146,7 +146,6 @@ const machineProjectionReplies = new Map<string, PluginProjectionV2>();
 function externalSessionAgentProjection(
   agentId: string,
   sourceKind: string,
-  writerSafety: 'native_prevention' | 'unsupported',
 ): PluginProjectionV2 {
   const identity = { pluginId: `happier.agent.${agentId}`, localId: agentId };
   return PluginProjectionV2Schema.parse({
@@ -162,7 +161,6 @@ function externalSessionAgentProjection(
         schema: { fields: [{ kind: 'literal', name: 'kind', value: sourceKind }] },
         key: { segments: [{ kind: 'literal', value: sourceKind }] },
       }],
-      writerSafety,
     } } },
   });
 }
@@ -1299,7 +1297,7 @@ describe('SessionView (direct sessions)', () => {
   it('reads the linked Machine once for the external control footer and exposes one explicit takeover preflight', async () => {
     daemonMergedProjectionState.current = {
       phase: 'ready',
-      inputs: { pluginProjectionById: {}, pluginProjectionV2: externalSessionAgentProjection('codex', 'codexHome', 'native_prevention') },
+      inputs: { pluginProjectionById: {}, pluginProjectionV2: externalSessionAgentProjection('codex', 'codexHome') },
     };
     await renderSessionView();
 
@@ -1350,9 +1348,9 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it.each([
-    ['codex', { kind: 'codexHome', home: 'user' }, 'native_prevention', true],
-    ['muse', { kind: 'museNative', museHome: null }, 'unsupported', false],
-  ] as const)('reads the linked Machine catalog for a completed %s import with the routed Account', async (agentId, source, writerSafety, offered) => {
+    ['codex', { kind: 'codexHome', home: 'user' }, true],
+    ['muse', { kind: 'museNative', museHome: null }, false],
+  ] as const)('reads the linked Machine catalog for a completed %s import with the routed Account', async (agentId, source, offered) => {
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const { SessionViewerDestinationScope, useSessionDestinationAccountBinding } = await import('@/components/sessions/viewer/SessionViewerDestinationScope');
     const { clearDaemonMergedProjectionCacheForTests, readDaemonMergedProjectionSummary } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
@@ -1361,7 +1359,7 @@ describe('SessionView (direct sessions)', () => {
     daemonMergedProjectionState.useTransport = true;
 
     const linkedMachineId = 'linked-machine';
-    // Only the row's own Machine answers; without writer safety it refuses both takeovers.
+    // Only the row's own Machine answers.
     machineExternalSessionStatusGetSpy.mockResolvedValue({ ok: true, machineOnline: true, runnerActive: false,
       activity: 'idle', canTakeOverDirect: offered, canTakeOverPersist: offered, canForceStop: false });
     const serverId = canonicalDraftScope.serverId;
@@ -1373,10 +1371,8 @@ describe('SessionView (direct sessions)', () => {
     session.transcriptShareable = true;
     session.metadata.flavor = agentId;
     session.metadata.externalSessionV1 = { ...session.metadata.externalSessionV1, machineId: linkedMachineId, agentId, source };
-    machineProjectionReplies.set(linkedMachineId, externalSessionAgentProjection(agentId, source.kind, writerSafety));
-    machineProjectionReplies.set('machine-1', externalSessionAgentProjection(
-      agentId, source.kind, writerSafety === 'unsupported' ? 'native_prevention' : 'unsupported',
-    ));
+    machineProjectionReplies.set(linkedMachineId, externalSessionAgentProjection(agentId, source.kind));
+    machineProjectionReplies.set('machine-1', externalSessionAgentProjection(agentId, source.kind));
 
     // The route has already bound its Account when the shell mounts. A new credential
     // resolution never answers, so only a read on the admitted Account can fill the footer.
@@ -1405,7 +1401,7 @@ describe('SessionView (direct sessions)', () => {
 
     await waitForHomeGovernance(() => {
       const footer = findWarningActionBannerProps('session-chatFooter-externalControl');
-      // Without writer safety the row never offers Take over; it leads to a new Session instead.
+      // Without a takeover the row leads to a new Session instead.
       expect(footer).toBeDefined();
       expect(footer?.actionTestID === 'session-chatFooter-takeOverDirect').toBe(offered);
       expect(readDaemonMergedProjectionSummary({ machineId: linkedMachineId, serverId }).current).toBe(true);
@@ -1416,7 +1412,7 @@ describe('SessionView (direct sessions)', () => {
   it('keeps the external control footer reference stable across unrelated shell renders', async () => {
     daemonMergedProjectionState.current = {
       phase: 'ready',
-      inputs: { pluginProjectionById: {}, pluginProjectionV2: externalSessionAgentProjection('codex', 'codexHome', 'native_prevention') },
+      inputs: { pluginProjectionById: {}, pluginProjectionV2: externalSessionAgentProjection('codex', 'codexHome') },
     };
     let forceShellRender: (() => void) | null = null;
     function ShellRenderHarness() {
@@ -3568,7 +3564,7 @@ describe('SessionView (direct sessions)', () => {
     session.transcriptShareable = true;
     daemonMergedProjectionState.current = {
       phase: 'ready',
-      inputs: { pluginProjectionById: {}, pluginProjectionV2: externalSessionAgentProjection('codex', 'codexHome', 'native_prevention') },
+      inputs: { pluginProjectionById: {}, pluginProjectionV2: externalSessionAgentProjection('codex', 'codexHome') },
     };
     machineExternalSessionStatusGetSpy.mockResolvedValue({
       ok: true,

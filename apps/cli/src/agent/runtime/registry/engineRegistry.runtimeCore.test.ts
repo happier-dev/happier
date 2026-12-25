@@ -2500,7 +2500,6 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
         // its own Session: the immutable generation that admitted it. Nothing
         // the daemon's current generation exposes may reach this composition.
         const retainedExternalSessionProviderOps = {
-            externalLinkedTakeoverWriterSafety: 'unsupported' as const,
             validateSource: vi.fn(),
             listCandidates: vi.fn(),
             resolveLinkIdentity: vi.fn(),
@@ -2593,7 +2592,6 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
             lastResult: null,
         });
         const retainedExternalSessionProviderOps = {
-            externalLinkedTakeoverWriterSafety: 'unsupported' as const,
             validateSource: vi.fn(),
             listCandidates: vi.fn(),
             resolveLinkIdentity: vi.fn(),

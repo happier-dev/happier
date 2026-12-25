@@ -1,4 +1,3 @@
-import type { PluginAgentExternalLinkedTakeoverWriterSafetyV1 } from '@happier-dev/protocol/plugins/backendDefinitionV1';
 
 import { externalSessionNeedsNewSession } from '@/components/sessions/model/useExternalSessionContinueInNewSession';
 import type { ChatFooterExternalControlState } from '@/components/sessions/transcript/ChatFooter';
@@ -46,7 +45,6 @@ type Input = Readonly<{
         }> | null;
     }>;
     externalSessionTakeover: Readonly<{
-        writerSafety?: PluginAgentExternalLinkedTakeoverWriterSafetyV1;
         takeoverInFlight: 'direct' | 'persisted' | null;
         takeoverPreflightInFlight: boolean;
         requestTakeoverPreflight: () => void | Promise<void | boolean>;
@@ -155,7 +153,7 @@ export function resolveSessionViewExternalControlFooter(input: Input): SessionVi
         takeoverInFlight: input.externalSessionTakeover.takeoverInFlight,
         onRequestTakeoverPreflight:
             input.takeoverRequired
-            && (status?.canTakeOverPersist === true || input.externalSessionTakeover.writerSafety === 'native_prevention')
+            && status != null
             && input.externalSessionOperationBlocksNewOperation !== true
                 ? createTakeoverPreflightCallback(input)
                 : undefined,

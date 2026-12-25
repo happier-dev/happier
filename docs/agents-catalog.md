@@ -3518,7 +3518,7 @@ These rows describe registered source capabilities, not a promise that the Agent
 | Codex | Supported | `watch_file_changes` | Persisted takeover is supported. Linked takeover is supported only when the session is loaded in Codex's shared app-server daemon; Happier attaches through the official daemon proxy. | Supported |
 | OpenCode | Supported | `observe_resource` | Supported | Not registered |
 | Oh My Pi | Supported | `reconcile_only`; no live follow | Supported | Not registered |
-| Pi | Supported | `reconcile_only`; no live follow | Supported for persisted takeover; linked takeover remains unavailable because writer safety is `unsupported` | Not registered |
+| Pi | Supported | `reconcile_only`; no live follow | Supported | Not registered |
 | Antigravity CLI | Supported | `watch_file_changes` over CLI print transcripts | Not registered | Not registered |
 
 Auggie, Cursor, and Copilot also register External Sessions source operations in

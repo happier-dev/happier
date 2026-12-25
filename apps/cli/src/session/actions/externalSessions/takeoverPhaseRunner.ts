@@ -5,7 +5,7 @@ import { ExternalSessionOperationCancelInputV1Schema, ExternalSessionOperationRe
 import { canCancelExternalSessionOperationV1, isRetryableExternalLinkedAdmissionAcknowledgementReconciliationV1, isRetryableExternalLinkedTakeoverFailureV1, projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { resolveExternalHistoryImportV1FromMetadata, readNonAuthoritativeLinkedExternalSessionV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import type { PluginAgentExternalLinkedTakeoverWriterSafetyV1, ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1, ExternalSessionDestructiveQuiescenceResultV1, ExternalSessionsAgentId } from '@happier-dev/protocol';
+import type { ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1, ExternalSessionDestructiveQuiescenceResultV1, ExternalSessionsAgentId } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -156,8 +156,6 @@ export type PreparedExternalSessionExternalLinkedTakeoverSource = Readonly<{
   occurrenceId: string;
   quiescenceIdentity: string;
   takeoverRefusal: ExternalSessionTakeoverRefusal | null;
-  externalLinkedTakeoverWriterSafety:
-    PluginAgentExternalLinkedTakeoverWriterSafetyV1;
 }>;
 
 type ExternalLinkedTakeoverPhaseRunnerDependencies = Readonly<{
@@ -307,8 +305,6 @@ export async function loadCurrentExternalSessionExternalLinkedTakeoverSource(
       processIdentity: quiescence.protocolResult?.processIdentity ?? null,
     }),
     takeoverRefusal: readExternalSessionTakeoverRefusal(quiescence),
-    externalLinkedTakeoverWriterSafety:
-      linked.externalLinkedTakeoverWriterSafety ?? 'unsupported',
   };
 }
 
@@ -623,14 +619,6 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         'External-linked takeover source is unavailable.',
       );
     }
-    if (
-      prepared.externalLinkedTakeoverWriterSafety !== 'native_prevention'
-    ) {
-      return operationFailure(
-        'not_allowed',
-        'External-linked takeover is unsupported for this Agent writer-safety contract.',
-      );
-    }
     if (record.phase === 'finalizing') {
       return operationFailure(
         'not_allowed',
@@ -749,16 +737,11 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
       }
       const afterSuspensionSourceChanged = afterSuspension.occurrenceId !== prepared.occurrenceId
         || afterSuspension.quiescenceIdentity !== prepared.quiescenceIdentity;
-      if (
-        afterSuspensionSourceChanged
-        || afterSuspension.externalLinkedTakeoverWriterSafety !== 'native_prevention'
-      ) {
+      if (afterSuspensionSourceChanged) {
         return await failPreSpawn(
           active,
-          afterSuspensionSourceChanged ? 'source_changed' : 'source_unavailable',
-          afterSuspensionSourceChanged
-            ? 'External-linked takeover source changed during follow suspension.'
-            : 'External-linked takeover could not verify source writer safety.',
+          'source_changed',
+          'External-linked takeover source changed during follow suspension.',
           active.phase as 'quiescing' | 'admitting' | 'spawning',
           admission,
         );
@@ -820,16 +803,11 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         || beforeSpawn.quiescenceIdentity
           !== afterSuspension.quiescenceIdentity
         || resolved.value.origin.occurrenceId !== beforeSpawn.occurrenceId;
-      if (
-        beforeSpawnSourceChanged
-        || beforeSpawn.externalLinkedTakeoverWriterSafety !== 'native_prevention'
-      ) {
+      if (beforeSpawnSourceChanged) {
         return await failPreSpawn(
           active,
-          beforeSpawnSourceChanged ? 'source_changed' : 'source_unavailable',
-          beforeSpawnSourceChanged
-            ? 'External-linked takeover source changed before runtime launch.'
-            : 'External-linked takeover could not verify source writer safety.',
+          'source_changed',
+          'External-linked takeover source changed before runtime launch.',
           phaseForAdmissionFailure(active),
           admission,
         );

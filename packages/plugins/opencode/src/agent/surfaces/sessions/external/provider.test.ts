@@ -46,6 +46,20 @@ describe('retained OpenCode external-session takeover leaf', () => {
     });
   });
 
+  it('offers no takeover without an import', async () => {
+    await expect(openCodeExternalSessionTakeoverContribution.resolveLaunch({
+      signal: new AbortController().signal,
+      deadlineAtMs: Date.now() + 1_000,
+      maxSerializedBytes: 262_144,
+      linkedSessionId: 'linked-1',
+      transcriptStorage: 'direct',
+      remoteSessionId: 'session-1',
+      source: { kind: 'opencodeServer', managedEndpoint: true, directory: '/workspace' },
+      linkData: {},
+      targetDirectory: '/workspace',
+    })).resolves.toMatchObject({ ok: false, code: 'unsupported' });
+  });
+
   it('rejects a non-OpenCode source before returning a launch plan', async () => {
     await expect(openCodeExternalSessionTakeoverContribution.resolveLaunch({
       signal: new AbortController().signal,

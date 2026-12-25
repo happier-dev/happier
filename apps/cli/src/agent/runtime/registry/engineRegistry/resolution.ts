@@ -75,9 +75,6 @@ async function resolveRegisteredAgentAuxiliarySurfaces(
         ExternalSessionExecutionSurface | null | undefined,
 ) {
     const surfaces = createEmptyBackendExecutionSurfaces();
-    const writerSafety = agent.richDefinition?.definition
-        .surfaces?.externalSession.externalLinkedTakeover?.writerSafety
-        ?? 'unsupported';
     if (
         runnerRetainedExternalSession
         && declaresAgentExternalSessionSurface(agent)
@@ -94,10 +91,7 @@ async function resolveRegisteredAgentAuxiliarySurfaces(
         await import('../agentExternalSessionsExecutionSurface');
     return {
         ...surfaces,
-        externalSession: createSurface(
-            engineEntry.externalSessions,
-            writerSafety,
-        ),
+        externalSession: createSurface(engineEntry.externalSessions),
     };
 }
 

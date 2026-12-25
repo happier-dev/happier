@@ -38,7 +38,7 @@ describe('native producer → wire → conversation row data', () => {
                     contributionQualifiedId: 'happier.codex/agents/codex', sourceCustody: { kind: 'development', registeredRootId: 'fixture' } },
                 isCurrent: () => true, retirementSignal: new AbortController().signal,
                 createInvocationExec: async () => createUnavailablePluginServices().exec,
-            }), 'unsupported');
+            }));
             const listed = ExternalSessionsCandidatesListResponseSchema.parse({ ok: true,
                 ...await surface.listCandidates({ source, limit: 50, searchTerm: 'silver meadow', searchTarget: 'content' }),
             });
@@ -104,7 +104,7 @@ describe('native producer → wire → conversation row data', () => {
                 isCurrent: () => true, retirementSignal: new AbortController().signal,
                 createInvocationExec: async () => createUnavailablePluginServices().exec,
             });
-            const surface = createAgentExternalSessionsExecutionSurface(contribution, 'unsupported');
+            const surface = createAgentExternalSessionsExecutionSurface(contribution);
             const page = await surface.listCandidates({ source, limit: 50, searchTerm: 'silver meadow', searchTarget: 'content' });
             const wire = ExternalSessionsCandidatesListResponseSchema.parse({ ok: true, ...page });
             expect(wire.ok).toBe(true);
@@ -183,7 +183,7 @@ describe('native producer → wire → conversation row data', () => {
                     contributionQualifiedId: 'happier.claude/agents/claude', sourceCustody: { kind: 'development', registeredRootId: 'fixture' } },
                 isCurrent: () => true, retirementSignal: new AbortController().signal,
                 createInvocationExec: async () => createUnavailablePluginServices().exec,
-            }), 'unsupported');
+            }));
             const page = await surface.listCandidates({ source, limit: 5, searchTerm: 'private deployment key', searchTarget: 'content' });
             expect(page.candidates).toHaveLength(1);
             expect(page.candidates[0]?.match?.snippet).toContain('private deployment key');

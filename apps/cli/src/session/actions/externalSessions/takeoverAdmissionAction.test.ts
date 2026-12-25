@@ -629,7 +629,6 @@ describe('external-session persisted takeover admission action', () => {
           occurrenceId: 'plugin-occurrence-1',
           quiescenceIdentity: 'verified-source-and-process',
           takeoverRefusal: null,
-          externalLinkedTakeoverWriterSafety: 'native_prevention',
         }),
         nowMs: () => 20,
       });
@@ -706,14 +705,12 @@ describe('external-session persisted takeover admission action', () => {
         occurrenceId: 'plugin-occurrence-1',
         quiescenceIdentity: 'verified-source-and-process',
         takeoverRefusal: null,
-        externalLinkedTakeoverWriterSafety: 'native_prevention',
       })
       .mockResolvedValueOnce({
-        linked,
+        linked: { ...(linked as object), linkGeneration: 'another-link' },
         occurrenceId: 'plugin-occurrence-1',
         quiescenceIdentity: 'verified-source-and-process',
         takeoverRefusal: null,
-        externalLinkedTakeoverWriterSafety: 'unsupported',
       });
     const sendHistoricalCommand = vi.fn();
     try {

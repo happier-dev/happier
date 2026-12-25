@@ -2639,10 +2639,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 resolveAgentRuntime(agentId) {
                     const lease = agentRuntimesByAgentId.get(agentId);
                     if (!lease?.externalSessions || !lease.sourceCustody || !lease.isCurrent()) return null;
-                    const agent = agents.find((candidate) => candidate.id === agentId);
-                    const writerSafety = agent?.richDefinition?.definition
-                        .surfaces?.externalSession.externalLinkedTakeover?.writerSafety
-                        ?? 'unsupported';
                     return Object.freeze({
                         occurrenceId: lease.occurrenceId,
                         sourceCustody: lease.sourceCustody,
@@ -2650,7 +2646,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         isCurrent: lease.isCurrent,
                         surface: createAgentExternalSessionsExecutionSurface(
                             lease.externalSessions,
-                            writerSafety,
                             // Both takeover storage modes resolve their
                             // post-admission launch through this exact
                             // generation's takeover contribution, so the

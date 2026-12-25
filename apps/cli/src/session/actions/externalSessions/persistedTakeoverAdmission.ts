@@ -605,8 +605,7 @@ function assertExternalLinkedCurrentAuthority(
   const seq = readNonnegativeInteger(raw, 'seq');
   if (current.takeoverRefusal) throw externalSessionTakeoverRefusalError(current.takeoverRefusal);
   if (
-    current.externalLinkedTakeoverWriterSafety !== 'native_prevention'
-    || current.linked.machineId !== record.request.source.machineId
+    current.linked.machineId !== record.request.source.machineId
     || current.linked.remoteSessionId !== record.request.source.remoteSessionId
     || current.linked.linkGeneration !== record.request.source.linkGeneration
     || publisherPrecondition.machineId !== record.request.source.machineId

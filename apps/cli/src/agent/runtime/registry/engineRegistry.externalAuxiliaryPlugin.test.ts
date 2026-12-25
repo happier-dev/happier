@@ -537,7 +537,6 @@ describe('non-bundled auxiliary-only Agent contribution', () => {
             expect(externalSession).not.toBeNull();
             expect(Object.keys(externalSession ?? {}).sort()).toEqual([
                 'canonicalizeLinkedSession',
-                'externalLinkedTakeoverWriterSafety',
                 'listCandidates',
                 'pageTranscript',
                 'readAfterTranscript',

@@ -15366,13 +15366,11 @@ This corrects private result retention without changing safe Event evidence, the
 metadata-only finite-command carrier, wire epoch, or persisted envelope format.
 
 The unreleased 0.3 Machine Agent catalog's closed V2 `externalSessions`
-projection carries optional `writerSafety` from the Agent manifest. The linked
-Session footer offers takeover preflight only with a current `native_prevention`
-declaration. An unavailable catalog or an older projection without the field
-leaves the footer descriptive without offering takeover.
-Under the unpublished development direct cut, load the matching daemon and UI
-together because earlier strict readers reject the new field. This uses the
-existing wire epoch and changes no persisted data or takeover admission.
+projection carries optional `writerSafety` from the Agent manifest. Nothing reads
+it any more: whether a linked Session can be taken over without an import comes
+from the Agent's own launch plan, through the Machine's status answer
+(`canTakeOverDirect`). The manifest field stays accepted until built plugins no
+longer carry it.
 
 Unreleased 0.3 Triage descriptors add optional `accountDataInstance`, reusing the
 existing source-instance draft and UUID schemas within a closed declaration.

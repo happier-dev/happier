@@ -21,7 +21,6 @@ const importingFooter = resolveSessionViewExternalControlFooter({
     hasWriteAccess: true,
     externalSessionRuntime: { status: null },
     externalSessionTakeover: {
-        writerSafety: 'unsupported',
         takeoverInFlight: null,
         takeoverPreflightInFlight: false,
         requestTakeoverPreflight: vi.fn(),

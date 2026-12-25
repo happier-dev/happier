@@ -30,7 +30,6 @@ export function useExternalSessionAgentCapabilities(params: Readonly<{
         });
     }, [declaration, link, machineCatalog, params.sourceMachineOnline]);
     return {
-        writerSafety: declaration?.writerSafety,
         nativeImportTargets,
         materializeAvailable: params.sourceMachineOnline && link !== null
             && supportsProjectedExternalSessionTranscript(declaration, link.source),
