@@ -452,10 +452,10 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
             }
             return await run(input);
         },
-        async runScmCheckpointPhase(request) {
+        async runScmCheckpointPhase(request, onCaptured) {
             const run = currentOperations.runScmCheckpointPhase;
             if (runtimeClosed || !run) return repositoryCheckpointPhaseUnavailable();
-            return await run(request);
+            return await run(request, onCaptured);
         },
         openedWithoutConnectedServices: () => !runtimeClosed && (currentOperations.openedWithoutConnectedServices?.() ?? false),
         isProviderNativeCommand: (prompt) => currentOperations.isProviderNativeCommand?.(prompt) ?? false,

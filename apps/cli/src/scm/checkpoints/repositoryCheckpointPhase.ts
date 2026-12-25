@@ -10,6 +10,7 @@ export type { RepositoryCheckpointPhaseRequest, RepositoryCheckpointPhaseResult,
 export async function runRepositoryCheckpointPhaseHere(request: RepositoryCheckpointPhaseRequest, options: Readonly<{
     scmCommandRunner?: ScmCommandRunner;
     signal?: AbortSignal;
+    onCaptured?: () => void;
 }> = {}): Promise<RepositoryCheckpointPhaseResult> {
     const context: GitCheckpointBackendContext = {
         cwd: request.repository.cwd,
@@ -21,6 +22,7 @@ export async function runRepositoryCheckpointPhaseHere(request: RepositoryCheckp
     };
     const captured = await gitCheckpointAdapter.capture({ context, checkpointRef: request.checkpointRef });
     const capturedAtMs = performance.timeOrigin + performance.now();
+    options.onCaptured?.();
     if (!captured.success || !request.diff) return { captured, capturedAtMs };
     const diff = await gitCheckpointAdapter.diff({
         context, baseRef: request.diff.baseRef, finalRef: request.checkpointRef, baseRefSource: request.diff.baseRefSource,
@@ -38,10 +40,11 @@ export async function runRepositoryCheckpointPhaseHere(request: RepositoryCheckp
 export function runRepositoryCheckpointPhase(request: RepositoryCheckpointPhaseRequest, ports: Readonly<{
     host?: RepositoryCheckpointPhaseRunner;
     scmCommandRunner?: ScmCommandRunner;
+    onCaptured?: () => void;
 }>): Promise<RepositoryCheckpointPhaseResult> {
     return ports.host && currentWorkspaceSource().kind !== 'target'
-        ? ports.host(request)
-        : runRepositoryCheckpointPhaseHere(request, { scmCommandRunner: ports.scmCommandRunner });
+        ? ports.host(request, ports.onCaptured)
+        : runRepositoryCheckpointPhaseHere(request, { scmCommandRunner: ports.scmCommandRunner, onCaptured: ports.onCaptured });
 }
 
 /** The phase result when the host could not run it; no Git outcome exists. */

@@ -1840,11 +1840,11 @@ export function createNativeAgentSessionOperations(
             }
             return await directFacets.scmCommandRunner(input);
         },
-        async runScmCheckpointPhase(request) {
+        async runScmCheckpointPhase(request, onCaptured) {
             if (activeControlUnavailable() || !directFacets.scmCommandRunner) return repositoryCheckpointPhaseUnavailable();
             // A runner-hosted Session sends the whole phase to the daemon; a daemon-hosted one runs it here.
             return await runRepositoryCheckpointPhase(request, { host: directFacets.scmCheckpointPhaseRunner,
-                scmCommandRunner: directFacets.scmCommandRunner });
+                scmCommandRunner: directFacets.scmCommandRunner, onCaptured });
         },
         ...(directFacets.managedProviderRunServices ? { managedProviderRunServices: directFacets.managedProviderRunServices } : {}),
         ...(directFacets.prepareRunTeamCredentialProviderBinding

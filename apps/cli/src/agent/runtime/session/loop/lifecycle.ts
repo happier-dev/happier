@@ -455,7 +455,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     source: toolNormalizationSource,
     scmCommandRunner: input => hookRuntimeForCallbacks.runScmCommand?.(input)
       ?? Promise.resolve({ success: false, stdout: '', stderr: 'scm_exec_unavailable', exitCode: -1 }),
-    scmCheckpointPhaseRunner: request => hookRuntimeForCallbacks.runScmCheckpointPhase?.(request)
+    scmCheckpointPhaseRunner: (request, onCaptured) => hookRuntimeForCallbacks.runScmCheckpointPhase?.(request, onCaptured)
       ?? Promise.resolve(repositoryCheckpointPhaseUnavailable()),
   });
   const checkpointLifecycle = configuredCheckpointLifecycle ?? repositoryCheckpointLifecycle;

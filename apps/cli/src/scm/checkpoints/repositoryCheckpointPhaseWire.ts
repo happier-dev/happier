@@ -38,7 +38,11 @@ export type RepositoryCheckpointPhaseResult = Readonly<{
     diff?: RepositoryCheckpointDiffResult;
 }>;
 
-export type RepositoryCheckpointPhaseRunner = (request: RepositoryCheckpointPhaseRequest) => Promise<RepositoryCheckpointPhaseResult>;
+/** Local runners can report capture completion before computing the diff. */
+export type RepositoryCheckpointPhaseRunner = (
+    request: RepositoryCheckpointPhaseRequest,
+    onCaptured?: () => void,
+) => Promise<RepositoryCheckpointPhaseResult>;
 
 const ShaSchema = z.string().check(z.minLength(1));
 const RefSchema = lazyZodSchema(() => z.strictObject({

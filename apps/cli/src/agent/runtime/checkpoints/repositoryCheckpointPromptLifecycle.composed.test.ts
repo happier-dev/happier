@@ -38,7 +38,7 @@ import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
  */
 const checkpointBoundaryHooks = vi.hoisted(() => ({
     beforeFinalCapture: null as null | (() => void),
-    beforeDiff: null as null | (() => void),
+    beforeDiff: null as null | (() => Promise<void>),
     beforeAlias: null as null | (() => Promise<void>),
 }));
 
@@ -59,7 +59,7 @@ vi.mock('@/scm/checkpoints/gitCheckpointAdapter', async (importOriginal) => {
                 return await actual.gitCheckpointAdapter.capture(request);
             },
             async diff(request: Parameters<typeof actual.gitCheckpointAdapter.diff>[0]) {
-                checkpointBoundaryHooks.beforeDiff?.();
+                await checkpointBoundaryHooks.beforeDiff?.();
                 return await actual.gitCheckpointAdapter.diff(request);
             },
         },
@@ -663,32 +663,64 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
         }
     });
 
-    it('keeps the captured attribution when a peer interval begins only after the final capture', async () => {
+    it.each([
+        { startPeerDuring: 'the first turn', scope: 'shared_worktree', overlap: 'observed' },
+        { startPeerDuring: 'diff', scope: 'no_happier_checkpoint_overlap_observed', overlap: 'not_observed' },
+    ] as const)('publishes both Sessions’ Changed Files when a peer starts during $startPeerDuring', async ({
+        startPeerDuring, scope, overlap,
+    }) => {
         const repoRoot = await createGitRepo();
+        const attributionRegistry = createWorktreeAttributionRegistry();
+        const first = createMessageCapturingSession('first');
+        const peer = createMessageCapturingSession('peer');
+        const lifecycles = [first, peer].map(({ session }) => createRepositoryCheckpointPromptLifecycle({
+            session, runtimeDirectory: repoRoot, provider: 'codex',
+            source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            attributionRegistry,
+        }));
+        const [firstLifecycle, peerLifecycle] = lifecycles;
+        const diffStarted = createDeferred<void>();
+        const releaseDiff = createDeferred<void>();
+        let finishing: Promise<void> | undefined;
         try {
-            const { session, messages } = createMessageCapturingSession('session-capture-after');
-            const attributionRegistry = createWorktreeAttributionRegistry();
-            const lifecycle = createRepositoryCheckpointPromptLifecycle({
-                session,
-                runtimeDirectory: repoRoot,
-                provider: 'codex',
-                source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                attributionRegistry,
-            });
-
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1' });
-            await lifecycle.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
-            await writeFile(join(repoRoot, 'tracked.txt'), 'changed\n', 'utf8');
-            checkpointBoundaryHooks.beforeDiff = () => {
-                attributionRegistry.begin({ repoRoot, intervalId: 'session-peer:message-9' });
+            await firstLifecycle.onBeforePromptDispatch?.({ messageId: 'first' });
+            await firstLifecycle.onTurnStarted?.({ messageId: 'first', turnId: 'first' });
+            const startPeer = async () => {
+                await peerLifecycle.onBeforePromptDispatch?.({ messageId: 'peer' });
+                await peerLifecycle.onTurnStarted?.({ messageId: 'peer', turnId: 'peer' });
             };
-            await lifecycle.onTurnFinal?.({ messageId: 'message-1', turnId: 'turn-1', status: 'completed' });
+            if (startPeerDuring === 'the first turn') await startPeer();
+            await writeFile(join(repoRoot, 'tracked.txt'), 'first edit\n');
+            checkpointBoundaryHooks.beforeDiff = async () => {
+                checkpointBoundaryHooks.beforeDiff = null;
+                diffStarted.resolve(undefined);
+                await releaseDiff.promise;
+            };
+            finishing = firstLifecycle.onTurnFinal?.({ messageId: 'first', turnId: 'first', status: 'completed' });
+            await Promise.race([diffStarted.promise, finishing]);
+            if (startPeerDuring === 'diff') await startPeer();
+            await writeFile(join(repoRoot, 'tracked.txt'), 'peer edit\n');
+            await peerLifecycle.onTurnFinal?.({ messageId: 'peer', turnId: 'peer', status: 'completed' });
+            releaseDiff.resolve(undefined);
+            await finishing;
 
-            expect(readCheckpointMeta(messages)).toMatchObject({
-                contentConfidence: 'exact',
-                attributionScope: 'no_happier_checkpoint_overlap_observed',
-            });
+            for (const [{ session, messages }, expectedEdit] of [[first, 'first edit'], [peer, 'peer edit']] as const) {
+                expect(readCheckpointMeta(messages)).toMatchObject({ contentConfidence: 'exact', attributionScope: scope });
+                const tool = messages.find(message => message.type === 'tool-call');
+                if (!tool || !('input' in tool)) throw new Error('Expected published Changed Files input');
+                const turns = deriveTurnChangeSetsFromMessages([{
+                    kind: 'tool-call', id: session.sessionId, localId: null, createdAt: 1, children: [],
+                    tool: { name: 'Diff', state: 'completed', input: tool.input, createdAt: 1, startedAt: 1,
+                        completedAt: 1, description: null, result: { status: 'completed' } },
+                }]);
+                const changedFiles = mergeTurnChangeSets({ sessionId: session.sessionId, turns });
+                expect(changedFiles.files).toMatchObject([{ filePath: 'tracked.txt', checkpointOverlap: overlap }]);
+                expect(turns[0]?.files[0]?.unifiedDiff).toContain(`+${expectedEdit}`);
+            }
         } finally {
+            releaseDiff.resolve(undefined);
+            await finishing;
+            for (const lifecycle of lifecycles) await lifecycle.onSessionEnd?.();
             await rm(repoRoot, { recursive: true, force: true });
         }
     });

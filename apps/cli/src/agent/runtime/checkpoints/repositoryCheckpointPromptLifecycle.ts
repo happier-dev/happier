@@ -214,11 +214,15 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
     };
     prepareContext();
 
-    const runCheckpointPhase = (context: GitCheckpointBackendContext, request: Omit<RepositoryCheckpointPhaseRequest, 'repository'>): Promise<RepositoryCheckpointPhaseResult> => {
+    const runCheckpointPhase = (
+        context: GitCheckpointBackendContext,
+        request: Omit<RepositoryCheckpointPhaseRequest, 'repository'>,
+        onCaptured?: () => void,
+    ): Promise<RepositoryCheckpointPhaseResult> => {
         const phase: RepositoryCheckpointPhaseRequest = { ...request, repository: { cwd: context.cwd, projectKey: context.projectKey,
             rootPath: context.detection.rootPath ?? context.cwd,
             ...(context.checkpointGitPaths ? { checkpointGitPaths: context.checkpointGitPaths } : {}) } };
-        return runRepositoryCheckpointPhase(phase, { host: params.scmCheckpointPhaseRunner, scmCommandRunner: params.scmCommandRunner });
+        return runRepositoryCheckpointPhase(phase, { host: params.scmCheckpointPhaseRunner, scmCommandRunner: params.scmCommandRunner, onCaptured });
     };
 
     function endAttributionInterval(binding: ActiveCheckpointBinding): void {
@@ -455,7 +459,8 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                 // One phase: the final capture and, with a base, its diff (known commits, no ref re-reads).
                 const phase = await runCheckpointPhase(binding.context, { checkpointRef: refs.turnFinal,
                     ...(baseRef && baseRefSource !== 'unavailable' ? { diff: { baseRef, baseRefSource,
-                        ...(binding.messageStartCommitSha ? { baseCommitSha: binding.messageStartCommitSha } : {}) } } : {}) });
+                        ...(binding.messageStartCommitSha ? { baseCommitSha: binding.messageStartCommitSha } : {}) } } : {}) },
+                    () => snapshotAttributionScope(binding));
                 const finalized = phase.captured;
                 const attributionScope = snapshotAttributionScope(binding, phase.capturedAtMs);
                 const receiptsAfterFinal = appendReceipts(binding.receipts, finalized.receipts);
