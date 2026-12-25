@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { Ajv } from 'ajv';
 import { z } from 'zod/mini';
 
-import { actionInputValidationFailure, projectActionInputIssues } from './actionInputValidation.js';
+import { actionInputValidationFailure, projectActionInputIssues, projectActionInputJsonSchemaIssues } from './actionInputValidation.js';
 import { SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1 } from '../../sessions/board/actions.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { BotFaceSetInputSchema } from '../../sessions/identity/sessionBotFaceV1.js';
@@ -153,6 +154,20 @@ describe('Action input validation diagnostics', () => {
       expect(issues).toContainEqual({ code: 'invalid_type', path: ['revision'], message: 'Expected number', expected: 'number' });
       expect(JSON.stringify(issues)).not.toContain('private-revision');
     }
+  });
+
+  it('names an unknown field, but never a key that cannot be a field name', () => {
+    const parsed = z.strictObject({ title: z.optional(z.string()) }).safeParse({ tilte: 'private-input', due_date: 'private-input',
+      'private-unknown-key': 1, sk4f9a2b: 1, ['x'.repeat(41)]: 1 });
+    if (parsed.success) throw new Error('Expected the unknown fields to be refused');
+    expect(projectActionInputIssues(parsed.error))
+      .toEqual([{ code: 'unrecognized_keys', path: [], message: 'Unrecognized input fields: tilte, due_date' }]);
+
+    const validate = new Ajv().compile({ type: 'object', properties: { title: {} }, additionalProperties: false });
+    const input = { tilte: 'private-input' };
+    expect(validate(input)).toBe(false);
+    expect(projectActionInputJsonSchemaIssues(validate as never, input))
+      .toEqual([{ code: 'additionalProperties', path: [], message: 'Unrecognized input fields: tilte' }]);
   });
 
   it('keeps repair facts without rejected values, unknown-key lists or input-bearing custom prose', () => {

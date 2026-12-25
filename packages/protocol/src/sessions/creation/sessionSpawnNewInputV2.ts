@@ -20,6 +20,7 @@ export { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/crea
 export type { SessionAuthoringCheckoutCreationDraftV1 } from '../authoring/creationFieldsV1.js';
 import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE, resolveSessionSpawnCreationKeyV1, SessionCreationKeyV1Schema } from './sessionCreationIdentityV1.js';
 import { LaunchProfileRevisionV1Schema } from '../../profiles/launchProfileRevisionV1.js';
+import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
 import { SessionSpawnSourceContextV1Schema } from './sessionSpawnSourceContextV1.js';
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
 import { SessionRecordAssociationKeyV1Schema } from '../listing/recordHistory.js';
@@ -148,11 +149,11 @@ function refineDiscussionParticipantSpawn(input: {
 }, context: z.core.ParsePayload): void {
   if (input.discussionParticipant === undefined) return;
   for (const key of ['initialInput', 'sourceContext'] as const) {
-    if (input[key] !== undefined) context.issues.push({ code: 'custom', path: [key],
-      message: 'A Discussion participant is prepared without starting a turn', input: context.value, continue: true });
+    if (input[key] !== undefined) context.issues.push({ code: 'custom',
+      ...actionInputRefinementMessage('A Discussion participant is prepared without starting a turn', [key]), input: context.value, continue: true });
   }
-  if ((input.initialTriggers?.length ?? 0) > 0) context.issues.push({ code: 'custom', path: ['initialTriggers'],
-    message: 'A Discussion participant is prepared without starting a trigger', input: context.value, continue: true });
+  if ((input.initialTriggers?.length ?? 0) > 0) context.issues.push({ code: 'custom',
+    ...actionInputRefinementMessage('A Discussion participant is prepared without starting a trigger', ['initialTriggers']), input: context.value, continue: true });
 }
 
 function refineSessionPlacementSpawn(input: {
@@ -164,15 +165,15 @@ function refineSessionPlacementSpawn(input: {
   const placement = input.sessionPlacement;
   if (placement?.kind === 'machine' && input.executionTarget
     && (placement.target.serverId !== input.executionTarget.serverId || placement.target.machineId !== input.executionTarget.machineId)) {
-    context.addIssue({ code: 'custom', path: ['sessionPlacement'], message: 'Session placement must match its execution target' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Session placement must match its execution target', ['sessionPlacement']) });
   }
   if (placement?.kind === 'managed' && input.managedCreation === undefined) {
-    context.addIssue({ code: 'custom', path: ['sessionPlacement'], message: 'Managed placement requires this Session managed creation' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Managed placement requires this Session managed creation', ['sessionPlacement']) });
   }
   if (placement?.kind === 'in_place' && (input.managedCreation !== undefined || input.managedTargetPlacement !== undefined
     || input.executionTarget && (placement.workspace.serverId !== input.executionTarget.serverId
       || placement.workspace.controller.machineId !== input.executionTarget.machineId))) {
-    context.addIssue({ code: 'custom', path: ['sessionPlacement'], message: 'In-place placement requires its Project controller and no competing managed target' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('In-place placement requires its Project controller and no competing managed target', ['sessionPlacement']) });
   }
 }
 
@@ -187,22 +188,22 @@ function refineCloudSessionPlacement(
 ): void {
   if (!selection) return;
   if (input.directory && input.directory.kind !== 'managed' && (selection.kind !== 'environment' || selection.selection !== undefined)) {
-    context.addIssue({ code: 'custom', path: ['directory'], message: 'Cloud Sessions require a managed directory' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Cloud Sessions require a managed directory', ['directory']) });
   }
   if (input.checkoutCreationDraft != null) {
-    context.addIssue({ code: 'custom', path: ['checkoutCreationDraft'], message: 'Cloud Sessions use an existing checkout only as repository context' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Cloud Sessions use an existing checkout only as repository context', ['checkoutCreationDraft']) });
   }
   const placement = input.sessionPlacement;
   if (!placement || placement.kind === 'in_place' || placement.projectFiles?.kind !== 'none' || placement.projectFilesSource) {
-    context.addIssue({ code: 'custom', path: ['sessionPlacement'], message: 'Cloud Sessions require a controller with no Project file transfer' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Cloud Sessions require a controller with no Project file transfer (projectFiles: { "kind": "none" })', ['sessionPlacement']) });
   }
   const sandbox = input.managedTargetPlacement;
   if (sandbox && ((sandbox.projectFiles && sandbox.projectFiles.kind !== 'none')
     || sandbox.projectFilesSource || sandbox.projectFilesSourceWorkspace)) {
-    context.addIssue({ code: 'custom', path: ['managedTargetPlacement'], message: 'Cloud Sessions cannot transfer Project files to a sandbox' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Cloud Sessions cannot transfer Project files to a sandbox', ['managedTargetPlacement']) });
   }
   if (input.sourceContext !== undefined) {
-    context.addIssue({ code: 'custom', path: ['sourceContext'], message: 'Cloud configuration already selects the vendor source' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Cloud configuration already selects the vendor source', ['sourceContext']) });
   }
 }
 
@@ -221,7 +222,7 @@ function refineCloudSessionFirstInput(
   context: z.core.$RefinementCtx,
 ): void {
   if (!first?.text?.trim() || first.attachments || first.structuredInput || first.reviewComments) {
-    context.addIssue({ code: 'custom', path: ['initialInput'], message: 'Cloud Sessions require a first text message in the same Action' });
+    context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Cloud Sessions require a first text message in the same Action', ['initialInput']) });
   }
 }
 
@@ -294,7 +295,7 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
   }).check(z.superRefine((input, context) => {
     if (!readAgentSessionCloudLaunchV1(input.configuration)) {
-      context.addIssue({ code: 'custom', path: ['configuration'], message: 'Home execution requires a Cloud Agent selection' });
+      context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Home execution requires a Cloud Agent selection', ['configuration']) });
     }
     refineCloudSessionFirstInput(applyFirstMessageTitle(input).initialInput, context);
   }));

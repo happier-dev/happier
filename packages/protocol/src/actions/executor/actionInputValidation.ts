@@ -47,6 +47,12 @@ export function actionInputRefinementMessage(message: string, path?: (string | n
   return { message, path, params: { [safeRefinementMessage]: message } };
 }
 
+/** A submitted key can itself be a secret, so only one that reads like a field name is repeated. */
+function describeUnrecognizedFields(keys: readonly unknown[]): string {
+  const names = keys.filter(key => typeof key === 'string' && key.length <= 40 && /^[A-Za-z]+(?:_[A-Za-z]+)*$/u.test(key));
+  return names.length ? `Unrecognized input fields: ${names.join(', ')}` : 'Unrecognized input fields';
+}
+
 /** Use schema-authored repair messages and defaults that omit the submitted input. */
 function projectIssueMessage(issue: core.$ZodIssue): string {
   if (issue.code === 'custom' && issue.params) {
@@ -54,7 +60,7 @@ function projectIssueMessage(issue: core.$ZodIssue): string {
     if (typeof message === 'string') return message;
   }
   if (issue.code === 'invalid_type') return `Expected ${issue.expected}`;
-  if (issue.code === 'unrecognized_keys') return 'Unrecognized input fields';
+  if (issue.code === 'unrecognized_keys') return describeUnrecognizedFields(issue.keys);
   const formatted = formatSchemaIssue({ ...issue, input: undefined });
   return typeof formatted === 'string' ? formatted : formatted?.message ?? 'Invalid input';
 }
@@ -102,7 +108,7 @@ function projectIssue(issue: core.$ZodIssue, parentPath: readonly (string | numb
   }, ...(issue.code === 'invalid_union' ? projectUnionBranches(issue.errors, path) : [])];
 }
 
-/** Never echo rejected values, unknown-key lists, or unverified custom issue prose. */
+/** Never echo rejected values, unknown keys that do not read like a field name, or unverified custom issue prose. */
 export function actionInputValidationFailure(error: core.$ZodError): ReturnType<typeof actionInputIssueFailure> {
   return actionInputIssueFailure(...projectActionInputIssues(error));
 }
@@ -148,11 +154,11 @@ export function projectActionInputJsonSchemaIssues(
       : error.keyword === 'const' && isJsonPrimitive(allowedValue) ? [allowedValue] : undefined;
     const expected = error.keyword === 'type' && typeof error.params.type === 'string' ? error.params.type
       : error.keyword === 'required' ? 'nonoptional' : undefined;
-    // AJV prose and additionalProperty can carry rejected content; use only the declared repair facts.
+    // AJV prose can carry rejected content; use only the declared repair facts.
     const message = error.keyword === 'required' ? 'Required input field'
       : expected ? `Expected ${expected}`
         : acceptedValues?.length ? `Expected one of ${acceptedValues.map(value => JSON.stringify(value)).join(', ')}`
-          : error.keyword === 'additionalProperties' ? 'Unrecognized input fields'
+          : error.keyword === 'additionalProperties' ? describeUnrecognizedFields([error.params.additionalProperty])
             : readAuthoredStringConstraintMessage(schema, error) ?? 'Invalid input';
     return { code: error.keyword, path, message,
       ...(expected === undefined ? {} : { expected }),

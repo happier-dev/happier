@@ -154,6 +154,26 @@ it('preserves invitation token guidance at actions invoke dispatch', async () =>
   expect(output.join('')).not.toContain(token);
 });
 
+it.each([
+  ['the missing placement of a cloud start', { configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+    permissionIntent: { value: null, updatedAtMs: 0 }, options: {}, providerEnvironment: {} } },
+    'sessionPlacement: Cloud Sessions require a controller with no Project file transfer (projectFiles: { "kind": "none" })'],
+  ['a misspelled field', { sesionPlacement: { kind: 'private-value' } }, 'Unrecognized input fields: sesionPlacement'],
+])('says at actions invoke dispatch what is wrong with %s', async (_name, input, message) => {
+  const output: string[] = [];
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+    output.push(String(chunk));
+    const callback = args.find(argument => typeof argument === 'function');
+    if (typeof callback === 'function') callback();
+    return true;
+  });
+  await handleActionsCommand(['invoke', 'session.spawn_new', '--input-json', JSON.stringify({
+    creationKey: 'cloud-start', executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } }, initialInput: { text: 'Start' }, ...input }), '--json']);
+  expect(JSON.parse(output.join(''))).toMatchObject({ ok: false, error: { message: expect.stringContaining(message) } });
+  expect(output.join('')).not.toContain('private-value');
+});
+
 it('returns the app route when a noninteractive CLI reopens an Agent command secret request', async () => {
   let approval: ApprovalRequest | null = null;
   const executor = createActionExecutor({
