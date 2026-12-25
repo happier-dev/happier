@@ -16400,6 +16400,8 @@ settingsSession: {
       conversationMode: "Tryb rozmowy",
       conversationModeSubtitle:
         "Bezpośrednio do sesji lub agent głosowy z jawnym commitem",
+      transcriptDelivery: "Po zatrzymaniu mikrofonu",
+      transcriptDeliveryComposer: "Wstaw do pola wiadomości",
       conversation: {
         mode: {
           voiceAgentSubtitle:

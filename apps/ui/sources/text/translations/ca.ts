@@ -15735,6 +15735,8 @@ settingsSession: {
             },
             conversationMode: 'Mode de conversa',
             conversationModeSubtitle: 'Directe a la sessió o mediador amb commit explícit',
+            transcriptDelivery: 'En aturar el micròfon',
+            transcriptDeliveryComposer: 'Insereix al camp de missatge',
             conversation: {
                 mode: {
                     voiceAgentSubtitle: 'Fes servir l’agent de veu (commit explícit, control d’eines).',

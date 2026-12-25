@@ -95,7 +95,7 @@ const ADVANCED_AGENT_SETTINGS = [
 
 const AGENT_SETTINGS = [...ENGINE_SETTINGS, SETTINGS.customAgent, SETTINGS.permissionIntent, SETTINGS.verbosity,
   ...ADVANCED_AGENT_SETTINGS] as const;
-const THINK_SETTINGS = [SETTINGS.conversationMode, ...AGENT_SETTINGS, SETTINGS.greeting] as const;
+const THINK_SETTINGS = [SETTINGS.conversationMode, SETTINGS.transcriptDelivery, ...AGENT_SETTINGS, SETTINGS.greeting] as const;
 
 type Stage = 'hear' | 'think' | 'speak';
 
@@ -312,6 +312,24 @@ function VoiceThinkForm(props: Readonly<{
         {/* A Voice agent runs on the one Voice machine: Runs on shares Talk to's row (lab v12); The session hides it. */}
         {agentMode ? <VoiceExecutionMachineInlineField setting={SETTINGS.executionMachine} /> : null}
       </HappierFieldRow>
+      {cfg.conversationMode === 'direct_session' ? (
+        <SettingAnchor setting={SETTINGS.transcriptDelivery}>
+          <SegmentedChoiceItem
+            title={t(SETTINGS.transcriptDelivery.titleKey)}
+            testIDPrefix="settings.voice.local.transcriptDelivery"
+            value={cfg.transcriptDelivery}
+            onChange={(next) => {
+              const nextVoice = updateVoiceLocalConversationSetting(voice, 'transcriptDelivery', next);
+              if (nextVoice) props.setVoice(nextVoice);
+            }}
+            options={[
+              { id: 'send', label: t('common.send') },
+              { id: 'composer', label: t('settingsVoice.local.transcriptDeliveryComposer') },
+            ]}
+          />
+        </SettingAnchor>
+      ) : searchPrerequisite({ settings: [SETTINGS.transcriptDelivery], reason: t('settingsVoice.pages.search.select', {
+        choice: t('settingsVoice.pages.conversations.talkToSession'), control: t('settingsVoice.pages.conversations.talkToTitle') }) })}
       {/* The fix lives in Features, so the prerequisite is a destination row: its value, then the way there. */}
       {voiceAgentAvailability === 'policy_disabled' ? <Item
         testID="settings.voice.local.turnOnVoiceAgent"

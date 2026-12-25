@@ -9,6 +9,8 @@ import { presentVoiceUsageLimitMessage } from '@/voice/runtime/machine/voiceMach
 import { classifyVoiceMachineError, createVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { resolveServerIdForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { type Settings } from '@/sync/domains/settings/settings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, type RpcErrorCarrier } from '@/sync/runtime/rpcErrors';
@@ -1152,6 +1154,34 @@ async function surfaceLocalVoiceTurnFailure(
   });
 }
 
+/**
+ * The person chose the composer: the words join the Session's draft for them to send, and no reply follows.
+ * A hands-free call listens on; any other call ends.
+ */
+async function deliverTranscriptToComposer(
+  admission: LocalVoiceCaptureAdmission,
+  captureAttempt: LocalVoiceCaptureAttempt,
+  text: string,
+  rearm?: () => Promise<boolean>,
+): Promise<boolean> {
+  const { config } = resolveLocalVoiceAdapterSettings(captureAttempt.settings);
+  if (config.conversationMode !== 'direct_session' || config.transcriptDelivery !== 'composer') return false;
+  const sessionId = captureAttempt.controlSessionId;
+  try {
+    const { appendSessionDraftText } = await import('@/components/sessions/composer/sessionDraftAppendAction');
+    await appendSessionDraftText({
+      sessionId,
+      serverId: resolveServerIdForSessionIdFromLocalState(storage.getState(), sessionId) ?? getActiveServerSnapshot().serverId,
+      text,
+    });
+  } catch (error) {
+    await surfaceLocalVoiceTurnFailure(sessionId, error, admission, captureAttempt);
+    throw error;
+  }
+  if (isCaptureAttemptCurrent(admission, captureAttempt) && !await rearm?.()) await stopLocalVoiceSession();
+  return true;
+}
+
 function surfaceRecordedAudioCleanupFailure(
   admission: LocalVoiceCaptureAdmission,
   captureAttempt: LocalVoiceCaptureAttempt,
@@ -1275,6 +1305,7 @@ async function stopAndSendRecordedTurn(
       await resumeNativeVoiceListening(admission, captureAttempt);
       return;
     }
+    if (await deliverTranscriptToComposer(admission, captureAttempt, text)) return;
     const currentUiContext = admission.currentUiContext;
     await runVoiceTurnWithSendFailureHandling(sessionId, (signal) =>
       dispatch({
@@ -1354,6 +1385,8 @@ async function stopSttAndSend(
 
   if (permissionResponse && await permissionResponse(endpointDecision.transcript)) return;
   if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
+  if (await deliverTranscriptToComposer(admission, captureAttempt, endpointDecision.transcript,
+    () => maybeRearmHandsFreeCapture(admission, endpointDecision.followUp))) return;
 
   await runVoiceTurnWithSendFailureHandling(sessionId, (signal) =>
     dispatch({

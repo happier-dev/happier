@@ -16685,6 +16685,8 @@ settingsSession: {
             },
             conversationMode: 'Gesprächsmodus',
             conversationModeSubtitle: 'Direkt in die Session oder Voice-Agent mit ausdrücklichem Absenden',
+            transcriptDelivery: 'Beim Stoppen des Mikrofons',
+            transcriptDeliveryComposer: 'Ins Eingabefeld einfügen',
             conversation: {
                 mode: {
                     voiceAgentSubtitle: 'Den Voice-Agent nutzen (ausdrückliches Absenden, Tool-Steuerung).',

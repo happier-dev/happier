@@ -106,6 +106,7 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
             titleKey: 'settingsVoice.pages.conversations.thinkTitle',
             settings: {
                 conversationMode: { storage: voiceLocalConversationBinding('conversationMode') },
+                transcriptDelivery: { storage: voiceLocalConversationBinding('transcriptDelivery') },
                 executionMachine: { storage: voiceExecutionMachineBinding },
                 handsFree: { storage: voiceLocalConversationBinding('handsFree.enabled') },
                 silenceMs: { storage: voiceLocalConversationBinding('handsFree.endpointing.silenceMs') },

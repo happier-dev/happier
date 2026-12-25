@@ -1,4 +1,4 @@
-import { readLocalDirectVoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { afterAll } from 'vitest';
 import { warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness';
 import { describe, expect, it, vi } from 'vitest';
@@ -159,6 +159,24 @@ describe('local voice engine recording lifecycle', () => {
             status: 'idle',
             error: 'recording_cleanup_failed',
         });
+    });
+
+    it('puts recorded speech into the Session draft and ends the call when the person chose the composer', async () => {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        storage.__setState({ settings: { ...storage.getState().settings, voice: { ...voice, providers: { ...voice.providers,
+            local_conversation: { schemaVersion: 1, config: {
+                ...readLocalConversationVoiceSettings(voice), transcriptDelivery: 'composer' } } } } } });
+        localVoiceSpeechTranscription.mockResolvedValueOnce('Check the forecast.');
+        const { toggleLocalVoiceTurn } = await loadLocalVoiceEngineWithCompatState();
+        await toggleLocalVoiceTurn('s1');
+        await toggleLocalVoiceTurn('s1');
+        const { getSessionComposerDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+        expect(getSessionComposerDraftSnapshot(storage.getState().profileScope!, { kind: 'session', sessionId: 's1' })?.composer.text.value).toBe('Check the forecast.');
+        const { getVoiceConversationRuntimeSnapshot } = await import('@/voice/runtime/machine/voiceConversationRuntimeStore');
+        expect(getVoiceConversationRuntimeSnapshot().state).toBe('disconnected');
+        expect(fileDelete).toHaveBeenCalledOnce();
     });
 
     it('keeps recorded-audio transcription on the admitted STT settings after a mid-capture setting change', async () => {

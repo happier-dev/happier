@@ -778,6 +778,8 @@ function voiceSettingsParse(
       const local = readLocalConversationVoiceSettings(base);
       base.providers = writeLocalConversationVoiceSettings(base, {
         ...local, ...speech.data, conversationMode: 'direct_session',
+        // Direct speech always sent; the inactive setup's choice never applied to it.
+        transcriptDelivery: 'send',
       }).providers;
       base.providerId = 'local_conversation';
     }

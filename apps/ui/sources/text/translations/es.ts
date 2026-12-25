@@ -16572,6 +16572,8 @@ settingsSession: {
       conversationMode: "Modo de conversación",
       conversationModeSubtitle:
         "Directo a la sesión, o mediador con commit explícito",
+      transcriptDelivery: "Al detener el micrófono",
+      transcriptDeliveryComposer: "Insertar en el campo de mensaje",
       conversation: {
         mode: {
           voiceAgentSubtitle:

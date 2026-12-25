@@ -16446,6 +16446,8 @@ settingsSession: {
       conversationMode: "Mode conversation",
       conversationModeSubtitle:
         "Directement dans la session, ou agent vocal avec commit explicite",
+      transcriptDelivery: "À l’arrêt du micro",
+      transcriptDeliveryComposer: "Insérer dans le champ de message",
       conversation: {
         mode: {
           voiceAgentSubtitle:

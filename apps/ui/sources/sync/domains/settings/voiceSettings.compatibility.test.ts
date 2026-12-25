@@ -54,6 +54,17 @@ describe('voice settings mixed-version persistence', () => {
         expect(settingsParse(persisted).voice.assistantLanguage).toBe('de');
     });
 
+    it('keeps the 0.2 choice to insert spoken words into the composer across a save', () => {
+        const raw = { voice: { providerId: 'local_conversation', adapters: { local_conversation: {
+            conversationMode: 'direct_session', transcriptDelivery: 'composer',
+        } } } };
+        const parsed = settingsParse(raw);
+        const persisted = normalizeVoiceSettingsServerDelta({ voice: { ...parsed.voice, assistantLanguage: 'de' } }, raw);
+        for (const settings of [parsed, settingsParse(persisted)]) {
+            expect(settings.voiceSettingsV1.providers.local_conversation?.config).toMatchObject({ transcriptDelivery: 'composer' });
+        }
+    });
+
     it('writes Voice only to the canonical root once the 0.2 carrier holds nothing it does not', () => {
         // A 0.3-authored Account: the canonical root plus this writer's own marked duplicate.
         const authored = normalizeVoiceSettingsServerDelta(settingsParse({ voiceSettingsV1: { assistantLanguage: 'en' } }), {});

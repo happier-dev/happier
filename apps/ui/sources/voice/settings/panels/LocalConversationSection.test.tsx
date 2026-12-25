@@ -454,7 +454,18 @@ describe('LocalConversationSection', () => {
     expect(setVoice).not.toHaveBeenCalled();
   });
 
-  it('shows only Talk to while The session answers', async () => {
+  it('asks what happens to the words only while The session answers', async () => {
+    const setVoice = vi.fn();
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'direct_session' }), setVoice);
+    const title = t('settingsVoice.local.transcriptDelivery');
+    expect(findSegmentedChoiceByTitle(screen, title)?.props.value).toBe('send');
+    act(() => findSegmentedChoiceByTitle(screen, title)?.props.onChange('composer'));
+    expect(readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).transcriptDelivery).toBe('composer');
+    const agent = await renderThink(createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex' } }));
+    expect(findSegmentedChoiceByTitle(agent, title)).toBeNull();
+  });
+
+  it('hides the Voice agent rows while The session answers', async () => {
     const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'direct_session' }));
     expect(findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'))?.props.value).toBe('direct_session');
     expect(findEngine(screen)).toBeNull();
@@ -815,6 +826,7 @@ describe('LocalConversationSection', () => {
   it.each([
     { id: 'agentSource', overrides: { conversationMode: 'direct_session' } },
     { id: 'commitModelId', overrides: { conversationMode: 'agent', agent: { agentSource: 'agent', commitModelSource: 'chat' } } },
+    { id: 'transcriptDelivery', overrides: { conversationMode: 'agent', agent: { agentSource: 'agent' } } },
     { id: 'silenceMs', overrides: { handsFree: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).handsFree, enabled: false } } },
     { id: 'sttLanguage', overrides: { stt: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).stt, provider: 'device' } } },
     { id: 'ttsVoiceId', overrides: { tts: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).tts, provider: 'device' } } },

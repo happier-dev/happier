@@ -830,6 +830,43 @@ describe('local voice engine device STT (experimental)', () => {
         }
     });
 
+    it.each([[true, 'after a line'], [false, '']] as const)(
+        'puts spoken words into the draft of a Session off screen when the person chose the composer (hands-free %s)', async (handsFree, existing) => {
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: { ...voice, providerId: 'local_conversation', providers: {
+            ...voice.providers, local_conversation: { schemaVersion: 1, config: { ...config,
+                conversationMode: 'direct_session', transcriptDelivery: 'composer', stt: { ...config.stt, provider: 'device' },
+                handsFree: { ...config.handsFree, enabled: handsFree, endpointing: { silenceMs: 0, minSpeechMs: 0 } } } },
+        } } } });
+        const { getSessionComposerDraftSnapshot, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const scope = storage.getState().profileScope!;
+        const readDraft = () => getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })?.composer.text.value;
+        writeExistingSessionDraft({ scope, sessionId: 's1', patch: { text: existing } });
+        const engine = await loadLocalVoiceEngineWithCompatState();
+        try {
+            await engine.toggleLocalVoiceTurn('s1');
+            emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'check the forecast', confidence: 0.9 }] });
+            if (!handsFree) await engine.commitLocalVoiceInput('s1');
+            await vi.waitFor(() => expect(readDraft()).toBe(`${existing && `${existing}\n\n`}check the forecast`), { timeout: 20_000 });
+            if (handsFree) {
+                // The call goes on: the next words join the same draft.
+                await waitForLocalVoiceState(state => state.status === 'recording');
+                emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'and the wind', confidence: 0.9 }] });
+                await vi.waitFor(() => expect(readDraft()).toBe('after a line\n\ncheck the forecast\n\nand the wind'), { timeout: 20_000 });
+            } else {
+                const { getVoiceConversationRuntimeSnapshot } = await import('@/voice/runtime/machine/voiceConversationRuntimeStore');
+                expect(getVoiceConversationRuntimeSnapshot().state).toBe('disconnected');
+            }
+            expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+            expect(expoSpeechSpeak).not.toHaveBeenCalled();
+        } finally {
+            await engine.stopLocalVoiceSession();
+        }
+    }, 180_000);
+
     it('hands-free mode auto-sends final device STT turns and restarts listening', async () => {
         const storage = await getStorage();
         storage.__setState({

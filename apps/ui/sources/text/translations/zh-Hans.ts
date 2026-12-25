@@ -16141,6 +16141,8 @@ settingsSession: {
       },
       conversationMode: "对话模式",
       conversationModeSubtitle: "直接写入会话，或使用中介并显式提交",
+      transcriptDelivery: "停止麦克风时",
+      transcriptDeliveryComposer: "插入消息输入框",
       conversation: {
         mode: {
           voiceAgentSubtitle: "使用语音代理（显式提交、工具控制）。",

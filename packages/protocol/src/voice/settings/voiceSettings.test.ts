@@ -98,6 +98,16 @@ describe('shared Voice settings owner', () => {
     });
   });
 
+  it('keeps the 0.2 choice to insert spoken words into the composer', () => {
+    // Released 0.2 wrote this choice at adapters.local_conversation.transcriptDelivery (0.2 commit 7b4cef527d8).
+    const adapters = { local_conversation: { conversationMode: 'direct_session', transcriptDelivery: 'composer' } };
+    const read = (raw: object) => owner.readLocalConversationVoiceSettings(owner.voiceSettingsParse(raw)).transcriptDelivery;
+    expect(read({})).toBe('send');
+    expect(read({ providerId: 'local_conversation', adapters })).toBe('composer');
+    // Direct speech had no such choice and always sent, whatever the inactive conversation setup says.
+    expect(read({ providerId: 'local_direct', adapters: { ...adapters, local_direct: {} } })).toBe('send');
+  });
+
   it('plays the waiting sound only for a person who switched it on; the default that was stored in between is no choice', () => {
     expect(owner.voiceSettingsParse({}).audibleWaitingCue).toBe(false);
     expect(owner.voiceSettingsParse({ waitingSound: true }).audibleWaitingCue).toBe(false);

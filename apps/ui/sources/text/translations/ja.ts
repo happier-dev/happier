@@ -16861,6 +16861,8 @@ settingsSession: {
       conversationMode: "会話モード",
       conversationModeSubtitle:
         "セッションへ直接、またはメディエーターで明示的にコミット",
+      transcriptDelivery: "マイクを停止したとき",
+      transcriptDeliveryComposer: "メッセージ入力欄に挿入",
       conversation: {
         mode: {
           voiceAgentSubtitle:

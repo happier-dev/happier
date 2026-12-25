@@ -64,6 +64,8 @@ export const VoiceAgentEffortSchema = z.pipe(SessionEffortSchema,
 
 export const VoiceLocalConversationSchema = z.object({
   conversationMode: z._default(z.enum(['direct_session', 'agent']), 'direct_session'),
+  /** Direct speech only: send the words, or add them to the Session's draft for the person to send. */
+  transcriptDelivery: z._default(z.enum(['send', 'composer']), 'send'),
   stt: zMini.prefault(VoiceLocalSttSchema, {}),
   tts: zMini.prefault(VoiceLocalTtsSchema, {}),
   networkTimeoutMs: z._default(z.number().check(z.int(), z.positive(), z.maximum(MAX_VOICE_TIMER_DELAY_MS)), 15000),

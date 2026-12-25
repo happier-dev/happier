@@ -16678,6 +16678,8 @@ settingsSession: {
       conversationMode: "Modo de conversa",
       conversationModeSubtitle:
         "Direto para a sessão ou mediador com commit explícito",
+      transcriptDelivery: "Ao parar o microfone",
+      transcriptDeliveryComposer: "Inserir no campo de mensagem",
       conversation: {
         mode: {
           voiceAgentSubtitle:

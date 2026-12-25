@@ -18535,6 +18535,8 @@ const enSettingsVoice = {
     conversationMode: 'Conversation mode',
     conversationModeSubtitle:
       'Direct-to-session, or voice agent with explicit commit',
+    transcriptDelivery: 'When the microphone stops',
+    transcriptDeliveryComposer: 'Insert into composer',
     conversation: {
       mode: {
         voiceAgentSubtitle:

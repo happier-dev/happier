@@ -84,6 +84,11 @@ Local voice supports two conversation modes.
 
 In **Direct to session**, your speech is transcribed and sent directly into the active session.
 
+Use **When the microphone stops** to choose what happens to the transcript:
+
+- **Send** (default): the transcript is sent to the session right away.
+- **Insert into composer**: the transcript is added to the session's input box instead, appended after any text already there, so you can review or edit it before sending. Nothing is sent and no spoken reply is expected. With **Hands-free** on, listening continues and the next words are added too. Otherwise Voice ends.
+
 Use this when you want:
 
 - dictation-like behavior
@@ -606,7 +611,9 @@ Check:
 If you are in **Agent** mode, this can be expected. The voice agent does not need to
 write every utterance into the target session — it keeps that part of the conversation
 in its own run session and sends only explicit actions back. **Direct to session** has
-no separate conversation at all, so anything you say there does reach the session.
+no separate conversation at all, so anything you say there does reach the session. If
+**When the microphone stops** is set to **Insert into composer**, your words wait in the
+session's input box until you send them.
 
 ## Related
 
