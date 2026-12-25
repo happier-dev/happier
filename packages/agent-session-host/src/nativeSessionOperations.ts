@@ -857,14 +857,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     let followCloudTurn: (turnId: string) => void = () => {};
     let followedCloudTurn: Readonly<{ turnId: string; controller: AbortController }> | null = null;
     const observeNativeEvent = (input: AgentSessionRuntimeEvent): void => {
-        const terminalAdmissionWitness =
-            (
-                input.kind === 'turn-complete'
-                || input.kind === 'turn-failed'
-                || input.kind === 'turn-cancelled'
-            )
-                ? [continuationTurnAuthority, activeTurnAuthority].find(record => record?.admitted.turnId === input.turnId)?.admitted ?? null
-                : null;
         if (
             input.sessionId === expectedSessionId
             && (
@@ -893,7 +885,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             if (!rollbackTurns.some(turn => turn.turnId === boundary.turnId && turn.localId === inputId)) return;
             runtimeEvent = boundary;
         }
-        const observation = invariant.observe(runtimeEvent);
+        applyNativeObservation(invariant.observe(runtimeEvent));
+    };
+    const applyNativeObservation = (observation: ReturnType<typeof invariant.observe>): void => {
         if (observation.status === 'rejected') {
             host.logger.warn('[NativeAgentSession] rejected canonical runtime event', {
                 code: observation.diagnostic.code,
@@ -907,6 +901,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         }
         if (observation.status === 'ignored') return;
         const event = observation.event;
+        const terminalAdmissionWitness = isNativeAgentTurnTerminal(event)
+            ? [continuationTurnAuthority, activeTurnAuthority].find(record => record?.admitted.turnId === event.turnId)?.admitted ?? null
+            : null;
         let canonicalEvent: AgentSessionRuntimeEvent = event;
         if (event.kind === 'turn-start') {
             const { startingInputId: suppliedStartingInputId, ...nativeStart } = event;
@@ -2510,7 +2507,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         async cancelTurn(reason = 'user') {
             if (disposeStarted || invariant.read().runtimeEnded) return;
             ensureSubscription();
-            const turnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
+            const startedTurnId = invariant.read().activeTurnId;
+            const turnId = startedTurnId ?? readPendingNewTurnId();
             if (reason === 'user') stopWaitingGoals();
             if (turnCompletion) turnCompletion.cancelRequested = true;
             if (!turnId) {
@@ -2539,7 +2537,17 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 turnId: invariant.toRuntimeTurnId(turnId),
                 reason,
             });
-            if (result.status === 'requested' || result.status === 'notRunning') return;
+            if (result.status === 'requested') return;
+            if (result.status === 'notRunning') {
+                if (disposeStarted || startedTurnId !== turnId) return;
+                const observation = invariant.confirmStoppedTurn({
+                    turnId,
+                    cause: reason,
+                    emittedAtMs: Date.now(),
+                });
+                if (observation) applyNativeObservation(observation);
+                return;
+            }
             if (result.status === 'unsupported' && reason !== 'user') return;
             if (result.diagnostic) {
                 throw new PluginError({

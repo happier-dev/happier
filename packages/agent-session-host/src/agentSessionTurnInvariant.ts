@@ -50,11 +50,18 @@ export type AgentSessionTurnInvariantSnapshot = Readonly<{
 
 export type AgentSessionTurnInvariant<TProviderContext extends object = object> = Readonly<{
     observe(event: unknown): AgentSessionTurnInvariantObservation<TProviderContext>;
+    confirmStoppedTurn(request: Readonly<{
+        turnId: string;
+        cause: CancelledTurnEvent['cause'];
+        emittedAtMs: number;
+    }>): AgentSessionTurnInvariantObservation<TProviderContext> | null;
     fence(): void;
     /** The Agent runtime's own id of a turn: an adopted turn keeps its Session id here and its new one there. */
     toRuntimeTurnId(turnId: string): string;
     read(): AgentSessionTurnInvariantSnapshot;
 }>;
+
+type CancelledTurnEvent = Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>;
 
 type KnownTurn = {
     agentTurnId: string | null;
@@ -203,6 +210,22 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
         return null;
     };
 
+    const finishTurn = (event: Extract<AgentSessionRuntimeEvent, {
+        kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled';
+    }>, turn: KnownTurn): void => {
+        turns.delete(event.turnId);
+        if (turn.pendingToolCallIds.size > 0) {
+            terminalTurnsWithPendingToolCalls.set(event.turnId, turn);
+        }
+        lastTerminalTurn = Object.freeze({
+            turnId: event.turnId,
+            state: turn,
+            // An admitted checkpoint does not change the terminal outcome.
+            lateRollbackBoundaryAllowed: event.kind === 'turn-complete' || event.kind === 'turn-cancelled',
+        });
+        activeTurnId = null;
+    };
+
     return Object.freeze({
         observe(input): AgentSessionTurnInvariantObservation<TProviderContext> {
             const parsed = parseAgentSessionRuntimeEventFast(input);
@@ -335,17 +358,7 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                 if (identityFailure) return identityFailure;
                 const observedAgentTurnId = readAgentTurnId(event);
                 if (!turn.agentTurnId && observedAgentTurnId) turn.agentTurnId = observedAgentTurnId;
-                turns.delete(event.turnId);
-                if (turn.pendingToolCallIds.size > 0) {
-                    terminalTurnsWithPendingToolCalls.set(event.turnId, turn);
-                }
-                lastTerminalTurn = Object.freeze({
-                    turnId: event.turnId,
-                    state: turn,
-                    // An admitted checkpoint does not change the terminal outcome.
-                    lateRollbackBoundaryAllowed: event.kind === 'turn-complete' || event.kind === 'turn-cancelled',
-                });
-                activeTurnId = null;
+                finishTurn(event, turn);
                 return accept(event);
             }
 
@@ -423,6 +436,25 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
             }
 
             return accept(event);
+        },
+
+        confirmStoppedTurn({ turnId, cause, emittedAtMs }) {
+            if (runtimeEnded || activeTurnId !== turnId) return null;
+            const turn = turns.get(turnId);
+            if (!turn) return null;
+            const event: CancelledTurnEvent = {
+                kind: 'turn-cancelled',
+                sessionId: params.sessionId,
+                turnId,
+                ...(turn.agentTurnId !== null ? { agentTurnId: turn.agentTurnId } : {}),
+                cause,
+                emittedAtMs,
+                // The command reply closes this turn at the last observed position.
+                // It does not consume any sequence from the native event stream.
+                sequence: lastAcceptedSequence ?? 0,
+            };
+            finishTurn(event, turn);
+            return { status: 'accepted', event };
         },
 
         fence() {

@@ -15924,10 +15924,16 @@ describe('native Agent session host adapter', () => {
         ['notRunning', { status: 'notRunning' as const }],
     ] as const)('settles a provider %s cancellation result as host success without surfacing an error', async (_status, cancelResult) => {
         const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+        let sequence = 0;
+        const emitCompletion = (turnId: string) => {
+            for (const listener of listeners) {
+                listener({ kind: 'turn-complete', turnId, sequence: ++sequence, sessionId: 'session-1', emittedAtMs: sequence });
+            }
+        };
         const send = vi.fn<AgentSessionRuntime['send']>(async (request) => {
             for (const listener of listeners) {
                 listener({
-                    sequence: 1,
+                    sequence: ++sequence,
                     sessionId: 'session-1',
                     emittedAtMs: 1,
                     kind: 'input-accepted',
@@ -15956,6 +15962,13 @@ describe('native Agent session host adapter', () => {
             dispose: vi.fn(),
         };
         const runtime = createNativeAgentSessionOperations(session, 'session-1');
+        const terminalEvents: Array<{ kind: string; turnId: string }> = [];
+        runtime.subscribeRuntimeEvents(event => {
+            if (event.kind === 'turn-cancelled' || event.kind === 'turn-complete') {
+                terminalEvents.push({ kind: event.kind, turnId: event.turnId });
+            }
+        });
+        runtime.beginTurnLifecycle();
         await runtime.sendTurnPrompt(
             'wait for cancel',
             { localId: `queue-local-cancel-${cancelResult.status}`, turnId: 'turn-cancel' },
@@ -15964,6 +15977,22 @@ describe('native Agent session host adapter', () => {
         await expect(runtime.cancelTurn()).resolves.toBeUndefined();
         expect(cancel).toHaveBeenCalledTimes(1);
         expect(cancel.mock.calls[0]?.[0]).toEqual({ turnId: 'turn-cancel', reason: 'user' });
+        if (cancelResult.status === 'requested') {
+            expect(terminalEvents).toEqual([]);
+            return;
+        }
+        await expect(runtime.waitForTurnCompletion({ timeoutMs: 100 })).resolves.toBeUndefined();
+        expect(terminalEvents).toEqual([{ kind: 'turn-cancelled', turnId: 'turn-cancel' }]);
+
+        runtime.beginTurnLifecycle();
+        await runtime.sendTurnPrompt('next message', { localId: 'queue-next', turnId: 'turn-next' });
+        emitCompletion('turn-cancel');
+        emitCompletion('turn-next');
+        await expect(runtime.waitForTurnCompletion({ timeoutMs: 100 })).resolves.toBeUndefined();
+        expect(terminalEvents).toEqual([
+            { kind: 'turn-cancelled', turnId: 'turn-cancel' },
+            { kind: 'turn-complete', turnId: 'turn-next' },
+        ]);
     });
 
     it('propagates a provider cancellation unavailability as a host error', async () => {
@@ -15979,7 +16008,7 @@ describe('native Agent session host adapter', () => {
                     delivery: request.delivery,
                 });
                 listener({
-                    sequence: 2,
+                    sequence: ++sequence,
                     sessionId: 'session-1',
                     emittedAtMs: 2,
                     kind: 'turn-start',
