@@ -312,12 +312,14 @@ describe('mounted Board recovery navigation', () => {
         try {
             await vi.waitFor(() => expect(harness.recordLists).toBeGreaterThan(0));
             await act(async () => {
+                // A card that is still loading opens; the Board shows it when it arrives.
                 expect(applierRef.current?.({ kind: 'board.item.reveal', widgetId: 'item-1', viewId: 'research' }))
-                    .toEqual({ status: 'unavailable' });
+                    .toEqual({ status: 'applied' });
                 expect(applierRef.current?.({ kind: 'board.view.select', viewId: 'research' }))
                     .toEqual({ status: 'unavailable' });
             });
-            expect(paneRef.current?.scopeState?.details.tabs.some(tab => tab.key === 'board:item-1')).toBe(false);
+            expect(paneRef.current?.scopeState?.details.tabs.find(tab => tab.key === 'board:item-1')?.resource)
+                .toMatchObject({ kind: 'board', focusTarget: { kind: 'item', itemId: 'item-1' } });
         } finally {
             inventory.resolve(undefined);
         }
