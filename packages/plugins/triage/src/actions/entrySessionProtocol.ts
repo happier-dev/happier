@@ -476,6 +476,8 @@ const startEntrySessionInputMembers = {
      */
     prepareReviewWorkspaceSelection: TriageStartEntrySessionPrepareReviewWorkspaceSelectionV1Schema.optional(),
     resume: TriageStartEntrySessionResumeV1Schema.optional(),
+    /** The approval an earlier press of this same start already asked for. */
+    approvalArtifactId: triageIdentifier.optional(),
 };
 type StartEntrySessionInputSchema = ReturnType<typeof defineProtocolObject<typeof startEntrySessionInputMembers, { readonly policy: 'closed' }>>;
 export interface TriageStartEntrySessionAuthoredInputV1 extends ProtocolSchemaInput<StartEntrySessionInputSchema> {}

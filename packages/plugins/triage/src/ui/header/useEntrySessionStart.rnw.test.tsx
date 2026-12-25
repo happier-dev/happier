@@ -964,6 +964,8 @@ describe('a start whose own response never arrived', () => {
         expect(startInputs).toHaveLength(2);
         expect(startInputs[1]?.destination).toEqual(startInputs[0]?.destination);
         expect(startInputs[1]?.delivery?.idempotencyKey).toBe(startInputs[0]?.delivery?.idempotencyKey);
+        // Names the approval already asked for, so the start does not ask a second time.
+        expect(startInputs[1]).toMatchObject({ approvalArtifactId: 'approval-1' });
         expect(mintedKeys).toHaveLength(2);
     });
     it('retries the identical creation and delivery identity rather than starting a second session', async () => {

@@ -619,8 +619,13 @@ export function createTriageEntrySessionStartController(
             request.action.target.kind === 'reviewStart' ? request.sourceInstance.source : undefined);
     };
 
-    /** The host shows the approval on this surface. Custody stays, so the next press rejoins this same start. */
-    const waitForApproval = () => { if (!retired.current || admittedReview) setPhase(WAITING_FOR_APPROVAL); };
+    /** The host shows the approval on this surface. Custody stays and names it, so the next press takes up its answer. */
+    const waitForApproval = (approvalArtifactId: string) => {
+        if (custody.current !== null) {
+            custody.current = { ...custody.current, input: { ...custody.current.input, approvalArtifactId } };
+        }
+        if (!retired.current || admittedReview) setPhase(WAITING_FOR_APPROVAL);
+    };
 
     /**
      * Records a send start's verdict and decides whether a retry still has
@@ -843,6 +848,7 @@ export function createTriageEntrySessionStartController(
                     // and the consumed carrier is never replayed, here or below.
                     if (retained.pending !== undefined) {
                         const resumed = await submitStart({ ...retained.input, resume: retained.pending });
+                        if ('kind' in resumed) { waitForApproval(resumed.artifactId); return; }
                         await settle(request, retained.input, resumed, retained.reviewInstructions);
                         return;
                     }
@@ -892,7 +898,7 @@ export function createTriageEntrySessionStartController(
                         setPhase(startingPhase);
                     }
                     const result = await submitStart(input, options);
-                    if ('kind' in result) { waitForApproval(); return; }
+                    if ('kind' in result) { waitForApproval(result.artifactId); return; }
                     await settle(request, retained.input, result, retained.reviewInstructions, retained);
                 } catch {
                     // Custody is deliberately left in place: this retry left
@@ -1226,7 +1232,7 @@ export function createTriageEntrySessionStartController(
                 // The workspace approval can navigate away after the Action takes custody.
                 admittedReview = reviewInstructions !== undefined;
                 const result = await submitStart(input, startOptions);
-                if ('kind' in result) { waitForApproval(); return; }
+                if ('kind' in result) { waitForApproval(result.artifactId); return; }
                 await settle(request, input, result, reviewInstructions);
             } catch (error) {
                 if (!retired.current || admittedReview) {

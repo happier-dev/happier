@@ -838,6 +838,35 @@ describe('the Session-start Action a mounted header can actually press', () => {
         }, await createContext(collections, undefined, async () => receipt))).resolves.toEqual(receipt);
     });
 
+    it.each([
+        ['open', undefined],
+        ['executing', undefined],
+        ['executed', { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'session-a',
+            executionTarget: TESTKIT_SPAWN_REQUEST.executionTarget } }],
+        ['rejected', undefined],
+    ] as const)('takes up the approval an earlier press asked for (%s)', async (status, execution) => {
+        const { collections } = createTestkitCorpusCollections();
+        const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+        const asked = { kind: 'approval_request_created', artifactId: 'approval-2', actionId: 'session.spawn_new' };
+        const calls: unknown[] = [];
+        const result = await handler({
+            ...START_INPUT_BASE,
+            workspaceMode: 'reference_only',
+            destination: NEW_DESTINATION,
+            approvalArtifactId: 'approval-1',
+        }, await createContext(collections, undefined, async (actionId) => {
+            calls.push(actionId);
+            if (actionId === 'approval.request.get') return { artifactId: 'approval-1',
+                request: { actionId: 'session.spawn_new', status, ...(execution === undefined ? {} : { execution }) } };
+            if (actionId === 'session.spawn_new') return asked;
+            return { ok: true };
+        }));
+        // Only a declined request is asked again.
+        expect(calls.includes('session.spawn_new')).toBe(status === 'rejected');
+        if (status === 'executed') expect(result).toMatchObject({ sessionId: 'session-a', disposition: 'created' });
+        else expect(result).toEqual(status === 'rejected' ? asked : { ...asked, artifactId: 'approval-1' });
+    });
+
     it('rejects the retired singular-plus-additional delivery spelling', () => {
         expect(TriageStartEntrySessionInputV1Schema.safeParse({
             ...START_INPUT_BASE,

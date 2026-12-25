@@ -4,7 +4,7 @@ import { readTriageAdmittedSourceIndexV1 } from './accountDataSources.js';
 import { readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 import { PluginError, type JsonValue, type PluginInvocationContext, } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, type ActionHandler } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type ActionHandler, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     type TriageVerifyReviewWorkspaceResultV1,
@@ -579,6 +579,19 @@ export async function startTriageEntrySessionInContext(
             return { status: 'failed', ...(failure === undefined ? {} : { failure }) };
         },
         execute: async (actionId, actionInput, options) => {
+            if (actionId === 'session.spawn_new' && input.approvalArtifactId !== undefined) {
+                // The earlier press asked already: take up its answer instead of asking again.
+                const { request } = await context.services.actions.execute('approval.request.get',
+                    { artifactId: input.approvalArtifactId }, options ?? {});
+                if (request.status === 'open' || request.status === 'approved' || request.status === 'executing') throw new SessionActionApprovalDeferred({
+                    kind: 'approval_request_created', artifactId: input.approvalArtifactId, actionId,
+                });
+                if (request.status === 'executed' && request.execution?.ok === true) {
+                    // The host recorded this Action's own checked result.
+                    const created = request.execution.result as PluginActionResultById['session.spawn_new'];
+                    if ('type' in created && created.type === 'success') return created;
+                }
+            }
             const result = await context.services.actions.execute(
                 actionId,
                 actionInput,
