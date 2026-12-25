@@ -699,7 +699,9 @@ else if (args[0] === 'review') {
         const activationId = randomUUID();
         activations.push(activationId);
         return { ok: true, result: { activationId,
-          env: intent === 'voice_agent' ? { HAPPIER_TEST_AUTH: 'voice-profile-credential' } : {},
+          env: { CODEX_HOME: `${fixture.happyHomeDir}/selected-codex`,
+            ...(intent === 'voice_agent' ? { HAPPIER_TEST_AUTH: 'voice-profile-credential' } : {}) },
+          producedConnectedAccountPurposes: ['primary'],
           connectedServicesBindings: request.connectedServices,
           registration: { v: 1, activationId, runKey: request.runId, agentId,
             agentContribution: { ...agent, sourceCustody }, materializationKey: request.runId,

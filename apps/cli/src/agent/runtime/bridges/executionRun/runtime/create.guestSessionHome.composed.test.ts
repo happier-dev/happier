@@ -54,7 +54,8 @@ beforeEach(() => {
         resolveBaseDir: async () => materialized() })({ runKey: input.runId, agentId: input.agentId as CatalogAgentId,
         parentSessionId: 'session', sessionDirectory: input.cwd }))!.env
       : { CODEX_HOME: '/lent-account/codex-home' };
-    return { ok: true, result: { activationId: 'activation', env, connectedServicesBindings: input.connectedServices } } as never;
+    return { ok: true, result: { activationId: 'activation', env, connectedServicesBindings: input.connectedServices,
+      ...(input.requesterHome ? {} : { producedConnectedAccountPurposes: ['primary'] }) } } as never;
   });
 });
 afterEach(() => { vi.unstubAllEnvs(); });

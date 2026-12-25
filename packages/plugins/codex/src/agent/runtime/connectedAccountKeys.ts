@@ -80,6 +80,7 @@ function prepareEnvironment(environment: AgentLaunchEnvironment, row: typeof COD
   return { config, launchEnvironment: { values, unset: [...new Set([...environment.unset, ...CODEX_PROVIDER_OWNED_ENV_KEYS, row.key, ...(row.base ? [row.base] : [])])].filter(name => !(name in values)) } };
 }
 
+/** An address of another vendor names no default model. Codex's own default is OpenAI's, so an OpenAI key starts on it. */
 const MODEL_REQUIRED = 'Choose a model for the selected Codex Connected Account.';
 
 export function prepareCodexConnectedAccountKeyRequest<T extends Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'connectedAccounts' | 'configuration' | 'providerBinding'>>(request: T): T {
@@ -89,7 +90,7 @@ export function prepareCodexConnectedAccountKeyRequest<T extends Pick<AgentSessi
     return { ...request, launchEnvironment: prepareWorkspaceTokenHome(request.launchEnvironment ?? { values: {}, unset: [] }) };
   }
   if (!row) return request;
-  requireAgentLaunchModelId(request.configuration?.model.value, MODEL_REQUIRED);
+  if (row.base) requireAgentLaunchModelId(request.configuration?.model.value, MODEL_REQUIRED);
   return { ...request, launchEnvironment: prepareEnvironment(request.launchEnvironment ?? { values: {}, unset: [] }, row).launchEnvironment };
 }
 
@@ -97,7 +98,7 @@ export const prepareCodexConnectedAccountLaunchEnvironment: NonNullable<AgentCon
   const purposes = input.purposes.filter(purpose => MODEL_SOURCE_PURPOSES.includes(purpose));
   const row = selectedKey(purposes);
   if (row) {
-    requireAgentLaunchModelId(input.modelId, MODEL_REQUIRED);
+    if (row.base) requireAgentLaunchModelId(input.modelId, MODEL_REQUIRED);
     const { launchEnvironment, config } = prepareEnvironment(input.launchEnvironment, row);
     return { purposes, launchEnvironment, materialization: { v: 1, kind: 'engineConfig', engineConfig: config } };
   }

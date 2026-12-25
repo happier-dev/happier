@@ -4,7 +4,7 @@ import { materializeKimiCredentials } from '../../../../kimi/src/connectedAccoun
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { buildCodexAppServerArgs } from './appServer/client.js';
-import { prepareCodexConnectedAccountKeyRequest } from './connectedAccountKeys.js';
+import { prepareCodexConnectedAccountKeyRequest, prepareCodexConnectedAccountLaunchEnvironment } from './connectedAccountKeys.js';
 import { resolveCodexAcpSpawnWithOptions } from '../acp/command.js';
 import type { AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import { withCodexNativeAttachFixture } from './appServer/runtime.nativeAttach.test-support.js';
@@ -51,6 +51,18 @@ it.each([null, 'default'])('refuses an unresolved selected account model (%s) be
     account: { service: { pluginId: 'happier.agent.kimi', localId: 'kimi-code' }, accountId: 'selected' } }],
     configuration: { model: { value: model, updatedAtMs: 0 }, mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {} },
   })).toThrow(expect.objectContaining({ details: { failureCause: expect.objectContaining({ failureReason: 'model_selection_required' }) } }));
+});
+
+it.each([null, 'default'])("starts on Codex's own default model with an OpenAI key (%s)", model => {
+  const request = prepareCodexConnectedAccountKeyRequest({ connectedAccounts: [{ purpose: 'openai-api-key',
+    account: { service: { pluginId: 'happier.voice.openai', localId: 'openai' }, accountId: 'selected' } }],
+    launchEnvironment: { values: { HAPPIER_CONNECTED_OPENAI_API_KEY: 'selected-secret' }, unset: [] },
+    configuration: { model: { value: model, updatedAtMs: 0 }, mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {} },
+  });
+  expect(request.launchEnvironment?.values.HAPPIER_CODEX_PROVIDER_API_KEY).toBe('selected-secret');
+  expect(prepareCodexConnectedAccountLaunchEnvironment({ purposes: ['openai-api-key'], modelId: model ?? undefined,
+    launchEnvironment: { values: { HAPPIER_CONNECTED_OPENAI_API_KEY: 'selected-secret' }, unset: [] } }).launchEnvironment.values)
+    .toMatchObject({ HAPPIER_CODEX_PROVIDER_API_KEY: 'selected-secret' });
 });
 
 it('preserves ordinary native workload identity without a selected model source', () => {
