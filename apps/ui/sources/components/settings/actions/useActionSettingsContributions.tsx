@@ -29,7 +29,7 @@ export function useActionSettingsContributions(enabled?: boolean) {
         return selectedTarget !== null && resolvedTarget !== null && machineAdministrationTargetsEqual(selectedTarget, resolvedTarget.target)
             ? resolvedTarget : null;
     }, [selection]);
-    const { inputs } = useDaemonMergedProjectionInputs({
+    const { inputs, phase, failureReason } = useDaemonMergedProjectionInputs({
         machineId: executionTarget?.machine.id ?? null,
         serverId: executionTarget?.serverId ?? null,
         enabled: executionTarget !== null,
@@ -49,5 +49,5 @@ export function useActionSettingsContributions(enabled?: boolean) {
         <PluginMark title={title} pluginId={pluginId} installedPackage={installedPackagesById?.[pluginId]} machineId={machineId}
             serverId={serverId} size="glyph" testID={`settings-actions:plugin:${pluginId}:mark`} />
     ), [installedPackagesById, machineId, serverId]);
-    return { selection, executionTarget, inputs, contributedActions, pluginTitles, renderPluginMark };
+    return { selection, executionTarget, inputs, phase, failureReason, contributedActions, pluginTitles, renderPluginMark };
 }

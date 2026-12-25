@@ -383,6 +383,28 @@ describe('ActionSettingsDetailView', () => {
         expect(screen.findAllByType(Item)).toEqual(renderedItems);
     });
 
+    it.each([
+        { phase: 'error', failureReason: 'transport-unavailable', title: 'pluginSurfaces.state.unreachable.title' },
+        { phase: 'error', failureReason: 'invalid-response', title: 'pluginSurfaces.originReason.daemon_unavailable' },
+        { phase: 'ready', failureReason: undefined, title: 'settingsActions.contributed.removedTargetsTitle' },
+    ] as const)('describes a saved action from the $phase projection ($failureReason)', async ({ phase, failureReason, title }) => {
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const { t } = await import('@/text');
+        const actionId = 'happier.inspector/actions/self-check';
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
+            ...account.persistedSettings.actionsSettingsV1, actions: { [actionId]: { disabledSurfaces: ['agent'] } },
+        } }));
+        daemonProjection.byMachineId['machine-a'] = {
+            phase, failureReason, inputs: phase === 'ready' ? { pluginProjectionById: {} } : null,
+        };
+        administrationTargetSelection.controller.select('machine-a');
+
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);
+        const notice = screen.findAllByType(AttentionBanner).find(node => node.props.title === t(title));
+        expect(notice).toBeDefined();
+        expect(notice?.props.description === t('settingsActions.contributed.removedTargetsBody')).toBe(phase === 'ready');
+    });
+
     it('admits host capture approval changes under Off, Ask and Allowed only for the selected plugin', async () => {
         daemonProjection.byMachineId = {
             'machine-a': { phase: 'ready', inputs: { pluginProjectionById: {

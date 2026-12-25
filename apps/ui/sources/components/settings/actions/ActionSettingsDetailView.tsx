@@ -241,7 +241,8 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
     const sessionHandoffEnabled = useFeatureEnabled('sessions.handoff');
     const needsMachineProjection = props.actionId === 'capture.view'
         || parseQualifiedPluginActionId(props.actionId) !== null || parseQualifiedPluginResourcePolicyId(props.actionId) !== null;
-    const { executionTarget, inputs: contributionInputs, contributedActions } = useActionSettingsContributions(needsMachineProjection);
+    const { selection, executionTarget, inputs: contributionInputs, phase, failureReason, contributedActions } =
+        useActionSettingsContributions(needsMachineProjection);
     const captureViewingPlugins = React.useMemo(() => (
         !inProfile && props.actionId === 'capture.view' && executionTarget && contributionInputs
             ? Object.values(contributionInputs.pluginProjectionById)
@@ -362,12 +363,30 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
         );
     }
 
+    let retainedNotice: Readonly<{ title: string; description?: string }> | undefined;
+    if (entry.kind === 'retained') {
+        if (phase === 'ready') {
+            retainedNotice = {
+                title: t('settingsActions.contributed.removedTargetsTitle'),
+                description: t('settingsActions.contributed.removedTargetsBody'),
+            };
+        } else if (selection.state.kind === 'offline') {
+            retainedNotice = { title: t('pluginSurfaces.state.offline.titleNothingLoaded') };
+        } else if (phase === 'error' && failureReason === 'transport-unavailable') {
+            retainedNotice = { title: t('pluginSurfaces.state.unreachable.title') };
+        } else if (executionTarget && (phase === 'idle' || phase === 'loading')) {
+            retainedNotice = { title: t('common.loading') };
+        } else {
+            retainedNotice = { title: t('pluginSurfaces.originReason.daemon_unavailable') };
+        }
+    }
+
     return (
         <ItemList>
             <PageHeader
                 testID={`settings-actions:action:${entry.actionId}:header`}
                 title={entry.title}
-                description={entry.description ?? undefined}
+                description={entry.kind === 'retained' ? undefined : entry.description ?? undefined}
                 actions={(
                     <View style={styles.headerActions}>
                         {machineChip}
@@ -391,13 +410,8 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                 <ApprovalProfileDraftBar profileRow={profileRow} account={account} contributedActions={contributedActions} write={writePolicy} />
             ) : null}
 
-            {entry.kind === 'retained' ? (
-                <AttentionBanner
-                    testID="settings-actions:contributed:retained"
-                    tone="neutral"
-                    title={t('settingsActions.contributed.removedTargetsTitle')}
-                    description={t('settingsActions.contributed.removedTargetsBody')}
-                />
+            {retainedNotice ? (
+                <AttentionBanner testID="settings-actions:contributed:retained" tone="neutral" {...retainedNotice} />
             ) : null}
 
             {attentionActionId ? (() => {
