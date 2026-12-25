@@ -68,7 +68,8 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     }
     const diagnostic = readConnectedServiceUxDiagnosticFromError({ errorDetail: detail });
     if (diagnostic?.retryable && diagnostic.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.providerSessionStateUnavailableForResume) {
-        return { kind: 'alert', message: fallbackMessage, errorCode: diagnostic.code, reasonCode: diagnostic.diagnostics?.reason };
+        const reason = diagnostic.diagnostics?.reason;
+        return { kind: 'alert', message: fallbackMessage, errorCode: diagnostic.code, reasonCode: typeof reason === 'string' ? reason : undefined };
     }
     if (diagnostic) return { kind: 'alert', errorCode: diagnostic.code,
         message: resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'spawn_failed', retryable: diagnostic.retryable,

@@ -3515,7 +3515,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             async readResource(reference, options) {
                 const caller = acquisitionCaller;
                 acquisitionCaller = undefined;
-                const readContext = caller?.context ? { ...sharedContext, callerContext: caller.context } : sharedContext;
+                const readContext: typeof sharedContext & Pick<UsageQueryAccountContext, 'callerContext'> = caller?.context ? { ...sharedContext, callerContext: caller.context } : sharedContext;
                 if (typeof reference === 'string' || !('hostRead' in reference)) {
                     throw Object.assign(new Error('Unsupported host read'), { code: 'unsupported_method' });
                 }

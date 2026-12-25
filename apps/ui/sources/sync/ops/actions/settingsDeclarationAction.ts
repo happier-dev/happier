@@ -857,7 +857,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             if (binding.scope === 'account') {
                 // The key and scalar value were admitted by the typed declaration and its exact canonical schema.
                 const delta = { [binding.key]: scalarValue } as SettingsWriteDelta;
-                if (!mayWait || !owner.applyOwnAccountSetting?.(() => delta)) await owner.writeAccountSettings(delta, context?.actionRequestId);
+                if (!mayWait || !owner.applyOwnAccountSetting?.(() => delta)) await owner.writeAccountSettings(delta, context?.actionRequestId ?? undefined);
             } else {
                 owner.writeLocalSettings({ [binding.key]: scalarValue } as Partial<LocalSettings>);
             }

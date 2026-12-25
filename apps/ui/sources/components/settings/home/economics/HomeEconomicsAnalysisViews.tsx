@@ -160,7 +160,7 @@ export function HomeEconomicsGroups(
           theme={pluginTheme}
           label={header.title}
           columns={columns}
-          rowIds={groups.map((group) => JSON.stringify([group.key, group.attribution]))}
+          rowIds={groups.map((group) => JSON.stringify([group.key, 'attribution' in group ? group.attribution : null]))}
           rows={groups.map((group) => [
             label(group),
             ...(byPlan ? [group.observedAccounts, group.accountsWithPositiveRevenue] : cohortCells(group, locale)),

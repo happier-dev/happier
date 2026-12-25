@@ -45,7 +45,7 @@ export function getSessionFolderLocaleComparator(): (left: string, right: string
 }
 
 const EMPTY_ROOT_NODES: readonly SessionFolderTreeNode<never>[] = Object.freeze([]);
-const EMPTY_NODES_BY_ID: ReadonlyMap<string, SessionFolderTreeNode<never>> = new Map();
+const EMPTY_NODES_BY_ID: ReadonlyMap<string, SessionFolderTreeNode<never>> = new Map<string, SessionFolderTreeNode<never>>();
 const EMPTY_FOLDER_TREE: SessionFolderTree<never> = Object.freeze({
     rootNodes: EMPTY_ROOT_NODES,
     nodesById: EMPTY_NODES_BY_ID,

@@ -102,7 +102,7 @@ export function createUiProfileActionExecuteV1(account: LazyActionAccountContext
                     return { status: 'unavailable', reason: 'profile_editor_revision_unavailable' };
                 }
                 if (addressed.location.kind === 'artifact') {
-                    if (addressed.location.access === 'view' || addressed.profile.viewOnly) {
+                    if (addressed.location.access === 'view' || 'viewOnly' in addressed.profile && addressed.profile.viewOnly) {
                         return { status: 'invalid', reason: 'read-only', id };
                     }
                     if (!expectedArtifactRevision) return { status: 'unavailable', reason: 'profile_artifact_revision_unavailable' };

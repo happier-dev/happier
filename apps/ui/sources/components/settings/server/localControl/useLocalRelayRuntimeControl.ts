@@ -275,7 +275,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
                     recover ? { runtimeTarget: input.runtimeTarget, purpose: input.purpose } : input);
                 if (!('status' in outcome) || outcome.status !== 'task_started') {
                     throw Object.assign(new Error('reason' in outcome ? outcome.reason : t('settings.systemTaskStartFailed')), {
-                        code: 'reason' in outcome ? outcome.reason : outcome.status,
+                        code: 'reason' in outcome ? outcome.reason : 'status' in outcome ? outcome.status : undefined,
                     });
                 }
                 taskId = outcome.taskId;

@@ -13,6 +13,7 @@ import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { invokeWorkspaceFileSystemAction, projectWorkspaceFileSystemActionFailure } from './workspaceFileSystem/actionInvocation';
+import type { WorkspaceFileSystemTarget } from './workspaceFileSystem/workspaceTarget';
 
 type MachineFileBrowserOpts = Readonly<{
     serverId?: string | null;
@@ -90,7 +91,7 @@ export async function machineFilesystemListDirectory(
 ): Promise<DaemonFilesystemListDirectoryResponse> {
     const payload = DaemonFilesystemListDirectoryRequestSchema.parse(input);
     try {
-        const route = typeof payload.path === 'string' ? { machineId, serverId: opts?.serverId, rootPath: payload.path }
+        const route: WorkspaceFileSystemTarget = typeof payload.path === 'string' ? { machineId, serverId: opts?.serverId, rootPath: payload.path }
             : { kind: 'managed' as const, workspace: payload.path.workspace };
         const result = await invokeWorkspaceFileSystemAction(route,
             FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory, payload, { ...opts, accountId: opts?.accountId ?? undefined });

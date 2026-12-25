@@ -219,7 +219,7 @@ function readComposerPendingOperand(
     // Settlement discards the queued item ID. The admitted input binding can
     // still prove equality of the exact request, including its delivery intent.
     if (approval.actionId !== SESSION_PENDING_SEND_NOW_ACTION_ID_V1
-        || !('requestInputDigest' in approval) || !approval.requestInputDigest
+        || approval.v !== 2 || !approval.requestInputDigest
         || approval.decision?.narrowedInput !== undefined) return null;
     const origin = approval.executionOriginV1;
     const sessionId = origin.target?.kind === 'session' ? origin.target.sessionId : origin.sessionId;

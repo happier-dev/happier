@@ -1155,7 +1155,7 @@ async function decryptSessionRow(
                     agentStateOpenResult = parsePlainSessionAgentStateResult(row.agentState);
                 }
                 const agentState = agentStateOpenResult.status === 'available' ? agentStateOpenResult.value : null;
-                const session = buildHydratedSessionFromRowState({
+                const session: HydratedSession = buildHydratedSessionFromRowState({
                     row,
                     serverId,
                     encryptionMode,
