@@ -252,7 +252,8 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
     // verified placement facts across that boundary.
     const holderPlacements: TargetHolderPlacements = new Map();
     const executeNativeActionNow: NonNullable<ActionExecutorDeps['managedMachineAction']> = async ({ actionId, input, context, signal }) => {
-        const requestId = context.actionRequestId;
+        // The Home asks this Machine to read without an accepted request behind it; only an effect needs that request's id.
+        const requestId = context.actionRequestId ?? (getActionSpec(actionId).sideEffectClass === 'read' ? randomUUID() : undefined);
         if (!requestId) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
         // This identity is stamped by the accepted in-process FIN invocation;
         // the public Action/RPC payload cannot supply it. Home independently

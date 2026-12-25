@@ -26,6 +26,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { dispatchActionFromRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -3627,6 +3628,34 @@ describe('daemon managed Machine Action factory', () => {
             automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }] });
         expect(seen).toEqual([{ action: 'machines.managed.retention.update', requestId: 'parity-request', input: update }]);
         expect(native.effects()).toBe(1);
+    });
+    it("answers the Home's own provisioner check, which names no accepted request, and still refuses an effect without one", async () => {
+        const native = nativeFixture({ privateNative: true });
+        const managedMachineAction = createDaemonManagedMachineActionAdapter({ credentials,
+            machineId: 'controller', serverBaseUrl: serverUrl, serverId: configuration.activeServerId,
+            installationIdentity: { installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey },
+            managedProviderOperationAuthority: authority,
+            resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
+                serverUrl, resolveCurrentMachineId: () => 'controller',
+            }),
+            acquireRuntimeRegistryLease: async () => ({ registry: native.runtimeRegistry, source: 'active', durableRevision: 1, release: async () => {} }),
+        });
+        const executor = createCliActionExecutorFromCredentials({ credentials,
+            serverId: configuration.activeServerId, serverApiUrl: serverUrl,
+            managedMachineAction, pluginActionExecutionOwner: 'current_process',
+            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
+        });
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        // readManagedNativeCredentialQualification sends exactly this over the Machine's RPC channel.
+        await expect(dispatchActionFromRpc({ actionId: 'machines.provisioners.check', executor, serverId: configuration.activeServerId,
+            input: { homeId: 'srv_home', controller, contribution: { pluginId: 'acme.compute', localId: 'vm' } } }))
+            .resolves.toEqual({ ok: true, result: { available: true } });
+        expect(native.effects()).toBe(1);
+        const post = vi.spyOn(axios, 'post');
+        await expect(managedMachineAction({ actionId: 'machines.managed.retention.update', input: { homeId: 'srv_home', managedId: 'managed',
+            expectedIntentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true }, context: { surface: 'rpc' } }))
+            .rejects.toMatchObject({ code: 'admission_unavailable' });
+        expect(post).not.toHaveBeenCalled();
     });
     it.each(['cli', 'mcp', 'cua'] as const)('routes standalone %s provisioner discovery through the installed native contribution', async surface => {
         await withConfiguredDaemonTestHome({ prefix: 'managed-provisioner-parity-' }, async () => {
