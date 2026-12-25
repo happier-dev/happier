@@ -1,7 +1,8 @@
+import { spawn } from 'node:child_process';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { SessionMetadataTuplePatchV1Schema, V2SessionByIdResponseSchema, SessionProviderCliAttachPrepareRequestV1Schema } from '@happier-dev/protocol';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -19,6 +20,7 @@ import { captureAgentNativeLaunchAuthorityForHost, createStablePluginExecService
 import { createApiSessionSocketStub, bindApiSessionSocketPairMock } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
+import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 
 const transport = vi.hoisted(() => ({ io: vi.fn() }));
 // Network and stored credentials are external boundaries; the real Session,
@@ -38,6 +40,11 @@ import { createNativeAgentProviderAttachModeBinding } from './providerCliAttachM
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { configuration } from '@/configuration';
 import { createTerminalAttachmentId, readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+
+// The real launcher runs as its own Node process, and a source checkout may have no built packages for it.
+let launcher: Awaited<ReturnType<typeof createBundledTerminalLauncher>> | undefined;
+beforeAll(async () => { launcher = await createBundledTerminalLauncher(); });
+afterAll(async () => { await launcher?.dispose(); });
 
 it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', 'concurrent', 'concurrent-detach', 'unbound'] as const)('keeps one private native presentation owner through real Session attach and Detach (restored preparation: %s)', async (restoredPreparation, { task }) => {
   await withHerdrApi(async api => {
@@ -132,6 +139,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
         const attach = createProviderCliAttachSurface({
             agentId: 'opencode', resolveTarget: () => ({ ok: true, value: { nativeId: 'native-one' } }),
             createArgs: target => [target.nativeId],
+            spawnProcess: (command, args, options) => spawn(command, [launcher!.path, ...args.slice(1)], options),
             resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: process.execPath, command: process.execPath,
                 args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid,args:process.argv.slice(1)}));setInterval(()=>{},1000)`] }),
         });
