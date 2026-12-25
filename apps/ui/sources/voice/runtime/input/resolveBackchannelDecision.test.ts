@@ -7,6 +7,8 @@ describe('directed playback stop transcripts', () => {
         ['Stop.', 'stop'],
         ['Pause.', 'pause'],
         ['Let me take over.', 'take_over'],
+        ['Take control.', 'take_over'],
+        ['Let me take control.', 'take_over'],
         ['Hang up!', 'hang_up'],
         ['End the call.', 'hang_up'],
         ['Continue.', 'continue'],

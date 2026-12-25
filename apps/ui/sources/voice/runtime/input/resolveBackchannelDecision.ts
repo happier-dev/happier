@@ -53,6 +53,8 @@ const DIRECTED_PLAYBACK_CONTROL_PHRASES: ReadonlyMap<string, DirectedVoicePlayba
     ['please pause', 'pause'],
     ['take over', 'take_over'],
     ['let me take over', 'take_over'],
+    ['take control', 'take_over'],
+    ['let me take control', 'take_over'],
     ['continue', 'continue'],
     ['end the call', 'hang_up'],
     ['hang up', 'hang_up'],
