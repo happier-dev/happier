@@ -9,6 +9,8 @@ import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
+import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { boundUsageCostTotal } from '@happier-dev/protocol/usage/usageCostFacts';
 import { qualifyUsageRecapTotal, readUsageRecapTotalQualifier } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
@@ -175,7 +177,8 @@ export function buildUsageStatCardModel(
   const { facts } = result;
   const coverage = result.coverage.accounting ?? undefined;
   const tokens = facts.tokens ? resolveUsageMeasuredTokens(facts.tokens) : null;
-  const headlineQualifier = tokens ? readUsageRecapTotalQualifier(coverage, 'tokens', tokens.total) : undefined;
+  const tokenBound = readUsageCoverageTotalBound(coverage, 'tokens');
+  const headlineQualifier = tokens ? readUsageRecapTotalQualifier(tokenBound, tokens.total) : undefined;
   const selected = new Set(result.selectedFields);
   const stats: UsageStatCardStat[] = [];
   const moneyStats: UsageStatCardStat[] = [];
@@ -250,7 +253,7 @@ export function buildUsageStatCardModel(
     // An unknown selected total is absent, never a bare dash: the comparisons below then lead on their own.
     if (money) moneyStats.push({ id: 'dollars', tier: 'lead',
       value: qualifyUsageRecapTotal(formatUsageCost(money.amountUsd, money.currency),
-        readUsageRecapTotalQualifier(coverage, 'cost', money.amountUsd)),
+        readUsageRecapTotalQualifier(boundUsageCostTotal(coverage, money.partial === true), money.amountUsd)),
       label: `${moneyLabel(money.kind)} · ${money.currency}` });
     // Raw whole reports cannot establish scoped spend. Only the selected owner
     // supplies reported money; other kinds are separate comparison populations.
@@ -279,7 +282,7 @@ export function buildUsageStatCardModel(
     const rows = facts[kind];
     if (!rows) return [];
     const group = mixGroup(kind, rows, selected.has('names'));
-    return [{ ...group, totalQualifier: readUsageRecapTotalQualifier(coverage, 'tokens', group.totalTokens) }];
+    return [{ ...group, totalQualifier: readUsageRecapTotalQualifier(tokenBound, group.totalTokens) }];
   });
   const days = facts.rhythm?.calendarDays.map((day) => day.eventCount) ?? [];
   return {

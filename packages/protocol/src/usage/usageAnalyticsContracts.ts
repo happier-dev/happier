@@ -550,20 +550,21 @@ export type UsageAccountingCoverageReason = z.infer<typeof UsageAccountingCovera
 
 /**
  * What a coverage reason does to a counted total. `missing`: usage was left out, so the total can only be low (its
- * history, its tokens' categories, or, for money, its price or model is missing). `none`: the total itself is
- * unaffected (a ranking or an unnamed source). `unbounded`: the total can be off either way (records that overlap, a
+ * history or its tokens' categories are missing). `none`: the total itself is unaffected (a ranking or an unnamed
+ * source). A missing price, model or token split is `none` for money: an Agent may have reported the amount all the
+ * same, so the selected cost says whether a part has none (`readUsageCostTotalBound`). `unbounded`: the total can be off either way (records that overlap, a
  * counter that reset, or a residue attributed without its earlier baseline), so it makes no bound claim at all.
  */
 const USAGE_COVERAGE_REASON_TOTAL_EFFECT = {
   missing_baseline: { tokens: 'unbounded', cost: 'unbounded' },
   counter_discontinuity: { tokens: 'unbounded', cost: 'unbounded' },
   ambiguous_overlap: { tokens: 'unbounded', cost: 'unbounded' },
-  unattributed_model: { tokens: 'none', cost: 'missing' },
-  unpriced_tokens: { tokens: 'none', cost: 'missing' },
+  unattributed_model: { tokens: 'none', cost: 'none' },
+  unpriced_tokens: { tokens: 'none', cost: 'none' },
   unknown_source: { tokens: 'none', cost: 'none' },
   incomplete_history: { tokens: 'missing', cost: 'missing' },
   ranked_truncation: { tokens: 'none', cost: 'none' },
-  unknown_token_categories: { tokens: 'missing', cost: 'missing' },
+  unknown_token_categories: { tokens: 'missing', cost: 'none' },
 } as const satisfies Record<UsageAccountingCoverageReason, Readonly<Record<'tokens' | 'cost', 'missing' | 'none' | 'unbounded'>>>;
 
 /**

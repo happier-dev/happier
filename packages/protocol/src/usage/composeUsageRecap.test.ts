@@ -144,6 +144,24 @@ describe('private recap composition', () => {
     expect(JSON.stringify(result)).not.toContain('private-first');
     expect(UsageRecapComposeResultSchema.parse(result)).toEqual(result);
   });
+  it.each([
+    { name: 'the Agent reported all of it', costBasis: 'auto', secondReportedUsd: 2, partial: undefined },
+    { name: 'a part has no money at all', costBasis: 'auto', secondReportedUsd: null, partial: true },
+    { name: 'the API price is chosen and one model has none', costBasis: 'api_equivalent', secondReportedUsd: 2, partial: true },
+  ] as const)('says whether the shared money leaves a part out: $name', ({ costBasis, secondReportedUsd, partial }) => {
+    const chosen = normalizeUsageQuery({ ...query, costBasis });
+    const row = (id: string, modelId: string, reportedUsd: number | null) => ({ id, observedAtMs: 2000, eventCount: 1, sessionId: 'private-session',
+      turnId: null, agentId: null, modelId, machineId: null, projectKey: null, workspaceId: null, source: 'runtime',
+      tokens: { ...response.totals.tokens, cacheRead: 0 }, cost: { reportedUsd, estimatedUsd: null, currency: 'USD', costSource: reportedUsd === null ? 'none' : 'provider_reported' } });
+    const accounting = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: response.totals, priceCatalog: bundledUsageModelPriceCatalog,
+      contributions: [row('a', 'claude-haiku-4-5', 1), row('b', 'model-without-a-list-price', secondReportedUsd)] });
+    const shown = resolveUsagePageAggregation({ queries: [chosen], accounting: [{ query: chosen, value: accounting, status: 'available' }] },
+      bundledUsageModelPriceCatalog).results[0]!;
+    const result = composeUsageRecap({ input: UsageRecapComposeInputSchema.parse({ query: chosen, selectedFields: ['dollars'] }), snapshot: shown });
+    if (result.kind !== 'composed') throw new Error('Expected composed money');
+    expect(result.facts.dollars!.facts.some(fact => fact.kind === 'unpriced')).toBe(true);
+    expect(result.facts.dollars!.selected!.partial).toBe(partial);
+  });
   it('keeps unavailable scoped money unavailable even when raw whole-report facts are present', () => {
     const accounting = { ...response, contributions: [], costPresentation: undefined,
       costFacts: [{ kind: 'reported' as const, amountUsd: 3.5, currency: 'USD', tokens: response.totals.tokens,

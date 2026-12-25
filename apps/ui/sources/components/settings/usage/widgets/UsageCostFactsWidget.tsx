@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { UsageAnalyticsCostFactKind } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { isMonetaryUsageFact, vendorApiEquivalentUsageCostSource } from '@happier-dev/protocol/usage/usageCostFacts';
+import { isMonetaryUsageFact, readUsageCostTotalBound, vendorApiEquivalentUsageCostSource } from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { ChartDatum, formatHappierDataExactValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodySummary } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -114,8 +114,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   // On a page the header already says "Partial history" once, with its Details.
   const coverageSummarized = useUsageWidgetPageHasCoverageDetail() || props.coveragePresentation === 'summary';
   const showSharedPartial = partialOnce && !coverageSummarized;
-  // The accounting coverage owner decides whether the lead is exact, a lower bound, or partial.
-  const bound = readUsageCoverageTotalBound(props.slice.accounting?.coverage, 'cost');
+  // The cost owner decides whether the lead is exact, a lower bound, or partial.
+  const bound = readUsageCostTotalBound(pageCost?.accounting, pageCost?.selection ?? null);
   const qualifier = bound === 'at_least' ? t('usage.board.page.atLeast') : undefined;
   const formatLead = (value: number) => formatUsageCost(value, total!.selection.currency);
   const leadFigureText = total ? [qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ') : null;

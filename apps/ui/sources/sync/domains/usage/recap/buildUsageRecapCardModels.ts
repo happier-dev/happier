@@ -1,6 +1,7 @@
 import { t } from '@/text';
 import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
-import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCoverageTotalBound, type UsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCostTotalBound } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveUsageCalendarDateStart, resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type {
@@ -71,11 +72,10 @@ function isKnownUsageLabel(label: string | null | undefined): label is string {
 }
 
 export function readUsageRecapTotalQualifier(
-    coverage: Parameters<typeof readUsageCoverageTotalBound>[0],
-    measure: 'tokens' | 'cost',
+    bound: UsageCoverageTotalBound,
     amount: number | null,
 ): string | undefined {
-    return amount !== null && readUsageCoverageTotalBound(coverage, measure) === 'at_least'
+    return amount !== null && bound === 'at_least'
         ? t('usage.board.page.atLeast') : undefined;
 }
 
@@ -92,8 +92,8 @@ export function readUsageRecapTotals(view: UsageAnalyticsViewModel) {
     const currency = view.pageCost?.selection?.currency ?? view.costPresentation.currency;
     return {
         tokens, cost, currency,
-        tokensQualifier: readUsageRecapTotalQualifier(coverage, 'tokens', tokens),
-        costQualifier: readUsageRecapTotalQualifier(coverage, 'cost', cost),
+        tokensQualifier: readUsageRecapTotalQualifier(readUsageCoverageTotalBound(coverage, 'tokens'), tokens),
+        costQualifier: readUsageRecapTotalQualifier(readUsageCostTotalBound(view.pageCost?.accounting, view.pageCost?.selection ?? null), cost),
     };
 }
 

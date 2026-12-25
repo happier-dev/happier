@@ -1,6 +1,6 @@
 import type { UsageQueryResultSlice } from './resolveUsagePageAggregation.js';
 import { resolveUsageQueryPeriod } from '../inputs/usageQuery.js';
-import { projectUsagePageCost } from './usageCostFacts.js';
+import { isUsageCostPartial, projectUsagePageCost } from './usageCostFacts.js';
 import { projectUsageCostFactTotals } from './usageCostFactTotals.js';
 import { summarizeUsageExecutionSources } from './usageSourceSummary.js';
 import { readUsageStreak, resolveUsageAccountingDayStreaks } from './usageActivitySummary.js';
@@ -88,7 +88,8 @@ export function composeUsageRecap(args: Readonly<{
     // Private producer/pricing identities never enter a share result.
     if (cost.amountUsd !== null || accounting.costFacts?.length) facts.dollars = { basis: input.query.costBasis,
       selected: cost.selection && cost.amountUsd !== null ? { kind: cost.selection.kind,
-        currency: cost.selection.currency, amountUsd: cost.amountUsd } : null,
+        currency: cost.selection.currency, amountUsd: cost.amountUsd,
+        ...(isUsageCostPartial(cost.accounting.totals.cost, cost.selection) ? { partial: true as const } : {}) } : null,
       facts: projectUsageCostFactTotals(accounting.costFacts ?? []).map(({ sources: _sources, ...fact }) => fact) };
   }
   const coverage = accounting.coverage;

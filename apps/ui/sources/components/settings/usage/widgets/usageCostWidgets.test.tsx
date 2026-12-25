@@ -431,7 +431,8 @@ describe('one selected money basis across Usage bodies', () => {
   it.each([
     // Only usage left out: the total can only be low, so it says "at least" (design clarity 1203 §3.3).
     { name: 'missing history', reasons: ['incomplete_history' as const], rangeComplete: false, atLeast: true, partial: false, tokenFloor: true },
-    { name: 'tokens without a price', reasons: ['unpriced_tokens' as const], rangeComplete: true, atLeast: true, partial: false },
+    // The Agent reported all of the money, so a model without a list price takes nothing from it.
+    { name: 'tokens without a price', reasons: ['unpriced_tokens' as const], rangeComplete: true, atLeast: false, partial: false },
     // Records that may overlap or a counter that reset can be off either way: no bound, no exact claim.
     { name: 'an ambiguous overlap', reasons: ['incomplete_history' as const, 'ambiguous_overlap' as const], rangeComplete: false, atLeast: false, partial: true },
     { name: 'complete coverage', reasons: [], rangeComplete: true, atLeast: false, partial: false },
@@ -1181,6 +1182,36 @@ describe('one selected money basis across Usage bodies', () => {
     const comparison = screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'summary.hero')?.props.comparison;
     if (previousTokens === 0) expect(comparison).toBeUndefined();
     else expect(comparison).toMatchObject({ value: previousTokens === 100 ? '▲ 228×' : '▲ 14%' });
+  });
+  it.each([
+    { name: 'the Agent reported all of it', costBasis: 'auto', unpriced: false, complete: true, atLeast: false },
+    { name: 'only reported money is shown and there is all of it', costBasis: 'reported', unpriced: false, complete: true, atLeast: false },
+    { name: 'the API price is shown and one model has none', costBasis: 'api_equivalent', unpriced: false, complete: true, atLeast: true },
+    { name: 'one part has no money of any kind', costBasis: 'auto', unpriced: true, complete: true, atLeast: true },
+    { name: 'some history was not read', costBasis: 'auto', unpriced: false, complete: false, atLeast: true },
+  ] as const)('says "at least" for the money it shows, not for a missing list price: $name', async ({ costBasis, unpriced, complete, atLeast }) => {
+    const props = mountedCosts(unpriced);
+    const query = normalizeUsageQuery({ ...props.query, period: { startMs: day, endMs: 2 * day }, metric: 'cost', costBasis });
+    const { contributions, ...fixture } = props.slice.accounting!;
+    // Only one of the two models has a list price.
+    const read = (scale: number) => repriceUsageAnalyticsResponse({ ...fixture, coverage: periodCoverage(complete),
+      contributions: contributions!.map((row, index) => ({ ...row, modelId: index === 0 ? 'claude-haiku-4-5' : 'unknown-b',
+        cost: { ...row.cost, reportedUsd: row.cost.reportedUsd === null ? null : row.cost.reportedUsd * scale } })),
+    }, bundledUsageModelPriceCatalog, {}, costBasis);
+    const slice = resolveUsagePageAggregation({ queries: [query], accounting: [
+      { query, status: 'available', value: read(2) }, { query: resolveUsageComparisonQuery(query)!, status: 'available', value: read(1) },
+    ] }, bundledUsageModelPriceCatalog).results[0]!;
+    const reasons = slice.accounting!.coverage!.reasons;
+    expect(reasons.includes('unpriced_tokens')).toBe(true);
+    const screen = await renderScreen(<>
+      <UsagePeriodSummaryWidget {...props} query={query} slice={slice} id="usage_period_summary" testID="period" />
+      <UsageCostFactsWidget {...props} query={query} slice={slice} id="usage_cost_facts" testID="facts" />
+    </>);
+    const figure = (testID: string) => screen.findAllByType(HappierDataMetric).find(row => row.props.testID === testID)!;
+    const expected = atLeast ? t('usage.board.page.atLeast') : undefined;
+    expect([figure('period.hero').props.qualifier, figure('facts.total').props.qualifier]).toEqual([expected, expected]);
+    // The earlier period is as exact as this one, so its change shows only when the money is exact.
+    expect(figure('period.hero').props.comparison?.value).toBe(atLeast ? undefined : '▲ 2×');
   });
   // Happier was installed lately, or the history is still being read: the earlier period is only "at least".
   it.each([

@@ -322,6 +322,13 @@ describe('private stat card model', () => {
     // The selected total is the one lead; every other money kind is a quieter comparison beneath it.
     expect(money.map((stat) => stat.tier)).toEqual(['lead', 'comparison', 'comparison']);
     expect(money[0]!.value).toMatch(/1,555/);
+    const { t } = await import('@/text');
+    const leadOf = (partial?: true) => buildUsageStatCardModel({ ...result,
+      coverage: { ...result.coverage, accounting: { status: 'partial', reasons: ['unpriced_tokens'], missingDimensions: [], ranked: [], range: { complete: true } } },
+      facts: { ...result.facts, dollars: { ...result.facts.dollars!, selected: { ...result.facts.dollars!.selected!, partial } } } }).stats.find((stat) => stat.id === 'dollars')!.value;
+    expect(leadOf(true)).toContain(t('usage.board.page.atLeast'));
+    // Usage without a price is a line of its own; it takes nothing from money that is complete.
+    expect(leadOf()).not.toContain(t('usage.board.page.atLeast'));
     expect(money[1]!.value).toContain('€12');
     expect(money[2]!.value).not.toMatch(/\$|0\.00/);
   });

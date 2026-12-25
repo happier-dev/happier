@@ -35,7 +35,7 @@ describe('a month’s budget', () => {
   it('never calls an unknown or withheld amount zero', () => {
     const unpriced = member({ accountId: 'ada', days: [5], unpricedAgents: ['codex'] });
     expect(use(TEAM, 100, [unpriced])).toMatchObject({ kind: 'used', value: null, outlook: null });
-    const partial = member({ accountId: 'ada', days: [5], coverage: { status: 'partial', reasons: ['unpriced_tokens'] } });
+    const partial = member({ accountId: 'ada', days: [5], coverage: { status: 'partial', reasons: ['incomplete_history'] } });
     expect(use(TEAM, 100, [partial])).toMatchObject({ value: 5, bound: 'at_least' });
     expect(use({ kind: 'member', accountId: 'cy' }, 100, [member({ accountId: 'cy' })])).toEqual({ kind: 'not_shared' });
     expect(use(TEAM, 100, [member({ accountId: 'cy' })])).toEqual({ kind: 'not_shared' });

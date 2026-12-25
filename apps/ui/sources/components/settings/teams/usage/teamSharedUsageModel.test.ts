@@ -19,9 +19,12 @@ describe('what a Team shares, added up', () => {
 
   it('says at least when one member’s records are incomplete, and calls an unwitnessed period unknown instead of zero', () => {
     const complete = member({ accountId: 'ada', days: [3] });
-    const incomplete = member({ accountId: 'bo', days: [2], coverage: { status: 'partial', reasons: ['unpriced_tokens'] } });
+    const incomplete = member({ accountId: 'bo', days: [2], coverage: { status: 'partial', reasons: ['incomplete_history'] } });
+    // Every record has its money, so a model without a list price takes nothing from it.
+    const priceless = member({ accountId: 'eve', days: [2], coverage: { status: 'partial', reasons: ['unpriced_tokens'] } });
     const unknown = member({ accountId: 'cy', days: [], coverage: { status: 'unknown' } });
     expect(readTeamSharedUsageFigure(usages([complete, incomplete]), 'cost')).toMatchObject({ value: 5, bound: 'at_least' });
+    expect(readTeamSharedUsageFigure(usages([complete, priceless]), 'cost')).toMatchObject({ value: 5, bound: 'exact' });
     expect(readTeamSharedUsageFigure(usages([unknown]), 'cost').value).toBeNull();
     expect(readTeamSharedUsageFigure(usages([complete, unknown]), 'cost')).toMatchObject({ value: 3, bound: 'at_least' });
     expect(readTeamSharedUsageFigure(usages([member({ accountId: 'di', days: [] })]), 'cost')).toMatchObject({ value: 0, bound: 'exact' });

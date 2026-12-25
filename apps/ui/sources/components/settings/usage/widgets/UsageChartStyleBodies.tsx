@@ -7,6 +7,7 @@ import {
   UsageChartGhost, UsagePersonalRecords, UsageScore, UsageShipped, UsageSkyOfDays, UsageSteeringTide, UsageWeekTide, type UsageChartGhostShape,
 } from '@happier-dev/plugin-ui/presentation';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCostTotalBound } from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageAgentAccountingCalendar } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { t } from '@/text';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
@@ -313,9 +314,10 @@ export function UsageRiverStyleBody(props: UsageChartStyleBodyProps) {
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
   const accounting = props.slice.accounting;
   const model = React.useMemo(() => calendar
-    ? projectUsageRiverModel(calendar, metric, readUsageCoverageTotalBound(accounting?.coverage, metric === 'cost' ? 'cost' : 'tokens') === 'exact'
+    ? projectUsageRiverModel(calendar, metric, (metric === 'cost' ? readUsageCostTotalBound(accounting, props.query.costBasis)
+      : readUsageCoverageTotalBound(accounting?.coverage, 'tokens')) === 'exact'
       ? undefined : usageAdmittedAccountingCoverage(accounting))
-    : null, [calendar, metric, accounting]);
+    : null, [calendar, metric, accounting, props.query.costBasis]);
   const agents = React.useMemo(() => [...new Set((model?.weeks ?? []).flatMap((week) => (week.shares ?? []).flatMap(row => row.agentId === null ? [] : [row.agentId])))].map(host.agent), [model, host.agent]);
   if (!model || !usageRiverHasShape(model)) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.riverEmptyTitle')} reason={t('usage.board.charts.riverEmptyReason')} />;
   // Weeks were read but no agent holds a share of any: the chart has nothing to draw, so it says so like its siblings.

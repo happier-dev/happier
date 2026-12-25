@@ -3,6 +3,7 @@ import { getUsageQueryKey, normalizeUsageQuery, resolveUsageScopeDefaultPeriod }
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCostTotalBound } from '@happier-dev/protocol/usage/usageCostFacts';
 
 import { usagePageCostCaption } from '@/components/settings/usage/usageCostPresentation';
 import { useUsageWidgetQueryModel, type UsageWidgetResource } from '@/components/settings/usage/useUsageWidgetResource';
@@ -65,8 +66,8 @@ function SessionsLibraryUsageValue({ slice, query, errorLabel }: Pick<UsageBodyP
 }>) {
     const view = useUsageAnalyticsView(slice, query);
     const coverage = slice.accounting?.coverage;
-    const qualifier = (measure: 'tokens' | 'cost') => readUsageCoverageTotalBound(coverage, measure) === 'at_least'
-        ? t('usage.board.page.atLeast') : undefined;
+    const qualifier = (measure: 'tokens' | 'cost') => (measure === 'tokens' ? readUsageCoverageTotalBound(coverage, measure)
+        : readUsageCostTotalBound(cost?.accounting, cost?.selection ?? null)) === 'at_least' ? t('usage.board.page.atLeast') : undefined;
     const tokens = view?.hero.totalTokens;
     const cost = view?.pageCost;
     const amount = cost?.amountUsd != null && cost.selection ? formatUsageCost(cost.amountUsd, cost.selection.currency) : null;

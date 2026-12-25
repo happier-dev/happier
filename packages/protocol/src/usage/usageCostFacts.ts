@@ -1,4 +1,5 @@
-import type { UsageAnalyticsContribution, UsageAnalyticsCostFactKind, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageObservationCost } from './usageAnalyticsContracts.js';
+import { readUsageCoverageTotalBound, type UsageAnalyticsContribution, type UsageAnalyticsCostFactKind, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse,
+  type UsageCoverageTotalBound, type UsageObservationCost } from './usageAnalyticsContracts.js';
 import { reprojectUsageLeaders } from './usageLeaderProjection.js';
 import { aggregateUsageContributionCosts, resolveUsageContributionCosts, usageCostAggregationBasis, type AggregatedUsageCost, type UsageSelectedCostAccumulator } from './usageAggregation.js';
 import { canonicalUsageModelPriceId } from './usageModelPriceSchemas.js';
@@ -191,6 +192,23 @@ export function selectUsageCostBucket(cost: UsageObservationCost, selection: Usa
   const missing = readUsageSelectedCostMissing(cost, mode, witnessed)
     ?? (witnessed && !selected && isMonetaryUsageFact(witnessed) ? 'basis_unavailable' : undefined);
   return { available: true, selected, ...(missing ? { missing } : {}) };
+}
+
+/** Whether a part of this cost has no amount in the selected kind of money. */
+export function isUsageCostPartial(cost: UsageObservationCost, selection: UsagePageCostSelection | UsageCostMode | null): boolean {
+  const { selected, missing } = selectUsageCostBucket(cost, selection);
+  return missing !== undefined || selected?.partial === true;
+}
+
+/** How far a total cost can be claimed: usage that was not read lowers every kind of money, a part without an amount only the kind it lacks. */
+export function boundUsageCostTotal(coverage: Parameters<typeof readUsageCoverageTotalBound>[0], partial: boolean): UsageCoverageTotalBound {
+  const bound = readUsageCoverageTotalBound(coverage, 'cost');
+  return bound === 'exact' && partial ? 'at_least' : bound;
+}
+
+export function readUsageCostTotalBound(accounting: Pick<UsageAnalyticsQueryResponse, 'totals' | 'coverage'> | undefined,
+  selection: UsagePageCostSelection | UsageCostMode | null): UsageCoverageTotalBound {
+  return boundUsageCostTotal(accounting?.coverage, accounting !== undefined && isUsageCostPartial(accounting.totals.cost, selection));
 }
 
 /** Completeness and genuinely unpriced usage are independent chart facts. */

@@ -77,7 +77,9 @@ export const UsageRecapFactsSchema = lazyZodSchema(() => z.strictObject({
   dollars: z.optional(z.strictObject({ basis: UsageQuerySchema.shape.costBasis,
     // Current development read projection: selected money is not a sum of raw comparison facts.
     selected: z.nullable(z.strictObject({ kind: z.enum(['reported', 'estimated', 'api_equivalent', 'invoice', 'mixed']),
-      currency: z.string().check(z.minLength(1)), amountUsd: amount })),
+      currency: z.string().check(z.minLength(1)), amountUsd: amount,
+      /** As on the selected cost: a part of the usage has no amount of this kind. */
+      partial: z.optional(z.literal(true)) })),
     facts: z.array(UsageAnalyticsCostFactValueSchema) })),
 }));
 export type UsageRecapFacts = z.infer<typeof UsageRecapFactsSchema>;

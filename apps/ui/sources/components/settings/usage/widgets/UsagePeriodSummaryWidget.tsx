@@ -25,7 +25,7 @@ import { formatUsageDurationCompact } from './usageHowYouWorkPresentation';
 import { usageActiveDayBasis } from './usageChartHost';
 import { usageComparison } from '../usageComparisonPresentation';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
-import { isMonetaryUsageFact } from '@happier-dev/protocol/usage/usageCostFacts';
+import { isMonetaryUsageFact, readUsageCostTotalBound } from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { UsageCostBasisChip } from './UsageModelPrices';
@@ -78,13 +78,14 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const selectedCost = view.pageCost;
   const currency = selectedCost.selection?.currency ?? view.costPresentation.currency;
   const costCaption = usagePageCostCaption(selectedCost, props.query.sources);
-  // A total over coverage that can only be missing usage is a lower bound: "at least". One that may be off either way
+  // A total that can only be missing something is a lower bound: "at least". One that may be off either way
   // keeps the partial word in its caption (design clarity 1203 §3.3).
-  const coverage = accounting?.coverage;
+  const bounds = { tokens: readUsageCoverageTotalBound(accounting?.coverage, 'tokens'),
+    cost: readUsageCostTotalBound(selectedCost.accounting, selectedCost.selection) };
   const qualifier = (measure: 'tokens' | 'cost') =>
-    readUsageCoverageTotalBound(coverage, measure) === 'at_least' ? t('usage.board.page.atLeast') : undefined;
+    bounds[measure] === 'at_least' ? t('usage.board.page.atLeast') : undefined;
   const partialCaption = (measure: 'tokens' | 'cost', caption?: string) => joinUsageCaption(caption,
-    readUsageCoverageTotalBound(coverage, measure) === 'partial' ? usagePartialHistoryLabel() : null) || undefined;
+    bounds[measure] === 'partial' ? usagePartialHistoryLabel() : null) || undefined;
   const formatCost = (value: number) => formatUsageCost(value, currency);
   // The money's basis is a chip beside it rather than a caption; a cost the owner could not total keeps its reason.
   const amount = selectedCost.amountUsd;
@@ -105,7 +106,9 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
       ? previousCost
       : view.hero.totalTokensFromParts || previousTokens?.fromParts ? null : previousAccounting.totals.tokens.total
     : null;
-  const comparison = usageComparison(current, previous, cost ? 'cost' : 'tokens', { current: accounting, previous: previousAccounting });
+  const comparison = usageComparison(current, previous, cost
+    ? { current: bounds.cost, previous: readUsageCostTotalBound(previousAccounting, selectedCost.selection) }
+    : { current: bounds.tokens, previous: readUsageCoverageTotalBound(previousAccounting?.coverage, 'tokens') });
   // The value line says API-priced money only: a zero-token tariff is no API price, so with only that the line is quiet,
   // as the Cost fact's "Without an API price" says (lab fidelity D15).
   const apiEquivalent = props.slice.costFactTotals?.find(fact => fact.kind === 'api_equivalent' && fact.currency === currency

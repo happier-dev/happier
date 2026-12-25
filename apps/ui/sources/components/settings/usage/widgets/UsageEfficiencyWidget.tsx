@@ -22,6 +22,7 @@ import {
 import { getPreferredLanguage, t } from '@/text';
 import { usageSeriesColor } from '../usageAccent';
 import { usagePageCostCaption } from '../usageCostPresentation';
+import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { usageComparison } from '../usageComparisonPresentation';
 import { usageChartValuesLabels } from './usageChartHost';
 import {
@@ -96,8 +97,11 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const { composition, efficiency } = view;
   const breakdownCaption = composition.total !== null && composition.total !== view.hero.totalTokens
     ? t('usage.board.page.tokensWithBreakdown', { tokens: formatTokenCount(composition.total) }) : null;
-  const perMtokComparison = usageComparison(efficiency.costPerMtokUsd, previousPerMtok, 'costPerToken',
-    { current: props.slice.accounting, previous: props.slice.comparison?.accounting });
+  const perMtokComparison = usageComparison(efficiency.costPerMtokUsd, previousPerMtok, {
+    // Only priced tokens count in this rate, so a model without a price leaves it exact.
+    current: readUsageCoverageTotalBound(props.slice.accounting?.coverage, 'tokens'),
+    previous: readUsageCoverageTotalBound(props.slice.comparison?.accounting?.coverage, 'tokens'),
+  }, true);
   const costCaption = usagePageCostCaption(view.pageCost, props.query.sources, basisSaid);
   const perMergedPr = selectEfficiencyPerMergedPr(props, view.pageCost.amountUsd);
   const segments = usageCompositionSegments(composition, (index) =>

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { normalizeUsageQuery, resolveUsageScopeDefaultPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCostTotalBound } from '@happier-dev/protocol/usage/usageCostFacts';
 
 import { usagePageCostCaption } from '@/components/settings/usage/usageCostPresentation';
 import { useHomeUsageQueryModel } from '@/components/settings/usage/useHomeUsageQueryModel';
@@ -25,8 +26,8 @@ export function useSessionUsageValue(serverId: string, sessionId: string, accoun
     const model = useHomeUsageQueryModel({ serverId, accountId, query, instanceId: sessionId });
     const view = useUsageAnalyticsView(model.slice, query);
     const coverage = model.slice?.accounting?.coverage;
-    const qualifier = (measure: 'tokens' | 'cost') => readUsageCoverageTotalBound(coverage, measure) === 'at_least'
-        ? t('usage.board.page.atLeast') : undefined;
+    const qualifier = (measure: 'tokens' | 'cost') => (measure === 'tokens' ? readUsageCoverageTotalBound(coverage, measure)
+        : readUsageCostTotalBound(cost?.accounting, cost?.selection ?? null)) === 'at_least' ? t('usage.board.page.atLeast') : undefined;
     const tokens = view?.hero.totalTokens;
     const cost = view?.pageCost;
     const amount = cost?.amountUsd != null && cost.selection ? formatUsageCost(cost.amountUsd, cost.selection.currency) : null;
