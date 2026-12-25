@@ -93,10 +93,11 @@ function createTranscriptApi(params?: Readonly<{
     };
 }
 
+const toolNormalizationSource = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'fixture' } } as const;
+
 describe('createSessionClientTranscriptApi hook dispatch', () => {
     it('queues a normalized shell result with its detached output in the same durable message', async () => {
         const { api, enqueueCommittedTranscriptMessage } = createTranscriptApi({ splitToolOutput: true });
-        const toolNormalizationSource = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'fixture' } } as const;
         await api.enqueueAgentMessageCommitted('codex', {
             type: 'tool-call', id: 'call-1', name: 'Bash', callId: 'terminal-1', input: { command: 'echo fixture' },
         }, { localId: 'call-1', toolNormalizationSource, provenance: { kind: 'non_dependent', source: 'background' } });
@@ -141,7 +142,7 @@ describe('createSessionClientTranscriptApi hook dispatch', () => {
         try {
             await api.enqueueAgentMessageCommitted('codex', { type: 'permission-request', permissionId: 'permission',
                 toolName: 'write', description: 'Write permission', options: { mirror: true } }, {
-                localId: 'permission-frame', createdAt: 11, provenance: { kind: 'non_dependent', source: prior === 'history' || prior === 'sidechain' ? prior : 'external' },
+                localId: 'permission-frame', createdAt: 11, toolNormalizationSource, provenance: { kind: 'non_dependent', source: prior === 'history' || prior === 'sidechain' ? prior : 'external' },
             });
             if (prior === 'absent') {
                 await vi.waitFor(() => expect(notifications).toHaveLength(1));
@@ -229,16 +230,16 @@ describe('createSessionClientTranscriptApi hook dispatch', () => {
 
             await api.enqueueAgentMessageCommitted(provider, body, {
                 localId: `trace-${expectedKind}`,
+                toolNormalizationSource,
                 provenance: { kind: 'non_dependent', source: 'background' },
             });
 
             const event = JSON.parse(readFileSync(filePath, 'utf8').trim());
             expect(event).toMatchObject({
-                v: 1,
+                v: 2,
                 direction: 'outbound',
                 sessionId: 'session-1',
-                protocol: 'acp',
-                provider,
+                source: toolNormalizationSource,
                 kind: expectedKind,
                 localId: `trace-${expectedKind}`,
             });

@@ -21,6 +21,7 @@ import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
   getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { resolveGenericPushTextV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import * as pinnedHttp from '@/network/pinnedHttp';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -275,7 +276,8 @@ describe('publishExternalAgentObservationField', () => {
         expect(payload.content).toEqual(hostedPayload.content);
         expect(expoSend).toHaveBeenCalledTimes(1);
         expect(expoSend.mock.calls[0]?.[0][0]).toMatchObject({
-            body: hostedPayload.content.body,
+            // An encrypted Account's push shows neutral words; its text travels sealed.
+            body: accountMode === 'e2ee' ? resolveGenericPushTextV1('ready').body : hostedPayload.content.body,
             data: { sessionId },
         });
         expect(JSON.stringify(payload).includes('External review')).toBe(previewBehavior !== 'status_only');

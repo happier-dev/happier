@@ -6,10 +6,6 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import type { Credentials, StoredCredentials } from '@/persistence';
 
-vi.mock('@/configuration', () => ({
-    configuration: { serverUrl: 'http://example.invalid', apiServerUrl: 'http://example.invalid' },
-}));
-
 import axios from 'axios';
 import {
     fetchSessionSnapshotUpdateFromServer as fetchSessionSnapshotUpdateFromServerOwner,
@@ -567,7 +563,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentAgentState: null,
     });
 
-    expect(getSpy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
 
     resolveResponse({
       status: 200,

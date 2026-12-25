@@ -3,14 +3,7 @@ import axios from 'axios';
 
 const mockGet = vi.fn();
 
-vi.mock('@/configuration', () => ({
-  configuration: {
-    serverUrl: 'http://localhost:1234',
-    apiServerUrl: 'http://localhost:1234',
-    memoryMaxTranscriptWindowMessages: 250,
-  },
-}));
-
+import { reloadConfiguration } from '@/configuration';
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import { fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest, fetchEncryptedTranscriptRange } from './fetchEncryptedTranscriptWindow';
 
@@ -18,13 +11,16 @@ describe('fetchEncryptedTranscriptWindow', () => {
   beforeEach(() => {
     mockGet.mockReset();
     vi.spyOn(axios, 'get').mockImplementation(mockGet);
+    vi.stubEnv('HAPPIER_SERVER_URL', 'http://localhost:1234');
     vi.stubEnv('HAPPIER_LOCAL_SERVER_URL', 'http://localhost:1234');
+    reloadConfiguration();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllEnvs();
+    reloadConfiguration();
   });
 
   it('preserves sidechain selection and request-scoped authorization for page fetch', async () => {

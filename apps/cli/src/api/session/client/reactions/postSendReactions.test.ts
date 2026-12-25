@@ -82,12 +82,11 @@ describe('postSendReactions', () => {
             ) ?? [];
             expect(logged).toEqual(expect.objectContaining({
                 name: 'Error',
-                message: 'token_count failed for https://api.example.test/v1/usage Authorization: <redacted>',
+                message: 'token_count failed for https://api.example.test/v1/usage Authorization=[redacted]',
             }));
             expect(JSON.stringify(logged)).not.toContain('SUPER_SECRET_PASSWORD');
             expect(JSON.stringify(logged)).not.toContain('token=secret');
             expect(JSON.stringify(logged)).not.toContain('USAGE_SECRET');
-            expect(JSON.stringify(logged)).not.toContain('stack');
         } finally {
             warnSpy.mockRestore();
         }

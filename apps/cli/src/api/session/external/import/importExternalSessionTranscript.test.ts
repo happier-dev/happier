@@ -689,7 +689,7 @@ describe('external session historical import item preparation', () => {
       const media = payload.media as Array<Record<string, unknown>>;
       const adoptedPath = String(media[0]?.path ?? '');
 
-      expect(adoptedPath).toMatch(/^\.happier\/uploads\/generated\/sess_direct_import\/direct-import:v1:opencode:/);
+      expect(adoptedPath).toMatch(/^\.happier\/uploads\/generated\/sess_direct_import\/direct-import%3Av1%3Aopencode%3A/);
       expect(adoptedPath).not.toBe(providerImagePath);
       await expect(readFile(resolve(workingDirectory, adoptedPath))).resolves.toEqual(pngBytes);
     } finally {
@@ -730,7 +730,7 @@ describe('external session historical import item preparation', () => {
       const media = payload.media as Array<Record<string, unknown>>;
       const adoptedPath = String(media[0]?.path ?? '');
 
-      expect(adoptedPath).toMatch(/^\.happier\/uploads\/generated\/sess_direct_import_relative\/direct-import:v1:opencode:/);
+      expect(adoptedPath).toMatch(/^\.happier\/uploads\/generated\/sess_direct_import_relative\/direct-import%3Av1%3Aopencode%3A/);
       expect(adoptedPath).not.toBe('images/out.png');
       await expect(readFile(resolve(workingDirectory, adoptedPath))).resolves.toEqual(pngBytes);
     } finally {
@@ -785,7 +785,7 @@ describe('external session historical import item preparation', () => {
       const adoptedPath = String(media[0]?.path ?? '');
 
       expect(media).toHaveLength(1);
-      expect(adoptedPath).toMatch(/^\.happier\/uploads\/generated\/sess_direct_import_takeover_working_directory\/direct-import:v1:opencode:/);
+      expect(adoptedPath).toMatch(/^\.happier\/uploads\/generated\/sess_direct_import_takeover_working_directory\/direct-import%3Av1%3Aopencode%3A/);
       await expect(readFile(resolve(workingDirectory, adoptedPath))).resolves.toEqual(pngBytes);
       expect(payload.failures).toMatchObject([
         { index: 1, code: expect.stringMatching(/^unauthorized_/) },
@@ -831,7 +831,7 @@ describe('external session historical import item preparation', () => {
       const media = payload.media as Array<Record<string, unknown>>;
       const adoptedPath = String(media[0]?.path ?? '');
 
-      expect(adoptedPath).toMatch(/^\.happier\/uploads\/generated\/sess_direct_import_provider_root\/direct-import:v1:opencode:/);
+      expect(adoptedPath).toMatch(/^\.happier\/uploads\/generated\/sess_direct_import_provider_root\/direct-import%3Av1%3Aopencode%3A/);
       expect(adoptedPath).not.toBe(providerImagePath);
       expect(payload.failures).toBeUndefined();
       await expect(readFile(resolve(workingDirectory, adoptedPath))).resolves.toEqual(pngBytes);

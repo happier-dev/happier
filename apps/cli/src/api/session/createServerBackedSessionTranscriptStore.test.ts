@@ -289,6 +289,10 @@ describe('createServerBackedSessionTranscriptStore', () => {
     const turnDiffInput = {
       files: [],
       _happier: {
+        v: 2,
+        protocol: 'acp',
+        rawToolName: 'Diff',
+        canonicalToolName: 'Diff',
         sessionChangeScope: 'turn',
         turnId: 'turn-1',
         sessionId: 'session-1',

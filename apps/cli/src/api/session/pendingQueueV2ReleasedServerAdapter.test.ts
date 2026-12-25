@@ -296,7 +296,7 @@ describe('released-server Pending-input adapter', () => {
         expect(axiosGetMock).toHaveBeenCalledTimes(4);
         expect(axiosGetMock.mock.calls[1]).toEqual([
             axiosGetMock.mock.calls[0]?.[0],
-            { ...axiosGetMock.mock.calls[0]?.[1], beforeRedirect: expect.any(Function) },
+            { ...axiosGetMock.mock.calls[0]?.[1], beforeRedirect: expect.any(Function), transformRequest: expect.any(Array) },
         ]);
         expect(harness.deliverMaterializedUserMessageToAgentQueue).toHaveBeenCalledTimes(1);
     });

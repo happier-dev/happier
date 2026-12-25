@@ -148,7 +148,7 @@ describe('commitMessages', () => {
       const tokenId = '2c67deea-4706-40fe-8f36-dd0935ca35ca';
       const bearer = `hap_v1_${tokenId}_${'A'.repeat(43)}`;
       const raw = AccountApiTokensCreateActionOutputV1Schema.parse({ token: bearer, apiToken: {
-        tokenId, label: 'Requester only', displayPrefix: 'hap_v1_2c67deea', createdAt: '2026-10-16T12:00:00.000Z',
+        tokenId, label: { content: { t: 'plain', v: 'Requester only' }, recipientEnvelope: null }, displayPrefix: 'hap_v1_2c67deea', createdAt: '2026-10-16T12:00:00.000Z',
         lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
         grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
       } });

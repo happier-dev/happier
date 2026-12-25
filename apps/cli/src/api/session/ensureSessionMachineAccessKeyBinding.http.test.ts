@@ -28,7 +28,7 @@ describe('access-key bootstrap Home failure seam', () => {
       token: 'token', sessionId: 'shared-target-session', machineId: 'shared-machine' }));
     const bindings = [bindWithTimeout('1100'), bindWithTimeout('2200'), bindWithTimeout('1100')];
     try {
-      expect(getSpy.mock.calls.map(([, options]) => options?.timeout)).toEqual([1100, 2200]);
+      await vi.waitFor(() => expect(getSpy.mock.calls.map(([, options]) => options?.timeout)).toEqual([1100, 2200]));
     } finally {
       releaseResponse();
     }
