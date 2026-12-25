@@ -125,7 +125,7 @@ test('every exact re-extracted finalized CLI product executes through the canoni
   const verifyEvidenceIndex = source.indexOf('--verify-evidence');
   const smokeIndex = source.indexOf('smokeTestArchive');
 
-  assert.match(source, /for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic/);
+  assert.match(source, /for PRODUCT in \$CLI_RELEASE_PRODUCTS/);
   assert.match(source, /import \{ smokeTestArchive \} from ['"]\.\/scripts\/pipeline\/release\/verify-artifacts\.mjs['"]/);
   assert.match(source, /smokeTestArchive\(\{ archivePath: process\.argv\[1\] \}\)/);
   assert.doesNotMatch(source, /execute:\s*false|--skip-smoke/);

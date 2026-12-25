@@ -9,6 +9,7 @@ import YAML from 'yaml';
 import { bundledPluginManifestAssetRelativePath } from '../../apps/cli/scripts/build-owned/bundledPlugins/manifestAssetPath.mjs';
 import { readIndexedBundledDeclarationManifest } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { resolveCliProxyApiStableSdk } from '../pipeline/release/lib/cliproxyapi-managed-runtime-input.mjs';
+import { CLI_OPTIONAL_COMPONENT_PRODUCTS } from '../pipeline/release/publishing/product-specs.mjs';
 import { collectPublisherExternalActionUses } from './workflowSecurityTestkit.mjs';
 
 const repoRootPath = fileURLToPath(new URL('../../', import.meta.url));
@@ -27,8 +28,13 @@ const managedRuntimeNoticesPath = new URL(
 );
 const testsWorkflowPath = new URL('../../.github/workflows/tests.yml', import.meta.url);
 
-const cliProducts = ['happier', 'happier-memory-runtime', 'happier-voice-runtime', 'happier-difftastic'];
+const cliProducts = ['happier', ...CLI_OPTIONAL_COMPONENT_PRODUCTS];
 const cliTargets = ['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'windows-x64'];
+
+test('the release workflow builds, signs and publishes every CLI product', async () => {
+  const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
+  assert.deepEqual(workflow.env.CLI_RELEASE_PRODUCTS.split(' ').sort(), [...cliProducts].sort());
+});
 
 test('CLI wrapper provenance accepts only the SDK selected before the native matrix', async () => {
   const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
@@ -102,7 +108,7 @@ test('CLI optional products survive native upload and attestation selection', as
     for (const archive of expected) await writeFile(join(input, archive), archive);
     const result = spawnSync('bash', ['-c', select.run], {
       cwd: workspace,
-      env: { ...process.env, CANDIDATE_DATA_DIR: input, RELEASE_VERSION: '1.2.3', CLI_TARGET: 'linux-x64' },
+      env: { ...process.env, ...workflow.env, CANDIDATE_DATA_DIR: input, RELEASE_VERSION: '1.2.3', CLI_TARGET: 'linux-x64' },
       encoding: 'utf8',
     });
     assert.equal(result.status, 0, result.stderr);
@@ -142,7 +148,7 @@ for (const [jobName, stepName] of [
       }
       const run = () => spawnSync('bash', ['-c', step.run], {
         cwd: workspace,
-        env: { ...process.env, GITHUB_WORKSPACE: workspace, UNSIGNED_DATA_DIR: unsigned, SIGNED_DATA_DIR: signed, RELEASE_VERSION: '1.2.3' },
+        env: { ...process.env, ...workflow.env, GITHUB_WORKSPACE: workspace, UNSIGNED_DATA_DIR: unsigned, SIGNED_DATA_DIR: signed, RELEASE_VERSION: '1.2.3' },
         encoding: 'utf8',
       });
       const result = run();
@@ -196,7 +202,7 @@ test('Darwin leaf handoff retains archives, evidence, and notary logs for every 
     }
     const result = spawnSync('bash', ['-c', handoff.run], {
       cwd: workspace,
-      env: { ...process.env, RELEASE_VERSION: '1.2.3', CLI_TARGET: 'darwin-arm64', PLATFORM_KEY: 'darwin-arm64' },
+      env: { ...process.env, ...workflow.env, RELEASE_VERSION: '1.2.3', CLI_TARGET: 'darwin-arm64', PLATFORM_KEY: 'darwin-arm64' },
       encoding: 'utf8',
     });
     assert.equal(result.status, 0, result.stderr);
@@ -441,7 +447,7 @@ test('CLI binary publishing builds and validates each released target on its nat
       && build.steps.indexOf(nativeArchiveSmoke) < build.steps.indexOf(packagedConformanceStep),
     'the smoke must execute the exact built archives before later leaf validation and upload',
   );
-  assert.match(nativeArchiveSmoke.run, /for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do/);
+  assert.match(nativeArchiveSmoke.run, /for PRODUCT in \$CLI_RELEASE_PRODUCTS; do/);
   assert.match(nativeArchiveSmoke.run, /import \{ smokeTestArchive \} from "\.\/scripts\/pipeline\/release\/verify-artifacts\.mjs"/);
   assert.match(nativeArchiveSmoke.run, /await smokeTestArchive\(\{ archivePath: process\.argv\[1\] \}\)/);
   assert.doesNotMatch(nativeArchiveSmoke.run, /skip-smoke|execute:\s*false/);
@@ -580,7 +586,7 @@ test('Apple release credentials exist only in the separate trusted Darwin finali
 
   assert.match(String(signedCliBuild?.run ?? ''), /--refresh-cli-runtime-asset-manifest/);
   assert.match(String(signedCliBuild?.run ?? ''), /--verify-evidence/);
-  assert.match(signedCliBuild.run, /for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do/);
+  assert.match(signedCliBuild.run, /for PRODUCT in \$CLI_RELEASE_PRODUCTS; do/);
   assert.match(signedCliBuild.run, /SUFFIX="\$PRODUCT"\s+if \[ "\$PRODUCT" = happier \]; then SUFFIX=cli; fi/);
   assert.match(signedCliBuild.run, /if \[ "\$PRODUCT" = happier \]; then\s+NOTARIZE_ARGS\+=\(--refresh-cli-runtime-asset-manifest\)/);
   const certificateImport = darwin.steps.find((step) => step.uses === './.github/actions/setup-apple-codesigning');

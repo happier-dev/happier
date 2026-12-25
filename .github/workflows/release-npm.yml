@@ -179,6 +179,7 @@ jobs:
     if: inputs.publish_cli
     name: Build npm Session holders (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       matrix:
         include:
