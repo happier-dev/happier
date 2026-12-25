@@ -3854,7 +3854,11 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
-  it('opens a Session without notice or kept draft when Home already stores its unconfirmed first message', async () => {
+  it.each([
+    ['in the conversation'],
+    // Its computer is still launching, so the message waits in the Session's queue.
+    ['in the queue'],
+  ])('opens a Session without notice or kept draft when Home already stores its unconfirmed first message %s', async (place) => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState, modalAlertSpy, scope, additionalBoundary } = await setupTaskHarness();
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -3862,9 +3866,13 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const localId = 'input-already-delivered';
     const prompt = 'Already delivered prompt';
     const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId });
+    const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: prompt } } };
+    const queued = place === 'in the queue';
     additionalBoundary.http = async url => url.pathname === `/v2/sessions/${sessionId}/messages/by-local-id/${localId}`
-      ? Response.json({ message: { id: 'delivered', seq: 1, localId, createdAt: 1,
-        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: prompt } } } } })
+      ? queued ? Response.json({ error: 'message_not_found' }, { status: 404 })
+        : Response.json({ message: { id: 'delivered', seq: 1, localId, createdAt: 1, content } })
+      : url.pathname === `/v2/sessions/${sessionId}/pending` ? Response.json({ pending: queued ? [{ localId, content,
+          status: 'queued', deliveryState: null, position: 0, requestedAction: { action: 'auto' }, createdAt: 1, updatedAt: 1 }] : [] })
       : url.pathname === `/v2/sessions/${sessionId}` ? Response.json({ session }) : null;
     harness.storageState.applySessions([createSessionFixture({ id: sessionId, serverId: scope.serverId, encryptionMode: 'plain' })]);
     sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce({

@@ -113,6 +113,8 @@ async function ensureCreatedSessionVisible(params: Readonly<{ sessionId: string;
 /**
  * An unconfirmed first message may have arrived. One look at the text Home stores under its id, before a draft
  * or a notice offers it again: equal text is delivered; no text, another text or a failed read stays unconfirmed.
+ * It waits in the Session's queue while its computer launches, so the queue is read first: it moves from there
+ * to the conversation.
  */
 export async function confirmNewSessionFirstTurn(params: Readonly<{
     sessionId: string;
@@ -123,6 +125,10 @@ export async function confirmNewSessionFirstTurn(params: Readonly<{
     try {
         // Reading the stored text needs the Session's own key, which arrives with the Session.
         await ensureCreatedSessionVisible({ sessionId: params.sessionId, serverId: params.authorScope.serverId });
+        await sync.fetchPendingMessages(params.sessionId, params.authorScope);
+        const waits = storage.getState().sessionPending[params.sessionId]?.messages.some(message =>
+            message.source === 'server_pending' && message.localId === result.localId && message.text === params.text);
+        if (waits) return { status: 'alreadyAccepted', localId: result.localId };
         const arrival = await readConflictingSessionMessageArrival({ scope: params.authorScope, sessionId: params.sessionId,
             localId: result.localId, message: params.text, isCurrent: () => true });
         return arrival === 'arrived' ? { status: 'alreadyAccepted', localId: result.localId } : result;
