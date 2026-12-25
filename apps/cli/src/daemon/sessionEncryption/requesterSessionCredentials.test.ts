@@ -55,6 +55,8 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createDeferred } from '@/testkit/async/deferred';
 import { captureRequesterCurrentnessRefusal } from './requesterCurrentness';
+import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
+import { createRetainedArmedWorkflowFixture } from '@/daemon/workflows/retainedArmedWorkflow.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { artifactKindListResponse } from '@/testkit/http/artifactHome';
 import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -307,12 +309,18 @@ it('retains and retires sealed Workflow trigger custody for Machine Use without 
   expect(await acquireWorkflowRequesterCredentials(binding)).toBeNull();
   // An encrypted guest's schedule brings its Workflow in the same sealed request.
   const nightly = request('retain');
-  const sealed = sealSessionRequesterBootstrapRpcRequestV1({ request: { ...nightly, armedWorkflow: 'sealed-workflow',
+  const installation = { installationId: 'installation', publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url') };
+  await writeFile(configuration.installationIdentityFile, JSON.stringify({ ...installation, version: 1, createdAt: 1,
+    privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') }), { mode: 0o600 });
+  const { armedWorkflow } = await createRetainedArmedWorkflowFixture({ homeId: 'srv_workflow_home', accountId: 'bob',
+    automationId: 'automation', triggerId: 'nightly', machineId: 'machine', installationId: 'installation' },
+  await readOrCreateInstallationXWingSeed(installation));
+  const sealed = sealSessionRequesterBootstrapRpcRequestV1({ request: { ...nightly, armedWorkflow,
     input: { ...nightly.input, scopeId: 'nightly', automationId: 'automation' } },
   installationId: 'installation', installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
   expect(await rpc.invokeLocal(method, sealed, options)).toEqual({ ok: true });
   const withWorkflow = await acquireWorkflowRequesterCredentials({ ...binding, scopeId: 'nightly' });
-  expect(withWorkflow).toMatchObject({ armedWorkflow: { triggerId: 'nightly', sealedStart: 'sealed-workflow' } });
+  expect(withWorkflow).toMatchObject({ armedWorkflow: { triggerId: 'nightly', sealedStart: armedWorkflow } });
   await withWorkflow?.release();
   // Their next save decides alone: an Account that is plain by now sends no Workflow, and the old copy goes.
   const savedAgain = sealSessionRequesterBootstrapRpcRequestV1({ request: { ...nightly,

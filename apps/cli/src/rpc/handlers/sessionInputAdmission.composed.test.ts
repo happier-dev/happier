@@ -2,6 +2,9 @@ import { admitAccountWritePolicy, resolveAccountContentSecretKey, sealAccountSco
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { proveSessionRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveSessionCreationTagV1, FeaturesResponseSchema, SessionSpawnNewInputV2Schema, SessionSpawnNewResultV1Schema, normalizeActionsSettingsV1, type ActionExecutorContext } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -85,6 +88,14 @@ const credentials = {
   credentialProvenance: 'stored_session' as const,
   encryption: { type: 'legacy' as const, secret },
 };
+// This computer's own key, as its daemon publishes it for an encrypted Account.
+const machineKey = new Uint8Array(32).fill(9);
+// A Session started here gets its own key too.
+const sessionKey = new Uint8Array(32).fill(10);
+const sealToAccount = (purpose: 'machine' | 'session', dataKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+  suite: 'legacy', purpose, dataKey, randomBytes,
+  recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(accountCrypto.material)).publicKey }));
+const machineDataEncryptionKey = sealToAccount('machine', machineKey);
 const sessionId = 'session-admission-composed';
 const machineId = 'machine-admission-composed';
 const agentContext = {
@@ -133,8 +144,8 @@ describe('daemon RPC to protected Session input admission composition', () => {
         installationId: installation.installationId, installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'),
         runnerContentKeyBinding: null,
         managedMachineRef: null, storageMode: accountMode,
-        dataEncryptionKey: accountMode === 'e2ee' ? null : createAvailableSessionSpawnMachineSnapshot(machineId).dataEncryptionKey,
-        metadata: accountMode === 'e2ee' ? encodeBase64(encrypt(secret, 'legacy', metadata)) : encodePlainMachineStoredContent(metadata), metadataVersion: 0,
+        dataEncryptionKey: accountMode === 'e2ee' ? machineDataEncryptionKey : createAvailableSessionSpawnMachineSnapshot(machineId).dataEncryptionKey,
+        metadata: accountMode === 'e2ee' ? encodeBase64(encrypt(machineKey, 'dataKey', metadata)) : encodePlainMachineStoredContent(metadata), metadataVersion: 0,
         daemonState: null, daemonStateVersion: 0,
         access: { custodian: { accountId: 'account-admission-test', displayName: 'Test Account' },
           role: 'manage', resourceMode: accountMode, accessState: 'ready' },
@@ -202,8 +213,8 @@ describe('daemon RPC to protected Session input admission composition', () => {
         if (event !== SOCKET_RPC_EVENTS.CALL) return resolveApiSessionSocketDefaultAck(event, payload);
         const call = payload as SocketRpcRequestPayload;
         const content = accountMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, cipher: {
-          encryptRaw: async (value: unknown) => encodeBase64(encrypt(secret, 'legacy', value)),
-          decryptRaw: async (value: string) => decrypt(secret, 'legacy', decodeBase64(value)),
+          encryptRaw: async (value: unknown) => encodeBase64(encrypt(machineKey, 'dataKey', value)),
+          decryptRaw: async (value: string) => decrypt(machineKey, 'dataKey', decodeBase64(value)),
         } };
         const decoded = await socketRpcCodec.decodeRequestParams(content, call.params, call.method);
         const method = call.method.startsWith(`${machineId}:`) ? call.method.slice(machineId.length + 1) : call.method;
@@ -268,7 +279,8 @@ describe('daemon RPC to protected Session input admission composition', () => {
             spawned = true;
             sessionRecord = createSessionRecordFixture({
               id: sessionId, active: true, encryptionMode: mode,
-              metadata: mode === 'e2ee' ? encodeBase64(encrypt(secret, 'legacy', {
+              dataEncryptionKey: mode === 'e2ee' ? sealToAccount('session', sessionKey) : null,
+              metadata: mode === 'e2ee' ? encodeBase64(encrypt(sessionKey, 'dataKey', {
                 machineId, permissionMode: 'yolo', sessionCreationCorrespondenceV1: request.sessionCreationCorrespondence,
               })) : JSON.stringify({ machineId, permissionMode: 'yolo', sessionCreationCorrespondenceV1: request.sessionCreationCorrespondence }),
             });
@@ -308,7 +320,6 @@ describe('daemon RPC to protected Session input admission composition', () => {
       payload: {},
       randomBytes,
     });
-    const machineKey = resolveAccountContentSecretKey(accountCrypto.material);
     const spawnLifecycleHandler = vi.fn(async () => { throw new Error('Unexpected Session launch'); });
     const handlers = new Map<string, RpcHandler>();
     registerSessionSpawnNewRpcHandlers({
@@ -318,22 +329,18 @@ describe('daemon RPC to protected Session input admission composition', () => {
         serverHttpBaseUrl: configuration.serverUrl,
         happyHomeDir: fixtureHome,
         getObservedServerIdentityId: () => 'srv_session_admission',
+        installedCredentials: credentials,
         spawnLifecycleHandler,
       },
     });
     const spawn = handlers.get(RPC_METHODS.SESSION_SPAWN_NEW);
     if (!spawn) throw new Error('Expected public Session creation RPC');
-    const response = await spawn({
+    // On the person's own computer the request proves their key instead of carrying it.
+    const response = await spawn(proveSessionRequesterRequestV1({
       kind: 'requester_session_bootstrap_v1',
       input: spawnInput(),
-      requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: {
-        token: credentials.token,
-        encryption: {
-          machineKey: encodeBase64(machineKey),
-          publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey),
-        },
-      } },
-    }, {
+      requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: credentials.token } },
+    }, resolveAccountProofKeys(credentials)), {
       signal: new AbortController().signal,
       callerAuthority: 'present_user',
       machineAdmission: {
@@ -374,7 +381,8 @@ describe('daemon RPC to protected Session input admission composition', () => {
           launched.push(options);
           sessionRecord = createSessionRecordFixture({
             id: sessionId, active: true, encryptionMode: 'e2ee',
-            metadata: encodeBase64(encrypt(secret, 'legacy', {
+            dataEncryptionKey: sealToAccount('session', sessionKey),
+            metadata: encodeBase64(encrypt(sessionKey, 'dataKey', {
               machineId, permissionMode: 'yolo', sessionCreationCorrespondenceV1: options.sessionCreationCorrespondence,
             })),
           });
@@ -533,7 +541,7 @@ describe('daemon RPC to protected Session input admission composition', () => {
     // facts, not a standalone credential-only CLI executor.
     const executor = createCliActionExecutor({
       credentials, token: credentials.token, sessionId, mode: 'e2ee',
-      ctx: { encryptionKey: secret, encryptionVariant: 'legacy' },
+      ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
       getCurrentSessionWorkDepth: () => 0,
       getCurrentTurnWorkDepth: (turnId) => turnId === agentContext.sessionInputSource.sourceTurnId ? 0 : undefined,
       machineAdmissionTransport,
@@ -551,7 +559,7 @@ describe('daemon RPC to protected Session input admission composition', () => {
     const opened = admitted.map((request) => {
       expect(request.content.t).toBe('encrypted');
       if (request.content.t !== 'encrypted') throw new Error('Expected protected ciphertext');
-      return decrypt(secret, 'legacy', Uint8Array.from(Buffer.from(request.content.c, 'base64')));
+      return decrypt(sessionKey, 'dataKey', Uint8Array.from(Buffer.from(request.content.c, 'base64')));
     });
     expect(opened).toEqual([
       expect.objectContaining({ content: { type: 'text', text: 'first protected prompt' } }),
@@ -699,7 +707,7 @@ describe('daemon RPC to protected Session input admission composition', () => {
         const content = admitted[0]?.content;
         expect(content?.t).toBe('encrypted');
         if (content?.t !== 'encrypted') throw new Error('Expected protected CLI initial input');
-        expect(decrypt(secret, 'legacy', decodeBase64(content.c))).toMatchObject({ content: { text: 'CLI first prompt' } });
+        expect(decrypt(sessionKey, 'dataKey', decodeBase64(content.c))).toMatchObject({ content: { text: 'CLI first prompt' } });
       } else {
         const pendingBody = vi.mocked(axios.post).mock.calls.find(([url]) => String(url).endsWith('/pending'))?.[1];
         expect(pendingBody).toMatchObject({ content: { t: 'plain', v: { content: { text: 'CLI first prompt' } } } });
