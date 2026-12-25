@@ -30,7 +30,7 @@ const accountId = 'owner';
 const actionId = 'projects.script.run';
 const actionPath = `/v1/actions/${actionId}`;
 
-type Computer = Readonly<{ id: string; keys: nacl.SignKeyPair; seal?: 'full' | 'restricted'; namesKeyInContent: boolean }>;
+type Computer = Readonly<{ id: string; keys: nacl.SignKeyPair; seal?: 'full' | 'restricted'; namesKeyInContent: boolean; offline?: true }>;
 
 /** This person's encrypted Home, which answers "full" for every computer of theirs whatever they were made as. */
 async function openOwnHome(input: Readonly<{ enrolled: boolean; replacedKeys?: true; computers: readonly Computer[] }>) {
@@ -46,10 +46,11 @@ async function openOwnHome(input: Readonly<{ enrolled: boolean; replacedKeys?: t
         accountScopedWriteV2At: input.replacedKeys ? 1 : null, ...(input.enrolled ? { pqEnrollmentAvailable: true } : {}),
         ...(input.replacedKeys ? { signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator),
             rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)) } : {}) } });
-    const rows = await Promise.all(input.computers.map(async ({ id, keys, seal }) => {
+    const rows = await Promise.all(input.computers.map(async ({ id, keys, seal, offline }) => {
         const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
         const installationId = `installation-${id}`;
         return { ...createPlainMachineRowFixture({ id, accountId }), accessClass: 'full' as const, installationId,
+            ...(offline ? { active: false, presenceProtocolVersion: 1 as const } : {}),
             installationPublicKey: encodeBase64(keys.publicKey), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url'),
             access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const },
             ...(seal ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: getRandomBytes,
@@ -111,6 +112,14 @@ it.each([
     expect(homes.requestsFor(actionPath)).toHaveLength(sent ? 1 : 0);
     if (!sent) expect(result).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', effectAttempted: false,
         details: { machineId: 'own-computer', recovery: 'restart_daemon' } });
+});
+
+it('says that the person\'s own computer is offline when it can\'t confirm its key', async () => {
+    const target = computer('own-computer', 23, { namesKeyInContent: true, offline: true });
+    const result = await actOnOwnComputer(await openOwnHome({ enrolled: true, computers: [target] }), target);
+    expect(homes.requestsFor(actionPath)).toHaveLength(0);
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+        details: { reason: 'machine_offline', remedy: 'reconnect_machine' } });
 });
 
 it.each(['full', 'restricted'] as const)('gives the sign-in to the computer that starts a sleeping one only when it is Full (%s)', async seal => {

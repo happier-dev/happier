@@ -100,6 +100,7 @@ import { readProjectRequestRowsOnDevice, readStartProjectOnDevice, saveProjectRe
 import { readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -279,13 +280,19 @@ export function readConfirmedOwnExecutorKeyPin(account: LazyActionAccountContext
 
 /**
  * The pin for a sign-in to the person's own computer. Until the Account is enrolled, a computer paired before 0.3 can't
- * have the binding yet, so the key its content names still counts there.
+ * have the binding yet, so the key its content names still counts there. A computer without one that is offline has to
+ * come back first, so the person reads that.
  */
 async function readOwnSignInExecutorKeyPin(account: LazyActionAccountContext, machineId: string, signal?: AbortSignal) {
     if (readActiveContentRoot(account)) {
-        const confirmed = readConfirmedOwnExecutorKeyPin(account, (await readPublishedMachineAtHome(account, machineId, signal)) ?? null);
-        if (confirmed || holdsReplacedAccountKeys(account.credentials)
-            || (await account.resolveAccountEncryption(signal)).identity?.pqEnrollmentAvailable) return confirmed;
+        const machine = (await readPublishedMachineAtHome(account, machineId, signal)) ?? null;
+        const confirmed = readConfirmedOwnExecutorKeyPin(account, machine);
+        const pin = confirmed || holdsReplacedAccountKeys(account.credentials)
+            || (await account.resolveAccountEncryption(signal)).identity?.pqEnrollmentAvailable ? confirmed : readOpenedExecutorKeyPin(account, machineId);
+        if (!pin && machine && isMachineReportedOfflineV1(machine)) throw createActionExecuteFailureError({ ok: false,
+            errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+            details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+        return pin;
     }
     return readOpenedExecutorKeyPin(account, machineId);
 }
