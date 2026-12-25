@@ -377,6 +377,8 @@ export type DirectImportPrepareFailure = Readonly<{
     success: false;
     error: string;
     errorCode?: string;
+    /** A cleanup that failed as well; `error` stays the reason the import ended. */
+    cleanupError?: string;
 }>;
 
 function createDirectImportCleanupFailure(error: unknown): DirectImportPrepareFailure {
@@ -403,7 +405,7 @@ export async function abortOwnedDirectImportSession(params: Readonly<{
             const baseUrl = params.preparedSession?.baseUrls[0];
             if (!baseUrl) return createDirectImportCleanupFailure(new Error('Prepared import carrier custody is unavailable; the incumbent session expiry retains cleanup'));
             const path = new URL(baseUrl).pathname.split('/');
-            if (path.at(-1) !== params.uploadId || !path.join('/').includes('/machine-transfers/direct/imports/')) {
+            if (decodeURIComponent(path.at(-1) ?? '') !== params.uploadId || !path.join('/').includes('/machine-transfers/direct/imports/')) {
                 return createDirectImportCleanupFailure(new Error('Prepared import capability does not match the owned transfer'));
             }
             const deadline = createDirectTransferRequestAbortSignal({ timeoutMs: resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, params.preparedSession?.carrierKind), signal: params.signal });
@@ -441,7 +443,7 @@ export async function prepareDirectImportSession(params: Readonly<{
     acquirePreparedCarrier?: ((prepared: Readonly<{ operationId: string; signal?: AbortSignal }>) => Promise<MachineCarrierHttpLease | null>) | null;
 }>): Promise<
     | Readonly<{ success: true; session: PreparedDirectImportSession }>
-    | Readonly<{ success: false; error: string; errorCode?: string }>
+    | DirectImportPrepareFailure
 > {
     const timeoutMs = resolveDirectTransferRequestTimeoutMs(params.timeoutMs);
     let prepare: unknown;
@@ -554,7 +556,7 @@ export async function prepareDirectImportSession(params: Readonly<{
             ...(params.request?.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
             ...(preparedCapabilityOnly ? { preparedCapabilityOnly: true } : {}),
         });
-        return preparedCapabilityOnly ? failure : cleanup ?? failure;
+        return cleanup ? { ...failure, cleanupError: cleanup.error } : failure;
     };
 
     if (!isDirectTransferImportPrepareSuccess(prepare)) {

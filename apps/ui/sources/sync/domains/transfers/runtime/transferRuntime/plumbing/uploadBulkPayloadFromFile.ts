@@ -4,6 +4,8 @@ export type BulkTransferFailureResponse = Readonly<{
     success: false;
     error: string;
     errorCode?: string;
+    /** A cleanup that failed as well; `error` stays the reason the transfer ended. */
+    cleanupError?: string;
 }>;
 
 export type BulkTransferFileReader = Readonly<{

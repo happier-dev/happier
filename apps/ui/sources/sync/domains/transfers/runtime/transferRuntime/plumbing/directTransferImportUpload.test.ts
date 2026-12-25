@@ -72,7 +72,35 @@ describe('uploadBulkPayloadFromFileViaDirectImport', () => {
         await expect(uploadBulkPayloadFromFileViaDirectImport({ machineId: 'machine-1', serverId: 'server-1',
             fileReader: { sizeBytes: 1, readBytes: async () => { throw new Error('Actual source reader failed'); }, close: async () => {} },
             request: { t: 'session_file_upload_v1', workingDirectory: '/repo', path: 'file', sizeBytes: 1, overwrite: false },
+        })).resolves.toEqual({ success: false, error: 'Actual source reader failed',
+            cleanupError: 'Direct import cleanup failed: Abort request was aborted by the caller' });
+    });
+
+    it('cleans up a prepared import whose id is escaped in its address', async () => {
+        const uploadId = 'owned import/1';
+        const url = `http://127.0.0.1:46001/machine-transfers/direct/imports/${encodeURIComponent(uploadId)}`;
+        prepareImportSessionMock.mockResolvedValue({ success: true, uploadId, destDisplayPath: '/repo/file',
+            expectedSizeBytes: 1, chunkSizeBytes: 1, recipientPublicKeyBase64, expiresAt: 5000,
+            endpointCandidates: [{ kind: 'http', url, expiresAt: 5000 }] });
+        const effects: string[] = [];
+        setRuntimeFetch(async request => { effects.push(String(request)); return Response.json({ success: true }); });
+        await expect(uploadBulkPayloadFromFileViaDirectImport({ machineId: 'machine-1', serverId: 'server-1',
+            fileReader: { sizeBytes: 1, readBytes: async () => { throw new Error('Actual source reader failed'); }, close: async () => {} },
+            request: { t: 'session_file_upload_v1', workingDirectory: '/repo', path: 'file', sizeBytes: 1, overwrite: false },
         })).resolves.toEqual({ success: false, error: 'Actual source reader failed' });
+        expect(effects).toEqual([`${url}/abort`]);
+    });
+
+    it('names the missing connection, not its cleanup, when a prepared import gets no carrier', async () => {
+        prepareImportSessionMock.mockResolvedValue({ success: true, uploadId: 'owned-import', destDisplayPath: '/repo/file',
+            expectedSizeBytes: 1, chunkSizeBytes: 1, recipientPublicKeyBase64, expiresAt: 5000,
+            endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/imports/owned-import', expiresAt: 5000 }] });
+        await expect(uploadBulkPayloadFromFileViaDirectImport({ machineId: 'machine-1', serverId: 'server-1',
+            acquirePreparedCarrier: async () => { throw new Error('No route to the computer'); },
+            fileReader: { sizeBytes: 1, readBytes: async () => new Uint8Array(1), close: async () => {} },
+            request: { t: 'session_file_upload_v1', workingDirectory: '/repo', path: 'file', sizeBytes: 1, overwrite: false },
+        })).resolves.toMatchObject({ success: false, error: 'Direct import machine carrier unavailable',
+            errorCode: 'machine_carrier_transport_failed', cleanupError: expect.stringContaining('Direct import cleanup failed') });
     });
 
     it('reports only the shape of an unsupported prepare response', async () => {
