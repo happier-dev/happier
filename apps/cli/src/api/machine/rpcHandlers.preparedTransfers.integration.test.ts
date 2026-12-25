@@ -145,7 +145,7 @@ it('serves an approved workspace export through registered prepared RPC phases a
     const basePath = new URL(endpoint.url).pathname;
     const recipient = await createFiniteTransferRecipient();
     const request = { authorizationToken: endpoint.authorizationToken, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
-    const call = async (method: string, path: string, httpMethod: 'GET' | 'POST', body?: unknown) =>
+    const call = async (method: string, path: string, httpMethod: 'GET' | 'POST', body?: Parameters<typeof callPrepared>[2]['body']) =>
       PreparedTransferRpcResponseV1Schema.parse(await callPrepared(scope.requesterAccountId, method, { ...request, path, httpMethod, ...(body === undefined ? {} : { body }) }));
     const opened = await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, `${basePath}/open`, 'POST');
     expect(opened.status).toBe(200);
