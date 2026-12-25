@@ -2,6 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import type { AgentIsolationEffectPlanV1, MachineAgentIsolationStatusV1 } from '@happier-dev/protocol';
 import type { MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { MACHINE_MEMBER_WORKSPACES_ROOT_V1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { buildAgentIsolationProvisioningSteps, type AgentIsolationMemberRequester } from './provisioning';
 import { readAgentIsolationMemberBindings } from './memberBindings';
@@ -25,6 +26,12 @@ function workspaceAccessError(root: Readonly<{ rootId: string; path: string }>, 
 function unavailable(requiredFact: RequiredFactPrerequisite['requiredFact'], remedy: string): Extract<import('@happier-dev/protocol').MachineAgentIsolationPreviewResultV1, { kind: 'unavailable' }> {
   return { kind: 'unavailable' as const, status: { kind: 'unavailable', code: 'provisioning_unavailable',
     prerequisite: { reason: 'required_fact_unavailable', requiredFact, remedy } } satisfies UnavailableStatus };
+}
+
+/** The folders the shared Agent user works in. A folder in a member's own workspace is that member's:
+ * the shared user gets no access to it, and a member launch checks it as that member. */
+export function readSharedAgentWorkspaceRoots(effects: Pick<AgentIsolationEffectDependencies, 'readRoots'>) {
+  return effects.readRoots()?.filter(root => !isCanonicalAbsolutePathInsideRoot(MACHINE_MEMBER_WORKSPACES_ROOT_V1, root.path)) ?? null;
 }
 
 /** Preparation decides its own missing facts before native CHECK can run. */
@@ -67,7 +74,7 @@ export async function resolveAgentIsolationEffectIntentResult(enabled: boolean, 
     steps: [...runtimeSteps, ...buildAgentIsolationProvisioningSteps({ daemonUsername: daemon.daemonUsername,
       daemonPrimaryGroup: daemon.daemonPrimaryGroup, binaryPath: effects.installedCli, memberBinaryPath,
       legacyPluginCodeRoot: effects.legacyPluginCodeRoot, requesterIdentity, retainedMemberUid })] } };
-  const admitted = effects.readRoots();
+  const admitted = readSharedAgentWorkspaceRoots(effects);
   // A newly created server may have no Workspace yet. Only an unavailable
   // census is unknown; a known empty census still needs account/RunAs setup.
   if (!admitted) return unavailable('workspace_census',

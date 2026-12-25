@@ -1,9 +1,10 @@
-import './agentIsolationTailscaleOs.testkit';
+import { tailscaleOs } from './agentIsolationTailscaleOs.testkit';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { MachineAgentIsolationPreviewResultV1Schema } from '@happier-dev/protocol';
+import { MACHINE_MEMBER_WORKSPACES_ROOT_V1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { MachineUpdateStateRequestSchema } from '@happier-dev/protocol/machines/metadataUpdate';
 import { ApiMachineClient } from '@/api/apiMachine';
 import type { Machine } from '@/api/types';
@@ -13,7 +14,7 @@ import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/d
 import { createAgentIsolationEffectsBoundary } from './agentIsolationEffects.testkit';
 
 it.skipIf(process.platform !== 'linux').each([
-  'workspace_census', 'workspace_paths', 'daemon_identity', 'session_inventory', 'known_empty_census',
+  'workspace_census', 'workspace_paths', 'daemon_identity', 'session_inventory', 'known_empty_census', 'member_folder',
 ] as const)('publishes the preparation prerequisite without applying changes: %s', async requiredFact => {
   const directory = await mkdtemp(join(tmpdir(), 'isolation-prerequisite-'));
   const machine: Machine = { id: 'preparation-refusal', encryptionMode: 'plain', metadataVersion: 1, daemonStateVersion: 1,
@@ -32,9 +33,13 @@ it.skipIf(process.platform !== 'linux').each([
   const native = createAgentIsolationEffectsBoundary({ installationId: target.installationId,
     installedCli: '/opt/happier/cli/current/happier',
     readRoots: () => requiredFact === 'workspace_census' ? null : requiredFact === 'workspace_paths'
-      ? [{ rootId: 'existing', path: directory }, { rootId: 'missing', path: join(directory, 'Q94-BROWSER-NAV-r95') }] : [],
+      ? [{ rootId: 'existing', path: directory }, { rootId: 'missing', path: join(directory, 'Q94-BROWSER-NAV-r95') }]
+      : requiredFact === 'member_folder' ? [{ rootId: 'existing', path: directory },
+        { rootId: 'members-own', path: `${MACHINE_MEMBER_WORKSPACES_ROOT_V1}/${'a'.repeat(64)}/copy` }] : [],
     readSessionsToReplace: () => requiredFact === 'session_inventory' ? NaN : 0,
     publishStatus: status => client.publishAgentIsolationStatus(status) });
+  // The member's folder exists. The shared Agent user still gets no access to it.
+  if (requiredFact === 'member_folder') tailscaleOs.virtualPaths = () => 0o755;
   const handlers: RpcHandlerMap = new Map();
   registerDaemonMachineAgentIsolationRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
     target: () => target, read: () => client.getAgentIsolationSnapshot(),
@@ -53,8 +58,9 @@ it.skipIf(process.platform !== 'linux').each([
   try {
     const preview = MachineAgentIsolationPreviewResultV1Schema.parse(await handlers.get('machines.agentIsolation.preview')!(
       { machineId: machine.id, enabled: true, memberProvisioning: 'linuxUsersV1' }, context));
-    if (requiredFact === 'known_empty_census') {
-      expect(preview.kind).toBe('ready');
+    if (requiredFact === 'known_empty_census' || requiredFact === 'member_folder') {
+      if (preview.kind !== 'ready') throw new Error('Expected a reviewed plan');
+      expect(preview.plan.roots.map(root => root.rootId)).toEqual(requiredFact === 'member_folder' ? ['existing'] : []);
       expect(publications).toBe(0);
     } else {
       expect(preview).toMatchObject({ kind: 'unavailable', status: { prerequisite: {

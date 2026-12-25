@@ -9,6 +9,7 @@ import type { MachineAgentIsolationOwnStatusV1, MachineAgentIsolationStatusV1,
   MachineAgentIsolationProbeFailureV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type { AgentIsolationEffectDependencies } from './agentIsolationProvisioner';
+import { readSharedAgentWorkspaceRoots } from './effectIntent';
 import { isUnqualifiedSharedAgentIsolationStatus, type HostAgentIsolationLaunchContext } from './agentIsolationLaunchPolicy';
 import type { SessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { readProcessCensus } from '@/processes/census/processCensus';
@@ -47,7 +48,7 @@ export async function observeUnqualifiedAgentIsolationNativeReadiness(input: Rea
 }>): Promise<MachineAgentIsolationStatusV1 | undefined> {
   const { snapshot, effects, signal } = input;
   if (!snapshot?.enabled || !isUnqualifiedSharedAgentIsolationStatus(snapshot.status) || !effects.nativeReadiness) return;
-  const roots = effects.readRoots();
+  const roots = readSharedAgentWorkspaceRoots(effects);
   if (!roots) return;
   signal?.throwIfAborted();
   if (effects.sharedCliRuntime && !await isAgentIsolationMemberCliCurrent(effects.sharedCliRuntime)) {
