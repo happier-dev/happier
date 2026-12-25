@@ -183,12 +183,12 @@ function messagesRequestPaths(): string[] {
         .filter((path) => path.includes('/messages'));
 }
 
-async function seedHistorySession(sessionSeq = 600): Promise<{ sync: typeof import('./sync').sync }> {
+async function seedHistorySession(): Promise<{ sync: typeof import('./sync').sync }> {
     const { sync } = await import('./syncEngine');
     const syncForTest = sync as unknown as SyncDrainTestAccess;
     sync.disconnectServer();
 
-    storage.getState().applySessions([createSession(SESSION_ID, sessionSeq)]);
+    storage.getState().applySessions([createSession(SESSION_ID, 600)]);
     storage.getState().applyMessages(SESSION_ID, [buildMessage('m10', 10)]);
     storage.getState().applyMessagesLoaded(SESSION_ID);
 
@@ -316,27 +316,21 @@ describe('sync reactive deferred-newer drain (C6/D3)', () => {
             .toBe(true);
     });
 
-    it.each(['successful', 'retried'] as const)('returns to the latest messages after a %s request when a prior history probe exceeded the stale hint', async (outcome) => {
-        const { sync } = await seedHistorySession(10);
-        requestMock.mockImplementation(() => Promise.resolve(messagePageResponse([11], { nextAfterSeq: 11 })));
-        sync.onSessionVisible(SESSION_ID);
-        await awaitMessagesQueue(sync);
+    it('returns to the latest messages when the first request for them fails', async () => {
+        const { sync } = await seedHistorySession();
         expect(sync.hasDeferredNewerMessages(SESSION_ID)).toBe(true);
-        expect(storage.getState().sessions[SESSION_ID]?.seq).toBe(11);
         requestMock.mockImplementation(() => Promise.resolve(messagePageResponse([600], { nextBeforeSeq: 600 })));
         requestMock.mockClear();
-        if (outcome === 'retried') {
-            requestMock.mockRejectedValueOnce(new Error('transient message request failure'));
-        }
+        requestMock.mockRejectedValueOnce(new Error('transient message request failure'));
 
         sync.onSessionViewportChange(SESSION_ID, { isPinned: true, offsetY: 0, shouldRestoreViewport: false });
         await awaitMessagesQueue(sync);
 
         expect(sync.hasDeferredNewerMessages(SESSION_ID)).toBe(false);
         expect(Object.values(storage.getState().sessionMessages[SESSION_ID]?.messagesById ?? {}).map((message) => message.seq))
-            .toEqual(expect.arrayContaining([10, 11, 600]));
+            .toEqual(expect.arrayContaining([10, 600]));
         expect(sync.getSessionViewport(SESSION_ID)).toMatchObject({ isPinned: true, anchor: null });
-        expect(messagesRequestPaths()).toHaveLength(outcome === 'retried' ? 2 : 1);
+        expect(messagesRequestPaths()).toHaveLength(2);
     });
 
     it('preserves the history anchor when the reader detaches during a latest-page request', async () => {

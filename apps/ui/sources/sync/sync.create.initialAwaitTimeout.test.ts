@@ -4,7 +4,7 @@ import { AccountPetLibraryEntryV1Schema } from '@happier-dev/protocol/pets';
 import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { flushHookEffects } from '@/dev/testkit';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -44,6 +44,8 @@ describe('sync.create initial awaits', () => {
     let petsEnabled: boolean;
     let authPing: 'ready' | 'offline' | 'auth-failed';
     let accountModeUnavailable: boolean;
+    /** Accounts this Home stores encrypted, by the bearer their device sends. */
+    const encryptedAccounts = new Map<string, AuthCredentials>();
     let cleanupStateSubscription: (() => void) | undefined;
     let releasedThemes: Readonly<{
         settings: ReturnType<typeof createAccountSettingsHttpBoundary>;
@@ -56,6 +58,7 @@ describe('sync.create initial awaits', () => {
         petsEnabled = false;
         authPing = 'ready';
         accountModeUnavailable = false;
+        encryptedAccounts.clear();
         cleanupStateSubscription = undefined;
         releasedThemes = undefined;
         network.resetRequests();
@@ -78,14 +81,19 @@ describe('sync.create initial awaits', () => {
             }
             // Hold genuine HTTP, not an internal queue or cipher owner. Honor
             // transport cancellation so retiring an Account settles its requests.
-            if (stallCore && (path === '/v2/account/settings' || path === '/v1/account/profile' || path === '/v1/account/encryption/currentness')) {
+            // The Account's mode answers: a device sends nothing before it is admitted.
+            if (stallCore && (path === '/v2/account/settings' || path === '/v1/account/profile')) {
                 return await new Promise<Response>((_resolve, reject) => {
                     const abort = () => reject(new Error('Test HTTP request aborted'));
                     if (init?.signal?.aborted) abort();
                     else init?.signal?.addEventListener('abort', abort, { once: true });
                 });
             }
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/account/encryption/currentness') {
+                const encrypted = encryptedAccounts.get(new Headers(init?.headers).get('Authorization') ?? '');
+                return Response.json(encrypted ? createAccountEncryptionCurrentnessFixtureForCredentials(encrypted)
+                    : createPlainAccountEncryptionCurrentnessFixture());
+            }
             if (path === '/v1/account/encryption') return accountModeUnavailable
                 // A transient invalid response reaches the mode reader's real
                 // backoff; HTTP 503 instead remains in transport supervision.
@@ -114,6 +122,8 @@ describe('sync.create initial awaits', () => {
         await syncSwitchServer(null);
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
         apiSocket.disconnect();
+        const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        await resetServerReachabilitySupervisors();
         // This suite reuses the runtime graph; mimic the Auth owner's logout
         // cleanup so an encrypted test cannot donate its identity to the next Account.
         const { trackLogout } = await import('@/track');
@@ -160,9 +170,13 @@ describe('sync.create initial awaits', () => {
         } finally { await restored.dispose(); }
     });
 
-    it('materializes account pets during initial sync when pets.sync is enabled', async () => {
+    it('loads the Account\'s pets for the surface that shows them when pets.sync is enabled', async () => {
         petsEnabled = true;
         await finishInitialCreate();
+        expect(network.httpRequests.some(({ url }) => new URL(url).pathname === '/v1/account/pets')).toBe(false);
+        const { sync } = await import('./sync');
+        cleanupStateSubscription = sync.acquirePeripheralFeed('accountPets');
+        await flushHookEffects({ cycles: 8, turns: 2 });
 
         const { storage } = await import('./domains/state/storage');
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -192,7 +206,7 @@ describe('sync.create initial awaits', () => {
         expect(paths).not.toContain('/v2/changes');
     });
 
-    it('does not hang forever waiting for initial sync queues', async () => {
+    it('finishes signing in while the first settings and profile reads are still unanswered', async () => {
         stallCore = true;
         const { syncCreate, sync } = await import('./sync');
         const { encodeBase64 } = await import('@/encryption/base64');
@@ -200,15 +214,13 @@ describe('sync.create initial awaits', () => {
         const configure = vi.spyOn(Encryption.prototype, 'configureNativeCryptoWorker');
         const warm = vi.spyOn(Encryption.prototype, 'warmNativeCryptoWorkerForDiagnostics');
         const credentials: AuthCredentials = { token: home.token, secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url') };
+        encryptedAccounts.set(`Bearer ${home.token}`, credentials);
         let resolved = false;
         const pending = syncCreate(credentials).then(() => { resolved = true; });
         await flushHookEffects({ cycles: 8, turns: 2 });
 
-        expect(resolved).toBe(false);
-        await flushHookEffects({ cycles: 1, turns: 2, advanceTimersMs: 2_499 });
-        expect(resolved).toBe(false);
-        await flushHookEffects({ cycles: 1, turns: 2, advanceTimersMs: 1 });
         expect(resolved).toBe(true);
+        expect(network.httpRequests.map(({ url }) => new URL(url).pathname)).toEqual(expect.arrayContaining(['/v2/account/settings', '/v1/account/profile']));
         await pending;
         expect(sync.encryption).not.toBeNull();
         expect(configure).toHaveBeenCalledWith({
@@ -231,7 +243,9 @@ describe('sync.create initial awaits', () => {
         await flushHookEffects({ cycles: 8, turns: 2 });
         await flushHookEffects({ cycles: 1, turns: 2, advanceTimersMs: 2_500 });
         await accountA;
-        await finishInitialCreate({ token: createAccountTokenForTests('account-a'), secret: encodeBase64(secretA, 'base64url') });
+        const credentialsA = { token: createAccountTokenForTests('account-a'), secret: encodeBase64(secretA, 'base64url') };
+        encryptedAccounts.set(`Bearer ${credentialsA.token}`, credentialsA);
+        await finishInitialCreate(credentialsA);
         expect(getTrackingAnonymousUserId()).toBe(encryptionA.anonID);
 
         // The real replacement restores the already-applied Home. Drive the
@@ -240,7 +254,9 @@ describe('sync.create initial awaits', () => {
         await flushHookEffects({ cycles: 8, turns: 2 });
         await flushHookEffects({ cycles: 1, turns: 2, advanceTimersMs: 2_500 });
         await accountB;
-        await sync.switchServer({ token: createAccountTokenForTests('account-b'), secret: encodeBase64(secretB, 'base64url') });
+        const credentialsB = { token: createAccountTokenForTests('account-b'), secret: encodeBase64(secretB, 'base64url') };
+        encryptedAccounts.set(`Bearer ${credentialsB.token}`, credentialsB);
+        await sync.switchServer(credentialsB);
 
         expect(getTrackingAnonymousUserId()).toBe(encryptionB.anonID);
         expect(sync.getCredentials()?.token).toBe(createAccountTokenForTests('account-b'));
@@ -317,11 +333,12 @@ describe('sync.create initial awaits', () => {
         expect(sync.getCredentials()).toEqual({ token: home.token });
         expect(network.socketBoundaries.some(({ token }) => token === home.token)).toBe(true);
         expect(network.httpRequests.map(({ url, token }) => ({ path: new URL(url).pathname, token }))).toContainEqual({
-            path: '/v1/account/encryption', token: `Bearer ${home.token}`,
+            path: '/v1/account/encryption/currentness', token: `Bearer ${home.token}`,
         });
     });
 
-    it.each(['socket-reconnect', 'app-foreground'] as const)('refreshes an unavailable Account mode subscription on %s', async (reason) => {
+    // While the socket holds the Account's mode, only it withdraws it; the person's own refresh always reads again.
+    it('refreshes an unavailable Account mode subscription when the person refreshes', async () => {
         await finishInitialCreate();
         const { sync } = await import('./sync');
         const {
@@ -353,7 +370,7 @@ describe('sync.create initial awaits', () => {
             expect(getCachedAccountEncryptionMode(credentials)).toBeNull();
             accountModeUnavailable = false;
             vi.useRealTimers();
-            await sync.resumeSync(reason);
+            await sync.resumeSync('manual');
             await flushHookEffects({ cycles: 8, turns: 2 });
 
             expect(disclosure).toBe('plain');
