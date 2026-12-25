@@ -47,6 +47,8 @@ export async function installMissingAgent(input: Readonly<{
  * A computer the Home made for a person starts without the Agents the person chose. The person's choice of Agent
  * and cloud computer is the consent, so the start of that person's own Run installs a missing Agent once, then
  * checks this computer again. On every other computer, and for everyone else's Run, the refusal stays.
+ * A person without a user on this computer yet starts there without an install: the step's Session start sets the
+ * user up and names an Agent that is really missing. A background step sets up nobody, so it keeps its refusal.
  */
 export async function observeForRunStart<Host extends Materialization>(input: Readonly<{
   /** Observes the Run's computer. A materialization keeps its first observation, so an install observes again. */
@@ -86,9 +88,12 @@ export async function observeForRunStart<Host extends Materialization>(input: Re
   };
   const waiting: { missing: WorkflowTargetUnavailableDetailsV1; check: (signal?: AbortSignal) => ReturnType<Check> }[] = [];
   const resolveTargetAvailability: Check = async (leaf, context) => {
-    const availability = await materialization.effects.resolveTargetAvailability(leaf, context);
+    const checked = await materialization.effects.resolveTargetAvailability(leaf, context);
+    const unpreparedAgentId = materialization.readUnpreparedAgent(leaf);
+    const availability = unpreparedAgentId === undefined ? checked
+      : { code: 'target_unavailable', reason: 'agent_not_installed', agentId: unpreparedAgentId } as const;
     if (typeof availability === 'boolean' || availability.reason !== 'agent_not_installed' || !availability.agentId) return availability;
-    if (!await (mayInstall ??= readMayInstall())) return availability;
+    if (!await (mayInstall ??= readMayInstall())) return checked;
     const missing = { ...availability, agentId: availability.agentId, blockId: leaf.blockId };
     if (input.admitted) return await installAndCheckAgain(missing, leaf, context, input.signal);
     waiting.push({ missing, check: signal => installAndCheckAgain(missing, leaf, context, signal) });

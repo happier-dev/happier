@@ -74,6 +74,10 @@ type Scenario = Readonly<{
   detectedPlatformSupported?: false;
   /** How many connections the Home opens; the ones after that never do. */
   homeConnections?: number;
+  /** Separate users: the person who starts has no user on this computer yet, so nobody knows what it finds there. */
+  userNotSetUp?: true;
+  /** Where the steps run; a Session unless said otherwise. */
+  runsIn?: 'detached_run';
   /** This computer's own answer to what it has fails. */
   localCheck?: 'fails';
 }>;
@@ -149,8 +153,10 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1,
         projection: { v: 2, generation: 1, agentsById: { [agentId]: { id: agentId, identity,
           capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
+      const installed = await access(command).then(() => true, () => false);
       if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
-        [`cli.${agentId}`]: { ok: true, data: { installed: await access(command).then(() => true, () => false),
+        [`cli.${agentId}`]: { ok: true, data: { installed,
+          ...(scenario.userNotSetUp && !installed ? { preparation: 'member_not_prepared' } : {}),
           version: null, latestVersion: null, update: { supported: false, command: null },
           signIn: { status: 'unknown', loginSupport: 'unsupported' },
           platform: scenario.detectedPlatformSupported === false ? { supported: false, reason: 'arch' } : { supported: true },
@@ -243,7 +249,8 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
         features: { workflows: { enabled: true } }, capabilities: {} }) }),
     }).execute('workflow.run.start', { runId: '00000000-0000-4000-8000-000000000001',
-      source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: { agentTarget }, blocks } } }, {
+      source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: { agentTarget }, blocks } },
+      ...(scenario.runsIn ? { executionTarget: { kind: scenario.runsIn } } : {}) }, {
       ...(scenario.asks ? { surface: 'mcp', authority: 'account_automation' } : { surface: 'ui', authority: 'present_user' }), signal: stop.signal,
       externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: root } },
     });
@@ -255,6 +262,35 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
     const result = await run.finished;
     expect(run.installs, JSON.stringify(result)).toHaveLength(1);
     expect(run.accepted, JSON.stringify(result)).not.toEqual([]);
+  });
+
+  it('starts "Run now" and a schedule for a person without a user here yet, whose first Session sets it up', async () => {
+    const now = await runNow({ machines: [], userNotSetUp: true });
+    const result = await now.finished;
+    expect(now.accepted, JSON.stringify(result)).not.toEqual([]);
+    expect(now.installs).toEqual([]);
+
+    const scheduled = await startRun({ machines: [], userNotSetUp: true });
+    await scheduled.finished;
+    expect(scheduled.failRun.mock.calls).toEqual([]);
+    expect(scheduled.accepted).not.toEqual([]);
+    expect(scheduled.installs).toEqual([]);
+  });
+
+  it.each<[string, Scenario]>([
+    ['a Session step', {}], ['a background step', { runsIn: 'detached_run' }],
+  ])('still installs the Agent first on a computer the Home made, when the person has no user there yet, for %s', async (_name, scenario) => {
+    const run = await runNow({ machines: [managedRecord()], userNotSetUp: true, ...scenario });
+    const result = await run.finished;
+    expect(run.installs, JSON.stringify(result)).toHaveLength(1);
+    expect(run.accepted, JSON.stringify(result)).not.toEqual([]);
+  });
+
+  it('refuses a background step for a person without a user here with that cause, not a missing Agent', async () => {
+    const run = await runNow({ machines: [], userNotSetUp: true, runsIn: 'detached_run' });
+    await expect(run.finished).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      details: { reason: 'detached_execution_unavailable', agentId, blockId: 'ask', errorCode: 'member_not_prepared' } });
+    expect(run.accepted).toEqual([]);
   });
 
   it.each<[string, Scenario]>([

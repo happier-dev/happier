@@ -134,7 +134,8 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
       try {
         const machine = await readMachine();
         throwIfAborted(target.signal);
-        if (!machine || machine.inventory.unavailable?.length) return undefined;
+        if (!machine || machine.inventory.unavailable?.length
+          || machine.inventory.items.some(item => item.preparation === 'member_not_prepared')) return undefined;
         return machine.inventory.items.flatMap(({ agentId, installed, title }) => {
           const identity = machine.roster.projection.agentsById[agentId]?.identity;
           return installed && identity ? listAgentExecutionTargetsV1(identity).map(target => ({ target, title })) : [];
@@ -297,7 +298,10 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
       }
       return contract;
     };
+    /** Checked starts whose Agent nobody can look for yet: the person has no user on this computer. A Session start sets it up. */
+    const unpreparedAgentByCheck = new WeakMap<object, string>();
     return {
+      readUnpreparedAgent: (checked: object): string | undefined => unpreparedAgentByCheck.get(checked),
       roleSelection: typeof target.roleSelection === 'function' ? undefined : target.roleSelection,
       effects: {
         readRoleSelection: async (roleId) => {
@@ -402,7 +406,12 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
               const failed = readiness.agentProbe?.unavailable;
               return unavailable('agent_probe_failed', { agentId, ...(failed?.errorCode ? { errorCode: failed.errorCode } : {}) });
             }
-            if (!current.installed) return unavailable('agent_not_installed', { agentId });
+            if (current.preparation === 'member_not_prepared') {
+              unpreparedAgentByCheck.set(leaf, agentId);
+              if (leaf.executionTarget.kind !== 'session') {
+                return unavailable('detached_execution_unavailable', { agentId, errorCode: current.preparation });
+              }
+            } else if (!current.installed) return unavailable('agent_not_installed', { agentId });
             if (!current.platform.supported) return unavailable('platform_unsupported', { agentId, platformReason: current.platform.reason });
             if (!current.dependencies.every((dependency) => dependency.installed)) return unavailable('dependency_not_installed', { agentId });
           }
