@@ -68,8 +68,8 @@ export const executionRunsCapability: Capability = {
     const intents = voiceAgentEnabled
       ? activatableIntents
       : activatableIntents.filter((intent) => intent !== 'voice_agent');
-    const reviewEngineAgentIds = selectReviewEngineAgentIds(cliEngineRegistry.contributions);
-    const exactPathReviewEngineAgentIds = selectReviewEngineAgentIds(cliEngineRegistry.contributions, 'paths');
+    const reviewEngineAgentIds = selectReviewEngineAgentIds(cliEngineRegistry.contributions, undefined, executionRunProfileCatalog);
+    const exactPathReviewEngineAgentIds = selectReviewEngineAgentIds(cliEngineRegistry.contributions, 'paths', executionRunProfileCatalog);
     const accountSnapshot = getActiveAccountSettingsSnapshot();
     // Configured targets are best-effort discovery, not the daemon's protocol
     // authority. An unobserved ACP catalog cannot withdraw built-in Run support;
