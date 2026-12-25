@@ -9,8 +9,24 @@ import { writeSessionAgentStatusV1 } from '@happier-dev/protocol/sessions/metada
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { resolveSessionPersonalAttentionForViewer } from '../readState/sessionViewerAttention';
+import { readUiSessionAwarenessWorkStatus } from '../attention/runtimePresentation';
 
 describe('UI Session awareness acquisition adapter', () => {
+    it('distinguishes computer deletion and Stop from a disconnected Session', () => {
+        const now = 1_700_000_000_000;
+        const metadata = { path: '/work', host: 'host' };
+        const initial = createSessionFixture({ id: 'same-session', encryptionMode: 'plain',
+            active: true, presence: 'online', activeAt: now, latestTurnStatus: null, metadata });
+        const status = (session: typeof initial) => readUiSessionAwarenessWorkStatus({
+            awareness: projectUiSessionAwareness(buildSessionListRenderableFromSession(session, undefined, []), now),
+        }).state;
+        const disconnected = { ...initial, active: false, presence: 'offline' as const };
+        expect(status(initial)).toBe('waiting');
+        expect(status(disconnected)).toBe('disconnected');
+        expect(status({ ...disconnected, metadata: { ...metadata, lifecycleState: 'stopped' } })).toBe('stopped');
+        expect(status({ ...disconnected, lifecycleStateReason: 'machine_deleted' })).toBe('stopped');
+    });
+
     it('publishes only changed question topics from the compact list projection', () => {
         const ask = { kind: 'user_action' as const, tool: 'AskUserQuestion', createdAt: 1_000,
             arguments: { questions: [{ question: 'Who gets rc.2 on TestFlight?' }] } };

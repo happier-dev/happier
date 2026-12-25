@@ -124,7 +124,8 @@ function buildCliSessionAwarenessInputFromPresentationV1(
     .map(([, request]) => resolveAgentRequestKind({ toolName: request.tool, requestKind: request.kind })) : null;
 
   const lifecycle = {
-    processTerminalState: metadata?.lifecycleState === 'stopped' ? 'stopped' : null,
+    lifecycleStateReason: row.lifecycleStateReason,
+    metadataLifecycleState: typeof metadata?.lifecycleState === 'string' ? metadata.lifecycleState : null,
     archivedAtMs: readNumber(row.archivedAt),
     // `undefined` (the producer projected no turn status at all) and an explicit `null` are
     // different facts here: the first is absent lifecycle evidence, the second is observed.

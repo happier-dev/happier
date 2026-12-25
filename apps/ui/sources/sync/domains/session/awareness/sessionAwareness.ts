@@ -124,8 +124,8 @@ export function createUiSessionAwarenessInput(
     const agentState = source ? source.pending.agentState : hydrated ? session.agentState : null;
     const lifecycle = { ...components.lifecycle,
         latestReadyEventAtMs: source?.lifecycle.latestReadyEventAt ?? session.latestReadyEventAt,
-        processTerminalState: (source ? source.lifecycle.lifecycleStateReason : session.lifecycleStateReason)
-            || metadata?.lifecycleState === 'stopped' ? 'stopped' as const : null };
+        lifecycleStateReason: source ? source.lifecycle.lifecycleStateReason : session.lifecycleStateReason,
+        metadataLifecycleState: metadata?.lifecycleState };
     return {
         sessionId: session.id,
         origin: session.origin,

@@ -15,6 +15,7 @@ import {
   createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
 import { buildCliSessionAwarenessInputV1, projectCliSessionAwarenessV1 } from '@/cli/output/session/sessionAwareness';
+import { projectCliSessionListFilterFactsV1 } from './sessionListFilterFacts';
 
 const NOW_MS = 1_700_000_000_000;
 
@@ -30,6 +31,23 @@ function project(row: Parameters<typeof createSessionRecordFixture>[0], nowMs = 
 }
 
 describe('projectCliSessionAwarenessV1', () => {
+  it('distinguishes computer deletion and Stop from a disconnected Session', () => {
+    const metadata = { path: '/work', host: 'host' };
+    const initial = createSessionRecordFixture({
+      id: 'same-session', encryptionMode: 'plain', metadata: JSON.stringify(metadata), active: true,
+      activeAt: NOW_MS, updatedAt: NOW_MS, latestTurnStatus: null,
+    });
+    const status = (row: typeof initial) => projectCliSessionListFilterFactsV1({
+      row, nowMs: NOW_MS, serverId: 'home', credentials: tokenOnlyCredentials,
+      accountEncryption: createAccountEncryptionCurrentnessFixture(),
+    }).status;
+    const disconnected = { ...initial, active: false };
+    expect(status(initial)).toBe('waiting');
+    expect(status(disconnected)).toBe('disconnected');
+    expect(status({ ...disconnected, metadata: JSON.stringify({ ...metadata, lifecycleState: 'stopped' }) })).toBe('stopped');
+    expect(status({ ...disconnected, lifecycleStateReason: 'machine_deleted' })).toBe('stopped');
+  });
+
   it('holds Ready until a wake in the V2 Session row expires, without adding active jobs', () => {
     const row = {
       id: 'sleeping', encryptionMode: 'plain' as const, metadata: '{}', active: true, activeAt: NOW_MS,

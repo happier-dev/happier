@@ -20,6 +20,7 @@ import {
 import {
   hasSessionAwarenessReadyEvidenceV1,
   projectSessionAwarenessRuntimeV1,
+  readSessionAwarenessProcessTerminalStateV1,
   resolveSessionAwarenessLifecycleV1,
   type SessionAwarenessRuntimeFactsV1,
 } from './runtime.js';
@@ -54,6 +55,7 @@ export function projectSessionAwarenessV1(
   // that is actually blocked on a permission prompt.
   const lifecycle = lifecycleUnavailable ? {} : input.lifecycle;
   const pending = pendingUnavailable ? {} : input.pending;
+  const processTerminalState = readSessionAwarenessProcessTerminalStateV1(lifecycle);
 
   const managedWorkingCount = normalizeAwarenessCountV1(input.managedSessions?.working);
   const runtimeFacts = projectSessionAwarenessRuntimeV1({
@@ -115,7 +117,7 @@ export function projectSessionAwarenessV1(
     ? { ...count, complete, dim: operational.primary !== 'working' && !runtimeFacts.backgroundActive } : null;
   const workspace = contentReadable ? normalizeAwarenessWorkspaceV1(input.workspace) : undefined;
   const workStatus = contentReadable && !runtimeUnavailable && runtimeFacts.runtime !== 'offline'
-    && lifecycle.processTerminalState !== 'stopped' && !runtimeFacts.scheduledWakeOutcome && !lifecycle.archivedAtMs
+    && processTerminalState !== 'stopped' && !runtimeFacts.scheduledWakeOutcome && !lifecycle.archivedAtMs
     ? input.runtime.workStatus : null;
   const lineage = contentReadable ? input.lineage ?? undefined : undefined;
   const runningWorkCount = managedWorkingCount
@@ -140,7 +142,7 @@ export function projectSessionAwarenessV1(
     ...(progress ? { progress } : {}),
     ...(retry?.success ? { turnRetry: { ...(retry.data.attempt === undefined ? {} : { attempt: retry.data.attempt }), reason: retry.data.reason } } : {}),
     lifecycle: resolveSessionAwarenessLifecycleV1(lifecycle, lifecycleUnavailable, runtimeFacts.scheduledWakeOutcome),
-    ...(contentReadable && lifecycle.processTerminalState === 'stopped' ? { processTerminalState: 'stopped' as const } : {}),
+    ...(contentReadable && processTerminalState ? { processTerminalState } : {}),
     ...(contentReadable && runtimeFacts.scheduledWakeOutcome ? { scheduledWakeOutcome: runtimeFacts.scheduledWakeOutcome } : {}),
     runtime: workStatus ? 'waiting' : runtimeFacts.runtime,
     ...(workStatus ? { workStatus } : {}),

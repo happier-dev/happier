@@ -1,5 +1,6 @@
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
 import type { SessionManagerV1, SessionManagedSessionsV1 } from '../follow/sessionManagerV1.js';
+import type { HomeSessionLifecycleReason } from '../metadata/sessionDisplaySchemasV1.js';
 import type { SessionRuntimeActivityState, SessionRuntimeScheduledWake } from '../runtime/activity/sessionRuntimeActivity.js';
 import type { SessionWorkStateV1 } from '../work/state/sessionWorkStateV1.js';
 import type { SessionStatusProgressV1, SessionWorkDisplayV1 } from '../work/state/sessionWorkStatePrimary.js';
@@ -42,6 +43,8 @@ export type SessionAwarenessCurrentnessInputV1 = Readonly<{
 export type SessionLifecycleAwarenessInputV1 = Readonly<{
   /** Observed process termination, never inferred from absence or a cancelled turn. */
   processTerminalState?: 'stopped' | null;
+  lifecycleStateReason?: HomeSessionLifecycleReason | null;
+  metadataLifecycleState?: string | null;
   archivedAtMs?: number | null;
   latestTurnStatus?: PrimaryTurnStatusV1 | null;
   latestTurnStatusObservedAtMs?: number | null;

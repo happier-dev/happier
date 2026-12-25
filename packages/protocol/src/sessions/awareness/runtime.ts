@@ -89,6 +89,13 @@ export function normalizeAwarenessSequenceV1(value: number | null | undefined): 
     : null;
 }
 
+export function readSessionAwarenessProcessTerminalStateV1(
+  lifecycle: SessionLifecycleAwarenessInputV1,
+): 'stopped' | undefined {
+  if (lifecycle.lifecycleStateReason || lifecycle.metadataLifecycleState === 'stopped') return 'stopped';
+  return lifecycle.processTerminalState ?? undefined;
+}
+
 /**
  * Whether the lifecycle and runtime components a boundary just normalized actually carry evidence.
  *
@@ -107,7 +114,7 @@ export function resolveAwarenessCurrentnessV1(params: Readonly<{
   observedAtMs?: number | null;
 }>): SessionAwarenessCurrentnessInputV1 {
   const hasLifecycleEvidence = normalizeAwarenessTimestampV1(params.lifecycle.archivedAtMs) !== null
-    || params.lifecycle.processTerminalState === 'stopped'
+    || readSessionAwarenessProcessTerminalStateV1(params.lifecycle) === 'stopped'
     || params.lifecycle.latestTurnStatus !== undefined
     || normalizeAwarenessSequenceV1(params.lifecycle.latestReadyEventSeq) !== null;
   const hasRuntimeEvidence = params.runtime.presence !== 'unknown'
@@ -364,7 +371,7 @@ export function hasSessionAwarenessReadyEvidenceV1(
   if (lifecycle.latestTurnStatus === 'in_progress'
     || lifecycle.latestTurnStatus === 'waiting'
     || lifecycle.latestTurnStatus === 'failed'
-    || (lifecycle.latestTurnStatus === 'cancelled' && lifecycle.processTerminalState === 'stopped')
+    || (lifecycle.latestTurnStatus === 'cancelled' && readSessionAwarenessProcessTerminalStateV1(lifecycle) === 'stopped')
     || normalizeAwarenessTimestampV1(lifecycle.archivedAtMs) !== null) return false;
   const readySeq = normalizeAwarenessSequenceV1(lifecycle.latestReadyEventSeq);
   if (readySeq !== null && readySeq > 0) return true;
