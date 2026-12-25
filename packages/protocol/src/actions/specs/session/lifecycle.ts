@@ -239,7 +239,7 @@ export const SessionSpawnNewApiInputHints = {
 export function projectSessionSpawnNewApiRequest(
   value: unknown,
 ): Readonly<{
-  input: z.input<typeof SessionSpawnNewTerminalInputSchema>;
+  input: Omit<z.output<typeof SessionSpawnNewMachineActionInputV2Schema>, 'observeSessionCommit'>;
   target: Extract<ExternalActionTargetV1, { kind: 'machine' }>;
 }> {
   const canonicalInput = SessionSpawnNewMachineActionInputV2Schema.parse(value);

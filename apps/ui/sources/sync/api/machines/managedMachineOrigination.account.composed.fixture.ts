@@ -1209,7 +1209,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         });
         expect(roleDispatches).toBe(0);
         // The guest admits only the reviewed Start bound to this creation, so any other input asks the person again.
-        expect(guestStart).toEqual(input.agentStart ? materializeSessionCreationActionInput('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(
+        expect(guestStart).toEqual(input.agentStart && !('workflowRun' in input.agentStart) ? materializeSessionCreationActionInput('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(
             bindManagedAgentStartV1(input.agentStart, { executionTarget: { serverId: homeId, machineId: guest.id },
                 managedCreation: { homeId, managedId: 'managed-1' },
                 ...(opaquePreset ? { projectFiles: { kind: 'none' } } : {}) })), { actionRequestId: guestStartRequestId }) : undefined);

@@ -13,6 +13,7 @@ import {
     type PluginAccountDeclarationBodyV1,
     type PluginAvailabilityMaterializationsReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
+import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes';
 
 import { apiSocket } from '@/sync/api/session/apiSocket';
@@ -89,7 +90,7 @@ export type ActivePluginAccountAvailabilityProjectionHydrator = Readonly<{
      * each admitted once by this read; empty after scope retirement. Currentness
      * stays with the projection: a digest names immutable content.
      */
-    readDeclarationBodies: (pluginId: string, digests: readonly string[]) => Promise<readonly PluginAccountDeclarationBodyV1[]>;
+    readDeclarationBodies: (pluginId: string, digests: readonly PluginUiArtifactDigestV1[]) => Promise<readonly PluginAccountDeclarationBodyV1[]>;
     readEventDeclarationIntent: (scope: ServerAccountScope, pluginId: string) => Promise<PluginAccountAvailabilityIntentReadResponseV1 | null>;
     readExactMaterializations: (scope: ServerAccountScope, pluginId: string, signal: AbortSignal) => Promise<ExactPluginMaterializations | null>;
 }>;
@@ -603,11 +604,11 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
         }
     };
 
-    const readDeclarationBodies = async (pluginId: string, digests: readonly string[]): Promise<readonly PluginAccountDeclarationBodyV1[]> => {
+    const readDeclarationBodies = async (pluginId: string, digests: readonly PluginUiArtifactDigestV1[]): Promise<readonly PluginAccountDeclarationBodyV1[]> => {
         const lifetime = dependencies.captureLifetime();
         if (!lifetime?.isCurrent() || digests.length === 0) return [];
         const response = await readDeclarationIntent(lifetime, { pluginId, declarationDigests: [...digests] });
-        const requested = new Set(digests);
+        const requested = new Set<string>(digests);
         return Object.freeze((response?.declarationBodies ?? []).filter(entry => requested.has(entry.declarationDigestSha256)
             && entry.manifest.id === pluginId));
     };

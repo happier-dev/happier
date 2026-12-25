@@ -3189,7 +3189,7 @@ function createBoundReader(input: Readonly<{
     readTargetedDeclaration: (loader: BundledTargetedDeclarationLoader) => PluginHostBundledUiTargetedDeclaration | undefined;
     /** Content-addressed release-less declaration bodies held for this scope, admitted once. */
     readDeclarationBody: (digest: string) => PluginPortableReleaseManifestV1 | undefined;
-    ensureDeclarationBodies: (pluginId: string, digests: readonly string[]) => Promise<void>;
+    ensureDeclarationBodies: (pluginId: string, digests: readonly PluginUiArtifactDigestV1[]) => Promise<void>;
     loadEventDeclarationIntent?: (pluginId: string) => Promise<PluginAccountAvailabilityIntentReadResponseV1 | null>;
     notifyDeclarationChange: (pluginId: string) => void;
 }>): PluginAccountAvailabilityReader {
@@ -3522,7 +3522,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
     loadHostBundledUi: () => readonly PluginHostBundledUiDeclaration[];
 }>) & Readonly<{
     /** Reads release-less declaration bodies by digest (admitted at that read) for a demanded plugin. */
-    loadDeclarationBodies?: (scope: ServerAccountScope, pluginId: string, digests: readonly string[])
+    loadDeclarationBodies?: (scope: ServerAccountScope, pluginId: string, digests: readonly PluginUiArtifactDigestV1[])
         => Promise<readonly PluginAccountDeclarationBodyV1[]>;
     loadEventDeclarationIntent?: (scope: ServerAccountScope, pluginId: string)
         => Promise<PluginAccountAvailabilityIntentReadResponseV1 | null>;
@@ -3760,7 +3760,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
         notify();
     };
     /** Reads only digests this scope does not hold; one in-flight read per digest. */
-    const ensureDeclarationBodies = async (scope: ServerAccountScope, pluginId: string, digests: readonly string[]) => {
+    const ensureDeclarationBodies = async (scope: ServerAccountScope, pluginId: string, digests: readonly PluginUiArtifactDigestV1[]) => {
         const load = input.loadDeclarationBodies;
         if (!load) return;
         const key = (digest: string) => `${scope.serverId}\0${scope.accountId}\0${digest}`;

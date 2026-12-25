@@ -32,6 +32,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readDeploymentEnvironmentArtifactV1, withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
 import { createUiDeploymentContentRecipientPorts } from './deploymentContentRecipients';
+import type * as z from 'zod/mini';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -139,7 +140,9 @@ export function createUiDeploymentWorkspaceMachineReader(account: LazyActionAcco
     };
 }
 
-function creationMachine(input: DeploymentEnvironmentCreateInputV1 | DeploymentEnvironmentCreateIntentInputV1) {
+type AuthoredEnvironmentCreateInput = z.infer<(typeof DeploymentActionInputSchemasV1)[typeof DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1]> | DeploymentEnvironmentCreateIntentInputV1;
+
+function creationMachine(input: AuthoredEnvironmentCreateInput) {
     return input.controllerMachineId ?? input.firstTargetLink?.machines[0]?.machineId;
 }
 
@@ -238,7 +241,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
     'deploymentAction' | 'deploymentTargetCheck' | 'deploymentSuggestionTargets' | 'deploymentSuggestionForges' | 'resolveEnvironmentApprovalScope' | 'prepareDeploymentEnvironmentCreate'
     | 'deploymentPrepare' | 'deploymentTemplateInstantiate' | 'prepareDeploymentTemplateInstantiation' | 'deploymentMoveToRepository'
     | 'deploymentBrokerCredential' | 'deploymentReadArtifactHeaders'> & Readonly<{
-        readEnvironmentCreateController(input: DeploymentEnvironmentCreateInputV1 | DeploymentEnvironmentCreateIntentInputV1, context: ActionExecutorContext):
+        readEnvironmentCreateController(input: AuthoredEnvironmentCreateInput, context: ActionExecutorContext):
             ReturnType<typeof resolveDeploymentPreviewExecutionMachineIdV1>;
         readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext):
             Promise<Readonly<{ ok: true; machineId: string | null }> | ActionExecuteFailure>;
@@ -437,7 +440,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (!result.ok) return failure(result.error);
         return eventsPublicKey && result.revision > expectedRevision ? { ...result, eventsPublicKey } : result;
     }
-    const readEnvironmentCreateController = async (input: DeploymentEnvironmentCreateInputV1 | DeploymentEnvironmentCreateIntentInputV1,
+    const readEnvironmentCreateController = async (input: AuthoredEnvironmentCreateInput,
         context: ActionExecutorContext): ReturnType<typeof resolveDeploymentPreviewExecutionMachineIdV1> => {
         account.assertCurrent();
         if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');

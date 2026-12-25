@@ -11,6 +11,8 @@ import type { ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syn
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 
+/** A read may name only the body it wants. */
+type RequestedArtifactRevision = Pick<ArtifactRevisionV1, 'bodyVersion'> & Partial<Pick<ArtifactRevisionV1, 'headerVersion'>>;
 type ArtifactDestination = Readonly<{ artifactId: string; expectedRevision?: ArtifactRevisionV1 }>;
 type Caller = Extract<NonNullable<ActionExecutorContext['actionCaller']>, { kind: 'plugin' }>;
 type WriteBasis = Readonly<{ artifactId: string; revision: ArtifactRevisionV1; access: DecryptedArtifact['access']; caller: Caller }>;
@@ -25,7 +27,7 @@ export type HostedJoinedArtifact = Readonly<{
 const unavailable = () => new PluginError({
     code: 'artifact_blob_stage_unavailable', message: 'Open the Artifact in this frame before transferring its package.',
 });
-const matches = (left: ArtifactRevisionV1, right: ArtifactRevisionV1) =>
+const matches = (left: ArtifactRevisionV1, right: RequestedArtifactRevision) =>
     left.headerVersion === right.headerVersion && left.bodyVersion === right.bodyVersion;
 const readKey = (artifactId: string, revision: ArtifactRevisionV1) =>
     JSON.stringify([artifactId, revision.headerVersion, revision.bodyVersion]);
@@ -61,7 +63,7 @@ export function createHostedWebArtifactBinary(input: Readonly<{
             for (const stage of staged.values()) stage.release();
         };
         return {
-            readJoinedArtifact(artifactId: string, revision: ArtifactRevisionV1 | undefined, signal: AbortSignal | undefined) {
+            readJoinedArtifact(artifactId: string, revision: RequestedArtifactRevision | undefined, signal: AbortSignal | undefined) {
                 const joined = input.joinedArtifact;
                 if (!joined || !areServerAccountScopesEqual(input.accountLifetime.scope, joined.scope)
                     || joined.artifact.artifactId !== artifactId || revision && !matches(joined.artifact.revision, revision)) return undefined;
@@ -169,7 +171,7 @@ export function createHostedWebArtifactBinary(input: Readonly<{
             ? caller : undefined;
     };
     return {
-        readJoinedArtifact(context: ActionExecutorContext, request: Readonly<{ artifactId: string; revision?: ArtifactRevisionV1 }>) {
+        readJoinedArtifact(context: ActionExecutorContext, request: Readonly<{ artifactId: string; revision?: RequestedArtifactRevision }>) {
             return mountedCaller(context) ? active?.readJoinedArtifact(request.artifactId, request.revision, context.signal) : undefined;
         },
         captureFor(context: ActionExecutorContext, artifactId: string, exact = false) {

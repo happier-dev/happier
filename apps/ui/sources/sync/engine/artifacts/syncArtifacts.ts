@@ -536,7 +536,7 @@ export async function decryptArtifactListItems(params: {
     includeProvenance?: boolean;
     /** Captured by the scoped producer before its read; never a second inventory. */
     previousArtifacts?: Readonly<Record<string, DecryptedArtifact>>;
-}): Promise<Array<DecryptedArtifact | null>> {
+}): Promise<DecryptedArtifact[]> {
     const provenanceKeys = params.includeProvenance === false && !params.includeBody
         ? undefined : new Map<string, Uint8Array | null>();
     const keys = await resolveArtifactDataKeys({ ...params, provenanceKeys,
@@ -617,7 +617,7 @@ async function buildDecryptedArtifactListItem(params: {
     includeProvenance?: boolean;
     resolvedProvenanceDataKey: Uint8Array | null;
     previousArtifacts?: Readonly<Record<string, DecryptedArtifact>>;
-}): Promise<DecryptedArtifact | null> {
+}): Promise<DecryptedArtifact> {
     const { artifact, encryption, dataKey, resolvedProvenanceDataKey } = params;
     const previous = params.previousArtifacts?.[artifact.id];
 
@@ -2156,7 +2156,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     getArtifact: (artifactId: string) => DecryptedArtifact | undefined;
-    submitUpdate?: (update: ArtifactUpdateRequest) => Promise<ArtifactUpdateResponse>;
+    submitUpdate?: (update: ArtifactUpdateRequest) => Promise<ArtifactUpdateResponse & Readonly<{ writeCommitted?: false }>>;
     updateArtifact: (artifact: DecryptedArtifact, acknowledgement: Extract<ArtifactUpdateResponse, { success: true }>) => void;
 }): Promise<void> {
     const { credentials, artifactId, header, encryption, artifactDataKeys, getArtifact, updateArtifact } = params;

@@ -397,7 +397,7 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
             if ('receiver' in actionInput && actionInput.receiver.kind === 'account'
                 && parsedSource.success && parsedSource.data.kind === 'session') {
                 const address = { serverId: context.targetServerId, sessionId: parsedSource.data.sessionId };
-                if (actionId === 'follow.set' && 'follow' in value && value.follow) {
+                if (actionId === 'follow.set' && 'follow' in value && value.follow && 'sessionId' in value.follow) {
                     publishPersonalFollowSettlement(address, projectSessionFollowFactsV1(value.follow));
                 } else if (actionId === 'follow.remove') {
                     publishPersonalFollowSettlement(address, projectSessionFollowFactsV1(EXPLICIT_SESSION_UNFOLLOW_STATE_V1));

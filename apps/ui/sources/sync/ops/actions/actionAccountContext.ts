@@ -145,7 +145,7 @@ type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperati
     crewMutation?: true;
 }>;
 type ArtifactContentReadOptions = NonNullable<Parameters<WorkflowDefinitionArtifactOperations['read']>[1]> & ProjectSourceArtifactReadOptionsV1
-    & Readonly<{ includeGrants?: boolean; includeAssociatedContentOpener?: boolean; revision?: ArtifactReadOptions['revision'] }>;
+    & Readonly<{ includeGrants?: boolean; includeAssociatedContentOpener?: boolean; revision?: ArtifactReadOptions['revision']; prepareRecipientKeys?: boolean }>;
 export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>> & Readonly<{
     /** The exact opened row, retained by readers that also need its authenticated access metadata. */
     artifact: DecryptedArtifact;
@@ -1275,8 +1275,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             }));
         };
         const workflowArtifacts = {
-            read: async (...args) => {
-                const content = await readArtifactDocument(true, ...args);
+            read: async (artifactId: string, options?: ArtifactContentReadOptions) => {
+                const content = await readArtifactDocument(true, artifactId, options);
                 if (!content) return null;
                 const { artifact: _artifact, ...document } = content;
                 return document;

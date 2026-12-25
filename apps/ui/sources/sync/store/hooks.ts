@@ -396,11 +396,12 @@ export function useStoragePathsSelector<T>(
     return {
       getState: store.getState,
       getInitialState: store.getInitialState,
-      subscribe: (listener: () => void) => (
+      subscribe: (listener: (state: StorageState, previous: StorageState) => void) => (
         stablePaths.length === 0
           ? NOOP_STORAGE_PATHS_UNSUBSCRIBE
           : subscribeStoragePaths(stablePaths, event => {
-            if (event.kind === 'state') listener();
+            const state = store.getState();
+            if (event.kind === 'state') listener(state, state);
           })
       ),
     };
