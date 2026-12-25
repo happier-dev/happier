@@ -1131,10 +1131,7 @@ describe('native usage producer → ingest → query', () => {
                     expect(combined.totals.cost.estimatedUsd).toBeCloseTo(runtimeUsage.totals.cost.estimatedUsd!, 10);
                 }
                 if (recorder === 'cumulative' && !nativeFirst && !oldProducer && !reset) {
-                    // Re-consent honors the retired cursor. A newly discovered
-                    // rollout re-admits the same historical native checkpoint.
-                    await writeFile(join(rollout, 'rollout-backfill.jsonl'), records.map((record, index) =>
-                        JSON.stringify({ ...record, timestamp: new Date(recordedAt + index).toISOString() }) + '\n').join(''));
+                    // Re-consent reads the original rollout again after history deletion.
                     await consent();
                     const restored = await query();
                     expect(restored.totals.tokens.total).toBe(total);
