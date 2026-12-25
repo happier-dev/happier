@@ -182,6 +182,49 @@ describe('server selection flags', () => {
     });
   });
 
+  it('keeps the one saved Home when the same address and local address are given again', async () => {
+    await withTempDir('happier-cli-server-select-same-local-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      vi.resetModules();
+      const { reloadConfiguration } = await import('@/configuration');
+      const { adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile, listServerProfiles } = await import('./serverProfiles');
+      const { applyServerSelectionFromArgs } = await import('./serverSelection');
+      const serverUrl = 'https://home.example.test';
+      const localServerUrl = 'http://127.0.0.1:19520';
+      const requested: string[] = [];
+      // The Home answers only at its local address.
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url) => {
+        requested.push(String(url));
+        if (!String(url).startsWith(localServerUrl)) throw new TypeError('fetch failed');
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } });
+      }));
+      const selectAsNewProcess = async (local: string) => {
+        envScope.patch({ HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+          HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+        await applyServerSelectionFromArgs(['--server-url', serverUrl, '--local-server-url', local, '--persist']);
+        return (await getActiveServerProfile()).id;
+      };
+      try {
+        const first = await selectAsNewProcess(localServerUrl);
+        // What a successful sign-in saves.
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: first, observation: 'exact',
+          descriptor: { v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: serverUrl, revision: 1,
+            endpoints: [{ kind: 'https', url: serverUrl }] } });
+
+        expect(await selectAsNewProcess(localServerUrl)).toBe(first);
+        expect(await listServerProfiles()).toMatchObject([{ id: first, localServerUrl }]);
+
+        // A local address this Home was never saved with does not get its sign-in.
+        expect(await selectAsNewProcess('http://127.0.0.1:19521')).not.toBe(first);
+        expect(requested.some((url) => url.startsWith('http://127.0.0.1:19521'))).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
   it('rejects --persist and --no-persist together', async () => {
     await withTempDir('happier-cli-server-select-both-', async (homeDir) => {
       envScope.patch({

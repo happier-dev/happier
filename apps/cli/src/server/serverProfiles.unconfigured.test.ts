@@ -1,12 +1,18 @@
 import { ServerAddEnvelopeSchema, ServerCurrentEnvelopeSchema, ServerListEnvelopeSchema } from '@happier-dev/protocol';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reloadConfiguration } from '@/configuration';
 import { readSettings } from '@/persistence';
 import { addServerProfile, getActiveServerProfile, listServerProfiles } from './serverProfiles';
 import { handleServerCommand } from '@/cli/commands/server';
+import { dispatchCli } from '@/cli/dispatch';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
-import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
+import { captureConsoleLogAndMuteStdout, captureConsoleText } from '@/testkit/logger/captureOutput';
+
+// Starting a process is a system boundary; this start ends at once, like a daemon without a Home.
+vi.mock('@/daemon/runtime/spawnDetachedDaemonStartSync', () => ({
+  spawnDetachedDaemonStartSync: async () => ({ pid: undefined, exitCode: 1, unref: () => {} }),
+}));
 
 describe('server profiles without a default', () => {
   let home = '';
@@ -65,6 +71,27 @@ describe('server profiles without a default', () => {
       expect(await getActiveServerProfile({ required: false })).toBeNull();
       expect(await listServerProfiles()).toMatchObject([{ id: 'Saved' }]);
     } finally { output.restore(); }
+  });
+
+  it.each([
+    ['session', 'list'], ['machines', 'list'], ['daemon', 'start'],
+  ])('%s %s says how to choose a Home when none is active', async (...args) => {
+    const run = async () => {
+      const output = captureConsoleText();
+      const exit = vi.spyOn(process, 'exit').mockImplementation((code): never => { throw new Error(`exit:${code}`); });
+      try {
+        await dispatchCli({ args: [...args], rawArgv: ['happier', ...args], terminalRuntime: null })
+          .catch((error: unknown) => { if (!(error instanceof Error) || error.message !== 'exit:1') throw error; });
+        return output.text();
+      } finally { exit.mockRestore(); output.restore(); }
+    };
+    const fresh = await run();
+    expect(fresh).toContain('happier setup');
+    expect(fresh).not.toContain('auth login');
+    expect(fresh).not.toContain('Failed to start');
+
+    await addServerProfile({ name: 'Saved', serverUrl: 'https://saved.example.test', webappUrl: 'https://saved.example.test' });
+    expect(await run()).toContain('happier server use');
   });
 
   it('settles the native daemon service status task on a fresh Home', async () => {

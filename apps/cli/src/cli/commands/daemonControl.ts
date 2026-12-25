@@ -169,6 +169,13 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       }
       process.exit(0);
     }
+    if (!configuration.serverUrl) {
+      const { describeNoActiveHome } = await import('@/server/serverProfiles');
+      const message = await describeNoActiveHome();
+      if (jsonRequested) await printDaemonJson({ ok: false, error: 'start_failed', message });
+      else console.error(errorFrame(message, []));
+      process.exit(1);
+    }
     const takeoverDecision = resolveDaemonTakeoverDecision({
       ownership,
       takeoverRequested,

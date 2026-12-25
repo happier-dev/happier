@@ -879,16 +879,18 @@ export async function selectServerProfileByUrl(
   const activeId = configuration.activeServerId;
   const servers = (await readSettings()).servers ?? {};
   const active = coerceProfile(servers[activeId]);
-  // An explicit local override has its own route, so the canonical URL alone
-  // cannot authorize reuse of the active credential there.
-  if (active?.homeConnectionDescriptor && (!opts.localServerUrl || opts.localServerUrl === opts.serverUrl)) {
+  // An explicit local override has its own route, so the canonical URL alone cannot authorize
+  // reuse of the active credential there. The local address already saved for this Home can.
+  const localUrl = opts.localServerUrl && opts.localServerUrl !== opts.serverUrl ? opts.localServerUrl : null;
+  if (active?.homeConnectionDescriptor
+    && (!localUrl || (active.localServerUrl && urlsReferToSameServer(active.localServerUrl, localUrl)))) {
     const homeId = resolveSavedServerProfileHomeIdentityId(servers, activeId);
     const destination = createHomeCredentialDestinationV1(active.homeConnectionDescriptor);
     if (homeId && destination.canonicalServerUrl === opts.serverUrl
       && isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl: opts.serverUrl })) {
       assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', opts.serverUrl);
       const { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
-      const snapshot = await observeServerFeaturesSnapshot({ serverUrl: opts.serverUrl });
+      const snapshot = await observeServerFeaturesSnapshot({ serverUrl: localUrl ?? opts.serverUrl });
       if (areServerProfileIdentifiersEquivalent(homeId, readServerIdentityIdFromFeaturesSnapshot(snapshot))) {
         return opts.use ? await useServerProfile(activeId) : active;
       }

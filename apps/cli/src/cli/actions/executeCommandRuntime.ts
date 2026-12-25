@@ -33,7 +33,7 @@ import {
   readStoredCredentialsForServerId,
   type StoredCredentials,
 } from '@/persistence';
-import { getServerProfile, resolveServerProfileHomeIdentityId, type ServerProfile } from '@/server/serverProfiles';
+import { describeNoActiveHome, getServerProfile, resolveServerProfileHomeIdentityId, type ServerProfile } from '@/server/serverProfiles';
 import type { ServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
@@ -422,7 +422,9 @@ export async function runParsedActionCliCommand(params: Readonly<{
       kind,
       failure: {
         errorCode: 'not_authenticated',
-        errorMessage: 'Not authenticated. Run "happier auth login" first.',
+        errorMessage: configuration.serverUrl
+          ? 'Not authenticated. Run "happier auth login" first.'
+          : await describeNoActiveHome(),
       },
       extraFields: presentation?.failureFields?.({ errorCode: 'not_authenticated' }, context) ?? null,
       humanSuffix: null,
