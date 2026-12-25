@@ -3107,8 +3107,6 @@
     "src/daemon/startup/startDaemonRuntimeBootstrap.test.ts",
     "src/daemon/startup/startDaemonSessionControlRuntime.accountManagedRun.cancellation.integration.test.ts",
     "src/daemon/startup/startDaemonSessionControlRuntime.accountManagedRun.integration.test.ts",
-    "src/daemon/startup/startDaemonSessionControlRuntime.accountManagedRun.pending.integration.test.ts",
-    "src/daemon/startup/startDaemonSessionControlRuntime.accountManagedRun.preparation.integration.test.ts",
     "src/daemon/startup/startDaemonSessionControlRuntime.accountManagedRun.retirement.integration.test.ts",
     "src/daemon/startup/startDaemonSessionControlRuntime.accountManagedRun.retry.integration.test.ts",
     "src/daemon/startup/startDaemonSessionControlRuntime.accountManagedRun.targetCleanup.integration.test.ts",

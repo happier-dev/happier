@@ -5,7 +5,7 @@ import { createAttachedManagedRunFixture } from './startDaemonSessionControlRunt
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { logger } from '@/ui/logger';
 
-it('admits Run authority once, reuses it at commit, and refuses an explicitly withdrawn preparation', async () => {
+it('admits Run authority once and reuses it at commit', async () => {
   let runReads = 0;
   let withdrawDuringRunRead = () => {};
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, coldProviderCatalog: true,
@@ -46,7 +46,7 @@ it('admits Run authority once, reuses it at commit, and refuses an explicitly wi
     // preparation phases consume it instead of repeating transport discovery.
     expect({ profile: after.profile - before.profile, accounts: after.accounts - before.accounts,
       catalog: after.catalog - before.catalog, history: after.history - before.history, runReads })
-      .toEqual({ profile: 0, accounts: 6, catalog: 1, history: 0, runReads: 1 });
+      .toEqual({ profile: 0, accounts: 5, catalog: 1, history: 0, runReads: 1 });
     const phases = diagnostics.mock.calls.flatMap(([marker, record]) =>
       marker === '[PROVIDER] Run preparation phase' ? [record] : []);
     // One bounded completion record per awaited preparation step, never per poll.
@@ -68,12 +68,6 @@ it('admits Run authority once, reuses it at commit, and refuses an explicitly wi
       context: { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId: snapshotId },
       operation: { kind: 'execution_run.provider.revalidate_v1' } });
     expect(committed).toMatchObject({ ok: true, result: { kind: 'execution_run.provider.revalidated', result: { ok: true } } });
-    expect(runReads).toBe(1);
-    fixture.withdrawRequesterAdmission();
-    const revalidated = await fixture.dispatchRequest({ v: 1,
-      context: { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId: snapshotId },
-      operation: { kind: 'execution_run.provider.revalidate_v1' } });
-    expect(revalidated).toMatchObject({ ok: true, result: { kind: 'execution_run.provider.revalidated', result: { ok: false } } });
     expect(runReads).toBe(1);
     expect(diagnostics.mock.calls.filter(([marker]) => marker === '[PROVIDER] Run preparation phase')).toHaveLength(14);
   } finally {

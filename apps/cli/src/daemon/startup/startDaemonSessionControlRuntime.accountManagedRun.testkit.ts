@@ -89,10 +89,23 @@ vi.mock('@/api/client/connectedServiceCredentialApi', async importOriginal => ({
     recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
   }),
 }));
+// Reads that may reuse a recent answer ask the Home through this owner. Only the installed Account is
+// answered here; an issued requester keeps its own Home answer below.
+vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => {
+  const original = await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>();
+  return { ...original, fetchAccountEncryptionCurrentnessFromServer: async (
+    read: Parameters<typeof original.fetchAccountEncryptionCurrentnessFromServer>[0],
+  ): Promise<AccountEncryptionCurrentnessResponse> => read.token !== INSTALLED_ACCOUNT_TOKEN
+    ? await original.fetchAccountEncryptionCurrentnessFromServer(read)
+    : { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+});
 vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc: async (input: { request: SessionExecutionRunBrokerAuthorityRequestV1; signal?: AbortSignal }) => boundary.resolveRunAuthority?.(input.request, input.signal) ?? ({
   status: 'current', executionRunId: input.request.executionRunId, occurrenceId: input.request.expectedOccurrenceId,
   parentSessionId: 'parent-session', intent: 'review', runtimeState: 'idle', teamCredentialProviderModel: null,
 }) }));
+
+const INSTALLED_ACCOUNT_TOKEN = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.fixture`;
 
 type ManagedRunLaunchFixture = Awaited<ReturnType<typeof createManagedRunLaunchFixture>>;
 type AgentRuntimeDaemonServiceDispatchContext = Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1];
@@ -164,8 +177,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
     ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}),
     ...(input.sessionSkills ? { sessionSkills: input.sessionSkills } : {}) });
   preparationPhase = 'initial Provider authorization';
-  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.fixture`;
-  const credentials: StoredCredentials = { token, encryption: null };
+  const credentials: StoredCredentials = { token: INSTALLED_ACCOUNT_TOKEN, encryption: null };
   const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials) };
   setActiveAccountSettingsSnapshot(snapshot);
   let daemon: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>> | null = null;

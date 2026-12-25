@@ -1,4 +1,5 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import type { SpawnOptions } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -131,7 +132,13 @@ describe('Agent CLI system-tool binding (integration)', () => {
                 resolve();
             }));
             child.unref();` : `fs.writeFileSync(${JSON.stringify(pidPath)}, JSON.stringify({ root: process.pid, provider: process.pid }));`}
-            process.stdin.once('data', () => void providerReady.then(() => process.stdout.write(${JSON.stringify(records.map(record => JSON.stringify(record)).join('\n')+'\n')})));
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const message = JSON.parse(line);
+                // The SDK opens the conversation with a request and waits for its answer.
+                if (message.type === 'control_request') process.stdout.write(JSON.stringify({ type: 'control_response',
+                    response: { subtype: 'success', request_id: message.request_id, response: { commands: [], models: [], account: {} } } }) + '\\n');
+                if (message.type === 'user') void providerReady.then(() => process.stdout.write(${JSON.stringify(records.map(record => JSON.stringify(record)).join('\n')+'\n')}));
+            });
             setInterval(() => {}, 1000);
         `);
         await writeFile(shimPath, '@echo off\r\n');
@@ -157,7 +164,8 @@ describe('Agent CLI system-tool binding (integration)', () => {
         let captured: Extract<Awaited<ReturnType<typeof captureProcessTree>>, { status: 'ok' }> | undefined;
         try {
             operations.beginProviderTurn('qualification-turn');
-            await operations.sendProviderTurnPrompt('launch background work');
+            // The turn settles when its process ends, which this case does below.
+            const turn = operations.sendProviderTurnPrompt('launch background work');
             await vi.waitFor(() => expect(activity.at(-1)).toMatchObject({ state: 'active', activeCount: 1 }), { timeout: 10_000 });
             const pids = JSON.parse(await readFile(pidPath, 'utf8')) as { root: number; provider: number };
             const capture = await captureProcessTree({ pid: pids.root });
@@ -165,8 +173,10 @@ describe('Agent CLI system-tool binding (integration)', () => {
             captured = capture;
             process.kill(pids.root, 'SIGTERM');
             await vi.waitFor(() => expect(activity.at(-1)).toMatchObject({ state: mode === 'direct' ? 'idle' : 'unknown', activeCount: 0 }), { timeout: 10_000 });
+            await expect(turn).resolves.toMatchObject({ kind: 'effect_may_have_occurred' });
             expect(isPidAlive(pids.root)).toBe(false);
-            expect(isPidAlive(pids.provider)).toBe(mode === 'wrapped');
+            // Whatever a finished launcher left behind is ended with it.
+            await vi.waitFor(() => expect(isPidAlive(pids.provider)).toBe(false), { timeout: 10_000 });
         } finally {
             if (captured) await terminateProcessTree({ targets: captured.capturedTargets, tree: false });
             await operations.disposeProviderSession();
@@ -265,6 +275,9 @@ describe('Agent CLI system-tool binding (integration)', () => {
                 await writeFile(path, '#!/bin/sh\nprintf %s managed-codex\n', 'utf8');
                 await chmod(path, 0o755);
             }
+            const assetPath = join(toolRoot, assetName);
+            await createTar({ gzip: true, cwd: archiveRoot, file: assetPath }, archiveEntries.map((entry) => entry.archivePath));
+            const digest = createHash('sha256').update(await readFile(assetPath)).digest('hex');
             const prepared = await prepareManagedAgentCliLaunch({
                 runtimeSpec,
                 platform,
@@ -277,12 +290,11 @@ describe('Agent CLI system-tool binding (integration)', () => {
                         assets: [{
                             name: assetName,
                             browser_download_url: `https://example.test/${assetName}`,
-                            digest: 'sha256:fixture',
+                            digest: `sha256:${digest}`,
                         }],
                     }),
                     downloadGitHubReleaseAsset: async ({ destinationPath }) => {
-                        await createTar({ gzip: true, cwd: archiveRoot, file: destinationPath },
-                            archiveEntries.map((entry) => entry.archivePath));
+                        await copyFile(assetPath, destinationPath);
                     },
                 },
             });

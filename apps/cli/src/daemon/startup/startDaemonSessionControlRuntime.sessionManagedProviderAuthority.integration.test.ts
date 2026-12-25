@@ -48,11 +48,12 @@ it('retains initial managed Provider authority failure and ordinary withdrawal t
       expect(prepared, JSON.stringify({ fault, failure })).toBe(true);
       if (fault === 'unavailable') {
         expect(fixture.initialPolicyFilesystem.readFailures(), JSON.stringify(failure)).toBeGreaterThan(0);
-        expect(failure).toMatchObject({ data: { failureCause: { errorCode: 'EACCES' } } });
+        // A local read fault keeps its own cause; it is no refusal by the shared Provider.
+        expect(failure).toMatchObject({ code: 'runner_plugin_services_unavailable', data: { failureCause: { errorCode: 'EACCES' } } });
       } else {
+        expect(failure).toMatchObject({ code: 'plugin_services_managed_provider_authority_unavailable' });
         expect(failure).not.toMatchObject({ data: { failureCause: { errorCode: 'EACCES' } } });
       }
-      expect(failure).toMatchObject({ code: 'plugin_services_managed_provider_authority_unavailable' });
       fixture.initialPolicyFilesystem.restore();
       await dispatchCurrentRunnerDaemonPluginService({ authority, operation: { kind: 'plugin_services.close_v1',
         requestId: `close-${fault}`, invocationId: `initial-policy-launch-${fault}` } });
