@@ -867,6 +867,22 @@ describe('the Session-start Action a mounted header can actually press', () => {
         else expect(result).toEqual(status === 'rejected' ? asked : { ...asked, artifactId: 'approval-1' });
     });
 
+    it('keeps waiting for the first approval when reading it has to be approved too', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+        const calls: unknown[] = [];
+        await expect(handler({
+            ...START_INPUT_BASE,
+            workspaceMode: 'reference_only',
+            destination: NEW_DESTINATION,
+            approvalArtifactId: 'approval-1',
+        }, await createContext(collections, undefined, async (actionId) => {
+            calls.push(actionId);
+            return { kind: 'approval_request_created', artifactId: 'approval-2', actionId };
+        }))).resolves.toEqual({ kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'session.spawn_new' });
+        expect(calls).toEqual(['approval.request.get']);
+    });
+
     it('rejects the retired singular-plus-additional delivery spelling', () => {
         expect(TriageStartEntrySessionInputV1Schema.safeParse({
             ...START_INPUT_BASE,

@@ -21,7 +21,7 @@ import { setAdmittedReview } from '../corpus/marks/setPinned.js';
 import { renderSourceQualifiedId, sameTriageEntryReference } from '../corpus/identity/components.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { createTriageSourceSessionRelations } from '../sessions/sourceSessionRelations.js';
-import type { TriageSessionActionInvokerV1 } from '../sessions/entrySessionOpen.js';
+import type { TriageSessionActionIdV1, TriageSessionActionInvokerV1 } from '../sessions/entrySessionOpen.js';
 import {
     materializationWorkspaceFacts,
     preparedReviewWorkspaceFactsFor,
@@ -579,19 +579,25 @@ export async function startTriageEntrySessionInContext(
             return { status: 'failed', ...(failure === undefined ? {} : { failure }) };
         },
         execute: async (actionId, actionInput, options) => {
+            const answered: { [Id in TriageSessionActionIdV1]?: PluginActionResultById[Id] } = {};
             if (actionId === 'session.spawn_new' && input.approvalArtifactId !== undefined) {
                 // The earlier press asked already: take up its answer instead of asking again.
-                const { request } = await context.services.actions.execute('approval.request.get',
+                const asked = await context.services.actions.execute('approval.request.get',
                     { artifactId: input.approvalArtifactId }, options ?? {});
-                if (request.status === 'open' || request.status === 'approved' || request.status === 'executing') throw new SessionActionApprovalDeferred({
+                // A request that can't be read yet is still waiting too.
+                if (isPluginActionApprovalRequestCreated(asked) || asked.request.status === 'open'
+                    || asked.request.status === 'approved' || asked.request.status === 'executing') throw new SessionActionApprovalDeferred({
                     kind: 'approval_request_created', artifactId: input.approvalArtifactId, actionId,
                 });
+                const { request } = asked;
                 if (request.status === 'executed' && request.execution?.ok === true) {
                     // The host recorded this Action's own checked result.
                     const created = request.execution.result as PluginActionResultById['session.spawn_new'];
-                    if ('type' in created && created.type === 'success') return created;
+                    if ('type' in created && created.type === 'success') answered['session.spawn_new'] = created;
                 }
             }
+            const earlier = answered[actionId];
+            if (earlier !== undefined) return earlier;
             const result = await context.services.actions.execute(
                 actionId,
                 actionInput,
