@@ -10,7 +10,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { spawnTestProcess } from '@/testkit/process/spawn';
 import { resolveCliTsxTsconfigPath } from '@/utils/spawnHappyCLI';
 
-type Scenario = 'handled' | 'rejection' | 'known_rejection' | 'strict_rejection' | 'exception' | 'exit' | 'signal';
+type Scenario = 'handled' | 'rejection' | 'known_rejection' | 'known_exception' | 'strict_rejection' | 'exception' | 'exit' | 'signal';
 const traceRequestId = '8b713760-65b7-4c63-af7c-13a36802548e';
 
 async function probe(scenario: Scenario, level = 'info') {
@@ -40,11 +40,11 @@ async function probe(scenario: Scenario, level = 'info') {
             ? 'process.exit(7);'
             : scenario === 'signal'
               ? 'setInterval(() => {}, 1000); process.kill(process.pid, "SIGTERM");'
-              : scenario === 'known_rejection'
+              : scenario === 'known_rejection' || scenario === 'known_exception'
                 ? `withWebLatencyTrace(${JSON.stringify(traceRequestId)}, async () => {
-                    throw Object.assign(new TypeError("private-response-payload\\n    at /private-message-frame.js:4:5"), {
+                    ${scenario === 'known_exception' ? 'await new Promise(resolve => setImmediate(resolve)); setImmediate(() => { throw failure(); }); return; function failure() { return' : 'throw'} Object.assign(new TypeError("private-response-payload\\n    at /private-message-frame.js:4:5"), {
                       code: "ERR_INVALID_ARG_VALUE", env: { fixture: "private-response-env" },
-                    });
+                    });${scenario === 'known_exception' ? ' }' : ''}
                   });`
                 : 'void prepare();',
       '})().catch(() => { process.exit(2); });',
@@ -101,11 +101,14 @@ describe('daemon process termination during materialization', () => {
     expect(result.log.includes('blocked'), 'fatal diagnostics must omit materialization paths').toBe(false);
   });
 
-  it('persists the escaped rejection class, code and producer frame without its private payload', async () => {
-    const result = await probe('known_rejection', 'silent');
+  it.each([
+    ['known_rejection', 'daemon_unhandled_rejection'],
+    ['known_exception', 'daemon_uncaught_exception'],
+  ] as const)('persists the class, code and producer frame of a %s without its private payload', async (scenario, reason) => {
+    const result = await probe(scenario, 'silent');
     expect(result.code).toBe(1);
     expect(result.signal).toBeNull();
-    expect(result.log.includes('daemon_unhandled_rejection')).toBe(true);
+    expect(result.log.includes(reason)).toBe(true);
     expect(result.log.includes('TypeError'), 'original error class').toBe(true);
     expect(result.log.includes('ERR_INVALID_ARG_VALUE'), 'original error code').toBe(true);
     expect(/"stackFrames":\[\{"file":"[^"]*probe\.ts","line":\d+,"column":\d+\}/u.test(result.log),

@@ -53,21 +53,15 @@ export function createDaemonShutdownController(input?: Readonly<{
     requestShutdown('os-signal');
   });
 
-  process.on('uncaughtException', () => {
-    // Rejected work can carry private materialization paths or account data.
-    // The shared fatal logger drains a closed reason without serializing it.
-    logger.fatal(new Error('daemon_uncaught_exception'));
-    requestShutdown('exception', 'daemon_uncaught_exception');
-  });
-
-  process.on('unhandledRejection', (reason: unknown) => {
-    const code = 'daemon_unhandled_rejection';
+  const stopOnEscapedError = (code: 'daemon_uncaught_exception' | 'daemon_unhandled_rejection') => (reason: unknown) => {
     // Project the reason before the fatal logger applies its file redaction.
     // Error messages, arbitrary fields and the rejected promise can carry private data.
     const { errorClass, errorCode, stackFrames } = readUnexpectedActionErrorDiagnosticV1(reason);
     logger.fatal(JSON.stringify({ code, errorClass, errorCode, stackFrames, ...readWebLatencyTracePoint() }));
     requestShutdown('exception', code);
-  });
+  };
+  process.on('uncaughtException', stopOnEscapedError('daemon_uncaught_exception'));
+  process.on('unhandledRejection', stopOnEscapedError('daemon_unhandled_rejection'));
 
   process.on('exit', (code) => {
     if (code !== 0) {
