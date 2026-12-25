@@ -4666,10 +4666,14 @@ describe("external Action execution authorization", () => {
                 registerInstallationKey, readMachine, startAgentSession };
         }
 
-        async function movableSession() {
+        async function movableSession(configure?: (routes: Parameters<typeof artifactsRoutes>[0]) => void) {
             const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, computeSessionSecretGrantRequestDigestV1, sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
             const { sealRestrictedSpawnSessionDataKeyV1, bindRestrictedSessionSocketSigningPathV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
-            const shared = await sharedFullMachine('plain');
+            const { sessionPendingRoutes } = await import('@/app/api/routes/session/pendingRoutes');
+            const shared = await sharedFullMachine('plain', 'account', 'view', { configure: routes => {
+                sessionPendingRoutes(routes);
+                configure?.(routes);
+            } });
             const { app, fixture, requesterFixture, requester, machineId, installationId, homeId } = shared;
             await shared.registerInstallationKey();
             const own = { machineId: requesterFixture.machine.id, installationId: requesterFixture.machine.installationId! };
@@ -4697,14 +4701,19 @@ describe("external Action execution authorization", () => {
                 return { bearer: signed.bearer, authorization: signed.authorization };
             };
             /** What the person's own device does once the other Machine took the start. */
-            const deliver = async (sessionId: string, { bearer, authorization }: Awaited<ReturnType<typeof start>>) => {
+            const deliver = async (sessionId: string, { bearer, authorization }: Awaited<ReturnType<typeof start>>, missingSecretId?: string) => {
                 const machineEnvelope = await sealRestrictedSpawnSessionDataKeyV1({ binding: authorization.binding,
                     installation: authorization.sessionSpawnInstallation!, dataKey: randomBytes(32), sessionId, randomBytes });
                 await app.inject({ method: 'POST', url: `/v1/access-keys/${sessionId}/${machineId}`, headers: { authorization: `Bearer ${bearer}` },
                     payload: { data: 'control', machineEnvelope: encodeBase64(machineEnvelope!) } });
+                const grant = missingSecretId
+                    ? { credential: { kind: 'savedSecret', resourceId: missingSecretId, resourceRevision: 1 } as const,
+                        content: { kind: 'savedSecret', value: 'typed' } as const }
+                    : { credential: { kind: 'startEnvironment' } as const,
+                        content: { kind: 'startEnvironment', values: { KEY: 'typed' } } as const };
                 const typed = await sealMachineSessionSecretGrantV1({ sessionCipher: null, randomBytes, issuer: { homeId, accountId: requester.accountId },
-                    installationXWingPublicKey: shared.installation.publicKey, subject: { v: 1, kind: 'session', sessionId, ...there, credential: { kind: 'startEnvironment' } },
-                    content: { kind: 'startEnvironment', values: { KEY: 'typed' } } });
+                    installationXWingPublicKey: shared.installation.publicKey, subject: { v: 1, kind: 'session', sessionId, ...there, credential: grant.credential },
+                    content: grant.content });
                 return await app.inject({ method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`,
                     payload: { operation: 'set', sessionId, ...there, grants: [typed] },
                     headers: { authorization: `Bearer ${bearer}`, [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: authorization.token } });
@@ -4724,6 +4733,128 @@ describe("external Action execution authorization", () => {
             const placement = async (sessionId: string) => (await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { runtimeMachineTarget: true } })).runtimeMachineTarget;
             return { ...shared, own, there, sessionOn, sign, start, deliver, reads, placement };
         }
+
+        it.each(['accepted', 'refused'] as const)('delivers one waiting input after a scoped move is %s', async outcome => {
+            const { materializeNextPendingMessageInTx } = await import('@/app/session/pending/materializeNextPendingMessage');
+            const { resolveAcceptedPendingDelivery } = await import('@/app/session/pending/pendingMessageService');
+            const move = await movableSession();
+            const { requester, own, there } = move;
+            try {
+                await db.machine.updateMany({ where: { id: { in: [own.machineId, there.machineId] } },
+                    data: { operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
+                        sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 2 } });
+                const sessionId = await move.sessionOn(own);
+                const signed = await move.start(sessionId);
+                const localId = crypto.randomUUID();
+                const input = await move.app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
+                    headers: { authorization: `Bearer ${signed.bearer}`, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { localId, targetMachineId: own.machineId, messageRole: 'user', ciphertext: encodeBase64(randomBytes(64)) } });
+                expect(input.statusCode, input.body).toBe(200);
+                const readReceipt = () => db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } },
+                    select: { inputAdmissionReceipt: true } });
+                expect(await readReceipt()).toMatchObject({ inputAdmissionReceipt: { admittedTarget: own } });
+
+                const publication = await move.deliver(sessionId, signed, outcome === 'refused' ? crypto.randomUUID() : undefined);
+                if (outcome === 'refused') expect(publication.json(), publication.body).toMatchObject({ ok: false, error: 'grant_invalid' });
+                else expect(publication.statusCode, publication.body).toBe(200);
+                const destination = outcome === 'accepted' ? there : own;
+                expect.soft(await move.placement(sessionId)).toMatchObject(destination);
+                expect.soft(await readReceipt()).toMatchObject({ inputAdmissionReceipt: { admittedTarget: destination } });
+
+                const socket = { data: {} };
+                const accountId = requester.accountId;
+                expect((await move.presence.registerPublisher({ socket, binding: { accountId, sessionId, machineId: destination.machineId },
+                    completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).status).toBe('registered');
+                const claim = () => move.presence.runAsCurrentPublisherInTx({ socket, operation: (publisherAuthority, tx) =>
+                    materializeNextPendingMessageInTx({ tx, actorUserId: accountId, sessionId, publisherAuthority,
+                        targetExecutionRunId: null, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }) });
+                expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+                expect(await move.presence.runAsCurrentPublisher({ socket, operation: publisherAuthority =>
+                    resolveAcceptedPendingDelivery({ actorUserId: accountId, sessionId, localId, publisherAuthority }) })).toMatchObject({ ok: true });
+                expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
+                expect(await db.sessionMessage.count({ where: { sessionId, localId } })).toBe(1);
+            } finally { await move.app.close(); }
+        });
+
+        it('opens the member’s direct Team model key before a signed move publishes grants', async () => {
+            const { registerTeamCredentialResourceRoutes } = await import('@/app/teams/credentials/registerTeamCredentialResourceRoutes');
+            const { readTeamCredentialRecipientBindingsInTx } = await import('@/app/teams/credentials/recipientMaterialCurrentness');
+            const { storedPlainPrivateLabel } = await import('@/testkit/privateLabelFixture');
+            const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
+            const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1,
+                materializeTeamCredentialDirectMaterialV1, TeamCredentialDirectMaterialMineResponseV1Schema } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
+            const { publishRestrictedSpawnSessionV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+            const { createSessionDataKeyCipher } = await import('../../../../../../cli/src/api/encryption');
+            vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', '1');
+            vi.stubEnv('HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED', '1');
+            const move = await movableSession(routes => registerTeamCredentialResourceRoutes(routes, process.env));
+            const { app, requester, own, there, homeId } = move;
+            try {
+                const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const team = await db.team.create({ data: { name: storedPlainPrivateLabel('Direct model'), memberships: { create: [
+                    { accountId: custodian.id, role: 'owner' }, { accountId: requester.accountId, role: 'member' },
+                ] } }, include: { memberships: { where: { accountId: requester.accountId } } } });
+                const sourceMember = { kind: 'provider_credential_slot' as const,
+                    connectionId: ProviderConnectionIdSchema.parse('move-provider'), credentialSlotId: 'apiKey' };
+                const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+                const sourceVersion = 'move-provider-v1';
+                const resource = await db.teamCredentialResource.create({ data: { teamId: team.id, custodianAccountId: custodian.id,
+                    displayName: storedPlainPrivateLabel('Shared Provider'), disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed',
+                    sourceBindingJson: JSON.stringify({ ...sourceMember, v: 1, kind: 'provider_connection',
+                        connectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}` }),
+                    directSourceVersionsJson: JSON.stringify({ [sourceMemberKey]: sourceVersion }),
+                    memberGrants: { create: { teamMembershipId: team.memberships[0]!.id, deliveryMode: 'direct' } } } });
+                const member = await db.account.findUniqueOrThrow({ where: { id: requester.accountId } });
+                const recipient = (await inTx(tx => readTeamCredentialRecipientBindingsInTx(tx, [member]))).get(member.id)?.write;
+                if (recipient?.format !== 'encrypted-other') throw new Error('Expected the Team member’s current encryption recipient');
+                const kem = await loadXWingDraft11();
+                const key = 'fixture-provider-key';
+                const stored = createTeamCredentialDirectMaterialOtherV1({ recipientPublicKey: requester.currentRecipient.publicKey, kem, randomBytes,
+                    payload: { v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: homeId, teamId: team.id,
+                        resourceId: resource.id, resourceRevision: resource.revision, recipientAccountId: member.id, sourceMember, sourceVersion,
+                        material: { kind: 'provider_api_key', value: key, runtimeBinding: {
+                            provider: { identity: { pluginId: 'happier.provider.openai', localId: 'openai' }, definitionRevision: 1 },
+                            endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://api.example.test/v1', protocol: 'openai-responses',
+                                publicHeaders: {}, credentialTransport: { id: 'api-key', protocols: ['openai-responses'], uses: ['runtime'],
+                                    destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } } }],
+                        } } } });
+                await db.teamCredentialRecipientMaterial.create({ data: { resourceId: resource.id, recipientAccountId: member.id,
+                    sourceMemberKey, sourceVersion, recipientMode: recipient.mode, recipientContentPublicKeyFingerprint: recipient.fingerprint,
+                    storedMaterial: Buffer.from(JSON.stringify(stored)) } });
+
+                const sessionId = await move.sessionOn(own);
+                const { authorization, bearer } = await move.start(sessionId);
+                const credential = { kind: 'teamCredential' as const, teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision };
+                const slot = { kind: 'provider_model' } as const;
+                await publishRestrictedSpawnSessionV1({ authorization, installation: authorization.sessionSpawnInstallation!, sessionId,
+                    dataKey: randomBytes(32), createSessionCipher: createSessionDataKeyCipher, randomBytes, checkCurrent: () => {},
+                    teamCredentialBindings: [{ v: 1, slot, teamId: team.id, resourceId: resource.id,
+                        expectedResourceRevision: resource.revision, deliveryMode: 'direct',
+                        providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture-model' } }],
+                    selected: [{ credential, open: async () => {
+                        expect(await move.placement(sessionId)).toMatchObject(own);
+                        const material = await app.inject({ method: 'POST', url: `/v2/teams/${team.id}/credential-resources/${resource.id}/direct-material`,
+                            headers: { authorization: `Bearer ${bearer}` }, payload: { resourceId: resource.id, slot, sourceMemberKey,
+                                consumer: { kind: 'session', sessionId } } });
+                        expect(material.statusCode, material.body).toBe(200);
+                        const answer = TeamCredentialDirectMaterialMineResponseV1Schema.parse(material.json());
+                        if (answer.status !== 'ready') throw new Error(`Expected the picked model to open: ${JSON.stringify(answer)}`);
+                        const payload = materializeTeamCredentialDirectMaterialV1({ stored: answer.stored, recipientMode: answer.recipientMode,
+                            other: { recipient: requester.currentRecipient, kem }, expected: answer.expected });
+                        expect(payload?.material).toMatchObject({ kind: 'provider_api_key', value: key });
+                        return payload ? { kind: 'teamCredential', payload } : null;
+                    } }],
+                    request: async (method, url, payload, headers) => {
+                        const response = await app.inject({ method, url, payload: payload as InjectOptions['payload'],
+                            headers: { authorization: `Bearer ${bearer}`, ...headers } });
+                        return { ok: response.statusCode < 300, status: response.statusCode, body: response.json() };
+                    },
+                });
+                expect(await move.placement(sessionId)).toMatchObject(there);
+                expect(await db.machineSecretGrant.count({ where: { sessionId, ...there, teamCredentialResourceId: resource.id } })).toBe(1);
+            } finally { await app.close(); }
+        });
 
         it('moves the person\'s encrypted Session to that Machine and back', async () => {
             const move = await movableSession();

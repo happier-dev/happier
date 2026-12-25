@@ -32,6 +32,7 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readStoredSessionMachineBinding, writeSessionRuntimeMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { moveWaitingInputsToMachineInTx } from '@/app/session/pending/retainedPendingContext';
 import { validateSessionDirectTeamCredentialGrantInTx, writeSessionTeamCredentialBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -142,6 +143,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (issued.some(grant => !exactTarget(grant))) return failure('grant_invalid');
 
         let signedPublication = false;
+        let signedMove: { homeId: string; fromMachineId: string; fromInstallationId: string } | undefined;
         if (publicationProof && (admission.custodianAccountId !== actorAccountId || machine?.accessClass === 'restricted')
             && session.runtimeMachineTarget != null) {
             const placement = readStoredSessionMachineBinding(session);
@@ -179,11 +181,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 signedPublication = binding.accountEncryptionMode === 'plain'
                     || Boolean(binding.restrictedSessionSpawnCodec && key?.machineEnvelope);
                 if (signedPublication && leaves) {
-                    if (!await writeSessionRuntimeMachineTargetInTx(tx, { id: session.id, AND: [
-                        { runtimeMachineTarget: jsonPathEquals(['machineId'], moves.fromMachineId) },
-                        { runtimeMachineTarget: jsonPathEquals(['installationId'], moves.fromInstallationId) },
-                    ] }, { homeId: placement.homeId, accountId: actorAccountId, ...target })) return failure('machine_unavailable');
-                    await deleteLeftMachineSessionSecretGrantsInTx(tx, target);
+                    signedMove = { homeId: placement.homeId, fromMachineId: moves.fromMachineId, fromInstallationId: moves.fromInstallationId };
                 }
             }
         }
@@ -232,6 +230,17 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 accountId: actorAccountId, teamId: credential.teamId, resourceId: credential.resourceId,
                 resourceRevision: credential.resourceRevision });
             if (!retained.ok) return failure('grant_invalid', retained.reason);
+        }
+
+        // Final publication moves the Session and waiting inputs together after its grants are accepted.
+        if (signedMove) {
+            const placement = { homeId: signedMove.homeId, accountId: actorAccountId, ...target };
+            if (!await writeSessionRuntimeMachineTargetInTx(tx, { id: session.id, AND: [
+                { runtimeMachineTarget: jsonPathEquals(['machineId'], signedMove.fromMachineId) },
+                { runtimeMachineTarget: jsonPathEquals(['installationId'], signedMove.fromInstallationId) },
+            ] }, placement)) return failure('machine_unavailable');
+            await moveWaitingInputsToMachineInTx(tx, placement);
+            await deleteLeftMachineSessionSecretGrantsInTx(tx, target);
         }
 
         if (issued.length > 0) {
