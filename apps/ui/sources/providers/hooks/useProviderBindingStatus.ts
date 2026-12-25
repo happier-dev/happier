@@ -29,6 +29,8 @@ type ProviderBindingStatusState = Readonly<{
     status: ProviderBindingStatusResult | null;
     error: ProviderErrorV1 | null;
     loading: boolean;
+    /** This read is the first since the Machine came back: nothing there has answered yet. */
+    returning?: true;
 }>;
 
 /**
@@ -38,6 +40,7 @@ type ProviderBindingStatusState = Readonly<{
 function isSameBindingStatusState(current: ProviderBindingStatusState, next: ProviderBindingStatusState): boolean {
     return current.scopeKey === next.scopeKey && current.accountLifetime === next.accountLifetime
         && current.error === next.error && current.loading === next.loading
+        && current.returning === next.returning
         && (current.status === next.status
             || (current.status?.status === 'selection_changed' && next.status?.status === 'selection_changed'));
 }
@@ -254,20 +257,26 @@ export function useProviderBindingStatus(input: Readonly<{
     }, [input.completedTurnObservedAt, input.bindingRefusalObservedAt, refresh, stateMatchesScope, state.error, state.status]);
 
     const lastKnownMachineReachable = React.useRef(input.machineReachable ?? null);
-    React.useEffect(() => {
+    // Before paint: a failure from while it was away isn't shown once more when it's back.
+    React.useLayoutEffect(() => {
         const reachable = input.machineReachable ?? null;
         if (reachable === null) return;
         const previous = lastKnownMachineReachable.current;
         lastKnownMachineReachable.current = reachable;
-        if (previous !== null && previous !== reachable) void refresh();
-    }, [input.machineReachable, refresh]);
+        if (previous === null || previous === reachable) return;
+        if (reachable) setState(current => ({ ...current, error: null, returning: true }));
+        void refresh();
+    }, [input.machineReachable, refresh, setState]);
 
+    const loading = requestable
+        && (resolution.kind === 'resolving' || resolution.kind === 'bound')
+        && (!ready || !stateMatchesScope || state.loading);
     return {
         status: stateMatchesScope ? state.status : null,
         error: stateMatchesScope ? state.error : null,
-        loading: requestable
-            && (resolution.kind === 'resolving' || resolution.kind === 'bound')
-            && (!ready || !stateMatchesScope || state.loading),
+        loading,
+        /** The Machine is back and was asked, but hasn't answered yet. */
+        awaitingReturn: loading && input.machineReachable === true && stateMatchesScope && state.returning === true,
         refresh,
         pendingApproval,
     };

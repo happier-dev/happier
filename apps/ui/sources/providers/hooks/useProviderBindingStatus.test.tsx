@@ -199,6 +199,23 @@ describe('useProviderBindingStatus', () => {
         expect(describeProviderBindingStatus).toHaveBeenCalledTimes(3);
     });
 
+    it('drops a failure from while the computer was away once it returns, and waits for its answer', async () => {
+        const offline = createProviderErrorV1('machine_offline', { connectionId: 'pc_launch', machineId: 'machine-a' });
+        let settle!: () => void;
+        describeProviderBindingStatus.mockRejectedValueOnce(offline)
+            .mockImplementationOnce(() => new Promise((_resolve, reject) => { settle = () => reject(offline); }));
+        const rendered = await renderHook(({ machineReachable }: { machineReachable: boolean }) =>
+            useProviderBindingStatus({ enabled: true, machineId: 'machine-a', serverId, selection, launchBinding, machineReachable }),
+        { initialProps: { machineReachable: false } });
+        await waitForHomeGovernance(() => expect(rendered.getCurrent()).toMatchObject({ error: offline, awaitingReturn: false }));
+
+        await rendered.rerender({ machineReachable: true });
+        expect(rendered.getCurrent()).toMatchObject({ error: null, awaitingReturn: true });
+
+        await act(async () => { settle(); });
+        expect(rendered.getCurrent()).toMatchObject({ error: offline, awaitingReturn: false });
+    });
+
     it('does no binding RPC work for healthy completed turns', async () => {
         describeProviderBindingStatus.mockResolvedValue({ status: 'current' });
         const rendered = await renderHook(({ completedTurnObservedAt }: { completedTurnObservedAt: number | null }) =>

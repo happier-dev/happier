@@ -6479,7 +6479,10 @@ export function useSessionComposerController({
             guard: { state: guardComposerState, attentionColor: theme.colors.state.attention.textForeground, quietColor: theme.colors.text.tertiary },
             sessionUnservable: isAskHappierStatusOfferState(sessionStatus.state),
             machineOfflineText: machineReachability === 'unreachable'
-                ? machinePower ? `${pendingQueueMachineName} · ${machinePower.word}` : t('session.pendingActivation.queued_offline.title', { machine: pendingQueueMachineName }) : null,
+                ? machinePower ? `${pendingQueueMachineName} · ${machinePower.word}` : t('session.pendingActivation.queued_offline.title', { machine: pendingQueueMachineName })
+                // A created computer that was started is on before anything there answers.
+                : providerBindingStatus.awaitingReturn && sessionMachineRecord?.managedMachineRef
+                    ? t('managedWake.starting', { machine: pendingQueueMachineName }) : null,
             stoppedByPersonText: !isSessionActive && autoResumeAdmission === 'held_by_person' ? t('sessionWork.states.stopped') : null,
             providerBinding: providerBindingLine,
             pendingQueue: {
@@ -6523,6 +6526,8 @@ export function useSessionComposerController({
             pendingQueueLine,
             pendingQueueMachineName,
             machinePower,
+            providerBindingStatus.awaitingReturn,
+            sessionMachineRecord?.managedMachineRef,
             mainPendingCount,
             queuedAreNextTurnUpdates,
             guardComposerState,

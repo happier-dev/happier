@@ -1910,6 +1910,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         let powerAt = Date.now();
         const power = (on: boolean, state: 'asleep' | 'starting' | null = on ? null : 'asleep') => act(async () => { storage.getState().applyMachines([createMachineFixture({
             id: 'm-target', storageMode: 'plain', presenceProtocolVersion: 1, active: on, activeAt: powerAt += 1,
+            managedMachineRef: { homeId: 'home', managedId: 'managed' },
             ...(state ? { managedInputRuntime: { nativeReady: false, wakeState: null, state } } : {}),
         })], true, { sourceServerId: runtime.serverId }); });
         providerBindingAnswer = () => ({ ok: true, result: { status: 'current' } });
@@ -1933,10 +1934,25 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await power(true, 'starting');
             await flushHookEffects();
             expect(queueLine(screen)?.text ?? '').not.toMatch(/settingsProviders|providerBinding/);
-            providerBindingAnswer = () => ({ ok: true, result: { status: 'current' } });
+            // On again, but nothing there has answered yet: it still starts, and what was lost in its sleep isn't said.
+            let answer!: (value: unknown) => void;
+            providerBindingAnswer = () => new Promise(resolve => { answer = resolve; });
             await power(true);
             await flushHookEffects();
-            expect(queueLine(screen)?.text ?? '').not.toMatch(/settingsProviders|providerBinding/);
+            expect(queueLine(screen)).toMatchObject({ text: 'managedWake.starting' });
+            await act(async () => { answer({ ok: true, result: { status: 'current' } }); });
+            await flushHookEffects();
+            expect(queueLine(screen)?.text ?? '').not.toMatch(/settingsProviders|providerBinding|managedWake/);
+
+            // It really doesn't answer: that is said then.
+            await power(false);
+            await flushHookEffects();
+            await power(true);
+            await flushHookEffects();
+            expect(queueLine(screen)).toMatchObject({ text: 'managedWake.starting' });
+            await act(async () => { answer({ ok: false, error: 'RPC target disconnected after request submission',
+                errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN }); });
+            await vi.waitFor(() => expect(queueLine(screen)?.text).toMatch(/^settingsProviders\.errors\./));
 
             providerBindingAnswer = () => ({ ok: true, result: { status: 'disabled',
                 error: createProviderErrorV1('provider_connection_disabled', { connectionId, machineId: 'm-target' }) } });
