@@ -376,6 +376,54 @@ it.each([false, true])('carries selected Workflow placement to multi-reviewer ad
     }
 });
 
+it('lets a reviewer who could not join be exchanged, and still makes one Discussion with one question', async () => {
+    const { serverId, source, preview } = await sourceHome();
+    const session = (sessionId: string) => ({ selection: { kind: 'session' as const, session: { serverId, sessionId } } });
+    homes.answer(serverId, 'POST /v1/discussions/second-opinion/preview', { select: input => ({ body: { ok: true,
+        value: DiscussionSecondOpinionPreviewV1Schema.parse({ ...preview, reviewers: (input as { reviewers: object[] }).reviewers
+            .map(reviewer => ({ ...reviewer, sourceAccess: 'read', runtimeAccountId: 'alice', audienceAccountIds: ['alice'],
+                missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } })) }) } }) });
+    const thread = answerDiscussionThreadForTests(homes, serverId, { accountId: 'alice', loseCreate: false, loseFirstRejoin: false });
+    homes.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { select: input =>
+        JSON.stringify(input).includes('gone-session') ? { status: 403, body: { error: 'discussion_access_forbidden' } }
+            : { body: { discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', grants: [], changed: true } } });
+    const controller = createDiscussionSecondOpinionController({ scope: { serverId, accountId: 'alice' },
+        availability: 'available', source, draft: { title: 'Review', question: 'What changes?', reviewers: [session('gone-session')] } });
+    await controller.preview();
+    await controller.ask();
+    expect(controller.getSnapshot()).toMatchObject({ stopped: true, submitted: false, discussion: { discussionId: 'committed-thread' },
+        result: { outcome: { value: { status: 'pending', stage: 'invite', failure: { errorCode: 'discussion_access_forbidden' } } } } });
+    // The people of a Discussion that exists are settled; who answers in it is not.
+    const { draft } = controller.getSnapshot();
+    expect(controller.updateDraft({ ...draft, participants: [{ kind: 'account', accountId: 'bob' }] })).toBe(false);
+    controller.toggleReviewer(session('gone-session').selection, draft.question);
+    controller.toggleReviewer(session('reviewer').selection, draft.question);
+    expect(controller.getSnapshot()).toMatchObject({ stopped: false, result: null });
+    await controller.preview();
+    await controller.ask();
+    expect(controller.getSnapshot().result).toMatchObject({ outcome: { value: { status: 'asked' } } });
+    expect(new Set(homes.requestsFor('/v1/discussions').filter(row => row.input !== null)
+        .map(row => DiscussionCreateRequestV1Schema.parse(row.input).creationLocalId)).size).toBe(1);
+    expect(thread.messages).toHaveLength(2);
+});
+
+it('gives a changed new reviewer its own place in the Discussion, and keeps the place of an unchanged one', async () => {
+    const { serverId, source } = await sourceHome();
+    const controller = createDiscussionSecondOpinionController({ scope: { serverId, accountId: 'alice' },
+        availability: 'available', source, draft: { title: 'Review', question: 'What changes?', reviewers: [] } });
+    const model = (localId: string) => ({ kind: 'model' as const, launch: { executionTarget: { serverId, machineId: 'review-machine' },
+        directory: { kind: 'path' as const, path: '/work' },
+        agentTarget: { kind: 'agent' as const, identity: { pluginId: `happier.agent.${localId}`, localId } } } });
+    controller.toggleReviewer(model('codex'), 'Question');
+    controller.toggleReviewer(model('pi'), 'Question');
+    const [codex, pi] = controller.getSnapshot().draft.reviewers;
+    expect(controller.replaceReviewer(codex!.selection, model('claude'))).toBe(true);
+    const [claude, kept] = controller.getSnapshot().draft.reviewers;
+    expect(claude).toMatchObject({ selection: model('claude'), participantSlotId: expect.any(String) });
+    expect(claude!.participantSlotId).not.toBe(codex!.participantSlotId);
+    expect(kept).toEqual(pi);
+});
+
 it('removes a configured model by its retained selection and refuses changes during its real preview', async () => {
     const { serverId, source, preview } = await sourceHome();
     const reading = createDeferred<void>();

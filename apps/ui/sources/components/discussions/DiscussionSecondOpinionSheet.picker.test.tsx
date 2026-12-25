@@ -941,6 +941,60 @@ it('retains the actual failed start code when the sheet holds partial progress',
   await screen.unmount();
 });
 
+it('says beside its button why the ask stopped, and asks another reviewer in the same Discussion', async () => {
+  const { screen, serverId } = await mount({ sheet: true });
+  const thread = answerDiscussionThreadForTests(boundary.http, serverId, { accountId: boundary.accountId(serverId), loseCreate: false, loseFirstRejoin: false });
+  boundary.http.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { select: input =>
+    JSON.stringify(input).includes('reviewer-session') ? { status: 403, body: { error: 'discussion_access_forbidden' } }
+      : { body: { discussionId: 'committed-thread', ownerAccountId: boundary.accountId(serverId), access: 'owner', grants: [], changed: true } } });
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+  await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  const button = () => screen.findAllByType(RoundButton).find(candidate => candidate.props.testID === 'second-opinion.ask')!.props.title;
+  expect(button()).toBe(t('session.collaboration.discussion.secondOpinion.ask'));
+  await screen.pressByTestIdAsync('second-opinion.ask');
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.pending')).not.toBeNull());
+  // In the pinned end of the form, in words, and never behind the scroll.
+  const notice = screen.findByTestId('second-opinion.notice')!;
+  expect(notice.findAllByType(SurfaceStateCard)[0]!.props.title).toBe(t('errors.permissionDenied'));
+  expect(button()).toBe(t('session.collaboration.discussion.retry'));
+  expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false);
+  // The choices are open again; another one makes it an ordinary ask.
+  await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+  await screen.pressByTestIdAsync('second-opinion.reviewer:unopened-session');
+  expect(screen.findByTestId('second-opinion.pending')).toBeNull();
+  expect(button()).toBe(t('session.collaboration.discussion.secondOpinion.ask'));
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  await screen.pressByTestIdAsync('second-opinion.ask');
+  await vi.waitFor(() => expect(thread.messages).toHaveLength(2));
+  expect(new Set(boundary.http.requestsFor('/v1/discussions').filter(request => request.input != null)
+    .map(request => DiscussionCreateRequestV1Schema.parse(request.input).creationLocalId)).size).toBe(1);
+  await screen.unmount();
+});
+
+it.each([
+  ['agent_signed_out', { ok: false, errorCode: 'agent_signed_out', error: 'agent_signed_out',
+    details: { type: 'error', code: 'agent_signed_out', retryable: false, agentId: 'claude' } },
+    () => `${t('machineAgents.spawnSignedOut', { agent: 'Claude', machine: 'Review computer' })} ${t('machineAgents.signInOrSwitchMachine', { agent: 'Claude' })}`, true],
+  ['target_unavailable', { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+    details: { reason: 'machine_installation_missing', requiredFact: 'machine_installation', remedy: 'register_machine' } }, null, false],
+] as const)('words the refusal of a reviewer that could not start (%s) and leads to its repair', async (errorCode, failure, words, signIn) => {
+  const { SecondOpinionNotice } = await import('./DiscussionSecondOpinionSheet');
+  const serverId = boundary.serverIds[1]!;
+  storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: [createMachineFixture({ id: 'review-machine',
+    metadata: { ...createMachineFixture().metadata!, displayName: 'Review computer' } })] } });
+  const outcome = { kind: 'succeeded' as const, value: { status: 'pending' as const, stage: 'invite' as const, errorCode, failure, grantedAccountIds: [] } };
+  const screen = await renderScreen(<SecondOpinionNotice serverId={serverId} working={false} result={{ operation: 'second_opinion', outcome }}
+    reviewers={[{ kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work', presetName: 'Code' },
+      placement: { executionTarget: { serverId, machineId: 'review-machine' }, directory: { kind: 'managed' } } }]} />);
+  const card = screen.findByType(SurfaceStateCard).props;
+  if (words) expect(card.title).toBe(words());
+  else expect(card.title).not.toBe(t('session.collaboration.discussion.secondOpinion.failed'));
+  expect(card.title).not.toContain(errorCode);
+  expect(card.action?.label).toBe(signIn ? t('machineAgents.actionSignIn') : undefined);
+  await screen.unmount();
+});
+
 it('uses newly available sharing on the same mounted sheet without losing question or reviewer selection', async () => {
   const { screen, serverId, previewPath } = await mount({ sharingEnabled: false });
   const question = 'Keep this edited question';
@@ -981,9 +1035,8 @@ it('lets a retained Discuss draft preview, create and retry with the same identi
   const original = creates()[0]!;
   await act(async () => setSharing(serverId, false));
   await act(async () => setSharing(serverId, true));
-  const retry = screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'second-opinion.failed')?.props.action;
-  if (!retry) throw new Error('Expected the retained creation retry control');
-  await act(async () => { retry.onPress(); });
+  expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'second-opinion.ask')?.props.title).toBe(t('session.collaboration.discussion.retry'));
+  await screen.pressByTestIdAsync('second-opinion.ask');
   await vi.waitFor(() => expect(sourcePane.scopeState?.details.tabs.map(tab => tab.kind)).toEqual(['discussion']));
   expect(creates()).toHaveLength(2);
   expect(creates().every(request => request.creationLocalId === original.creationLocalId

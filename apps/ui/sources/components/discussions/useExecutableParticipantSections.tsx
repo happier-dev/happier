@@ -164,6 +164,8 @@ type ExecutableParticipantSectionsInput = Readonly<{
       rightAccessory?: (principal: SharePrincipalPresentation) => React.ReactNode;
       /** Serialized row facts that change the accessory, independent of the person's directory identity. */
       rightAccessoryKey?: string;
+      /** The people are settled: they stay in sight and can't be changed. */
+      fixed?: boolean;
       /** An opinion can invite people and start new reviewers in the same Discussion. */
       includeModels?: boolean;
     }>;
@@ -426,7 +428,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         accessibilityLabel: principal.accessibilityLabel,
         ...(accessory ? { rightAccessory: accessory, rightAccessoryOutsidePressable: true } : {}),
         icon: () => <SharePrincipalVisual host={SHARE_SHEET_HOST} principal={principal} testID={`discussion-invite-person-visual-${ref.accountId}`} />,
-        disabled: busy,
+        disabled: busy || people.fixed === true,
         onSelect: () => {
           rememberChosen(principal);
           people.onChoose({ kind: 'account', accountId: ref.accountId }, principal);
@@ -434,7 +436,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
     };
     return {
       kind: 'dynamic', id: 'people', title: people.title,
-      resolverKey: JSON.stringify(['people', candidates.people.resolverKey ?? 'account', busy, chosenPeople, people.rightAccessoryKey]),
+      resolverKey: JSON.stringify(['people', candidates.people.resolverKey ?? 'account', busy, people.fixed === true, chosenPeople, people.rightAccessoryKey]),
       resultFiltering: 'provider', resultTransition: 'none', loadingSkeletonRows: 1,
       resolve: async (query, signal) => {
         const found = (await resolvePeople(query, signal)).map(candidate => candidate.principal);

@@ -38,6 +38,17 @@ import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/s
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { useChosenSharePrincipalPresentations } from '@/components/sharing/useChosenSharePrincipalPresentations';
 import { executableParticipantOptionId } from './useExecutableParticipantSections';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { discussionFailureLabel } from './discussionFailureLabel';
+import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
+import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { useMachineListForServer } from '@/sync/domains/state/storage';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useExecutableParticipantLabel } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProfiles';
@@ -222,16 +233,13 @@ function BoundForm(
       ? chosen.filter(person => person.accountId !== participant.accountId) : [...chosen, participant];
     if (controller.updateDraft({ ...current.draft, participants })) void controller.preview();
   }, [controller, rememberPerson, takeOverSuggestion]);
-  const people = React.useMemo(() => ({ includeModels: true,
+  const people = React.useMemo(() => ({ includeModels: true, fixed: snapshot.discussion !== null,
     title: t('session.collaboration.discussion.participants.peopleGroup'), onChoose: togglePerson,
     chosen: (snapshot.draft.participants ?? []).map(ref => chosenPeople[sharePrincipalKey(ref)]
       ?? presentSharePrincipal({ ref, viewerAccountId: binding.scope.accountId })),
-  }), [binding.scope.accountId, chosenPeople, snapshot.draft.participants, togglePerson]);
+  }), [binding.scope.accountId, chosenPeople, snapshot.discussion, snapshot.draft.participants, togglePerson]);
   const replaceReviewer = React.useCallback((previous: AuthoredExecutableParticipantSelectionV1, next: AuthoredExecutableParticipantSelectionV1) => {
-    const current = controller.getSnapshot();
-    if (current.working || current.submitted) return;
-    if (controller.updateDraft({ ...current.draft, reviewers: current.draft.reviewers.map(reviewer =>
-      reviewer.selection === previous ? { ...reviewer, selection: next } : reviewer) })) void controller.preview();
+    if (controller.replaceReviewer(previous, next)) void controller.preview();
   }, [controller]);
   const selectedReviewers = React.useMemo(() => snapshot.draft.reviewers.map(reviewer => reviewer.selection), [snapshot.draft.reviewers]);
   const composerSource = useContextualStartParticipantSource({ accountLifetime: binding, enabled: detailEnabled,
@@ -291,7 +299,7 @@ function BoundForm(
     !done &&
     !blocked &&
     preview !== null &&
-    ((discuss && snapshot.draft.reviewers.length === 0) ||
+    ((discuss && snapshot.discussion === null && snapshot.draft.reviewers.length === 0) ||
       ((snapshot.draft.reviewers.length > 0 || (snapshot.draft.participants?.length ?? 0) > 0) &&
         question.trim().length > 0 &&
         (!several || project !== null)));
@@ -332,7 +340,9 @@ function BoundForm(
         disabled={!canAsk}
         loading={snapshot.working && snapshot.submitted}
         title={
-          discuss && !(needsGrant && asked)
+          snapshot.stopped
+            ? t('session.collaboration.discussion.retry')
+            : discuss && !(needsGrant && asked)
             ? t('session.collaboration.discussion.create')
             : needsGrant
               ? t('session.collaboration.discussion.secondOpinion.shareAndAsk')
@@ -343,7 +353,8 @@ function BoundForm(
                 : t('session.collaboration.discussion.secondOpinion.ask')
         }
         action={() =>
-          asked ? ask() : controller.discuss().then(() => undefined)
+          // The same ask again where the question may already stand; otherwise the one shown now.
+          snapshot.submitted ? controller.retry().then(() => undefined) : asked ? ask() : controller.discuss().then(() => undefined)
         }
       />
     </>
@@ -355,6 +366,7 @@ function BoundForm(
       subtitle={subtitle}
       onClose={props.onClose}
       footer={footer}
+      notice={<SecondOpinionNotice result={snapshot.result} working={snapshot.working} reviewers={selectedReviewers} serverId={binding.scope.serverId} />}
       presentation={props.presentation}
       phoneSheet={phoneSheet}
     >
@@ -400,7 +412,6 @@ function BoundForm(
           sourceTitle={sourceTitle}
         />
       ) : null}
-      <ResultLine snapshot={snapshot} serverId={binding.scope.serverId} onRetry={() => void controller.retry()} />
     </SheetFrame>
   );
 }
@@ -411,6 +422,8 @@ function SheetFrame(
     subtitle: string | null;
     onClose: () => void;
     footer?: React.ReactNode;
+    /** Why the ask stopped, pinned above the buttons where the person has just pressed one. */
+    notice?: React.ReactNode;
     children: React.ReactNode;
     presentation?: 'dialog' | 'pane';
     phoneSheet?: boolean;
@@ -446,7 +459,11 @@ function SheetFrame(
       >
         {props.children}
       </ScrollView>
-      {props.footer ? <View style={[pane ? styles.paneFooter : styles.footer, props.phoneSheet ? styles.phoneFooter : null]}>{props.footer}</View> : null}
+      {props.footer || props.notice ? <View style={[pane ? styles.paneFooter : styles.footer, props.phoneSheet ? styles.phoneFooter : null]}>
+        {/* On the buttons' own edge, not a list row's inset. */}
+        <HappierBodyEdgeContext.Provider value>{props.notice}</HappierBodyEdgeContext.Provider>
+        {props.footer ? <View style={styles.footerRow}>{props.footer}</View> : null}
+      </View> : null}
     </View>
   );
 }
@@ -655,66 +672,64 @@ function disclosureReason(reason: string): string {
   }
 }
 
-function ResultLine(
-  props: Readonly<{
-    snapshot: DiscussionSecondOpinionSnapshot;
-    serverId: string;
-    onRetry: () => void;
-  }>,
-) {
-  const outcome = props.snapshot.result?.outcome;
-  if (!outcome || props.snapshot.working) return null;
-  // Waiting on approval is the form's own state: its banner leads the sheet (see BoundForm).
-  if (outcome.kind === 'approval_request_created') return null;
-  if (outcome.kind !== 'succeeded') {
-    return (
+/** The one computer the chosen new reviewers start on, or none when there are several or no new one. */
+function newReviewerMachineId(reviewers: readonly AuthoredExecutableParticipantSelectionV1[]): string | null {
+  const machineIds = new Set(reviewers.flatMap(selection => {
+    const target = selection.kind === 'agent' ? selection.placement.executionTarget
+      : selection.kind === 'model' ? selection.launch.executionTarget : null;
+    return target ? [target.machineId] : [];
+  }));
+  return machineIds.size === 1 ? [...machineIds][0]! : null;
+}
+
+/** Why the ask stopped, in its cause's own words and with that cause's existing repair. */
+export function SecondOpinionNotice(props: Readonly<{
+  result: DiscussionSecondOpinionSnapshot['result'];
+  working: boolean;
+  reviewers: readonly AuthoredExecutableParticipantSelectionV1[];
+  serverId: string;
+}>) {
+  const outcome = props.working ? undefined : props.result?.outcome;
+  const pending = outcome?.kind === 'succeeded' && 'status' in outcome.value && outcome.value.status === 'pending' ? outcome.value : null;
+  const failure = pending ? pending.failure ?? { errorCode: pending.errorCode }
+    : outcome?.kind === 'failed' ? { ...outcome, details: outcome.sessionStart } : null;
+  const machineId = newReviewerMachineId(props.reviewers);
+  const machine = useMachineListForServer(props.serverId, failure !== null && machineId !== null, true, 'launch')
+    ?.find(candidate => candidate.id === machineId);
+  const router = useRouter();
+  if (!failure) {
+    if (outcome?.kind !== 'succeeded' || !('status' in outcome.value) || outcome.value.status !== 'preview_changed') return null;
+    return <View testID="second-opinion.notice"><SurfaceStateCard size="line" kind="warning" testID="second-opinion.changed"
+      title={t('session.collaboration.discussion.secondOpinion.previewChanged')} /></View>;
+  }
+  const { errorCode } = failure;
+  const start = readSessionSpawnNewFailure(failure);
+  const agentId = start && 'agentId' in start && typeof start.agentId === 'string' ? start.agentId : null;
+  const machineName = getMachineSentenceName(machine);
+  const needsAgent = isMachineAgentStartRefusalCode(errorCode) && agentId !== null;
+  const words = needsAgent
+    ? describeInlineMachineAgentStartRefusal({ code: errorCode, failureCause: start && 'failureCause' in start ? start.failureCause : undefined,
+        agentTitle: resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title, machineName })
+    // The question may already stand in the Discussion; without a known cause that is what the person needs to hear.
+    : resolveActionExecutionErrorMessage(failure, DiscussionErrorCodeV1Schema.safeParse(errorCode).success ? discussionFailureLabel(errorCode)
+        : pending && (pending.stage === 'ask' || pending.stage === 'workflow' || errorCode === 'outcome_unknown')
+          ? t('session.collaboration.discussion.secondOpinion.pending') : t('session.collaboration.discussion.secondOpinion.failed'),
+      { machine: { displayName: machineName } });
+  return (
+    <View testID="second-opinion.notice">
       <SurfaceStateCard
         size="line"
-        kind="error"
-        testID="second-opinion.failed"
-        title={t('session.collaboration.discussion.secondOpinion.failed')}
-        diagnosticCode={outcome.errorCode}
-        action={
-          props.snapshot.submitted
-            ? {
-                label: t('session.collaboration.discussion.retry'),
-                onPress: props.onRetry,
-              }
-            : undefined
-        }
+        kind={pending ? 'warning' : 'error'}
+        testID={pending ? 'second-opinion.pending' : 'second-opinion.failed'}
+        title={words}
+        diagnosticCode={errorCode}
+        action={needsAgent && machine && machine.isShared !== true ? {
+          label: errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT ? t('machineAgents.actionSignIn') : t('machineAgents.setUp'),
+          onPress: () => router.push(machinePageHref({ door: 'rail', target: { machineId: machine.id, serverId: props.serverId }, page: 'agents', agentId })),
+        } : undefined}
       />
-    );
-  }
-  const value = outcome.value;
-  if (!('status' in value)) return null;
-  if (value.status === 'pending') {
-    return (
-      <SurfaceStateCard
-        size="line"
-        kind="warning"
-        testID="second-opinion.pending"
-        title={t('session.collaboration.discussion.secondOpinion.pending')}
-        diagnosticCode={value.errorCode}
-        action={{
-          label: t('session.collaboration.discussion.retry'),
-          onPress: props.onRetry,
-        }}
-      />
-    );
-  }
-  if (value.status === 'preview_changed') {
-    return (
-      <SurfaceStateCard
-        size="line"
-        kind="warning"
-        testID="second-opinion.changed"
-        title={t(
-          'session.collaboration.discussion.secondOpinion.previewChanged',
-        )}
-      />
-    );
-  }
-  return null;
+    </View>
+  );
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -774,9 +789,8 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('body'),
     color: theme.colors.text.primary,
   },
+  footerRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: theme.space.s8,
     paddingHorizontal: theme.space.s16,
     paddingTop: theme.space.s4,
@@ -801,8 +815,6 @@ const styles = StyleSheet.create((theme) => ({
   paneScroll: { flex: 1 },
   paneContent: { paddingVertical: theme.space.s12 },
   paneFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: theme.space.s8,
     paddingHorizontal: theme.space.s16,
     paddingVertical: theme.space.s12,
