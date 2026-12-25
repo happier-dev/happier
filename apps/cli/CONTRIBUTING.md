@@ -75,6 +75,12 @@ pnpm run stable:daemon:start
 pnpm run dev:daemon:start
 ```
 
+After a change in the model gateway (`packages/plugins/cliproxyapi/managed-runtime`), rebuild it before you start a daemon from a source folder, because that daemon keeps using the program already in `apps/cli/tools/unpacked`. From the repository root, with your own platform as the target:
+
+```bash
+pnpm --filter @happier-dev/plugins-cliproxyapi run managed-runtime:build --target linux-amd64 --output "$PWD/apps/cli/tools/unpacked/happier-cliproxyapi-managed"
+```
+
 ## Visual Indicators
 
 You'll always see which version you're using:
