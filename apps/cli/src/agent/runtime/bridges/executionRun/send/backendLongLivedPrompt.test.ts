@@ -21,7 +21,7 @@ import { createNativeAgentExecutionRunHostRuntime } from '../nativeAgentExecutio
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createOpenCodeAgentRuntime } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
-import { managedServiceHandle } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
+import { managedServiceHandle, withUnsetAccountSettings } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 
 function createResumableBackendHarness(): Readonly<{
   runtime: ExecutionRunHostRuntime;
@@ -1116,7 +1116,7 @@ describe('sendBackendLongLivedRun (resume)', () => {
       return { ok: response.ok, status: response.status, statusText: response.statusText,
         headers: Object.fromEntries(response.headers), body: response.body };
     } });
-    const services = createUnavailablePluginServices();
+    const services = withUnsetAccountSettings(createUnavailablePluginServices());
     const lease = { pluginId: 'happier.agent.opencode', pluginVersion: '0.0.0', agentId: 'opencode', localAgentId: 'opencode',
       occurrenceId: 'open-code-custody', isCurrent: () => true };
     const host = createNativeAgentExecutionRunHostRuntime({ runtime: native,

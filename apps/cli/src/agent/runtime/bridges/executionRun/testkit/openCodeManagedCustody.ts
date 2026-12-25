@@ -12,6 +12,7 @@ import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/inv
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createDeferred } from '@/testkit/async/deferred';
+import { withUnsetAccountSettings } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 
 export async function createOpenCodeManagedCustodyFixture(requester: RequesterWorkAttributionV1, options?: Readonly<{
     giveNativeInputId?: boolean;
@@ -89,7 +90,7 @@ export async function createOpenCodeManagedCustodyFixture(requester: RequesterWo
         dispose: async () => exit.resolve({ observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'dispose' } }),
     };
     associateSupervisedPluginProcessHandleForHost(nativeProcess, { pid: 90_001 });
-    const unavailable = createUnavailablePluginServices();
+    const unavailable = withUnsetAccountSettings(createUnavailablePluginServices());
     const exec: typeof unavailable.exec = {
         ...unavailable.exec,
         systemTools: { ...unavailable.exec.systemTools, async resolve({ toolId }) {

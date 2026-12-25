@@ -1,5 +1,5 @@
 import { createOpenCodeAgentRuntime } from '../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
-import { createContextFixture, managedServiceHandle } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
+import { createContextFixture, managedServiceHandle, unsetAccountSettings } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 import type { ManagedServiceHandle, ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
@@ -233,7 +233,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     return { dispose: () => undefined };
   } };
   await run({ agentId: 'opencode', cwd, runtime: await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
-    agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec, logger, storage, connectedAccounts, managedServices: { supervise } },
+    agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec, logger, settings: unsetAccountSettings, storage, connectedAccounts, managedServices: { supervise } },
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       say,

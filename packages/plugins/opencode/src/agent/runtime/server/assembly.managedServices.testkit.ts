@@ -1,10 +1,16 @@
 import { vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceHandle, ManagedServiceRequest, ManagedServiceResponse, ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
+import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 import type { OpenCodeRuntimeContext } from './runtimeContext.js';
 
 /** An Account that chose nothing for OpenCode. */
 export const unsetAccountSettings = { forScope: () => ({ get: async () => null }) };
+
+/** The same Account behind a whole set of host services. */
+export const withUnsetAccountSettings = <Services extends Readonly<{ settings: SettingsService }>>(services: Services): Services => ({
+  ...services, settings: { ...services.settings, forScope: scope => ({ ...services.settings.forScope(scope), ...unsetAccountSettings.forScope() }) },
+});
 
 export function managedServiceHandle(params: Readonly<{
   baseUrl: string;
