@@ -2137,6 +2137,7 @@ export type WorkflowsActionResultById = {
                 workspace?: ActionDtoShape_81fd05918aca7fc3;
                 inlineDefinition?: ActionDtoShape_78dd8ffdb327d00d;
                 workflowTarget?: ActionDtoShape_165ffa88826ec446;
+                startedByBroker?: true | undefined;
                 armedWorkflow?: ActionDtoShape_43eacc4a0c8604f5;
                 presetTarget?: ActionDtoShape_fefbaa60822f2375;
                 deploymentTriggers?: ActionDtoShape_f26db0688eac1138;
@@ -2343,6 +2344,7 @@ export type WorkflowsActionResultById = {
                 workspace?: ActionDtoShape_81fd05918aca7fc3;
                 inlineDefinition?: ActionDtoShape_78dd8ffdb327d00d;
                 workflowTarget?: ActionDtoShape_165ffa88826ec446;
+                startedByBroker?: true | undefined;
                 armedWorkflow?: ActionDtoShape_43eacc4a0c8604f5;
                 presetTarget?: ActionDtoShape_fefbaa60822f2375;
                 deploymentTriggers?: ActionDtoShape_f26db0688eac1138;
@@ -2488,6 +2490,7 @@ export type WorkflowsActionResultById = {
                 workspace?: ActionDtoShape_81fd05918aca7fc3;
                 inlineDefinition?: ActionDtoShape_78dd8ffdb327d00d;
                 workflowTarget?: ActionDtoShape_165ffa88826ec446;
+                startedByBroker?: true | undefined;
                 armedWorkflow?: ActionDtoShape_43eacc4a0c8604f5;
                 presetTarget?: ActionDtoShape_fefbaa60822f2375;
                 deploymentTriggers?: ActionDtoShape_f26db0688eac1138;
@@ -2638,6 +2641,7 @@ export type WorkflowsActionResultById = {
                 workspace?: ActionDtoShape_81fd05918aca7fc3;
                 inlineDefinition?: ActionDtoShape_78dd8ffdb327d00d;
                 workflowTarget?: ActionDtoShape_165ffa88826ec446;
+                startedByBroker?: true | undefined;
                 armedWorkflow?: ActionDtoShape_43eacc4a0c8604f5;
                 presetTarget?: ActionDtoShape_fefbaa60822f2375;
                 deploymentTriggers?: ActionDtoShape_f26db0688eac1138;
