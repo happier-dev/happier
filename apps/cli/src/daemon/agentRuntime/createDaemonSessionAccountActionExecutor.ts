@@ -581,11 +581,15 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       const routedMachineId = targetMachineId !== undefined ? (targetMachineId !== params.machineId ? targetMachineId : undefined)
         : executionPlacement !== 'machine' ? undefined
           : readMachineSelectorIds(operation.actionId, startInput).find(machineId => machineId !== params.machineId);
+      // A Session start that names no computer takes the one its Preset, Crew or Project saved. Only opening those tells.
+      const mayTakeSavedMachine = operation.actionId === 'session.spawn_new' && executionPlacement === 'machine'
+        && targetMachineId === undefined && readMachineSelectorIds(operation.actionId, startInput).length === 0
+        && (startInput.profileId ?? startInput.crewId ?? startInput.crewRowId ?? startInput.projectContext) !== undefined;
       const admissionContext = routedMachineId === undefined ? context
         : { ...context, externalActionTarget: { kind: 'machine' as const, machineId: routedMachineId } };
       const decidedAtSource = requiresMachineAuthorization && (agentStart
         ? operation.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || readRecord(startInput.sessionPlacement).kind === 'preset'
-          || routedMachineId !== undefined
+          || routedMachineId !== undefined || mayTakeSavedMachine
         : routedMachineId !== undefined && hasAgentMachineDriveActionV1(operation.actionId)
           // Which computer runs a managed Machine or an Environment is resolved only while signing.
           || isUnapprovedWorkForAnotherPersonV1(context)
@@ -594,9 +598,14 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         const reviewer = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
         const admitted = await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.agent_start_admission',
           () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true, retainSessionBirth: true }));
-        if (admitted.kind === 'settled') return admitted.result;
-        if (agentStart) {
-          const preparedStart = admitted.operation;
+        // A start that named no computer is decided again where it runs. Only its reach must be refused before signing.
+        if (admitted.kind === 'settled' && (!mayTakeSavedMachine || !admitted.result.ok && admitted.result.errorCode === 'machine_reach_denied')) {
+          return admitted.result;
+        }
+        const preparedStart = admitted.kind === 'settled' ? undefined : admitted.operation;
+        const staysHere = mayTakeSavedMachine && !readMachineSelectorIds(operation.actionId, readRecord(preparedStart?.normalizedInput))
+          .some(machineId => machineId !== params.machineId);
+        if (agentStart && !staysHere) {
           const agentStartAdmission = preparedStart?.agentStartAdmission;
           // A start this host cannot admit (a composed Review admits per leaf) stays here, typed.
           if (!preparedStart || !agentStartAdmission) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');

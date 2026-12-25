@@ -949,11 +949,12 @@ describe('daemon Session Account authority', () => {
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord() } });
     vi.spyOn(axios, 'post').mockImplementation(async url => {
       if (new URL(String(url)).pathname !== '/v1/machines/read-batch') throw new Error(`Unexpected Home write ${String(url)}`);
-      return { status: 200, data: { results: [{ machineId: target.id, status: 'found', machine: target }] } };
+      return { status: 200, data: { results: [target.id, 'alice-machine'].map(id => ({ machineId: id, status: 'found', machine: { ...target, id } })) } };
     });
     // The Home mint is the boundary: once signed, this daemon forwards the root
     // to the target Machine without running Agent-start admission locally.
     const mints: unknown[] = [];
+    const signedInputs: unknown[] = [];
     const admittedBirths: unknown[] = [];
     const executor = createActionExecutor({
       ...createCliActionDeps({ token: 'alice-daemon-token', sessionId: '', mode: 'plain', ctx: null }),
@@ -974,8 +975,9 @@ describe('daemon Session Account authority', () => {
       machineDriveReach: MachineReachV1Schema.parse(machineReach) });
     const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission('alice-daemon-token'),
       serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', token: 'alice-daemon-token', machineId: 'alice-machine',
-      prepareExternalActionAuthorization: async ({ sessionActionOrigin, admittedSessionBirth }) => {
+      prepareExternalActionAuthorization: async ({ operation: signed, sessionActionOrigin, admittedSessionBirth }) => {
         mints.push(sessionActionOrigin);
+        signedInputs.push(signed.input);
         admittedBirths.push(admittedSessionBirth);
         return null;
       },
@@ -984,7 +986,7 @@ describe('daemon Session Account authority', () => {
         execute: (actionId, input, context) => executor.execute(actionId, input, withPolicy(context)) }),
     });
     const result = await execute({ ...operation, actionId, input }, { sessionId: 'bob-session', isCurrent: async () => true });
-    return { result, mints, admittedBirths };
+    return { result, mints, signedInputs, admittedBirths };
   }
 
   it('passes the admitted Preset Crew birth privately to another Machine without disclosing the roster in the signed origin', async () => {
@@ -1062,6 +1064,55 @@ describe('daemon Session Account authority', () => {
       prepareSessionSpawnNewInput: async input => ({ input: { ...input, executionTarget: otherMachine },
         defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} } }),
     }), minted);
+  });
+
+  const savedPlace = (machineId: string) => ({ placement: { fixed: { serverId: 'alice-home', machineId }, directory: '/saved' } });
+  const savedAgentKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
+  const savedDocuments = (machineId: string): Parameters<typeof startAgentWorkOnAnotherMachine>[3] => ({
+    profileActionExecute: async () => ({ ok: true, result: { status: 'present',
+      profile: { v: SESSION_PRESET_BODY_VERSION, id: 'saved', name: 'Saved', createdAt: 1, updatedAt: 1,
+        preferredAgentTargetKey: savedAgentKey, ...savedPlace(machineId) },
+      location: { kind: 'artifact', artifactId: 'saved', access: 'view', headerVersion: 1, bodyVersion: 1 } } }),
+    artifactAction: async () => {
+      const crew = CrewArtifactV1Schema.parse({ name: 'Saved Crew', members: [], lead: { rowId: 'lead', label: 'Lead', as: 'session',
+        job: 'Lead', setup: { kind: 'custom', setup: { preferredAgentTargetKey: savedAgentKey, ...savedPlace(machineId) } } } });
+      return { artifact: { artifactId: 'saved', ownerAccountId: 'owner', access: 'view', publicAudience: 'none',
+        header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew), revision: { headerVersion: 1, bodyVersion: 1 },
+        seq: 1, createdAt: 1, updatedAt: 1 } };
+    },
+    readSessionStartAgentRouting: key => key === savedAgentKey
+      ? { target: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, key: savedAgentKey } : undefined,
+  });
+  describe.each([{ profileId: 'saved' }, { crewId: 'saved' }])('a Session start whose saved document names its computer (%o)', document => {
+    it.each([{ kind: 'own_machine' }, { kind: 'any' }] as const)('is decided and signed for that computer under $kind reach', async machineReach => {
+      const outcome = await startAgentWorkOnAnotherMachine(machineReach, 'session.spawn_new',
+        { ...document, initialInput: { text: 'say hi' } }, savedDocuments('other-machine'));
+      expectDecidedBeforeSigning(outcome, machineReach.kind === 'any');
+      if (machineReach.kind === 'any') expect(outcome.signedInputs).toEqual([expect.objectContaining({
+        executionTarget: otherMachine, directory: { kind: 'path', path: '/saved' } })]);
+    });
+
+    // Before signing, the folder check can't always reach this computer. The start decides it again where it runs.
+    it.each([
+      { check: 'passes', preflight: async () => ({ type: 'not_required' as const }) },
+      { check: 'fails', preflight: async () => { throw new Error('unreachable'); } },
+    ])('stays with this computer when it names this one and the early folder check $check', async ({ preflight }) => {
+      const input = { ...document, initialInput: { text: 'say hi' } };
+      const outcome = await startAgentWorkOnAnotherMachine({ kind: 'own_machine' }, 'session.spawn_new', input,
+        { ...savedDocuments('alice-machine'), sessionSpawnNewDirectoryApprovalPreflight: preflight });
+      expect(outcome.result).toMatchObject({ ok: false, errorCode: 'action_forbidden', details: { reason: 'external_authorization_refused' } });
+      expect(outcome.signedInputs).toEqual([input]);
+      expect(outcome.mints).toEqual([expect.not.objectContaining({ agentStartAdmission: expect.anything() })]);
+    });
+  });
+
+  it('starts a Run from such a Preset on the Session\'s own computer', async () => {
+    // A Run works beside its Session. A Preset's computer is for the Sessions it starts.
+    const input = { sessionId: 'bob-session', intent: 'delegate', presetId: 'saved', instructions: 'Task', permissionMode: 'default',
+      runClass: 'bounded', ioMode: 'request_response', retentionPolicy: 'ephemeral' };
+    const outcome = await startAgentWorkOnAnotherMachine({ kind: 'own_machine' }, 'execution.run.start', input, savedDocuments('other-machine'));
+    expect(outcome.result).toMatchObject({ ok: false, errorCode: 'action_forbidden', details: { reason: 'external_authorization_refused' } });
+    expect(outcome.signedInputs).toEqual([input]);
   });
 
   it.each([{ kind: 'own_machine' }, { kind: 'any' }] as const)('decides $kind reach for an Agent drive routed to another Machine before Home signs its root', async machineReach => {
