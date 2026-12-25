@@ -119,7 +119,6 @@ it('starts Demo through its storage entry and serves a ready Home through the Ac
     // The in-process backend is the Home's endpoint, so reads gated on endpoint admission are issued.
     expect(storage.getState().endpointStatus).toBe('online');
     expect(sync.getCredentials()).toBeNull();
-    expect(sync.getMachineDataKeysForScope(scope.serverId, scope.accountId)).toBeNull();
     await expect(sync.resumeSync('app-foreground')).resolves.toBeUndefined();
     expect(sync.readOrdinarySessionListCoverage().coverage).toBe('complete');
     expect(sync.getSessionTargetWindowState(story.featuredSessionId).isWindowMode).toBe(false);

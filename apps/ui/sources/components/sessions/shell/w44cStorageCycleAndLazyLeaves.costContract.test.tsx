@@ -382,7 +382,7 @@ describe('W44-C storageStore cycle break & lazy leaf boundaries (P03 #5)', () =>
     it('never loads or renders HomeHub for populated session lists and keeps the list mounted behind pushed sessions', async () => {
         const screen = await renderScreen(
             <SessionsListPaneContent
-                fallbackGuidanceVariant="default"
+                fallbackGuidanceVariant="sidebar"
                 pathname="/"
                 sessionListSurfaceDataActive
             />,
@@ -398,14 +398,14 @@ describe('W44-C storageStore cycle break & lazy leaf boundaries (P03 #5)', () =>
         const rendersBeforePush = lazySpies.sessionsListRenders;
         await screen.update(
             <SessionsListPaneContent
-                fallbackGuidanceVariant="default"
+                fallbackGuidanceVariant="sidebar"
                 pathname="/"
                 sessionListSurfaceDataActive={false}
             />,
         );
         await screen.update(
             <SessionsListPaneContent
-                fallbackGuidanceVariant="default"
+                fallbackGuidanceVariant="sidebar"
                 pathname="/"
                 sessionListSurfaceDataActive
             />,
@@ -428,7 +428,7 @@ describe('W44-C storageStore cycle break & lazy leaf boundaries (P03 #5)', () =>
         };
         await renderScreen(
             <SessionsListPaneContent
-                fallbackGuidanceVariant="default"
+                fallbackGuidanceVariant="phone"
                 pathname="/"
                 sessionListSurfaceDataActive
             />,

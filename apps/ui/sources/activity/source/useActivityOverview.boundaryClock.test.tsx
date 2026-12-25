@@ -114,7 +114,7 @@ describe('mounted Activity overview boundary clock', () => {
         // Streaming: each delta republishes the viewed Session's transcript. The Live Activity / widget
         // reconciler must not re-render when the re-classified candidate is equal (iOS: 73 of 88 per turn).
         seedLegacySession('message_user_action');
-        let latest: ActivityOverviewSnapshot | null = null;
+        let latest = null as ActivityOverviewSnapshot | null;
         let renders = 0;
         function Probe() {
             latest = useActivityOverview().overview;

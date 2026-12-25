@@ -164,7 +164,6 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
         readOrdinarySessionListCoverage: () => coverage,
         getSessionEncryptionKeyBase64ForResume: nothing,
         getSessionDataKey: nothing,
-        getMachineDataKeysForScope: nothing,
         retryNow: noop,
         resumeSync: noRefresh,
         getCredentials: nothing,
