@@ -229,11 +229,14 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
         }
         if (path === '/v1/auth/pairing/status') {
           return await new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => {
+            const cancel = () => {
               const error = new Error('cancelled');
               error.name = 'AbortError';
               reject(error);
-            }, { once: true });
+            };
+            // Like fetch itself: a request that starts after the cancellation ends at once.
+            if (init?.signal?.aborted) cancel();
+            else init?.signal?.addEventListener('abort', cancel, { once: true });
           });
         }
         if (path === '/v1/auth/pairing/consume') return new Response(null, { status: 204 });

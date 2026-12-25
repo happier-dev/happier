@@ -270,8 +270,9 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
     registerMachineSetupRoutes(app, 'e2ee');
     const machineKey = new Uint8Array(32).fill(7);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    // The approving computer reads it with its own token, the new one with the token it was given.
     app.get('/v1/account/encryption/currentness', async (request, reply) => {
-      if (request.headers.authorization !== 'Bearer local-token') return reply.code(401).send({ error: 'unauthorized' });
+      if (!['Bearer local-token', 'Bearer issued-token'].includes(String(request.headers.authorization))) return reply.code(401).send({ error: 'unauthorized' });
       return createAccountEncryptionCurrentnessFixture({
         mode: 'e2ee',
         version: 1,
@@ -380,6 +381,7 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
       await writeCredentialsDataKey({
         publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'local-token',
       });
 
@@ -524,6 +526,15 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
     const requests = new Map<string, RequestRow>();
     const app = fastify({ logger: false });
     let response = '';
+    const freshMachineKey = new Uint8Array(32).fill(23);
+    app.get('/v1/account/encryption/currentness', async (request, reply) => {
+      if (request.headers.authorization !== 'Bearer fresh-approved-token') return reply.code(401).send({ error: 'unauthorized' });
+      return createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee',
+        version: 1,
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(freshMachineKey).publicKey),
+      });
+    });
 
     app.post('/v1/auth/request', async (req, reply) => {
       const body = req.body as { publicKey?: unknown; claimSecretHash?: unknown } | undefined;
@@ -573,7 +584,6 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
       const tokenPayload = Buffer.from(JSON.stringify({ sub: 'acct_local' })).toString('base64url');
       await writeCredentialsTokenOnly({ token: `header.${tokenPayload}.sig` });
 
-      const freshMachineKey = new Uint8Array(32).fill(23);
       response = Buffer.from(sealTerminalProvisioningV3Payload({
         terminalEphemeralPublicKey: new Uint8Array(Buffer.from(requestJson.publicKey, 'base64')),
         contentPrivateKey: freshMachineKey,
@@ -613,6 +623,7 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
           machineKey: freshMachineKey,
           contentRoot: new Uint8Array(32).fill(91),
         },
+        encryptionOffAtMs: expect.any(Number),
         credentialProvenance: 'stored_session',
       });
     } finally {
