@@ -1332,7 +1332,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('says in the reply to newer words that a tool result was not told, once and only until it is', async () => {
+  it('says with each request for a reply that a tool result was not told, only until it is', async () => {
     const browser = installVoiceWebRtcBrowserBoundary({
       createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
     });
@@ -1368,16 +1368,22 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const tells = async (id: string) => {
         const from = socket.sent.length;
         listsSessions(id);
-        await vi.waitFor(() => expect(goesOut(from)).toEqual(['response.create']), { timeout: 20_000 });
+        await vi.waitFor(() => expect(goesOut(from).at(-1)).toBe('response.create'), { timeout: 20_000 });
         emit({ type: 'response.created', event_id: `${id}_telling_created`, response: { id: `${id}_telling`, status: 'in_progress' } });
+        return goesOut(from);
       };
       expect(await says('first')).toEqual(['response.create']);
-      await tells('first');
+      expect(await tells('first')).toEqual(['response.create']);
       // The person goes on before a word of the result was heard.
       expect(await says('something else')).toEqual(['untold', 'response.create']);
+      // That reply only used a tool, so the first result is still untold beside the new one.
+      expect(await tells('something else')).toEqual(['untold', 'response.create']);
+      ends('something else_telling');
       expect(await says('and more')).toEqual(['response.create']);
-      await tells('and more');
-      ends('and more_telling');
+      // The steps of one request are told together at its end.
+      expect(await tells('and more')).toEqual(['response.create']);
+      expect(await tells('and more_telling')).toEqual(['response.create']);
+      ends('and more_telling_telling');
       expect(await says('thanks')).toEqual(['response.create']);
     } finally {
       const lifecycle = getVoiceSessionLifecycleController();

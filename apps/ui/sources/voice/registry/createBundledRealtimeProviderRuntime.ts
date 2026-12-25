@@ -1657,13 +1657,13 @@ export function createBundledRealtimeProviderRuntime(
       },
       async continueResponse(responseId, signal, turnOrigin, personTurnSeq, hostText) {
         abortIfRequested(signal);
-        const isDue = runtime!.captureFollowUp();
+        const isDue = runtime!.captureFollowUp(personTurnSeq);
         await config.beforeToolContinuation?.(responseId, signal);
         abortIfRequested(signal);
         if (runtime!.isResponseStopped(responseId)) return;
         // A provider that can't speak exact words lets the model put them.
         if (hostText && config.playHostText && (await config.playHostText({ text: hostText, signal })).status !== 'unavailable') {
-          runtime!.takeUntoldResult();
+          runtime!.noteResultsTold();
           return;
         }
         requestFollowUp({ responseId, turnOrigin, personTurnSeq }, isDue);
@@ -1776,9 +1776,9 @@ export function createBundledRealtimeProviderRuntime(
       host.createMachineError({ kind: 'provider_error', reason }), attemptId);
   }
 
-  /** For a reply to the person's newer words: it would answer only those and leave an earlier result unsaid. */
-  function encodeUntoldResult(): readonly VoiceRealtimeJsonValue[] {
-    return runtime!.takeUntoldResult() ? config.encodeContextUpdate(UNTOLD_TOOL_RESULT) : [];
+  /** For a reply to the person's newer words or to a tool those words needed: it would tell only that and leave an earlier result unsaid. */
+  function encodeUntoldResult(followUp?: FollowUp): readonly VoiceRealtimeJsonValue[] {
+    return runtime!.hasUntoldResult(followUp) ? config.encodeContextUpdate(UNTOLD_TOOL_RESULT) : [];
   }
 
   async function sendSpokenObservation(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean> {
@@ -2147,7 +2147,8 @@ export function createBundledRealtimeProviderRuntime(
       if (next.admit?.() === false) continue;
       if (next.followUp) {
         const { responseId, turnOrigin, personTurnSeq } = next.followUp;
-        void runtime!.sendClientControl(config.encodeToolContinuation(responseId), { turnOrigin, continuation: true, personTurnSeq })
+        const [first, ...rest] = [...encodeUntoldResult(next.followUp), config.encodeToolContinuation(responseId)];
+        void runtime!.sendClientControl(first!, { turnOrigin, continuation: true, personTurnSeq }).then(() => sendEvents(rest))
           .catch(async () => { await runtime!.fail('voice_tool_result_delivery_unrecoverable').catch(() => {}); });
         return;
       }

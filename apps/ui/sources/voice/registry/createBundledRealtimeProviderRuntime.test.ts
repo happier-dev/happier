@@ -1213,8 +1213,6 @@ describe('createBundledRealtimeProviderRuntime', () => {
       expect(sentControls).toEqual([
         { kind: 'input_text', text: 'What did I circle?\n\n[Visual observation]\nA circled checkbox' },
         { kind: 'pending_settled' },
-        // Nothing of the native tool's result was heard yet.
-        { kind: 'context', text: expect.stringContaining('has not been told') },
         { kind: 'response' },
       ]);
       sentControls.length = 0;
@@ -1606,7 +1604,8 @@ describe('createBundledRealtimeProviderRuntime', () => {
           // The call runs and nobody else has the turn.
           isTurnQuiet: () => true,
           captureFollowUp: () => () => true,
-          takeUntoldResult: () => false,
+          hasUntoldResult: () => false,
+          noteResultsTold: () => {},
           getOwnedControlSessionId: vi.fn(() => 'voice-global'),
           getOwnedAttemptId: vi.fn(() => 1),
           requestReconnect,

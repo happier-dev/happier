@@ -3078,7 +3078,7 @@ describe('VoiceConversationController', () => {
     await controller.stop();
   });
 
-  it('says once that a tool result is untold, until a reply that has it is heard', async () => {
+  it('says that a tool result is untold until a reply that has it is heard', async () => {
     const fixture = createConnectionFixture('sdk_handle');
     const controller = createVoiceConversationController({
       adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
@@ -3093,21 +3093,27 @@ describe('VoiceConversationController', () => {
       fixture.emitControl(event);
       await new Promise(resolve => setTimeout(resolve, 0));
     };
-    expect(controller.takeUntoldResult()).toBe(false);
+    expect(controller.hasUntoldResult()).toBe(false);
     await emit({ type: 'response_created', responseId: 'other' });
-    controller.captureFollowUp();
+    controller.captureFollowUp(1);
     // This reply began before the result came in.
     await emit({ type: 'assistant_output_started', responseId: 'other' });
     await emit({ type: 'response_finished', responseId: 'other' });
-    expect(controller.takeUntoldResult()).toBe(true);
-    expect(controller.takeUntoldResult()).toBe(false);
-    controller.captureFollowUp();
+    expect(controller.hasUntoldResult()).toBe(true);
+    // Its own reply tells it anyway; the reply to the next request's result has to be told.
+    expect(controller.hasUntoldResult({ personTurnSeq: 1 })).toBe(false);
+    controller.captureFollowUp(2);
+    expect(controller.hasUntoldResult({ personTurnSeq: 2 })).toBe(true);
     await emit({ type: 'response_created', responseId: 'telling' });
+    expect(controller.hasUntoldResult()).toBe(true);
     await emit({ type: 'assistant_output_started', responseId: 'telling' });
-    expect(controller.takeUntoldResult()).toBe(false);
+    expect(controller.hasUntoldResult()).toBe(false);
     controller.captureFollowUp();
     controller.stopActiveResponse();
-    expect(controller.takeUntoldResult()).toBe(false);
+    expect(controller.hasUntoldResult()).toBe(false);
+    controller.captureFollowUp();
+    controller.noteResultsTold();
+    expect(controller.hasUntoldResult()).toBe(false);
     await controller.stop();
   });
 
