@@ -4,18 +4,23 @@ import { dirname } from 'node:path';
 import { compileFunction } from 'node:vm';
 
 import * as Sdk from '@happier-dev/plugin-sdk';
+import * as AccessProviders from '@happier-dev/plugin-sdk/access-providers';
 import * as Actions from '@happier-dev/plugin-sdk/actions';
+import * as ExternalActionLimits from '@happier-dev/plugin-sdk/actions/external-action-limits';
 import * as Agents from '@happier-dev/plugin-sdk/agents';
 import * as Async from '@happier-dev/plugin-sdk/async';
 import * as Automations from '@happier-dev/plugin-sdk/automations';
 import * as Collections from '@happier-dev/plugin-sdk/collections';
 import * as ConnectedAccounts from '@happier-dev/plugin-sdk/connected-accounts';
 import * as Contributions from '@happier-dev/plugin-sdk/contributions';
+import * as Database from '@happier-dev/plugin-sdk/database';
+import * as DeploymentTargets from '@happier-dev/plugin-sdk/deployment-targets';
 import * as Errors from '@happier-dev/plugin-sdk/errors';
 import * as Events from '@happier-dev/plugin-sdk/events';
 import * as Manifest from '@happier-dev/plugin-sdk/manifest';
 import * as MachineProvisioners from '@happier-dev/plugin-sdk/machine-provisioners';
 import * as Protocol from '@happier-dev/plugin-sdk/protocol';
+import * as Resources from '@happier-dev/plugin-sdk/resources';
 import * as Reviews from '@happier-dev/plugin-sdk/reviews';
 import * as Scm from '@happier-dev/plugin-sdk/scm';
 import * as ScmHosting from '@happier-dev/plugin-sdk/scm/hosting';
@@ -40,18 +45,23 @@ type PortableHostSpecifier = Extract<PluginUiHostRuntimeExternalSpecifierV1,
 // This module is imported only when a portable executable is actually loaded.
 const hostNamespaces = {
     '@happier-dev/plugin-sdk': Sdk,
+    '@happier-dev/plugin-sdk/access-providers': AccessProviders,
     '@happier-dev/plugin-sdk/actions': Actions,
+    '@happier-dev/plugin-sdk/actions/external-action-limits': ExternalActionLimits,
     '@happier-dev/plugin-sdk/agents': Agents,
     '@happier-dev/plugin-sdk/async': Async,
     '@happier-dev/plugin-sdk/automations': Automations,
     '@happier-dev/plugin-sdk/collections': Collections,
     '@happier-dev/plugin-sdk/connected-accounts': ConnectedAccounts,
     '@happier-dev/plugin-sdk/contributions': Contributions,
+    '@happier-dev/plugin-sdk/database': Database,
+    '@happier-dev/plugin-sdk/deployment-targets': DeploymentTargets,
     '@happier-dev/plugin-sdk/errors': Errors,
     '@happier-dev/plugin-sdk/events': Events,
     '@happier-dev/plugin-sdk/manifest': Manifest,
     '@happier-dev/plugin-sdk/machine-provisioners': MachineProvisioners,
     '@happier-dev/plugin-sdk/protocol': Protocol,
+    '@happier-dev/plugin-sdk/resources': Resources,
     '@happier-dev/plugin-sdk/reviews': Reviews,
     '@happier-dev/plugin-sdk/scm': Scm,
     '@happier-dev/plugin-sdk/scm/hosting': ScmHosting,
