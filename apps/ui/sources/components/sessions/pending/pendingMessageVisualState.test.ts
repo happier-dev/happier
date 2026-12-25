@@ -498,6 +498,12 @@ describe('getPendingMessageVisualState', () => {
         expect(pendingMessageStatesBlockedReason(gone)).toBe(false);
         const other = getPendingMessageVisualState(refused('provider_refused'), { session });
         expect(pendingMessageStatesBlockedReason(other)).toBe(true);
+        // A refused permission mode reads on the message itself, and the one after it says what it waits for.
+        const presentation = resolvePendingMessagesPresentation([
+            refused('agent_tool_list_unsupported'), pendingMessage({ id: 'later', localId: 'later' })], { session });
+        expect(presentation.rows[0]).toMatchObject({ statesBlockedReason: true, visualState: { deliveryBlockedPresentation: {
+            message: t('session.startFailure.cause.agent_tool_list_unsupported') } } });
+        expect(presentation.rows[1]!.hasBlockedEarlierRow).toBe(true);
     });
 
     it('says that the computer keeps no start of this Session, and offers a new Session', () => {
