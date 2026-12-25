@@ -2,11 +2,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { DeploymentTargetCheckResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 
 import { createBrokerTestAccount, createBrokerTestDatabase } from './privateBroker.testFixture';
+import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
 
 function deferredSignal() {
     let resolve!: () => void;
@@ -16,8 +18,6 @@ function deferredSignal() {
 
 describe('isolated worker Vercel inspection', () => {
     it('authenticates the pinned Account and consumes one operation before the first provider request', async () => {
-        const { createPrivateDeploymentBroker, registerPrivateBrokerCredential } = await import('./privateDeploymentBroker');
-        const { sealPrivateBrokerCredentialV1 } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
         const proofLifetimeMs = 60_000;
         const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
         const keyId = 'broker-test-key';
@@ -179,8 +179,6 @@ describe('isolated worker Vercel inspection', () => {
 });
 
 it('retains a settled deployment when its acknowledgement is lost during a compatible Broker drain', async () => {
-    const { createPrivateDeploymentBroker, registerPrivateBrokerCredential } = await import('./privateDeploymentBroker');
-    const { sealPrivateBrokerCredentialV1 } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
     const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
     const key = { keyId: 'broker-drain-test-key', publicKey, privateKey };
     const submissionToken = randomBytes(32).toString('base64url');

@@ -250,7 +250,7 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
                 "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
             };
 
-            // Full compact catalog shrinks >10x raw and >10x compressed
+            // Full compact catalog shrinks to less than a fifth, compressed
             const compactRes = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
@@ -264,7 +264,11 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
             }));
             expect(compactRes.statusCode).toBe(200);
             expect(compactRes.headers["content-encoding"]).toBe("br");
-            expect(compactRes.rawPayload.byteLength).toBeLessThan(80_000);
+            // Measured against the full list, so that a new Action doesn't break it.
+            const fullRes = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: authHeaders,
+                payload: { jsonrpc: "2.0", id: "full", method: "tools/list" } }));
+            expect(fullRes.headers["content-encoding"]).toBe("br");
+            expect(compactRes.rawPayload.byteLength * 5).toBeLessThan(fullRes.rawPayload.byteLength);
             const compactJson = JSON.parse(brotliDecompressSync(compactRes.rawPayload).toString("utf8")) as {
                 result: { tools: WireToolShape[]; nextCursor?: string };
             };
