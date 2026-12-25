@@ -94,6 +94,21 @@ it('identifies a finished history Run by its frozen workflow name and visible ag
     expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey(run.id, RUN_SCOPE)]).toBeUndefined();
 });
 
+it('says on the row of a succeeded Run that its answer never reached the chat, until a newer read no longer says so', async () => {
+    const run = createWorkflowRunSummaryFixture({ id: 'chat-run', state: 'succeeded', revision: 4, answerUndelivered: true });
+    storage.setState({ profileScope: RUN_SCOPE });
+    storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, { kind: 'available', value: { title: 'Answer the question' } })], RUN_SCOPE);
+    const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" includeResult />);
+    expect(screen.getTextContent()).toContain(t('workflows.list.answerUndelivered'));
+    expect(screen.findByTestId(`workflow-run-row:${run.id}`)?.props.accessibilityLabel).toContain(t('workflows.list.answerUndelivered'));
+    // The work itself succeeded: the row keeps its age, not a failure's mark.
+    expect(screen.findByTestId(`workflow-run-row:${run.id}:age`)).toBeTruthy();
+
+    const { answerUndelivered: _delivered, ...sentAgain } = { ...run, revision: 5 };
+    act(() => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(sentAgain, { kind: 'available', value: { title: 'Answer the question' } })], RUN_SCOPE));
+    expect(screen.getTextContent()).not.toContain(t('workflows.list.answerUndelivered'));
+});
+
 it('names a Run that failed before it started by its Workflow, and leaves every other unread Run alone', async () => {
     const definitionId = '10000000-0000-4000-8000-000000000009';
     const failed = createWorkflowRunSummaryFixture({ id: 'failed-before-start', state: 'failed', errorCode: 'pool_no_available_machine',

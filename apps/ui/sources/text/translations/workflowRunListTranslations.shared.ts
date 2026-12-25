@@ -10,6 +10,7 @@ export const en = {
     loopProgress: ({ completed, total }: Progress) => `${completed} of ${total} items`,
     startedByAgent: 'Started by an agent',
     startedByTrigger: 'Started by a trigger',
+    answerUndelivered: 'Done. The answer wasn’t delivered',
 };
 
 

@@ -1076,8 +1076,9 @@ export function isObservedCompletionTransition(params: Readonly<{
     return params.nextState === 'succeeded';
 }
 
-/** Use the Run summary to present a quiet outcome before its detail is opened. */
-export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'errorCode' | 'skippedSummary' | 'observedAgentTurns' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
+/** Use the Run summary to present a quiet outcome before its detail is opened: a skipped Run, or one whose answer never reached its chat. */
+export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'answerUndelivered' | 'skippedReason' | 'errorCode' | 'skippedSummary' | 'observedAgentTurns' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
+    if (summary?.answerUndelivered) return t('workflows.list.answerUndelivered');
     const skippedReason = summary?.skippedReason ?? summary?.errorCode;
     return summary?.state === 'skipped' && skippedReason != null
         ? formatQuietSkippedRunRowSubtitle({ ...summary, skippedReason,

@@ -11778,7 +11778,13 @@ closed, content-free blocked code. Current servers still read earlier responses
 that carry only the settlement kind. Load matching daemon and server sources for
 the extended response because older strict readers treat it as an invalid
 response and retry the same handoff. The existing Run history carries known
-refusals and its detail presents them beside Reply handoff. Channels delivery
+refusals and its detail presents them beside Reply handoff. A handoff gets twelve
+attempts; waiting for a Machine that is off is none, and a Machine that is on but
+cannot take the reply ends with `targetUnavailable`. That stop alone gets one
+fresh round when the Machine reconnects; every other one waits for Retry, which
+starts the count anew. The owner's Run summary carries `answerUndelivered` while
+a succeeded Run's handoff is blocked; it is additive, and strict readers older
+than it refuse such a row, so load matching sources. Channels delivery
 custody remains the owner after admission. The direct Workflow result projection
 supplies text for text, decision and JSON-string results.
 

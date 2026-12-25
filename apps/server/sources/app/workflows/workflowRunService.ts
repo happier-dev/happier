@@ -167,6 +167,7 @@ const workflowRunProjectionSelect = {
     workflowCustodyState: true,
     workflowHasCleanup: true,
     originDeliveryAckRevision: true,
+    replyHandoffState: true,
     attentionSeenFailureAt: true,
     createdAt: true,
     updatedAt: true,
@@ -291,6 +292,8 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
         workflowCustodyState: row.workflowCustodyState,
         ...(typeof row.workflowHasCleanup === "boolean" ? { hasCleanup: row.workflowHasCleanup } : {}),
         originDeliveryAckRevision: row.originDeliveryAckRevision,
+        ...(state === "succeeded" && row.replyHandoffState === "blocked" && row.accountId === viewerAccountId
+            ? { answerUndelivered: true as const } : {}),
         availability: availability(row),
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),

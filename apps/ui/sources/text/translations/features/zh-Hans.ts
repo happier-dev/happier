@@ -23723,6 +23723,7 @@ const workflowRunListTranslations = { zhHans: {
         loopProgress: ({ completed, total }: Progress) => `${total} 项中已完成 ${completed} 项`,
         startedByAgent: '由代理启动',
         startedByTrigger: '由触发器启动',
+        answerUndelivered: '已完成。回答未送达',
     } } satisfies Pick<Record<string, typeof en>, "zhHans">;
 
 return { workflowRunListTranslations };

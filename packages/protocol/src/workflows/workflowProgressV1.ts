@@ -343,6 +343,8 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.nullable(WorkflowMachineIdV1Schema),
   workflowCustodyState: z.nullable(WorkflowRunCustodyStateV1Schema),
   originDeliveryAckRevision: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),
+  /** The Run succeeded, but its answer did not reach the chat that asked and nothing tries it any more. Owner only. */
+  answerUndelivered: z.optional(z.literal(true)),
   availability: WorkflowRunAvailabilityV1Schema,
   createdAt: z.string().check(z.iso.datetime()),
   updatedAt: z.string().check(z.iso.datetime()),

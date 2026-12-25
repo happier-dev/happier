@@ -548,6 +548,41 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         });
     });
 
+    it('tells only the owner that a finished Run could not deliver its answer to the chat, and only while that is so', async () => {
+        const f = await fixture();
+        const read = async (accountId: string) => ({
+            get: (await getWorkflowRun({ accountId, runId: f.runId })).run,
+            list: (await listWorkflowRuns({ accountId, limit: 10, pageByteLimit: 1_000_000 })).runs.find(run => run.id === f.runId),
+        });
+        const finishedAt = new Date();
+        const automation = await db.automation.create({ data: { accountId: f.owner.id, name: 'Answers a chat', targetType: null, templateCiphertext: '{}' } });
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            originKind: 'automation', automationId: automation.id, causeKind: 'conversation', causeOccurredAt: finishedAt,
+            occurrenceKey: 'A'.repeat(43), triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: {} }),
+            replyContextEnvelope: JSON.stringify({ t: 'plain', v: {} }), replyHandoffActionPluginId: 'happier.channels',
+            replyHandoffActionLocalId: 'automation/result-deliver-v1', replyHandoffTargetMachineId: f.machine.id,
+            replyHandoffTargetMachineInstallationId: f.machine.installationId, replyHandoffTargetMaterializationId: 'materialization',
+            replyHandoffId: `handoff-${f.runId}`, replyHandoffState: 'blocked',
+            state: 'succeeded', workflowCustodyState: 'settled', finishedAt, revision: 2 } });
+        const owner = await read(f.owner.id);
+        expect(owner.get).toMatchObject({ state: 'succeeded', answerUndelivered: true, attentionRequired: false });
+        expect(owner.list).toMatchObject({ state: 'succeeded', answerUndelivered: true });
+        const viewer = await read(f.viewer.id);
+        expect(viewer.get).toMatchObject({ state: 'succeeded' });
+        expect(viewer.list).toMatchObject({ state: 'succeeded' });
+        expect(viewer.get).not.toHaveProperty('answerUndelivered');
+        expect(viewer.list).not.toHaveProperty('answerUndelivered');
+
+        for (const changed of [{ replyHandoffState: 'ready' as const }, { replyHandoffState: 'accepted' as const },
+            // A Run that failed says why it failed; no answer was made that could be missing.
+            { replyHandoffState: 'blocked' as const, state: 'failed' }]) {
+            await db.automationRun.update({ where: { id: f.runId }, data: { ...changed, revision: { increment: 1 } } });
+            const later = await read(f.owner.id);
+            expect(later.get).not.toHaveProperty('answerUndelivered');
+            expect(later.list).not.toHaveProperty('answerUndelivered');
+        }
+    });
+
     it('keeps failure seen owner-only, rejects stale observations, and preserves independent holds and new failures', async () => {
         const f = await fixture();
         const failedAt = new Date('2026-10-23T10:00:00.000Z');

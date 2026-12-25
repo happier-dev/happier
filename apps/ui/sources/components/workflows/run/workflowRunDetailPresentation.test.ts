@@ -77,6 +77,12 @@ it('says in a Run row that its Bot was paused', () => {
     expect(readQuietWorkflowRunRowSubtitle(summary)).toBe(t('workflows.problem.botPaused'));
 });
 
+it('says in a Run row that the work is done but its answer never reached the chat', () => {
+    const summary = createWorkflowRunSummaryFixture({ state: 'succeeded', answerUndelivered: true });
+    expect(readQuietWorkflowRunRowSubtitle(summary)).toBe('Done. The answer wasn’t delivered');
+    expect(readQuietWorkflowRunRowSubtitle(createWorkflowRunSummaryFixture({ state: 'succeeded' }))).toBeNull();
+});
+
 it.each([0, 1, 2])('presents the observed agent turn count in quiet History (%s)', count => {
     const summary = {
         ...createWorkflowRunSummaryFixture({ state: 'skipped', skippedReason: 'no_work' }),

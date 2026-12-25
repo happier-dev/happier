@@ -23783,6 +23783,7 @@ const workflowRunListTranslations = { ja: {
         loopProgress: ({ completed, total }: Progress) => `${total} 項目中 ${completed} 完了`,
         startedByAgent: 'エージェントが開始',
         startedByTrigger: 'トリガーが開始',
+        answerUndelivered: '完了。回答は届きませんでした',
     } } satisfies Pick<Record<string, typeof en>, "ja">;
 
 return { workflowRunListTranslations };

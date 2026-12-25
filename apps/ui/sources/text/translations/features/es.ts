@@ -23784,6 +23784,7 @@ const workflowRunListTranslations = { es: {
         loopProgress: ({ completed, total }: Progress) => `${completed} de ${total} elementos`,
         startedByAgent: 'Iniciado por un agente',
         startedByTrigger: 'Iniciado por un disparador',
+        answerUndelivered: 'Hecho. La respuesta no se entregó',
     } } satisfies Pick<Record<string, typeof en>, "es">;
 
 return { workflowRunListTranslations };

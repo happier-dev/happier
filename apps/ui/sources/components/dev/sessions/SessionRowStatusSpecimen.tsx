@@ -9,6 +9,12 @@ import type { SessionListRowContextPresentation, SessionListRowViewModel } from 
 import type { SessionListRowDraftPreviewSource } from '@/components/sessions/shell/useSessionListRowExistingDraft';
 import { Text } from '@/components/ui/text/Text';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { WorkflowRunItemBody } from '@/components/sessions/shell/row/WorkflowRunItemBody';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { storage } from '@/sync/domains/state/storage';
+import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { ALWAYS_ACTIVE } from '@/utils/react/activeGatedExternalStore';
 
@@ -16,7 +22,7 @@ import { ALWAYS_ACTIVE } from '@/utils/react/activeGatedExternalStore';
  * Dev-only specimen of Session row status (lab ideas-1118-shell scene 7): the real `SessionItem` at Lines 1, 2 and 3
  * in a 300 px column, one row per lab state. Row facts come from the session fixtures and the real awareness owner;
  * the now line, count and note age are the owner's projected fields, set as fixture data. `?only=phone` draws the
- * Lines 2 column alone at phone width.
+ * Lines 2 column alone at phone width, `?only=runs` finished Runs as the page of Runs lists them.
  */
 type RowState = Readonly<{
     id: string;
@@ -100,6 +106,33 @@ function buildRow(state: RowState): Readonly<{ session: Session; rowViewModel: S
     };
 }
 
+// A Home of this specimen only: its Runs never meet a real Account's.
+const RUN_LIFETIME: ServerAccountScopeLifetime = {
+    scope: { serverId: 'row-status-specimen', accountId: 'row-status-specimen' },
+    isCurrent: () => true, onRetire: () => ({ dispose: () => {} }),
+};
+const finishedRun = (id: string, title: string, overrides: Parameters<typeof createWorkflowRunSummaryFixture>[0]) => {
+    const finishedAt = new Date(NOW - 5 * MINUTE).toISOString();
+    return workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id, state: 'succeeded', machineId: null,
+        createdAt: finishedAt, updatedAt: finishedAt, finishedAt, stepProgress: { completed: 3, total: 3 }, ...overrides,
+    }), { kind: 'available', value: { title } });
+};
+const RUNS = [
+    finishedRun('row-status-run-done', 'Answer the pricing question', {}),
+    finishedRun('row-status-run-undelivered', 'Answer the refund question', { answerUndelivered: true }),
+    finishedRun('row-status-run-failed', 'Nightly dependency check', { state: 'failed', errorCode: 'workflow_machine_ended', stepProgress: { completed: 1, total: 3 } }),
+];
+
+function RunRows() {
+    const [ready, setReady] = React.useState(false);
+    React.useEffect(() => {
+        storage.getState().upsertWorkflowRuns(RUNS, RUN_LIFETIME.scope);
+        setReady(true);
+    }, []);
+    return ready ? <ListPresentationProvider value="page">{RUNS.map(run => <WorkflowRunItemBody key={run.id} kind="workflow_run"
+        runId={run.id} serverId={RUN_LIFETIME.scope.serverId} accountLifetime={RUN_LIFETIME} />)}</ListPresentationProvider> : null;
+}
+
 const LINES = [
     { lines: 1, preset: 'compact', label: '1 line' },
     { lines: 2, preset: 'calm', label: '2 lines' },
@@ -108,6 +141,7 @@ const LINES = [
 
 export function SessionRowStatusSpecimen(props: Readonly<{ only: string | null }>) {
     const rows = React.useMemo(() => STATES.map(buildRow), []);
+    if (props.only === 'runs') return <ScrollView contentContainerStyle={styles.page}><RunRows /></ScrollView>;
     const columns = props.only === 'phone' ? LINES.filter((column) => column.lines === 2) : LINES;
     return (
         <ScrollView contentContainerStyle={styles.page}>
