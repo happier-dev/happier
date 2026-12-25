@@ -20,6 +20,7 @@ import { resolvePnpmCommandInvocation } from '../../../scripts/workspaces/execPn
 import { resolveMaxOldSpaceSizeMb, upsertMaxOldSpaceSize } from './withNodeHeapLimit.mjs';
 
 const packageRoot = fileURLToPath(new URL('..', import.meta.url));
+const fileStartReporter = fileURLToPath(new URL('./vitestFileStartReporter.mjs', import.meta.url));
 
 function parsePositiveInt(raw) {
   const parsed = Number.parseInt(String(raw ?? '').trim(), 10);
@@ -135,9 +136,16 @@ export async function resolveCliVitestLaneAdmission({
 
 function spawnVitestRun({ configPath, shardSpec, nodeOptions, vitestArgs, allowEmptyShard }) {
   const vitestCommand = resolveVitestNodeCommand(packageRoot);
+  const args = buildVitestShardArgs({ configPath, shardSpec, vitestArgs, allowEmptyShard });
+  if (process.env.CI) {
+    if (!vitestArgs?.some(arg => arg === '--reporter' || arg.startsWith('--reporter='))) {
+      args.push('--reporter', 'default');
+    }
+    args.push('--reporter', fileStartReporter);
+  }
   return runManagedChildCommand({
     command: vitestCommand.command,
-    args: [...vitestCommand.argsPrefix, ...buildVitestShardArgs({ configPath, shardSpec, vitestArgs, allowEmptyShard })],
+    args: [...vitestCommand.argsPrefix, ...args],
     spawnOptions: {
       env: {
         ...process.env,

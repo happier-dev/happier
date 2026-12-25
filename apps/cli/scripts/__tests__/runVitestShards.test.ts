@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withTempDir } from '../../src/testkit/fs/tempDir';
 import { spawnTestProcess } from '../../src/testkit/process/spawn';
 import { resolveVitestNodeCommand } from '../../../../scripts/testing/vitestNodeCommand.mjs';
@@ -51,7 +51,10 @@ vi.mock('../../../../scripts/testing/process/managedChildLifecycle.mjs', () => (
 }));
 
 describe('runVitestShards', () => {
-  it('runs the selected real Vitest file without a package-manager PATH', async () => {
+  beforeEach(() => vi.stubEnv('CI', undefined));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([undefined, 'true'])('runs the selected real Vitest file without a package-manager PATH (CI=%s)', async ci => {
     await withTempDir('happier-cli-vitest-executable-', async directory => {
       const emptyBin = join(directory, 'empty-bin');
       const config = join(directory, 'vitest.config.mjs');
@@ -67,7 +70,7 @@ describe('runVitestShards', () => {
         cwd: directory,
         // This child OS environment deliberately has no package-manager bins.
         // The importing package, not an ambient/global Vitest, owns the tool.
-        env: { ...process.env, PATH: emptyBin },
+        env: { ...process.env, CI: ci, PATH: emptyBin },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let output = '';
@@ -80,6 +83,11 @@ describe('runVitestShards', () => {
         expect(await readFile(marker, 'utf8')).toBe('ran');
         expect(plainOutput).toMatch(/Test Files\s+1 passed/);
         expect(plainOutput).toMatch(/Tests\s+1 passed/);
+        const starts = plainOutput.match(/^\[vitest\] start .+$/gm) ?? [];
+        expect(starts).toEqual(ci ? ['[vitest] start selected.test.mjs'] : []);
+        if (ci) {
+          expect(plainOutput).toMatch(/\[vitest\] start selected\.test\.mjs[\s\S]*Test Files\s+1 passed/);
+        }
       } finally {
         if (child.exitCode === null && child.signalCode === null) {
           child.kill('SIGTERM');
@@ -231,7 +239,7 @@ describe('runVitestShards', () => {
       });
       const calls = runManagedChildCommandMock.mock.calls.map(([input]) => readManagedChildArgs(input));
       expect(calls.filter(args => args[0] === 'run').map(args => args.at(-1))).toEqual(['1/2', '2/2']);
-      expect(calls).toContainEqual(['--test', 'scripts/prepack-script.test.mjs', 'scripts/stageManagedRuntimeArchives.test.mjs', 'scripts/runWorkspaceSyncRealIntegration.test.mjs', 'scripts/__tests__/daemonStartupImportBoundary.test.mjs']);
+      expect(calls).toContainEqual(['--test', 'scripts/prepack-script.test.mjs', 'scripts/stageManagedRuntimeArchives.test.mjs', 'scripts/runWorkspaceSyncRealIntegration.test.mjs', 'scripts/__tests__/daemonStartupImportBoundary.test.mjs', 'src/utils/diagnostics/eventLoopFreezeWatch.test.mjs']);
     } finally {
       process.argv = prevArgv;
       if (prevShardCount === undefined) delete process.env.HAPPIER_CLI_VITEST_SHARDS;
@@ -257,7 +265,7 @@ describe('runVitestShards', () => {
       const calls = runManagedChildCommandMock.mock.calls.map(([input]) => readManagedChildArgs(input));
       expect(calls.filter(args => args[0] === 'list')).toHaveLength(0);
       expect(calls.filter(args => args[0] === 'run')).toEqual([['run', '--config', 'vitest.config.ts']]);
-      expect(calls).toContainEqual(['--test', 'scripts/prepack-script.test.mjs', 'scripts/stageManagedRuntimeArchives.test.mjs', 'scripts/runWorkspaceSyncRealIntegration.test.mjs', 'scripts/__tests__/daemonStartupImportBoundary.test.mjs']);
+      expect(calls).toContainEqual(['--test', 'scripts/prepack-script.test.mjs', 'scripts/stageManagedRuntimeArchives.test.mjs', 'scripts/runWorkspaceSyncRealIntegration.test.mjs', 'scripts/__tests__/daemonStartupImportBoundary.test.mjs', 'src/utils/diagnostics/eventLoopFreezeWatch.test.mjs']);
     } finally {
       process.argv = prevArgv;
       envKeys.forEach((key, index) => {
