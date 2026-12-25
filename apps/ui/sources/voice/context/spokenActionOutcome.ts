@@ -200,5 +200,6 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     args: { actionId: executedId, input: {} }, result: { ok: true, result: executed } });
   const status = ApprovalRequestStatusSchema.safeParse(body.status);
   if (!status.success) return unknown;
-  return t(`approvals.status.${status.data}`);
+  const decision = t(`approvals.status.${status.data}`);
+  return typeof body.title === 'string' ? `${decision}: ${body.title}` : decision;
 }

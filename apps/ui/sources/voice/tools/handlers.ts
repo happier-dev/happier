@@ -717,9 +717,20 @@ export function createVoiceToolHandlers(
     let res: Awaited<ReturnType<typeof invoke>>;
     try {
       if (!heldItem?.success && waitingRequests && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
+        let title: string | null = null;
+        if (input?.decision === 'reject' || input?.decision === 'cancel') {
+          // A no counts at once, so Voice names what it left and a misheard one is noticed. A decided request no longer holds what it was about.
+          const [{ readShortApprovalQuestion }, { resolveDefaultActionInvocationServerId }] = await Promise.all([
+            import('@/voice/context/spokenApprovalQuestion'), import('@/sync/ops/actions/defaultActionExecutor'),
+          ]);
+          const decidedOn = resolveDefaultActionInvocationServerId(actionId, actionInput, { surface: 'voice', defaultSessionId, serverId },
+            actionExecuteOptions.resolveServerIdForSessionId);
+          if (decidedOn) title = await readShortApprovalQuestion(String(input.artifactId), decidedOn, readVoicePrivacySettings(storage.getState().settings));
+        }
         const answer = invoke();
         waitingRequests.decided(input?.artifactId, answer);
         res = await answer;
+        if (title && res.ok) res = { ...res, result: { ...asPlainObject(res.result), title } };
       } else if (!heldItem?.success && waitingRequests && actionRequestId) {
         res = await waitingRequests.follow({ actionId, input: actionInput, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
           cardKey: actionRequestId, once: artifactId => resolveDecisionLedger().hasReadoutBegun(`approval:${artifactId}`), run: async ({ signal, ask, onSending }) => {

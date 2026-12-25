@@ -14,7 +14,7 @@ import { readApprovalReferenceForConfirmation } from '@/components/approvals/app
 import { presentPluginInstallApprovalRows } from '@/components/approvals/pluginInstallApprovalFacts';
 import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle } from '@/components/approvals/resolveApprovalRequestTitle';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
-import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { t } from '@/text';
 import { REDACTED_PATH_TOKEN, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 
@@ -127,4 +127,19 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     }
     return { full: inSentences([title, ...facts, ...(withheld ? [t('voiceSurface.approvalDetailsOnScreen')] : [])]),
         short: saysWhat ? inSentences([title]) : null };
+}
+
+/** The short question of an open request by its id. Null when it may not be said in full. */
+export async function readShortApprovalQuestion(artifactId: string, serverId: string, prefs: VoiceSettings['privacy']): Promise<string | null> {
+    try {
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            return (await readSpokenApprovalQuestion({ artifactId, account, input: null, prefs })).short;
+        } finally {
+            account.dispose();
+        }
+    } catch {
+        // The answer to the request does not depend on its name.
+        return null;
+    }
 }

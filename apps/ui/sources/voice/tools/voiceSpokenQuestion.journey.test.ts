@@ -413,8 +413,10 @@ describe('What Voice asks aloud before it does something', () => {
         call.personSpeaks();
         const answered = await says(artifactId, decision);
         expect(answered, JSON.stringify(answered)).toMatchObject({ status: 'success' });
-        expect(answered.summary ?? '').not.toMatch(/Yes or no/);
-        expect(call.requests()).toMatchObject([{ id: artifactId, status: decision === 'reject' ? 'rejected' : 'canceled' }]);
+        // It names what it left, so a misheard no is noticed.
+        const status = decision === 'reject' ? 'rejected' : 'canceled';
+        expect(answered.summary).toBe(`${t(`approvals.status.${status}`)}: ${asked.summary.split('. ')[0]}.`);
+        expect(call.requests()).toMatchObject([{ id: artifactId, status }]);
         expect(call.saved()).toBe(0);
         await vi.waitFor(() => expect(call.waiting()).toEqual([]));
     });
@@ -568,6 +570,16 @@ describe('What Voice asks aloud before it does something', () => {
             call.personSpeaks();
             expect(await says(idOf(asked))).toMatchObject({ status: 'success' });
             expect(git_('status', '--porcelain')).toBe('');
+        });
+
+        it.each([true, false])('names the request a no took back, also one that only a tap may approve (yes by voice: %s)', async canApproveRequests => {
+            await begin(shares, SESSION);
+            storage.setState(state => ({ ...state, settings: { ...state.settings, voice: { ...state.settings.voice, canApproveRequests } } }));
+            const asked = await asks('scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] });
+            const answered = await says(idOf(asked), 'cancel');
+            expect(call.requests(), JSON.stringify(answered)).toMatchObject([{ status: 'canceled' }]);
+            for (const fact of [`${t('approvals.status.canceled')}: `, '1 file']) expect(answered.summary).toContain(fact);
+            expect(answered.summary).not.toContain('login.txt');
         });
 
         it('says that no Session is chosen when there is none', async () => {
