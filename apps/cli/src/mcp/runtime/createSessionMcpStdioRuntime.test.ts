@@ -18,6 +18,7 @@ describe('Session native filesystem pipe', () => {
       const selectedMaterials = [{ relativePath: 'provider.json', contentBase64: 'e30=' }];
       let released = false;
       const unbind = runtime.bindExec(createStableRunnerPluginExecService({ signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => { throw new Error('No executable resolution'); },
         agentCli: { checkReadiness: async () => ({ launchable: [] }) },
         resolveSystemTool: async () => { throw new Error('No system-tool resolution'); },
         authorizeLaunch: async () => { throw new Error('No ordinary Exec launch'); },

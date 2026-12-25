@@ -43,7 +43,7 @@ describe('W8-LOCAL-7: daemon developmentRoots parallel candidate attach and remo
       releaseRemoveBarrier = resolve;
     });
 
-    let onCollectionChange: (() => void) | null = null;
+    const collectionObserver: { onChange?: () => void } = {};
 
     const owner = createDaemonPluginDevelopmentRootsOwner({
       happyHomeDir,
@@ -53,7 +53,7 @@ describe('W8-LOCAL-7: daemon developmentRoots parallel candidate attach and remo
         occurrenceId: `occ-${request.projectRoot.split('/').pop()}`,
       }),
       startCollectionObserver: async (_rootPath, onChange) => {
-        onCollectionChange = onChange;
+        collectionObserver.onChange = onChange;
         return { stop() {} };
       },
       startSourceObserver: async (rootPath, onObservation) => {
@@ -108,8 +108,9 @@ describe('W8-LOCAL-7: daemon developmentRoots parallel candidate attach and remo
 
       // Remove all 4 candidate directories and trigger collection reconciliation.
       await Promise.all(candidatePaths.map((dir) => rm(dir, { recursive: true, force: true })));
-      onCollectionChange?.();
-      // Wait for async reconcileCollection triggered by onCollectionChange to finish.
+      if (!collectionObserver.onChange) throw new Error('Expected the collection observer to start');
+      collectionObserver.onChange();
+      // Wait for collection reconciliation to finish.
       await vi.waitFor(() => {
         expect(owner.readStatus().plugins).toHaveLength(0);
       });

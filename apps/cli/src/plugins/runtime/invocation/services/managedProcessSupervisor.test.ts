@@ -981,6 +981,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
             id: 'project-no-launch', startupTimeoutMs: 30_000,
             watchdog: { intervalMs: 5_000, missedIntervals: 2 },
             mode: { kind: 'managedSpawn', endpointNone: true as const },
+            launch: { executable: { kind: 'systemTool', id: 'fixture.server' } },
         }).catch((error: unknown) => error);
         expect(projectActionFailureCauseV1(failure)).toMatchObject({
             errorCode: 'plugin_managed_service_unavailable', nativeErrorReason: 'project_launch_authorization_unavailable',
@@ -1912,7 +1913,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
             };
         });
         const requests: Array<{ path: string; authorization: string | null }> = [];
-        const fetch = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const fetch = vi.fn(async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
             requests.push({
                 path: new URL(String(input)).pathname,
                 authorization: new Headers(init?.headers).get('authorization'),
@@ -3281,7 +3282,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
 
     it('bounds an unresponsive HTTP probe by the requested startup deadline', async () => {
         const exec = createExec();
-        const fetch = vi.fn(async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => await new Promise<Response>((_resolve, reject) => {
+        const fetch = vi.fn(async (_input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => await new Promise<Response>((_resolve, reject) => {
             init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
         }));
         const host = createManagedServiceProcessSupervisorHost({
