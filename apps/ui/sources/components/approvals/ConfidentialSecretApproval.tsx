@@ -184,6 +184,8 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     // status/bodyVersion. Normal executing/executed receipts cannot cancel Remember.
     const [reviewed] = React.useState(() => props.approval);
     const command = isActionInputs(reviewed) ? reviewed.commandDelivery : undefined;
+    const commandConsequence = command ? t(command.sharedComputerUser
+        ? 'approvals.confidential.commandConsequenceSharedComputer' : 'approvals.confidential.commandConsequence') : undefined;
     const inputs: readonly ConfidentialActionInput[] = isActionInputs(reviewed) ? reviewed.inputs
         : [{ path: FILL_INPUT_PATH, label: t('secrets.fields.value') }];
     const [prepared, setPrepared] = React.useState<Readonly<{ account: Account; mode: 'plain' | 'e2ee' }> | null>(null);
@@ -379,7 +381,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         return message ? <Item title={message} mode="info" showChevron={false} testID={`approvals.secret-remembered${suffix(index)}`} /> : null;
     };
     const entryAction = { testID: 'approvals.secret-continue', label: approveTitle, busy,
-        accessibilityHint: command ? t('approvals.confidential.commandConsequence') : undefined,
+        accessibilityHint: commandConsequence,
         disabled: disabled || !prepared || !ready, onPress: continueFill };
     const decisions = <ApprovalDecisionBar layout={props.tray ? 'inline' : 'stacked'} size={props.tray ? 'small' : undefined}
             busy={busy || props.isDeciding || retrying} quiet={blocked}
@@ -401,7 +403,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         const showEntry = busy || (props.isOpen && !started.current && !blocked);
         // What sending allows stands beside Send: typing and Send privately are the decision.
         const consequence = showEntry ? <Text variant="meta" testID="approvals.secret-command-consequence"
-            style={styles.commandConsequence}>{t('approvals.confidential.commandConsequence')}</Text> : null;
+            style={styles.commandConsequence}>{commandConsequence}</Text> : null;
         // One left edge: the page's rows hold the choice and the consequence, the tray's body holds the rows.
         const onRowEdge = (content: React.ReactNode) => props.tray || !content ? content
             : <SectionContentRow showDivider={false} continuesRow>{content}</SectionContentRow>;

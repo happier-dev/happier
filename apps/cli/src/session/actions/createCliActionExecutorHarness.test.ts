@@ -316,7 +316,7 @@ it.each(['answer', 'target_exit', 'withdrawal_failure', 'withdrawal_conflict', '
   }, {
     isApprovalExecutionOriginCurrent: async () => true,
     resolveSessionSecretRequestTarget: createSessionSecretRequestTargetResolver({
-      trackedSessions: new Map([[tracked.trackingKey, tracked]]), cleanup, machineId: () => machineId, isQuiescing: () => false,
+      trackedSessions: new Map([[tracked.trackingKey, tracked]]), cleanup, machineId: () => machineId, daemonAccountId: 'account', isQuiescing: () => false,
       registerTranscriptSecrets: async () => { transcriptRegistrations++; },
     }),
     confidentialActionInputs: createConfidentialActionInputsExecutor({ expectedScopeKey: 'scope',

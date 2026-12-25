@@ -102,7 +102,7 @@ let sessionInventory: ReturnType<typeof createPlainSessionCurrentProjectionRecor
 const presentMachine = (active: boolean) => createAnsweredMachineFixture({ storageMode: 'plain', active, activeAt: active ? Date.now() : 1 });
 
 /** An Agent's Session command secret, waiting for its answer. */
-function applyCommandSecretRequest(input: Readonly<{ machineId?: string | null; serverIdentityId?: string }> = {}) {
+function applyCommandSecretRequest(input: Readonly<{ machineId?: string | null; serverIdentityId?: string; sharedComputerUser?: true }> = {}) {
     const serverId = resolveServerProfileScopeIdForIdentifier(connection!.home.id);
     const actionId = SECRET_REQUEST_ACTION_ID_V1;
     const machineId = input.machineId === undefined ? 'machine-1' : input.machineId;
@@ -110,7 +110,8 @@ function applyCommandSecretRequest(input: Readonly<{ machineId?: string | null; 
     const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
         createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
         actionId, summary: 'Provide the deployment token', actionArgs,
-        preview: { actionId, actionArgs, confidentialInputs: { kind: 'action_inputs', paths: ['value'] } },
+        preview: { actionId, actionArgs, confidentialInputs: { kind: 'action_inputs', paths: ['value'] },
+            ...(input.sharedComputerUser ? { sharedComputerUser: true } : {}) },
         executionOriginV1: { v: 1, authority: 'present_user', surface: 'agent', caller: { kind: 'host' },
             serverId, serverIdentityId: input.serverIdentityId ?? 'srv_confidential-home', sessionId: 'session-1', ...(machineId ? { machineId } : {}),
             target: { kind: 'session', sessionId: 'session-1' }, actionId, requestId: 'approval-command-secret' } });
@@ -1292,6 +1293,21 @@ describe('confidential approval human continuation', () => {
         expect(consequence[0]?.props.children).toBe('approvals.confidential.commandConsequence');
         expect(send()?.accessibilityHint).toContain('approvals.confidential.commandConsequence');
         expect(send()?.disabled).toBe(false);
+        expect(deliveries).toEqual([]);
+    });
+
+    it.each([true, undefined] as const)('tells only a guest on a shared computer user who else can read the secret, before they send it (guest: %s)', async sharedComputerUser => {
+        const request = applyCommandSecretRequest({ sharedComputerUser });
+        const { screen } = await renderSecretTray(request);
+        await settleTray(screen);
+        const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+        const page = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={request.serverId} />);
+        await vi.waitFor(() => expect(page.findByTestId('approvals.secret-value')).toBeTruthy());
+        const expected = sharedComputerUser ? 'approvals.confidential.commandConsequenceSharedComputer' : 'approvals.confidential.commandConsequence';
+        for (const shown of [screen, page]) {
+            expect(shown.findByTestId('approvals.secret-command-consequence')?.props.children).toBe(expected);
+            expect(shown.findByTestId('approvals.secret-continue')?.props.accessibilityHint).toBe(expected);
+        }
         expect(deliveries).toEqual([]);
     });
 

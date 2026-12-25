@@ -86,6 +86,8 @@ When an agent requests a secret for commands in its Session, open the request in
 
 A Workflow can use the **Request a secret** Action for its bound Session. Provide the purpose and variable name in the step. The person answering the approval supplies the value privately. If the Session ends first, the Workflow stops waiting with `target_unavailable` and the request closes.
 
+On a Machine somebody shared with you, only you can answer a request from your own Session. If your agent runs there as the Machine's own user, the request says before you send that people with access to that Machine can read the secret too.
+
 A successful request gives the agent a private file locator and the variable name. Happier removes the file at normal Session end or archive. If Happier restarts on that Machine in between, the request stays open and you can still answer it, but a file delivered before the restart isn't removed automatically. To answer an existing request in a terminal on the target Machine, run `happier actions invoke approval.request.decide --artifact-id <approval-id> --decision approve`. Happier can prompt without echoing the value. Remote and non-interactive CLI invocations give you the app approval route.
 
 ### Work attention, Settle, and Snooze

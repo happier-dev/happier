@@ -205,7 +205,7 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID
                     let transcriptProtected = false;
                     const resolve = createSessionSecretRequestTargetResolver({
                         trackedSessions: new Map([[tracked.trackingKey, tracked]]), cleanup, isQuiescing: () => false,
-                        machineId: () => requester.requester.machineId,
+                        machineId: () => requester.requester.machineId, daemonAccountId: 'custodian',
                         prepareNativeOperation: input => prepareRequesterNativeOperation(input, {
                             machine: { read: () => snapshot, managedHappierBinaryPath: binary, memberManagedHappierBinaryPath: binary },
                             homeServerIdentityId: requester.homeServerIdentityId, machineId: requester.requester.machineId, installationId,

@@ -362,7 +362,7 @@ function admitHostedCommandSecret(harness: Awaited<ReturnType<typeof createHarne
   record.commandSecretCustody = { kind: 'local', accountId, stateRoot: testHome };
   const resolveTarget = createSessionSecretRequestTargetResolver({
     trackedSessions: harness.tracked, cleanup: harness.spawnResourceCleanupByKey,
-    machineId: () => 'hosted-command-secret-machine', isQuiescing: () => false,
+    machineId: () => 'hosted-command-secret-machine', daemonAccountId: accountId, isQuiescing: () => false,
     registerTranscriptSecrets: async () => {},
   });
   const target = resolveTarget({ accountId, sessionId: record.happySessionId! });

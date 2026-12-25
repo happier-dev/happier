@@ -47,7 +47,8 @@ export type ConfidentialActionInput = Readonly<{ path: string; label: string }>;
 export type ConfidentialActionInputsApproval = Readonly<{
     kind: 'action_inputs'; actionId: string; requestId: string; request: Record<string, unknown>;
     machineId: string | null; expectedServerIdentityId: string | null; inputs: readonly ConfidentialActionInput[];
-    commandDelivery?: Readonly<{ purpose: string; variable: string }>;
+    /** `sharedComputerUser`: the daemon says other people on the Session's Machine can read the file too. */
+    commandDelivery?: Readonly<{ purpose: string; variable: string; sharedComputerUser?: true }>;
 }>;
 
 /** Words a field name spells as letters ("apiToken" reads "API token"). */
@@ -79,7 +80,8 @@ export function readConfidentialActionInputsApproval(approval: ApprovalRequest):
     return { kind: 'action_inputs', actionId: approval.actionId, requestId: approval.executionOriginV1.requestId,
         request: args as Record<string, unknown>, machineId: approval.executionOriginV1.machineId ?? null,
         expectedServerIdentityId: approval.executionOriginV1.serverIdentityId ?? null,
-        ...(command?.success ? { commandDelivery: { purpose: command.data.purpose, variable: command.data.delivery.variable } } : {}),
+        ...(command?.success ? { commandDelivery: { purpose: command.data.purpose, variable: command.data.delivery.variable,
+            ...(Reflect.get(approval.preview, 'sharedComputerUser') === true ? { sharedComputerUser: true as const } : {}) } } : {}),
         inputs: review.data.paths.map(path => ({ path, label: readDeclaredInputTitle(approval.actionId, path) ?? humanizeInputPath(path) })) };
 }
 

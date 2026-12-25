@@ -28,7 +28,7 @@ describe('Session command secret custody', () => {
       const published: Array<{ sessionId: string; message: string }> = [];
       const resolve = createSessionSecretRequestTargetResolver({
         trackedSessions: new Map([[tracked.trackingKey, tracked], [other.trackingKey, other]]),
-        cleanup, machineId: () => 'target-machine', isQuiescing: () => false,
+        cleanup, machineId: () => 'target-machine', daemonAccountId: 'member', isQuiescing: () => false,
         registerTranscriptSecrets: async ({ values }) => { registered.push(...values); } });
       let approval: ApprovalRequest | null = null;
       const executor = createActionExecutor({
@@ -110,7 +110,7 @@ describe('Session command secret custody', () => {
       const protectedValues: string[] = [];
       let transcriptAvailable = false;
       const resolve = createSessionSecretRequestTargetResolver({ trackedSessions, cleanup, machineId: () => 'target-machine',
-        isQuiescing: () => false, registerTranscriptSecrets: async input => {
+        daemonAccountId: 'member', isQuiescing: () => false, registerTranscriptSecrets: async input => {
           if (!transcriptAvailable) throw new Error('test boundary unavailable');
           expect(input.sessionId).toBe('live-session');
           protectedValues.push(...input.values);

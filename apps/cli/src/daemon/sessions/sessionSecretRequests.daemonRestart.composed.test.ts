@@ -1,13 +1,29 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { createActionExecutor, type ApprovalRequest } from '@happier-dev/protocol';
+import { AccountSettingsSchema, createActionExecutor, type ApprovalRequest } from '@happier-dev/protocol';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import type { PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
+import { formatSavedSecretCatalogFingerprintV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+
+import { getRandomBytes } from '@/api/encryption';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
+  type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createInvocationSavedSecretOperationContextV1,
+  type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 import { deriveAgentIsolationMemberIdentity } from '../agentIsolation/provisioning';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
@@ -57,9 +73,13 @@ async function withLiveSession(facts: Pick<TrackedSession, 'commandSecretCustody
 }
 
 /** One daemon's secret owner and the Actions its Agents call. The Home's stored asks outlive the daemon. */
-function createDaemon(sessions: Map<SessionTrackingKey, TrackedSession>, asks: Map<string, ApprovalRequest>, accountMode: 'plain' | 'e2ee') {
+function createDaemon(sessions: Map<SessionTrackingKey, TrackedSession>, asks: Map<string, ApprovalRequest>, accountMode: 'plain' | 'e2ee',
+  requesterId = 'person') {
   const cleanup: SpawnResourceCleanupByKey = new Map();
-  const context = { serverId: 'home', serverIdentityId: 'srv_home', defaultSessionMachineId: machineId, runtimeAccountId: 'person' };
+  const context = { serverId: 'home', serverIdentityId: 'srv_home', defaultSessionMachineId: machineId, runtimeAccountId: requesterId };
+  const readPersonInputs = createConfidentialActionInputsExecutor({ expectedScopeKey: 'scope', expectedAccountId: 'person',
+    serverId: 'home', machineId, readAccountMode: async () => accountMode });
+  let answeringAs: SavedSecretOperationContextV1 | undefined;
   const executor = createActionExecutor({
     approvalsCreate: async ({ request }) => {
       const artifactId = `ask-${asks.size + 1}`;
@@ -76,12 +96,20 @@ function createDaemon(sessions: Map<SessionTrackingKey, TrackedSession>, asks: M
     sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId: localId ?? 'outcome' }),
     isApprovalExecutionOriginCurrent: async () => true,
     resolveSessionSecretRequestTarget: createSessionSecretRequestTargetResolver({ trackedSessions: sessions, cleanup,
-      machineId: () => machineId, isQuiescing: () => false, registerTranscriptSecrets: async () => {} }),
-    confidentialActionInputs: createConfidentialActionInputsExecutor({ expectedScopeKey: 'scope', expectedAccountId: 'person',
-      serverId: 'home', machineId, readAccountMode: async () => accountMode }),
+      machineId: () => machineId, daemonAccountId: 'person', isQuiescing: () => false, registerTranscriptSecrets: async () => {} }),
+    confidentialActionInputs: args => readPersonInputs(args, answeringAs),
   });
   const input = { purpose: 'Deploy', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
+  const send = async (artifactId: string, requestId: string, choice: PrivateSecretChoiceV1,
+    by: Readonly<{ accountId: string; mode: 'plain' | 'e2ee'; signIn?: SavedSecretOperationContextV1 }>) => {
+    answeringAs = by.signIn;
+    return await executor.continueConfidentialApprovalRequest({ v: 1, kind: 'action_inputs',
+      actionId: SECRET_REQUEST_ACTION_ID_V1, artifactId, requestId, request: input, serverId: 'home', machineId,
+      accountEncryptionMode: by.mode, choices: [{ path: 'value', choice }],
+    }, { ...context, runtimeAccountId: by.accountId, surface: 'rpc', authority: 'present_user' });
+  };
   return {
+    send,
     /** The Agent uses Happier's tool. */
     async ask(requestId: string): Promise<string> {
       const asked = await executor.execute(SECRET_REQUEST_ACTION_ID_V1, input, { ...context, surface: 'agent',
@@ -92,10 +120,7 @@ function createDaemon(sessions: Map<SessionTrackingKey, TrackedSession>, asks: M
     },
     /** The person types the secret. */
     async answer(artifactId: string, requestId: string, value: string): Promise<string> {
-      const answered = await executor.continueConfidentialApprovalRequest({ v: 1, kind: 'action_inputs',
-        actionId: SECRET_REQUEST_ACTION_ID_V1, artifactId, requestId, request: input, serverId: 'home', machineId,
-        accountEncryptionMode: accountMode, choices: [{ path: 'value', choice: { kind: 'once', value } }],
-      }, { ...context, surface: 'rpc', authority: 'present_user' });
+      const answered = await send(artifactId, requestId, { kind: 'once', value }, { accountId: 'person', mode: accountMode });
       expect(answered).toMatchObject({ ok: true, result: { kind: 'delivered', variable: 'API_TOKEN' } });
       const locator = answered.ok ? (answered.result as { locator: string }).locator : '';
       return await readFile(locator, 'utf8');
@@ -129,7 +154,7 @@ it("keeps a guest's secret with their own user on this computer after its daemon
     // Running as the guest's own user is the OS boundary; what reaches it is what this test reads.
     const prepareNativeOperation = vi.fn(async () => { throw new Error('No other user in this test'); });
     const resolve = createSessionSecretRequestTargetResolver({ trackedSessions: await restart(), cleanup: new Map(),
-      machineId: () => machineId, isQuiescing: () => false, prepareNativeOperation, registerTranscriptSecrets: async () => {} });
+      machineId: () => machineId, daemonAccountId: 'person', isQuiescing: () => false, prepareNativeOperation, registerTranscriptSecrets: async () => {} });
     expect(resolve({ sessionId, accountId: 'person' })).toBeNull();
     const target = resolve({ sessionId, accountId: 'guest' });
     expect(target).not.toBeNull();
@@ -138,12 +163,106 @@ it("keeps a guest's secret with their own user on this computer after its daemon
   });
 }, 30_000);
 
-it('still refuses a secret for a guest whose Session runs as the user of this computer', async () => {
+const resourceId = 'deploy-key';
+const savedRef = formatSharedSavedSecretRefV1(resourceId);
+const tokenOf = (accountId: string) => `test.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+
+/** One person's sign-in and the secret they saved, under the same id as the other person's. */
+async function savedSecretOf(accountId: string, mode: 'plain' | 'e2ee', value: string) {
+  const token = tokenOf(accountId);
+  const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(accountId.length) };
+  const credentials = { token, encryption: mode === 'e2ee' ? material : null };
+  const content = { v: 1 as const, name: 'Deploy key', kind: 'password' as const, value };
+  const { dataKey, dataEncryptionKey } = await createResourceDataKey({ credentials, mode, suite: 'legacy', purpose: 'saved-secret' });
+  const row = { resourceId, encryptionMode: mode,
+    entry: { ref: savedRef, source: 'shared_resource', relationship: 'owner', name: content.name, kind: content.kind, ownerAccountId: accountId,
+      revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+    storedContent: dataKey ? sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', content, resourceDataKey: dataKey, randomBytes: getRandomBytes })
+      : sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }),
+    recipientEnvelope: dataEncryptionKey ? { encryptedDataKey: dataEncryptionKey, recipientContentPublicKeyFingerprint:
+      createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint } : null };
+  const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+    loadedAtMs: 1, settingsVersion: 1, settingsSecretsReadKeys: [], settings: AccountSettingsSchema.parse({}) };
+  return { mode, credentials, snapshot, row };
+}
+type SavedSecretOwner = Awaited<ReturnType<typeof savedSecretOf>>;
+
+/** The Home answers each sign-in with that Account's own encryption mode and saved secrets. */
+async function withHome(people: readonly SavedSecretOwner[], run: (url: string) => Promise<void>): Promise<void> {
+  const server = createServer((request, response) => {
+    const person = people.find(({ credentials }) => request.headers.authorization === `Bearer ${credentials.token}`);
+    const body = person && request.url?.startsWith('/v1/account/encryption/currentness')
+      ? { mode: person.mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
+      : person && request.url?.startsWith(SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1) ? { resources: [person.row] } : null;
+    response.writeHead(body ? 200 : 404, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(body ?? {}));
+  });
+  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  try { await run(`http://127.0.0.1:${(server.address() as AddressInfo).port}`); }
+  finally { await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }); }
+}
+
+const savedChoice = () => ({ kind: 'saved' as const, ref: savedRef, revision: 1,
+  fingerprint: formatSavedSecretCatalogFingerprintV1({ ref: savedRef, source: 'shared_resource', revision: 1 })! });
+
+it.each([['plain', 'e2ee'], ['e2ee', 'plain']] as const)(
+  "gives a %s guest whose Session runs as this computer's user their own secret, also after its daemon restarted (owner %s)", async (guestMode, ownerMode) => {
   const custody = projectSessionCommandSecretCustody({ accountId: 'guest', daemonAccountId: 'person' });
-  await withLiveSession({ commandSecretCustody: custody }, async ({ restart }) => {
-    const resolve = createSessionSecretRequestTargetResolver({ trackedSessions: await restart(), cleanup: new Map(),
-      machineId: () => machineId, isQuiescing: () => false });
-    expect(resolve({ sessionId, accountId: 'guest' })).toBeNull();
-    expect(resolve({ sessionId, accountId: 'person' })).toBeNull();
+  await withLiveSession({ commandSecretCustody: custody }, async ({ sessions, restart }) => {
+    const owner = await savedSecretOf('person', ownerMode, 'owner-saved');
+    const guest = await savedSecretOf('guest', guestMode, 'guest-saved');
+    await withHome([owner, guest], async serverHttpBaseUrl => {
+      setActiveAccountSettingsSnapshot(owner.snapshot);
+      try {
+        const signIn = createInvocationSavedSecretOperationContextV1({ credentials: guest.credentials, snapshot: guest.snapshot, serverHttpBaseUrl,
+          machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'person' }, isCurrent: async () => true });
+        const asGuest = { accountId: 'guest', mode: guestMode, signIn };
+        const asks = new Map<string, ApprovalRequest>();
+        const received = async (answer: Awaited<ReturnType<ReturnType<typeof createDaemon>['send']>>) => {
+          expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, result: { kind: 'delivered', variable: 'API_TOKEN' } });
+          const { locator } = (answer as { result: { locator: string } }).result;
+          expect((await stat(locator)).mode & 0o777).toBe(0o600);
+          return await readFile(locator, 'utf8');
+        };
+
+        const before = createDaemon(sessions, asks, ownerMode, 'guest');
+        const first = await before.ask('first');
+        // The App tells this guest who else can read the file, before they type.
+        expect(asks.get(first)).toMatchObject({ preview: { sharedComputerUser: true } });
+        expect(await received(await before.send(first, 'first', { kind: 'once', value: 'typed' }, asGuest))).toBe('typed');
+        const waiting = await before.ask('waiting');
+
+        const after = createDaemon(await restart(), asks, ownerMode, 'guest');
+        // Nobody else answers it, the computer's owner included.
+        for (const other of [{ accountId: 'person', mode: ownerMode }, { accountId: 'second-guest', mode: guestMode }]) {
+          expect(await after.send(waiting, 'waiting', savedChoice(), other)).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+          expect(asks.get(waiting)?.status).toBe('open');
+        }
+        expect(await received(await after.send(waiting, 'waiting', savedChoice(), asGuest))).toBe('guest-saved');
+        // Without the guest's own sign-in nothing falls back to the owner's saved secret or encryption mode.
+        for (const mode of [guestMode, ownerMode]) {
+          const asked = await after.ask(`no-sign-in-${mode}`);
+          expect(await after.send(asked, `no-sign-in-${mode}`, savedChoice(), { accountId: 'guest', mode }))
+            .toMatchObject({ ok: false, errorCode: 'saved_secret_forbidden' });
+        }
+      } finally { resetActiveAccountSettingsSnapshotForTests(); }
+    });
   });
 }, 30_000);
+
+it('names no other reader where the person who owns this computer is asked', async () => {
+  await withLiveSession({ commandSecretCustody: projectSessionCommandSecretCustody({ accountId: 'person', daemonAccountId: 'person' }) },
+    async ({ sessions }) => {
+      const asks = new Map<string, ApprovalRequest>();
+      const asked = await createDaemon(sessions, asks, 'plain').ask('own');
+      expect(asks.get(asked)?.preview).not.toHaveProperty('sharedComputerUser');
+    });
+}, 30_000);
+
+it('refuses a guest whose Agent runs as another user of this computer, who could not read the file', () => {
+  const requesterIdentity = { kind: 'isolated' as const, separationRequired: true, homeServerIdentityId: 'srv_home',
+    requester: { serverId: 'home', accountId: 'guest', machineId, installationId: 'installation' } };
+  expect(projectSessionCommandSecretCustody({ accountId: 'guest', daemonAccountId: 'person',
+    native: { kind: 'sharedAgent', requesterIdentity, snapshot: undefined,
+      identity: { agentUid: 2_002, agentGid: 2_002, home: '/home/happier-agent' } } })).toBeUndefined();
+});

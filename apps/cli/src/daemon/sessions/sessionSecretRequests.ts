@@ -31,7 +31,10 @@ type StoredMemberCustody = Extract<StoredSessionCommandSecretCustody, { kind: 'm
 export type SessionCommandSecretCustody = Exclude<StoredSessionCommandSecretCustody, StoredMemberCustody>
   | StoredMemberCustody & Readonly<{ native?: MemberIdentity }>;
 
-/** Projects the admitted OS placement. Unknown custody and shared-user placements cannot serve a secret. */
+/**
+ * Projects the admitted OS placement. A guest whose Agent runs as the daemon's own user is served like the owner;
+ * the separate Agent user can't read a file of this daemon, so it isn't served.
+ */
 export function projectSessionCommandSecretCustody(input: Readonly<{
   accountId: string | null | undefined;
   daemonAccountId: string | null | undefined;
@@ -44,7 +47,7 @@ export function projectSessionCommandSecretCustody(input: Readonly<{
     && isCanonicalAbsolutePathInsideRoot(native.identity.home, nativeStateRoot)) {
     return { kind: 'member', accountId, stateRoot: nativeStateRoot, requesterIdentity: native.requesterIdentity, native };
   }
-  if (!native && accountId === input.daemonAccountId) {
+  if (!native && input.daemonAccountId) {
     return { kind: 'local', accountId, stateRoot: join(configuration.activeServerDir, 'session-command-secrets') };
   }
   return undefined;
@@ -94,6 +97,7 @@ export function createSessionSecretRequestTargetResolver(input: Readonly<{
   trackedSessions: ReadonlyTrackedSessionMap;
   cleanup: SpawnResourceCleanupByKey;
   machineId(): string | null;
+  daemonAccountId: string | null;
   isQuiescing(): boolean;
   prepareNativeOperation?: PrepareNativeOperation;
   registerTranscriptSecrets?: typeof registerLocalSessionTranscriptSecrets;
@@ -112,7 +116,9 @@ export function createSessionSecretRequestTargetResolver(input: Readonly<{
       && !tracked.spawnStartupReadinessFailure && !tracked.reportMarkerCustody?.retiring
       && tracked.commandSecretCustody === custody && isCurrentTrackedSession(input.trackedSessions, tracked);
     if (!isCurrent()) return null;
-    return { machineId, instanceKey: tracked.trackingKey, async onUnavailable({ artifactId, request }, notify) {
+    return { machineId, instanceKey: tracked.trackingKey,
+      ...(custody.kind === 'local' && accountId !== input.daemonAccountId ? { sharedComputerUser: true as const } : {}),
+      async onUnavailable({ artifactId, request }, notify) {
       if (!isCurrent()) {
         await notify();
         return false;

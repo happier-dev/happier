@@ -2729,6 +2729,7 @@ export const de: TranslationStructure = {
       savedSecret: "Gespeichertes Geheimnis",
       commandVariable: "Variable für Session-Befehle",
       commandConsequence: "Der Agent kann dieses Geheimnis bis zum Ende der Session in Session-Befehlen lesen.",
+      commandConsequenceSharedComputer: "Der Agent kann dieses Geheimnis bis zum Ende der Session in Session-Befehlen lesen. Personen mit Zugriff auf die Maschine der Session können es ebenfalls lesen.",
       sendPrivately: "Privat senden",
       requestSent: "Geheimnis an die Session gesendet",
       noSavedChoices: "Keine gespeicherten Geheimnisse verfügbar. Du kannst das Geheimnis einmal eingeben.",

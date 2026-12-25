@@ -2231,6 +2231,8 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Readonly<{
     machineId: string;
     instanceKey: string;
+    /** The Agent runs as the computer's own user for somebody else, so other people there can read the file. */
+    sharedComputerUser?: true;
     /** The exact Session lifetime retires the admitted Ask even while it awaits an answer. */
     onUnavailable(approval: Readonly<{ artifactId: string; request: StoredApprovalRequestV2 }>, notify: () => Promise<void>): Promise<boolean>;
     deliver(input: Readonly<{ variable: string; value: string; signal?: AbortSignal }>): Promise<ActionExecuteResult>;

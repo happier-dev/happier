@@ -4175,7 +4175,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? { ...ctx, approvalOrigin: { ...ctx.approvalOrigin, toolInput: valueFreeInput } } : ctx;
       const created = await createActionApprovalRequest({ actionId, input: valueFreeInput, actionArgs: valueFreeInput,
         preview: { actionId, actionArgs: valueFreeInput, confidentialInputs: { kind: 'action_inputs', paths },
-          ...(sessionSecretTarget ? { sessionSecretRequestInstance: sessionSecretTarget.instanceKey } : {}) },
+          ...(sessionSecretTarget ? { sessionSecretRequestInstance: sessionSecretTarget.instanceKey } : {}),
+          ...(sessionSecretTarget?.sharedComputerUser ? { sharedComputerUser: true } : {}) },
         context: promptContext, approval: { flow: 'deferred', result: 'required' }, hostChild: hostInternal,
         deciderRequirement: readActionApprovalDeciderRequirement(spec, admittedInput, creatorDeciderRequirement),
         onEffectDispatch: options?.onEffectDispatch,

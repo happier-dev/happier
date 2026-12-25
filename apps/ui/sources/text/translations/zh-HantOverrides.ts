@@ -2325,6 +2325,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       savedSecret: "已儲存的密鑰",
       commandVariable: "工作階段命令變數",
       commandConsequence: "在工作階段結束前，智能體可以在工作階段命令中讀取這個密鑰。",
+      commandConsequenceSharedComputer: "在工作階段結束前，智能體可以在工作階段命令中讀取這個密鑰。有權存取該工作階段所在機器的人也能讀取它。",
       sendPrivately: "私密傳送",
       requestSent: "密鑰已傳送到工作階段",
       noSavedChoices: "沒有可用的已儲存密鑰。你可以輸入一次密鑰。",

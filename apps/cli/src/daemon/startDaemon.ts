@@ -1417,7 +1417,7 @@ export async function startDaemon(
     const spawnResourceCleanupByKey: SpawnResourceCleanupByKey = new Map();
     resolveSessionSecretRequestTarget = createSessionSecretRequestTargetResolver({
       trackedSessions: trackedSessionsByKey, cleanup: spawnResourceCleanupByKey, machineId: () => machineId,
-      isQuiescing: () => isDaemonQuiescing() || homeTransportCancellation.signal.aborted,
+      daemonAccountId: externalActionAccountId, isQuiescing: () => isDaemonQuiescing() || homeTransportCancellation.signal.aborted,
       prepareNativeOperation: args => {
         if (!apiMachineForSessions) throw new Error('Session command secret native execution unavailable');
         return apiMachineForSessions.prepareNativeOperation(args);
