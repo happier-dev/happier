@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import { expect, it } from 'vitest';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS, BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '../../../../../cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { resolveBundledAgentIdFromPluginId } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
 import { lightTheme } from '@/theme';
@@ -11,9 +12,9 @@ import { lightTheme } from '@/theme';
 it('every bundled first-party plugin declares a mark that resolves to packaged bytes or its declared Agent artwork', async () => {
   const missing: string[] = [];
   for (const locator of BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS) {
-    const ingestion = ingestPluginManifestV2(JSON.parse(readFileSync(
-      resolve(import.meta.dirname, '../../../../../cli', locator.manifestRelativePath), 'utf8',
-    )));
+    const ingestion = ingestPluginManifestV2(readIndexedBundledDeclarationManifest(
+      resolve(import.meta.dirname, '../../../../../cli', locator.manifestRelativePath),
+    ));
     if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
     const manifest = ingestion.manifest;
     if (manifest.brand) {
