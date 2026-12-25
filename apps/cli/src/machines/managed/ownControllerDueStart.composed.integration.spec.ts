@@ -62,7 +62,10 @@ import axios from '@/api/client/credentialAxios';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import { admitHeldWorkflowRunEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
+  sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { createWorkflowActionApprovalSigningInputV1, digestWorkflowActionApprovalInputV1,
+  WorkflowActionApprovalFactsV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
 import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -744,12 +747,12 @@ describe('own-controller cold Restricted enrollment', () => {
     const elsewhere = { machineId: placement.machineId, directory: tmpdir() };
     // Which signed step got this computer's admission.
     const admittedSteps: [string, boolean][] = [];
-    vi.spyOn(heldWorkflowAction, 'prepareEnrolledRunAction').mockImplementation(async (deps, actionId, input, context) =>
-      await prepareEnrolledRunAction({ ...deps, prepare: async prepared => {
+    vi.spyOn(heldWorkflowAction, 'prepareEnrolledRunAction').mockImplementation(async (deps, actionId, input, context, review) =>
+      await prepareEnrolledRunAction({ ...deps, prepare: async (prepared, options) => {
         if (prepared.externalActionExecutionAuthorization) admittedSteps.push([actionId, prepared.machineAdmission !== undefined]);
         else expect(prepared.machineAdmission).toBeUndefined();
-        return await deps.prepare(prepared);
-      } }, actionId, input, { ...context, workflowStartProject: elsewhere }));
+        return await deps.prepare(prepared, options);
+      } }, actionId, input, { ...context, workflowStartProject: elsewhere }, review));
     const admissionHere = { actorAccountId: account.id, custodianAccountId: account.id, machineId: placement.machineId,
       installationId: guestInstallation.installationId, role: 'manage' as const, encryptionMode: 'e2ee' as const };
     const runCommandHere = async (request: unknown, options?: { signal?: AbortSignal; rpcContext?: object; localActionContext?: object }) => {
@@ -1126,14 +1129,13 @@ describe('own-controller cold Restricted enrollment', () => {
     expect(await readRunRow()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
     await nothingLeftToRun(sleepingSession.id);
     expect(await runHere()).toBeNull();
-    // What the person chose for the Action holds here: Off and Ask run nothing, and neither does a start that says nothing about it.
+    // What the person chose for the Action holds here.
     type Choices = RestrictedWorkflowFirstStart['launchFacts']['actionChoices'];
     const choose = (choice: Record<string, unknown>): Choices => ({ ...deviceMaterial.launchFacts.actionChoices!, actions: { 'projects.sources.list': choice } });
     // The Home refuses a start with another start's key.
     const otherSeed = encodeBase64(new Uint8Array(32).fill(78));
     for (const [said, actionChoices, reason, seed] of [
       ['Off', choose({ enabled: false }), 'action_disabled', {}],
-      ['Ask', choose({ approvalRequiredSurfaces: ['cli', 'agent'] }), 'approvals_not_supported', {}],
       ['nothing', undefined, 'automation_rearm_required', {}],
       ['another key', deviceMaterial.launchFacts.actionChoices, 'automation_rearm_required', { actionKeySeed: otherSeed }],
     ] as const) {
@@ -1142,8 +1144,89 @@ describe('own-controller cold Restricted enrollment', () => {
         await coordinateHere(claim, { ...start, launchFacts: { ...start.launchFacts, actionChoices, ...seed } }) });
       expect(ended, `${said}: ${JSON.stringify(ended)}`).toMatchObject({ state: expect.stringMatching(/^(failed|interrupted)$/), reason });
     }
-    // A Code step needs nothing signed. The person's choice for commands holds for it, also beside an Action step.
     const [listSources, , , , runCommand] = definition.blocks;
+    const runWithActionReview = async () => await runInstalledRestrictedWorkflowFirstStart({ ...firstStart,
+      coordinate: async (claim, start) => {
+        const saved = { ...recipe.workflow.v, inlineDefinition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [{
+          id: 'list-twice', kind: 'loop', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [listSources],
+        }] }) };
+        const changed = { definition: saved, launchFacts: { ...start.launchFacts,
+          actionChoices: choose({ approvalRequiredSurfaces: ['cli', 'agent'] }) } };
+        return await coordinateHere({ ...claim, ...(claim.restrictedFirstStart
+          ? { restrictedFirstStart: { ...claim.restrictedFirstStart, ...changed } } : {}) }, { ...start, ...changed });
+      } });
+    const readActionQuestion = async () =>
+      await db.workflowRunInvocation.findFirstOrThrow({ where: { runId: placement.runId, lifecycle: 'waiting_for_review' } });
+    const appReview = createWorkflowRunActionOwner({ resolveAccountId: async () => account.id, storage: personStorage,
+      definitions: { get: async () => null }, resolveEncryption: async () => personEncryption,
+      signWorkflowActionApproval: async message => encodeBase64(await signAccountMlDsa65(message, signingSeed, randomBytes), 'base64url') });
+    const reviewRequest = (row: Awaited<ReturnType<typeof readActionQuestion>>, value: 'allow' | 'deny') => ({
+      actionId: 'workflow.run.invocations.complete_review' as const,
+      input: { runId: placement.runId, invocation: { recordId: row.id },
+        expectedContentRevision: String(row.contentRevision), mode: 'use_result' as const, value },
+      context: { surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'yolo' as const },
+    });
+    await startOver();
+    operations.length = 0;
+    let actionQuestionIndex = 0;
+    const expectActionQuestion = async () => {
+      actionQuestionIndex += 1;
+      const result = await runWithActionReview();
+      expect(result, `Action review ${actionQuestionIndex}: ${result?.state} ${result && 'reason' in result ? result.reason : ''}`)
+        .toMatchObject({ state: 'waiting_for_review' });
+    };
+    await expectActionQuestion();
+    expect(await readRunRow()).toMatchObject({ state: 'waiting_for_review' });
+    expect(operations).not.toContain('execution-authorization');
+    const firstQuestion = await readActionQuestion();
+    const otherStorage = createWorkflowRunStorageClient({ token: await auth.createToken(otherPerson.id, undefined,
+      { kind: 'account', authority: 'present_user', signIn: { origin: 'password', deviceLabel: 'Other person' } }), machineId: 'other-phone' });
+    await expect(otherStorage.execute({ operation: 'invocations.complete_review', runId: placement.runId,
+      invocationId: firstQuestion.id, invocationAttempt: String(firstQuestion.attempt), expectedContentRevision: String(firstQuestion.contentRevision),
+      accountCurrentness: deviceMaterial.runKeyCensus.ownerAccountCurrentness,
+      contentEnvelope: firstQuestion.contentEnvelope!, mode: 'use_result' })).rejects.toBeDefined();
+    const yes = reviewRequest(firstQuestion, 'allow');
+    await expect(appReview.execute({ ...yes, context: { ...yes.context, authority: 'account_automation' } })).rejects.toMatchObject({ code: 'run_access_denied' });
+    expect((await readActionQuestion()).contentRevision).toBe(firstQuestion.contentRevision);
+    await appReview.execute(yes);
+    await expectActionQuestion();
+    expect(operations.filter(operation => operation === 'execution-authorization')).toHaveLength(1);
+    const secondQuestion = await readActionQuestion();
+    expect(secondQuestion.id).not.toBe(firstQuestion.id);
+    expect(secondQuestion.parentRecordId).not.toBe(firstQuestion.parentRecordId);
+    await appReview.execute(reviewRequest(secondQuestion, 'deny'));
+    expect(await runWithActionReview()).toMatchObject({ state: 'failed', reason: 'approval_rejected' });
+    expect(operations.filter(operation => operation === 'execution-authorization')).toHaveLength(1);
+    for (const dispute of ['changed input', 'different Run key'] as const) {
+      await startOver();
+      operations.length = 0;
+      await expectActionQuestion();
+      const question = await readActionQuestion();
+      const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId: account.id, runId: placement.runId,
+        recordId: question.id, parentRecordId: question.parentRecordId, sequence: String(question.sequence),
+        memberOrdinal: String(question.memberOrdinal), attempt: String(question.attempt) };
+      const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'e2ee', runDataKey: heldStart.runDataKey,
+        binding, envelope: parseWorkflowStoredContentEnvelopeV1(question.contentEnvelope!) });
+      if (opened.kind !== 'available') throw new Error('Expected the Action question');
+      const facts = WorkflowActionApprovalFactsV1Schema.parse(opened.content.result);
+      const input = dispute === 'changed input' ? { different: true } : facts.input;
+      const revision = String(question.contentRevision);
+      const decision = 'allow' as const;
+      const signature = encodeBase64(await signAccountMlDsa65(createWorkflowActionApprovalSigningInputV1({
+        runId: placement.runId, recordId: question.id, actionId: facts.actionId,
+        inputDigest: digestWorkflowActionApprovalInputV1(input), revision, decision,
+      }), signingSeed, randomBytes), 'base64url');
+      const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'e2ee', runDataKey: dispute === 'different Run key' ? randomBytes(32) : heldStart.runDataKey, randomBytes, binding,
+        progress: { ...opened.content, result: { ...facts, input, answer: { decision, revision, signature } } },
+      }));
+      await personStorage.execute({ operation: 'invocations.complete_review', runId: placement.runId,
+        invocationId: question.id, invocationAttempt: String(question.attempt), expectedContentRevision: revision,
+        accountCurrentness: deviceMaterial.runKeyCensus.ownerAccountCurrentness, contentEnvelope, mode: 'use_result' });
+      expect(await runWithActionReview(), dispute).toMatchObject({ state: 'failed', reason: 'approval_rejected' });
+      expect(operations).not.toContain('execution-authorization');
+    }
+    // A Code step needs nothing signed. The person's choice for commands holds for it, also beside an Action step.
     // What a command leaves behind tells whether it ran, whatever its step says.
     const mark = join(projectDirectory, 'command-ran');
     const leavesMark = { ...runCommand, input: { command: { kind: 'literal' as const, value: ': > command-ran' } } };
@@ -1157,7 +1240,6 @@ describe('own-controller cold Restricted enrollment', () => {
       ['a ready-made command, no choice made', [leavesMark], {}, { state: 'succeeded' }],
       ['a ready-made command, commands allowed', [leavesMark], commandsAllowed, { state: 'succeeded' }],
       ['a ready-made command that fails', [{ ...runCommand, input: { command: { kind: 'literal', value: 'exit 3' } } }], commandsAllowed, { reason: 'command_failed' }],
-      ['a ready-made command, commands on Ask', [leavesMark], { actions: { 'machines.command.run': { approvalRequiredSurfaces: ['agent'] } } }, { reason: 'approvals_not_supported' }],
       ['commands Off', [listSources, script], { actions: { 'machines.command.run': { enabled: false } } }, { reason: 'action_disabled' }],
     ] as const) {
       await startOver();

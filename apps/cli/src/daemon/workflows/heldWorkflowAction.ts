@@ -1,5 +1,9 @@
 import { randomBytes } from 'node:crypto';
 
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createWorkflowActionApprovalSigningInputV1, digestWorkflowActionApprovalInputV1, WorkflowActionApprovalFactsV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+
 import type { ActionExecuteFailure, ActionExecutorContext, ActionPrepareResult } from '@happier-dev/protocol';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -14,6 +18,7 @@ import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 
+import type { WorkflowActionExecutor } from './coordinator';
 import { signAsThisComputer } from './heldWorkflowSessionStart';
 
 const failed = (errorCode: string, failureCause?: ActionExecuteFailure['failureCause']): ActionExecuteFailure => (
@@ -38,17 +43,52 @@ export async function prepareEnrolledRunAction(deps: Readonly<{
   /** Whether the definition this computer opened for the Run has this Action as the step with this name. */
   isAcceptedStep: (creationKey: string, actionId: ActionId) => boolean;
   /** The ordinary Action host, with the choices from the saved start. */
-  prepare: (context: ActionExecutorContext) => Promise<ActionPrepareResult>;
-}>, rawActionId: string, input: unknown, context: ActionExecutorContext): Promise<ActionPrepareResult | null> {
+  prepare: (...args: [context: ActionExecutorContext, options?: { resolveWorkflowApproval: true }]) => Promise<ActionPrepareResult>;
+}>, rawActionId: string, input: unknown, context: ActionExecutorContext,
+review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]): Promise<ActionPrepareResult | null> {
   const scope = readRestrictedMachineCredentialScope(deps.credentials.token);
   const actionId = ActionIdSchema.safeParse(rawActionId).data;
   if (!scope || !actionId) return null;
   const { actionKeySeed, actionChoices } = deps.credentials.heldWorkflowRun?.birth.launchFacts ?? {};
   if (!actionKeySeed || !actionChoices) return { kind: 'settled', result: failed('automation_rearm_required') };
-  // Off and a missing Action key end the step before it is recorded as started. A step that must ask ends when it runs,
-  // before it does anything: nobody can answer a question of this Run.
-  const chosen = await deps.prepare(context);
-  if (chosen.kind === 'settled') return chosen;
+  const pin = deps.credentials.heldWorkflowRun?.stepApprovalAccountMlDsa65Pk;
+  const question = review && pin ? WorkflowActionApprovalFactsV1Schema.safeParse({
+    actionId, input, actionRecordId: review.actionRecordId,
+  }).data : undefined;
+  let answer = question && review ? await review.read() : undefined;
+  if (!answer) {
+    const prepare = () => deps.prepare(context, question ? { resolveWorkflowApproval: true } : undefined);
+    const chosen = review ? await review.trackPreparation(prepare) : await prepare();
+    if (chosen.kind === 'settled') {
+      const cause = chosen.result.ok ? undefined : chosen.result.failureCause;
+      const reason = cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined;
+      if (!question || !review || chosen.result.ok || chosen.result.errorCode !== 'approvals_not_supported'
+        || (reason !== APPROVAL_NOT_SUPPORTED_REASONS_V1.requestCreationUnavailable
+          && reason !== APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired)) return chosen;
+      answer = await review.ask(question);
+    }
+  }
+  if (answer && question && pin) {
+    const facts = WorkflowActionApprovalFactsV1Schema.safeParse(answer.result).data;
+    const inputDigest = digestWorkflowActionApprovalInputV1(question.input);
+    const approved = facts?.answer;
+    let valid = false;
+    if (facts && answer.lifecycle === 'completed' && answer.contentRevision && approved?.decision === 'allow' && approved.signature
+      && facts.actionRecordId === question.actionRecordId && facts.actionId === actionId
+      && BigInt(approved.revision) + 1n === BigInt(answer.contentRevision)
+      && digestWorkflowActionApprovalInputV1(facts.input) === inputDigest) {
+      try {
+        valid = await verifyAccountMlDsa65(createWorkflowActionApprovalSigningInputV1({
+          runId: deps.runId, recordId: answer.recordId, actionId, inputDigest,
+          revision: approved.revision, decision: approved.decision,
+        }), decodeBase64(approved.signature, 'base64url'), decodeBase64(pin, 'base64url'));
+      } catch {
+        valid = false;
+      }
+    }
+    if (!valid) return { kind: 'settled', result: failed('approval_rejected') };
+    context = { ...context, bypassApprovals: true };
+  }
   return { kind: 'ready', invocation: { run: async () => {
     const signed = await signEnrolledRunAction(deps, scope, actionId, actionKeySeed, input, context);
     if ('ok' in signed) return signed;

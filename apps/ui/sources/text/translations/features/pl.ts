@@ -25197,6 +25197,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         editPlanBody: "Akceptuje plan i otwiera proponowany workflow jako niezapisany szkic.",
         editPlanFallback: "Akceptuje plan i otwiera workflow z jednym krokiem, używając planu jako instrukcji.",
         waitingMachine: ({ machine }) => "Czeka na " + machine,
+        actionApprovalPrompt: "Akcja wykona się tylko wtedy, gdy zezwoli na nią właściciel przebiegu.",
+        actionApprovalDeny: "Nie zezwalaj",
         prAdmissionTitle: "Zatwierdź najnowszy commit pull requesta",
         prAdmissionApprove: "Zatwierdź ten commit",
         prAdmissionUnknownAuthor: "Nieznany autor",

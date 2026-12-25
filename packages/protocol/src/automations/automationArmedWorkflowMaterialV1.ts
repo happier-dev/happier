@@ -594,6 +594,7 @@ const selectedResourceSchema = lazyZodSchema(() => z.strictObject({
 export const OpenedAutomationArmV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1), resources: z.array(selectedResourceSchema) }));
 const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
+  stepApprovalAccountMlDsa65Pk: z.optional(z.string()),
   accountId: z.string().check(z.minLength(1)),
   automationId: z.string().check(z.minLength(1)),
   templateVersion: z.number().check(z.int(), z.positive()),

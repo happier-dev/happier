@@ -25208,6 +25208,8 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         editPlanBody: "Принимает план и открывает предложенный процесс как несохранённый черновик.",
         editPlanFallback: "Принимает план и открывает процесс из одного шага с этим планом в качестве инструкции.",
         waitingMachine: ({ machine }) => "Ожидает " + machine,
+        actionApprovalPrompt: "Действие выполнится, только если владелец запуска его разрешит.",
+        actionApprovalDeny: "Не разрешать",
         prAdmissionTitle: "Одобрить последний коммит pull request",
         prAdmissionApprove: "Одобрить этот коммит",
         prAdmissionUnknownAuthor: "Неизвестный автор",

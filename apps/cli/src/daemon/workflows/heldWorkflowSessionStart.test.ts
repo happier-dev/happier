@@ -6,7 +6,8 @@ import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveAccountContentRootV2, deriveWorkflowQuestionDataKeyV1, deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveWorkflowQuestionDataKeyV1, deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -56,7 +57,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { SessionModelSelectionV2Schema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -338,7 +339,8 @@ const withWaitingRule = (f: Awaited<ReturnType<typeof createFixture>>, asker: ke
     ...(asker ? { questionKey: encodeBase64(deriveWorkflowRunQuestionKeyV1(deriveAccountContentRootV2(secrets[asker]), { homeId, runId })) } : {}) } });
 
 /** The guest's own Workflow of only Action steps, run here by the installed coordinator. */
-async function runActionSteps(f: Awaited<ReturnType<typeof createFixture>>, actions: readonly Readonly<{ id: string; actionId: string; input: Record<string, WorkflowJsonValue> }>[]) {
+async function runActionSteps(f: Awaited<ReturnType<typeof createFixture>>,
+  actions: readonly Readonly<{ id: string; actionId: string; input: Record<string, WorkflowJsonValue> }>[], credentials = f.held) {
   const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45)) };
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: actions.map(({ id, actionId, input }) => ({ kind: 'action', id, actionId,
     input: Object.fromEntries(Object.entries(input).map(([field, value]) => [field, { kind: 'literal', value }])) })) };
@@ -357,7 +359,7 @@ async function runActionSteps(f: Awaited<ReturnType<typeof createFixture>>, acti
     keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId: 'bob' }), encryptionMode: 'e2ee', ownerAccountCurrentness: witness,
       dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey } });
   const messages: string[] = [];
-  const run = await (await installGuestCoordinator(f, f.held, storage, sessionId => { messages.push(sessionId); }))(
+  const run = await (await installGuestCoordinator(f, credentials, storage, sessionId => { messages.push(sessionId); }))(
     { runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness: witness });
   const steps = storage.rows().map(({ index, contentEnvelope }) => openWorkflowProgressStoredEnvelopeV1({ mode: 'e2ee', runDataKey: f.runDataKey,
     binding: { v: 1, purpose: 'invocation_progress', accountId: 'bob', runId, recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
@@ -430,6 +432,19 @@ describe('prepareHeldWorkflowSessionStart', () => {
       onTestFinished(() => { sentChoices('allowed'); });
       const refused = await runActionSteps(f, [{ id: 'open', actionId: 'session.spawn_new', input: createSessionInput() }]);
       expect(refused.run, JSON.stringify(refused)).toMatchObject({ reason: 'action_disabled' });
+      expect(f.births).toHaveLength(0);
+    });
+  });
+
+  it('refuses a Create Session Action that a saved start set to Ask', async () => {
+    await withGuestRun('guest', async f => {
+      const stepApprovalAccountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secrets.guest)), 'base64url');
+      const credentials = bindHeldWorkflowRun({ ...f.guest }, { runId, stepApprovalAccountMlDsa65Pk, birth: { ...f.held.heldWorkflowRun!.birth,
+        launchFacts: projectArmedWorkflowLaunchFactsV1(accountSettingsParse({ actionsSettingsV1: { v: 1,
+          actions: { [SESSION_SPAWN_NEW_ACTION_ID_V1]: { approvalRequiredSurfaces: ['cli', 'agent'] } },
+        } })) } });
+      const refused = await runActionSteps(f, [{ id: 'open', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: createSessionInput() }], credentials);
+      expect(refused.run).toMatchObject({ state: 'interrupted', reason: 'approvals_not_supported' });
       expect(f.births).toHaveLength(0);
     });
   });

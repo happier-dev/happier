@@ -37,8 +37,9 @@ import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscuss
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
-import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
@@ -374,6 +375,12 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
 export type WorkflowActionExecutor = Readonly<{
   executor: Pick<ReturnType<typeof createActionExecutor>, 'prepare'>
     & Partial<Pick<ReturnType<typeof createActionExecutor>, 'requestApprovalForAdmittedInvocation'>>;
+  prepareStep?: (actionId: ActionId, input: WorkflowJsonValue, context: ActionExecutorContext, review: Readonly<{
+    actionRecordId: string;
+    trackPreparation: <T>(prepare: () => Promise<T>) => Promise<T>;
+    read: () => Promise<WorkflowCoordinatorInvocation | undefined>;
+    ask: (question: WorkflowActionApprovalFactsV1) => Promise<WorkflowCoordinatorInvocation>;
+  }>) => ReturnType<WorkflowActionExecutor['executor']['prepare']>;
   /** Host-owned role projection, snapshotted before effects; never an authored result policy. */
   prepareResultCapture?: (actionId: string) => Promise<((output: WorkflowJsonValue) => WorkflowJsonValue | undefined) | undefined>;
   /** Combined target spec + role-projection lookup for Workflow steps (eliminates action.spec.get round-trip). */
@@ -3469,9 +3476,35 @@ async function executeActionBlock(
     }
     // Qualified plugin Actions consume the same host front door and approval
     // contract as every other contributed Action; workflow custody stays here.
-    const prepared = await context.holds.track(() => builtinActionId.success
-      ? context.deps.action!.executor.prepare(builtinActionId.data, input, actionContext)
-      : context.deps.action!.executor.prepare('action.invoke', { action: contributedAction, input }, actionContext));
+    const action = context.deps.action;
+    const prepared = builtinActionId.success && action.prepareStep
+      ? await action.prepareStep(builtinActionId.data, input, actionContext, {
+        actionRecordId: actionIntent.recordId,
+        trackPreparation: prepare => context.holds.track(prepare),
+        read: async () => {
+          if (!persisted || !row) return undefined;
+          const id = workflowActionApprovalIdV1(row.recordId);
+          const held = await context.deps.store.readCurrent({ runId: context.runId, blockId: id,
+            scope, parentKey: row.key, memberOrdinal: '0' });
+          if (held?.recordId !== id || held.lifecycle === 'pending') return undefined;
+          return held.lifecycle === 'waiting_for_review' ? await awaitReviewedInvocation(held, context) : held;
+        },
+        ask: async question => {
+          const parent = await ensurePersisted();
+          const id = workflowActionApprovalIdV1(parent.recordId);
+          const held = await context.deps.store.ensureIntent({
+            key: workflowInvocationKey({ runId: context.runId, blockId: id, scope, attempt: 0 }),
+            recordId: id, runId: context.runId,
+            blockId: id, blockKind: 'wait', path: { blockId: id, scope }, parentKey: parent.key,
+            memberOrdinal: '0', attempt: 0, acceptedAtMs: Date.now(), lifecycle: 'pending' });
+          const waiting = held.lifecycle === 'pending'
+            ? await enterReview({ key: held.key, lifecycle: 'waiting_for_review', result: question }, context) : held;
+          return waiting.lifecycle === 'waiting_for_review' ? await awaitReviewedInvocation(waiting, context) : waiting;
+        },
+      })
+      : await context.holds.track(() => builtinActionId.success
+        ? action.executor.prepare(builtinActionId.data, input, actionContext)
+        : action.executor.prepare('action.invoke', { action: contributedAction, input }, actionContext));
     if (prepared.kind === 'settled' && !prepared.result.ok) {
       const offline = prepared.result.errorCode === 'machine_unavailable'
         || prepared.result.failureCause?.errorCode === 'machine_unavailable';

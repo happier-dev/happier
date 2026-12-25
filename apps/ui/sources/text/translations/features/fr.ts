@@ -25246,6 +25246,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         editPlanBody: "Accepte ce plan puis ouvre le workflow proposé comme brouillon non enregistré.",
         editPlanFallback: "Accepte ce plan puis ouvre un workflow à une étape avec ce plan comme instruction.",
         waitingMachine: ({ machine }) => "En attente de " + machine,
+        actionApprovalPrompt: "Cette action ne sera exécutée que si la personne à qui appartient l’exécution l’autorise.",
+        actionApprovalDeny: "Ne pas autoriser",
         prAdmissionTitle: "Approuver le commit de tête de la pull request",
         prAdmissionApprove: "Approuver ce commit",
         prAdmissionUnknownAuthor: "Auteur inconnu",

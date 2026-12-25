@@ -18,8 +18,9 @@ import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/acc
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import {
   WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1,
-  WorkflowPrAdmissionReviewFactsV1Schema, workflowAdmissionReviewIdV1, WorkflowRunObservationReservationResponseV1Schema,
+  isWorkflowActionApprovalInvocationV1, WorkflowPrAdmissionReviewFactsV1Schema, workflowAdmissionReviewIdV1, WorkflowRunObservationReservationResponseV1Schema,
 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
 
@@ -398,7 +399,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       },
       envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
     });
-    if (opened.kind !== 'available') throw new Error('workflow_invocation_content_unavailable');
+    if (opened.kind !== 'available') throw this.invocationContentUnavailable(index);
     if (index.parentRecordId && !this.recordsById.has(index.parentRecordId)) {
       await this.loadInvocation(index.parentRecordId);
     }
@@ -435,13 +436,20 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         },
         envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
       });
-      if (opened.kind !== 'available') throw new Error('workflow_invocation_content_unavailable');
+      if (opened.kind !== 'available') throw this.invocationContentUnavailable(index);
       this.remember(index, opened.content);
     }
     // An exact empty read is reusable for the lifetime of this claimed store:
     // admission remains CAS-owned by the server and this process records every
     // successful admission below before another local read can observe it.
     this.loadedParentSlots.add(slotKey);
+  }
+
+  private invocationContentUnavailable(index: WorkflowRunInvocationIndexV1): Error {
+    if (index.lifecycle === 'completed' && isWorkflowActionApprovalInvocationV1(index)) {
+      return new WorkflowInvocationSettlementFailure('approval_rejected', 'approval_rejected', true);
+    }
+    return new Error('workflow_invocation_content_unavailable');
   }
 
   /** An open review isn't counted: with nothing else to do the Run parks and leaves this Machine. */
@@ -3628,10 +3636,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...(claim.signal ? { signal: claim.signal } : {}),
       }) : null;
     const automationId = currentRun.origin.kind === 'automation' ? currentRun.origin.automationId : undefined;
-    const action = params.execution.action && { ...params.execution.action,
-      ...(sessionStartup && params.execution.credentials.heldWorkflowRun ? { executor: { ...params.execution.action.executor,
-        prepare: async (...[actionId, input, context, options]: Parameters<WorkflowActionExecutor['executor']['prepare']>) => (
-          actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && context
+    const prepareHeldAction = async ([actionId, input, context, options]: Parameters<WorkflowActionExecutor['executor']['prepare']>,
+      review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]) => (
+          (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && context && sessionStartup
             ? (await import('./heldWorkflowSessionStart')).prepareHeldSessionAction({ credentials: params.execution.credentials, runId: claim.runId,
               serverId: params.execution.serverId, machineId: params.machineId, workDepth: accepted.workDepth,
               directory: accepted.workspaceTarget.project.directory, machineAdmissionTransport: params.execution.machineAdmissionTransport,
@@ -3644,8 +3651,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ...(params.execution.enrolledRunAdmission ? { admission: params.execution.enrolledRunAdmission } : {}),
             isAcceptedStep: (creationKey, stepActionId) => isAcceptedWorkflowStep({ runId: claim.runId, creationKey, actionId: stepActionId,
               materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow }),
-            prepare: signed => params.execution.action!.executor.prepare(actionId, input, signed, options) }, actionId, input, context) : null)
-          ?? await params.execution.action!.executor.prepare(actionId, input, context, options) } } : {}),
+            prepare: (signed, reviewOptions) => params.execution.action!.executor.prepare(actionId, input, signed, reviewOptions ?? options)
+          }, actionId, input, context, review) : null)
+          ?? await params.execution.action!.executor.prepare(actionId, input, context, options));
+    const action = params.execution.action && { ...params.execution.action,
+      ...(sessionStartup && params.execution.credentials.heldWorkflowRun ? {
+        executor: { ...params.execution.action.executor, prepare: (...args) => prepareHeldAction(args) },
+        ...(params.execution.credentials.heldWorkflowRun.stepApprovalAccountMlDsa65Pk ? {
+          prepareStep: (actionId, input, context, review) => prepareHeldAction([actionId, input, context], review),
+        } : {}),
+      } satisfies Partial<WorkflowActionExecutor> : {}),
       buildContext: async (execution: Parameters<WorkflowActionExecutor['buildContext']>[0]) =>
         await params.execution.action!.buildContext({ ...execution, ...(automationId === undefined ? {} : { automationId }) }) };
     let paidWorkSettlementFailure: Error | undefined;

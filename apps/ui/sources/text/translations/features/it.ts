@@ -25169,6 +25169,8 @@ const it = translated(workflowValueReferenceTranslations.it, {
         editPlanBody: "Accetta questo piano e apre il workflow proposto come bozza non salvata.",
         editPlanFallback: "Accetta questo piano e apre un workflow di un passo con questo piano come istruzione.",
         waitingMachine: ({ machine }) => "In attesa di " + machine,
+        actionApprovalPrompt: "L’azione partirà solo se la persona responsabile dell’esecuzione la autorizza.",
+        actionApprovalDeny: "Non consentire",
         prAdmissionTitle: "Approva l’head della pull request",
         prAdmissionApprove: "Approva questo commit",
         prAdmissionUnknownAuthor: "Autore sconosciuto",

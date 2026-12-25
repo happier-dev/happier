@@ -1,4 +1,4 @@
-import { isWorkflowAdmissionReviewInvocationV1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { isWorkflowActionApprovalInvocationV1, isWorkflowAdmissionReviewInvocationV1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
@@ -2428,6 +2428,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         [canEdit, selectedEvidenceConfirmed],
     );
     const stopFromSelectedWait = summary?.availability.cancel && selectedInvocation?.lifecycle === 'waiting_for_review'
+        && !isWorkflowActionApprovalInvocationV1(selectedInvocation)
         && selectedReviewProgress?.blockKind === 'wait' && selectedInvocationContentRevision !== null
         && (visibleAcceptedContext && visibleDefinition)
         ? whenEvidenceConfirmed(() => submitControl('cancel'))

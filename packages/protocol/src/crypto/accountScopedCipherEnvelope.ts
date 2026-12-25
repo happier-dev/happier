@@ -136,6 +136,9 @@ export const ACCOUNT_SCOPED_KIND_BYTE = Object.freeze({
   account_encryption_off: 57,
 } satisfies Record<AccountScopedBlobKind, number>);
 
+/** Signs with a byte from the same table, outside it because it seals no blob. 58 is taken; the next kind is 59. */
+export const WORKFLOW_ACTION_APPROVAL_SIGNING_KIND_BYTE = 58;
+
 /**
  * Returns the canonical padded-base64 size of one account-scoped v1 ciphertext
  * for a JSON plaintext with the given UTF-8 byte length.

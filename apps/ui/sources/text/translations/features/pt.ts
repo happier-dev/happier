@@ -25154,6 +25154,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         editPlanBody: "Aceita este plano e abre o fluxo proposto como rascunho não salvo.",
         editPlanFallback: "Aceita este plano e abre um fluxo de uma etapa com este plano como instrução.",
         waitingMachine: ({ machine }) => "Esperando por " + machine,
+        actionApprovalPrompt: "A ação só será executada se a pessoa proprietária da execução a permitir.",
+        actionApprovalDeny: "Não permitir",
         prAdmissionTitle: "Aprovar o head do pull request",
         prAdmissionApprove: "Aprovar este commit",
         prAdmissionUnknownAuthor: "Autor desconhecido",

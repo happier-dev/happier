@@ -112,7 +112,10 @@ export async function sealManagedEnrollmentRestrictedGrant(input: Readonly<{
       if (!installationBinding) throw new ManagedMachineControllerError('automation_rearm_required');
       const [signIns, launchFacts] = await Promise.all([
         readDueStartSignIns({ ...input.lender, accountMode: 'e2ee' }, start), readDueLaunchFacts(input.lender.credentials, start)]);
-      const restrictedRunGrant = await sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: { ...start, launchFacts, ...(signIns ? { signIns } : {}) } });
+      const restrictedRunGrant = await sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: {
+        ...start, launchFacts, stepApprovalAccountMlDsa65Pk: input.accountBinding.binding.mlDsa65Pk,
+        ...(signIns ? { signIns } : {}),
+      } });
       if (!restrictedRunGrant) throw new ManagedMachineControllerError('automation_rearm_required');
       return { installationBinding, restrictedRunGrant };
     },

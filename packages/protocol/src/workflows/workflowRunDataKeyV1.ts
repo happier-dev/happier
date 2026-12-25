@@ -27,6 +27,7 @@ export type WorkflowRunReadEncryptionV1 =
 
 /** One Run an encrypted guest's device started on another person's computer, with the key it chose for that Run. */
 export type HeldWorkflowRunV1 = Readonly<{ runId: string; birth: WorkflowRunBirthV1;
+  stepApprovalAccountMlDsa65Pk?: string;
   /** Present only while its start runs; private custody never keeps them. */
   savedSources?: readonly WorkflowRunSavedSourceV1[];
   /** A full rerun opens its source during admission; the new Run's custody never keeps this key. */

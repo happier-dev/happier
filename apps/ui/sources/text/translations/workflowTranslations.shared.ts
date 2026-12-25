@@ -318,6 +318,8 @@ export const en = {
         showAgentVersion: "Show the agent’s version",
         generatingAttempt: ({ attempt }: { attempt: string }) => `Generating result · Attempt ${attempt}`,
         ...prAdmissionReviewCopy,
+        actionApprovalPrompt: 'This action runs only if the Run owner allows it.',
+        actionApprovalDeny: 'Don’t allow',
         openPrTitle: 'Second opinion disagreed',
         openPrWaiting: 'Waiting for you · the pull request is not opened yet',
         openPrContinue: 'Open the pull request anyway',

@@ -25045,6 +25045,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         editPlanBody: "接受此计划，然后将建议的工作流作为未保存的草稿打开。",
         editPlanFallback: "接受此计划，然后打开以计划为提示词的单步骤工作流。",
         waitingMachine: ({ machine }) => "等待 " + machine,
+        actionApprovalPrompt: "此操作只有在运行所有者允许后才会执行。",
+        actionApprovalDeny: "不允许",
         prAdmissionTitle: "批准拉取请求的最新提交",
         prAdmissionApprove: "批准此提交",
         prAdmissionUnknownAuthor: "未知作者",

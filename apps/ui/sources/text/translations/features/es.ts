@@ -25108,6 +25108,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
         editPlanBody: "Acepta este plan y abre el flujo propuesto como borrador sin guardar.",
         editPlanFallback: "Acepta este plan y abre un flujo de un paso con este plan como instrucción.",
         waitingMachine: ({ machine }) => "Esperando a " + machine,
+        actionApprovalPrompt: "La acción solo se ejecutará si la persona propietaria de la ejecución la permite.",
+        actionApprovalDeny: "No permitir",
         prAdmissionTitle: "Aprobar el head de la pull request",
         prAdmissionApprove: "Aprobar este commit",
         prAdmissionUnknownAuthor: "Autor desconocido",

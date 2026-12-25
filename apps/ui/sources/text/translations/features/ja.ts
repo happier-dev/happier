@@ -25105,6 +25105,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         editPlanBody: "この計画を承認し、提案されたワークフローを未保存の下書きとして開きます。",
         editPlanFallback: "この計画を承認し、計画を指示にした1ステップのワークフローを開きます。",
         waitingMachine: ({ machine }) => "待機中: " + machine,
+        actionApprovalPrompt: "このアクションは、実行の所有者が許可した場合にのみ実行されます。",
+        actionApprovalDeny: "許可しない",
         prAdmissionTitle: "プルリクエストの最新コミットを承認",
         prAdmissionApprove: "このコミットを承認",
         prAdmissionUnknownAuthor: "作成者不明",

@@ -1,4 +1,6 @@
-import { isWorkflowAdmissionReviewInvocationV1, WorkflowPrAdmissionReviewFactsV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { isWorkflowActionApprovalInvocationV1, isWorkflowAdmissionReviewInvocationV1, WorkflowActionApprovalFactsV1Schema, WorkflowPrAdmissionReviewFactsV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -21,6 +23,7 @@ import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } 
 import { WorkflowFlowView } from '../flow/WorkflowFlowView';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { t } from '@/text';
+import { resolveActionTitle } from '@/text/actionTitles';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useOpenResource } from '@/utils/url/openResource';
@@ -65,13 +68,25 @@ export function WorkflowInvocationReview(props: Readonly<{
         'title' | 'subtitle' | 'waitingLabel' | 'primaryLabel' | 'consequence' | 'onStop' | 'stopConsequence' | 'previousResult'>;
     acknowledgeUncertainPriorEffects?: Readonly<{ recordId: string; contentRevision: string }>;
 }>): React.ReactElement {
-    const { invocation, progress, buffers } = props;
+    const { invocation, buffers } = props;
     const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     const { openResource } = useOpenResource({ serverId: accountLifetime?.scope.serverId, expectedAccountId: accountLifetime?.scope.accountId,
         sessionId: props.run.origin.originSessionId ?? undefined });
     const workflowRunDetailActions = React.useMemo(() => createWorkflowRunDetailActions({ accountLifetime }), [accountLifetime]);
-    const waitIdentity = React.useMemo(() => {
+    const actionApproval = isWorkflowActionApprovalInvocationV1(invocation);
+    const approvalFacts = React.useMemo(() => actionApproval
+        ? WorkflowActionApprovalFactsV1Schema.safeParse(props.progress.result).data : undefined, [actionApproval, props.progress.result]);
+    // The question's value to read is what the Action would do; the ids around it are bookkeeping.
+    const progress = React.useMemo(() => approvalFacts ? { ...props.progress, result: approvalFacts.input } : props.progress, [approvalFacts, props.progress]);
+    const waitIdentity = React.useMemo<WorkflowReviewCardProps['waitIdentity']>(() => {
         if (progress.blockKind !== 'wait') return undefined;
+        const approvalActionId = ActionIdSchema.safeParse(approvalFacts?.actionId).data;
+        if (approvalFacts) return {
+            allowWithdraw: false,
+            title: resolveActionTitle(approvalFacts.actionId, approvalActionId ? getActionSpec(approvalActionId) : null),
+            prompt: t('workflows.review.actionApprovalPrompt'),
+            primaryLabel: t('notifications.actions.allow'),
+        };
         if (isWorkflowAdmissionReviewInvocationV1(invocation)) {
             const facts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(progress.input);
             if (!facts.success) return undefined;
@@ -92,7 +107,7 @@ export function WorkflowInvocationReview(props: Readonly<{
             subtitle: props.stepTitle === undefined ? props.stepSubtitle : undefined, prompt: block.document.text,
             ...props.waitPresentation } : undefined;
     }, [props.definition, props.acceptedContext, props.stepSubtitle, props.stepTitle,
-        props.waitPresentation, invocation, progress.blockKind, progress.input, progress.invocationPath]);
+        props.waitPresentation, invocation, progress.blockKind, progress.input, progress.invocationPath, approvalFacts]);
     const mounted = useMountedRef();
     const [draft, setDraft] = React.useState(() => buffers.drafts.get(invocation.id));
     const [reading, setReading] = React.useState<WorkflowReviewReading>(() => buffers.readings.get(invocation.id)
@@ -162,7 +177,7 @@ export function WorkflowInvocationReview(props: Readonly<{
     draftOwner.current = { props, contract, contractResult, changeDraft, changeReading };
     React.useLayoutEffect(() => {
         const lifetime = accountLifetime;
-        if (!lifetime) return;
+        if (!lifetime || actionApproval) return;
         return registerMountedWorkflowDraftOwner({
             kind: 'review',
             getAddress: () => {
@@ -208,7 +223,7 @@ export function WorkflowInvocationReview(props: Readonly<{
                 return { status: 'applied' };
             },
         });
-    }, [accountLifetime, props.run.id, invocation.id, props.active, invocation.lifecycle]);
+    }, [accountLifetime, props.run.id, invocation.id, props.active, invocation.lifecycle, actionApproval]);
 
     React.useEffect(() => {
         if (!props.active || plan === null || shown === undefined) return;
@@ -259,10 +274,12 @@ export function WorkflowInvocationReview(props: Readonly<{
         finally { busy.current = false; if (current() && !awaitingHoldChange.current) setPending(false); }
     };
     const complete = async (choice: WorkflowReviewChoice) => perform(async (current) => {
+        if (actionApproval && (!approvalFacts || props.viewerAccountId !== props.run.ownerAccountId || choice.mode !== 'use_result')) return;
         if (choice.mode === 'generate' && (!canGenerate || (uncertaintyAcknowledgementRequired
             && props.acknowledgeUncertainPriorEffects?.contentRevision !== choice.expectedContentRevision))) return;
         const result = await workflowRunDetailActions.completeReview({ runId: props.run.id,
             invocation: { recordId: invocation.id }, ...choice,
+            ...(actionApproval && choice.mode === 'use_result' ? { value: choice.value ?? 'allow' } : {}),
             ...(choice.mode === 'generate' && uncertaintyAcknowledgementRequired ? { acknowledgeUncertainPriorEffects: true as const } : {}),
             ...(choice.mode === 'use_result' && startedPlanRunId ? { followUp: { kind: 'run_started' as const, runId: startedPlanRunId } } : {}),
         });
@@ -296,7 +313,9 @@ export function WorkflowInvocationReview(props: Readonly<{
                 accountLifetime.isCurrent() && props.current() ? openResource(intent) : false
             ) : undefined}
             waitIdentity={waitIdentity ? { ...waitIdentity,
-                onStop: waitIdentity.onStop ? () => perform(async () => { await waitIdentity.onStop?.(); }) : undefined } : undefined}
+                stopLabel: actionApproval ? t('workflows.review.actionApprovalDeny') : undefined,
+                onStop: actionApproval ? () => complete({ mode: 'use_result', value: 'deny', expectedContentRevision: reading.revision })
+                    : waitIdentity.onStop ? () => perform(async () => { await waitIdentity.onStop?.(); }) : undefined } : undefined}
             generation={props.generation ? { ...props.generation,
                 onStop: props.generation.onStop ? () => perform(async () => { await props.generation?.onStop?.(); }) : undefined } : undefined}
             contentRevision={props.contentRevision} lifecycle={invocation.lifecycle} isCurrent={invocation.lifecycle !== 'superseded'}
@@ -309,6 +328,7 @@ export function WorkflowInvocationReview(props: Readonly<{
             canGenerate={canGenerate} primaryActionPlacement="footer" fillHeight={props.compact} belowResult={props.belowResult}
             pending={pending} problem={error} disabled={!props.confirmed || !props.active || !props.current()}
             readOnly={!props.callerAccess.canEdit || invocation.lifecycle === 'superseded'
+                || (actionApproval && (!approvalFacts || props.viewerAccountId !== props.run.ownerAccountId))
                 || (progress.resultContract !== undefined && !contractResult.success)}
             parentPaused={props.run.state === 'paused' || props.run.state === 'pause_requested'}
             machineName={props.machineName} machineReachable={props.machineReachable} />

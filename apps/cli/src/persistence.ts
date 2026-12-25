@@ -786,7 +786,8 @@ export function bindRequesterSessionCredentialScope(credentials: StoredCredentia
 export function bindHeldWorkflowRun(credentials: StoredCredentials, run: HeldWorkflowRunV1): StoredCredentials {
   return Object.defineProperty(credentials, 'heldWorkflowRun', { value: Object.freeze({ runId: run.runId, birth: Object.freeze({ ...run.birth }),
     ...(run.replaySourceKey ? { replaySourceKey: Object.freeze({ ...run.replaySourceKey }) } : {}),
-    ...(run.savedSources ? { savedSources: run.savedSources } : {}) }),
+    ...(run.savedSources ? { savedSources: run.savedSources } : {}),
+    ...(run.stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk: run.stepApprovalAccountMlDsa65Pk } : {}) }),
     enumerable: false, writable: false, configurable: false });
 }
 

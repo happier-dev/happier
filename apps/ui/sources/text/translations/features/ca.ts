@@ -25186,6 +25186,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         editPlanBody: "Accepta aquest pla i obre el flux proposat com a esborrany sense desar.",
         editPlanFallback: "Accepta aquest pla i obre un flux d’un pas amb aquest pla com a instrucció.",
         waitingMachine: ({ machine }) => "Esperant " + machine,
+        actionApprovalPrompt: "L’acció només s’executarà si la persona propietària de l’execució ho permet.",
+        actionApprovalDeny: "No ho permetis",
         prAdmissionTitle: "Aprova l’últim commit de la pull request",
         prAdmissionApprove: "Aprova aquest commit",
         prAdmissionUnknownAuthor: "Autor desconegut",

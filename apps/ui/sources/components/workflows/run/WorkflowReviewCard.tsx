@@ -67,6 +67,7 @@ export type WorkflowReviewCardProps = Readonly<{
         consequence?: string;
         onStop?: () => Promise<void>;
         stopConsequence?: string;
+        stopLabel?: string;
         previousResult?: Readonly<{ value: JsonValue; contract: WorkflowResultContract | undefined }>;
     }>;
     /** The selected attempt's producer supplies this only while generation is running. */
@@ -438,7 +439,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                     : plan ? t('workflows.review.usePlan') : t('workflows.review.useResult')}
                 onPress={generatePrimary ? generate : use}
                 {...(waitStop ? { style: styles.decisionPairPrimary } : {})} />
-            {waitStop ? <RoundButton testID={`${prefix}-stop-wait`} size="normal" display="secondary" title={t('common.stop')}
+            {waitStop ? <RoundButton testID={`${prefix}-stop-wait`} size="normal" display="secondary" title={props.waitIdentity?.stopLabel ?? t('common.stop')}
                 disabled={stopDisabled} onPress={async () => { if (!stopDisabled) await props.waitIdentity?.onStop?.(); }} /> : null}
         </View>
             {validationReadout ? <Text testID={`${prefix}-validation`} style={[hasFieldError ? styles.error : styles.secondary, styles.footnote]}

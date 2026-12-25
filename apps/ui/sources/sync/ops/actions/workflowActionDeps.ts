@@ -39,6 +39,8 @@ import { ExternalActionTargetV1Schema } from '@happier-dev/protocol/actions/exte
 import { WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAccountEncryptionIdentity, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { withInstalledAccountRecoverySigningSeed } from './actionAccountAutomationArming';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { selectAdmittedMachinePresetReadProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
@@ -535,6 +537,13 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const prefetchedRunGets = new WeakMap<AbortSignal, Promise<unknown>>();
     const runs = createWorkflowAccountRunActionOwner({
         definitions,
+        signWorkflowActionApproval: async (message, signal) => {
+            throwIfAborted(signal);
+            return await withInstalledAccountRecoverySigningSeed({
+                homeId: account.serverIdentityId ?? undefined, accountId: account.accountId, credentials: account.credentials,
+                isCurrent: () => account.accountLifetime.isCurrent() && !signal?.aborted,
+            }, async seed => encodeBase64(await signAccountMlDsa65(message, seed, getRandomBytes), 'base64url'));
+        },
         storage: {
             ...runStorage,
             execute: async (operation, options) => {

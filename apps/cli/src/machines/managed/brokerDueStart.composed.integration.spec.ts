@@ -35,6 +35,7 @@ import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happie
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { PROJECT_SOURCE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -213,9 +214,11 @@ it('gives a step the key that the person\'s Home keeps already, without an Allow
 
 it('stops the step and names the key when the person doesn\'t allow it any more', () => runOnBrokerComputer('status first', 'own Provider without Allow'), 300_000);
 
+it('refuses a hosted Action that the person set to Ask', () => runOnBrokerComputer('status first', 'action asks'), 300_000);
+
 async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'from the library' | 'from a shared library' | 'shared after saving' | 'for a chosen Team' | 'Team without the share' | 'connection lost' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
   | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'
-  | 'own Provider' | 'own Provider without Allow' | 'own Provider with a Home key'): Promise<void> {
+  | 'own Provider' | 'own Provider without Allow' | 'own Provider with a Home key' | 'action asks'): Promise<void> {
   /** The Teams that share the Workflow. The App saves with the trigger which of them sees the Run. */
   const sharingTeams = course === 'from a shared library' || course === 'shared after saving' ? ['my-team'] : course === 'for a chosen Team' ? ['other-team', 'my-team']
     : course === 'Team without the share' ? ['other-team', 'third-team'] : [];
@@ -223,6 +226,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const ownProvider = course === 'own Provider' || course === 'own Provider without Allow' || course === 'own Provider with a Home key';
   const pauses = course === 'paused' || course === 'stopped while paused';
   const waitsForPerson = course === 'accepted' || course === 'restarted, then accepted';
+  const actionAsks = course === 'action asks';
   const agentInstalls = course !== 'no Agent';
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'broker-due-')));
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
@@ -438,7 +442,10 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     }
     for (const teamId of sharingTeams) await db.artifactGrant.create({ data: { artifactId: libraryId!, principalKind: 'team', teamId, accessLevel: 'view' } });
   }
-  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: [{ kind: 'step', id: 'only',
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: actionAsks ? [{
+    kind: 'action', id: 'only', actionId: PROJECT_SOURCE_LIST_ACTION_ID_V1,
+    input: { serverId: { kind: 'literal', value: homeId } },
+  }] : [{ kind: 'step', id: 'only',
     document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' }, ...(ownProvider ? { modelSelection: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
       ref: { source: 'account_provider_connection', agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agent }), providerConnectionId: 'my-provider', modelId: 'deepseek-chat' } }) } : {}) },
     result: { kind: 'text' }, ...(waitsForPerson ? { pauseForReview: true } : {}) },
@@ -446,7 +453,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     ...(course === 'usage limit with cleanup' || course === 'dies in cleanup' || course === 'stopped while paused' ? { alwaysAtEnd: [{ kind: 'step', id: 'tidy', document: { text: 'Tidy up', references: [], attachments: [] }, input: [],
       execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } : {}) });
   const material = projectArmedWorkflowRunMaterialV1({ accountId, armingGrantId, preset: { id: presetId, homeId, revision, setupRevision },
-    settings: AccountSettingsSchema.parse({}), runKeyCensus: census,
+    settings: AccountSettingsSchema.parse(actionAsks ? {
+      actionsSettingsV1: { v: 1, actions: { [PROJECT_SOURCE_LIST_ACTION_ID_V1]: { approvalRequiredSurfaces: ['cli', 'agent'] } } },
+    } : {}), runKeyCensus: census,
     signIns: { ...(providers ? { providers } : {}), defaultsByAgentTargetKey: ownProvider ? {} : { [buildBackendTargetKeyV2({ kind: 'agent', identity: agent })]: { v: 2, bindingsByServiceId: {
       'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: account.accountId } } } } },
     scopedPreset: { homeId, id: presetId, revision, setupRevision, content, copyDataKey: encodeBase64(random(32)) },
@@ -671,6 +680,14 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   });
   onTestFinished(() => updates.mockRestore());
   await computer.catchUp();
+
+  if (actionAsks) {
+    expect(await working).toMatchObject({ state: 'failed', reason: 'approvals_not_supported' });
+    expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'approvals_not_supported' });
+    expect(await db.workflowRunInvocation.count({ where: { runId, lifecycle: 'waiting_for_review' } })).toBe(0);
+    expect(await db.session.count({ where: { accountId } })).toBe(0);
+    return;
+  }
 
   if (course === 'no Agent' || course === 'filtered' || course === 'Team without the share') {
     const end = course === 'filtered' ? { state: 'skipped', errorCode: 'filtered' }

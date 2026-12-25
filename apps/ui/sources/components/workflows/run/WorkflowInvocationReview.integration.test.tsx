@@ -1,6 +1,10 @@
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as React from 'react';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { resolveActionTitle } from '@/text/actionTitles';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +21,7 @@ import { WorkflowProgressEnvelopeV1Schema,
     type WorkflowRunInvocationIndexV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { workflowActionApprovalIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import {
     WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema} from '@happier-dev/protocol/workflows/actionsV1';
 import {
@@ -114,6 +119,8 @@ const accountId = 'review-integration-account';
 const runId = '11111111-1111-4111-8111-111111111111';
 const rootId = '22222222-2222-4222-8222-222222222222';
 const heldId = '33333333-3333-4333-8333-333333333333';
+const actionApprovalId = workflowActionApprovalIdV1(heldId);
+const actionApprovalFacts = { actionId: 'projects.sources.list', input: { serverId: 'approved-home' }, actionRecordId: heldId };
 const betaHeldId = '55555555-5555-4555-8555-555555555555';
 const parallelId = '66666666-6666-4666-8666-666666666666';
 const alphaFrameId = '77777777-7777-4777-8777-777777777777';
@@ -141,7 +148,7 @@ afterEach(async () => {
 });
 afterAll(() => { vi.unstubAllGlobals(); });
 
-async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
+async function harness(options: Readonly<{ actionApproval?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
     installShippedNativeFrameScheduler();
     // The real modal/composer schedules SDK frame work. Preserve the canonical
     // timer-backed scheduler rather than running a frame recursively in place.
@@ -158,7 +165,9 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
     const value = options.plan ? { document: 'Implement this exact reviewed plan.\nKeep the second paragraph.', ...(options.planProposal ? { proposal } : {}) } : originalValue;
     const waitMetadata = { waitKind: 'Release decision', choices: [{ id: 'ship', label: 'Ship', requireNote: true }] };
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: proposal.defaults, blocks: [
-        options.wait ? { ...createWorkflowLeafBlock({ kind: 'wait' }, new Set()), id: 'review', document: { text: 'Answer', references: [], attachments: [] },
+        options.actionApproval ? { kind: 'action', id: 'review', actionId: actionApprovalFacts.actionId,
+            input: { serverId: { kind: 'literal', value: actionApprovalFacts.input.serverId } } }
+        : options.wait ? { ...createWorkflowLeafBlock({ kind: 'wait' }, new Set()), id: 'review', document: { text: 'Answer', references: [], attachments: [] },
             ...(options.fieldlessWait ? {} : { result: resultContract }), ...(options.richWait ? waitMetadata : {}) }
             : { kind: 'step', id: 'review', document: { text: 'Draft', references: [], attachments: [] }, input: [], result: resultContract, pauseForReview: true },
     ] });
@@ -179,7 +188,9 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
         origin, authorization: { principal: { kind: 'host' as const } },
     };
     const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition: acceptedDefinition, admission: { kind: 'user' },
-        effects: { resolveTargetAvailability: async () => true }, context: acceptedContext,
+        effects: { resolveTargetAvailability: async () => true,
+            readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+        }, context: acceptedContext,
     });
     if (!admitted.ok) throw new Error(`Review fixture admission failed: ${admitted.error.code}`);
     const acceptedSnapshot = admitted.snapshot;
@@ -198,12 +209,12 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
         const beta = id === betaHeldId;
         const index = WorkflowRunInvocationIndexV1Schema.parse({ id, runId, sequence: root ? '0' : options.concurrentHolds ? beta ? '6' : '5' : '1',
             parentRecordId: root ? null : options.concurrentHolds ? beta ? betaFrameId : alphaFrameId : rootId,
-            memberOrdinal: '0', attempt: '0', contentRevision: root ? '0' : '7', lifecycle: root ? 'running' : 'waiting_for_review', createdAt: timestamp, updatedAt: timestamp });
+            memberOrdinal: '0', attempt: '0', contentRevision: root ? '0' : '7', lifecycle: root || options.actionApproval ? 'running' : 'waiting_for_review', createdAt: timestamp, updatedAt: timestamp });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', invocationPath: {
             blockId: root ? '$root' : beta ? 'review-beta' : 'review',
             scope: !root && options.concurrentHolds ? [{ kind: 'branch', blockId: 'holds', branchId: beta ? 'beta' : 'alpha' }] : [],
         },
-            blockKind: root ? 'root' : options.wait ? 'wait' : 'step', attempt: '0', logicalInvocationRecordId: id,
+            blockKind: root ? 'root' : options.actionApproval ? 'action' : options.wait ? 'wait' : 'step', attempt: '0', logicalInvocationRecordId: id,
             ...(root ? {} : { ...(projectedResultContract === undefined ? {} : { resultContract: projectedResultContract }), ...(options.wait ? {} : { ...(options.emptyResult ? {} : { result: value }),
                 execution: { kind: 'session', sessionId: 'conversation', localInputId: 'initial-input' }, review: { resultSource: options.humanAnswer ? { kind: 'human', accountId: 'answering-person' } : { kind: 'execution_input' } } }) }),
             ...(!root && options.uncertainPriorEffects ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
@@ -215,6 +226,16 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
         rows.set(id, { index, parentRevision: run.revision, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(index), progress })) });
     }
     insert(rootId, true); insert(heldId, false);
+    const reviewId = options.actionApproval ? actionApprovalId : heldId;
+    if (options.actionApproval) {
+        const index = WorkflowRunInvocationIndexV1Schema.parse({ id: reviewId, runId, sequence: '2', parentRecordId: heldId,
+            memberOrdinal: '0', attempt: '0', contentRevision: '7', lifecycle: 'waiting_for_review', createdAt: timestamp, updatedAt: timestamp });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            invocationPath: { blockId: reviewId, scope: [] }, blockKind: 'wait', attempt: '0', logicalInvocationRecordId: reviewId,
+            result: actionApprovalFacts });
+        rows.set(reviewId, { index, parentRevision: run.revision, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+            sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(index), progress })) });
+    }
     if (options.concurrentHolds) {
         for (const [id, parentRecordId, memberOrdinal, sequence] of [
             [parallelId, rootId, '0', '1'], [alphaFrameId, parallelId, '0', '2'], [betaFrameId, parallelId, '1', '3'],
@@ -339,7 +360,7 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
     runReadError = options.runReadError;
     let callerAccess = detail.callerAccess;
     const readProgress = () => {
-        const row = rows.get(heldId)!;
+        const row = rows.get(reviewId)!;
         const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(row.index), envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope)! });
         if (opened.kind !== 'available') throw new Error('Stored progress unavailable');
         return opened.content;
@@ -364,7 +385,7 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
         </AppPaneProvider></InjectedAuthProvider>;
         if (options.runScreen) return <InjectedAuthProvider credentials={credentials}><AppPaneProvider><WorkflowRunScreen /></AppPaneProvider></InjectedAuthProvider>;
         if (editorSeedId !== null) return <AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'new', reviewedRunSeedId: editorSeedId }} /></AppPaneProvider>;
-        const row = rows.get(heldId)!;
+        const row = rows.get(reviewId)!;
         return <WorkflowInvocationReview run={run} callerAccess={callerAccess} acceptedContext={detail.acceptedContext!} definition={detail.definition} invocation={row.index}
             progress={readProgress()} contentRevision={row.index.contentRevision} buffers={buffers} active confirmed={options.confirmed !== false} compact={options.compact === true}
             viewerAccountId={actorAccountId} current={current} onSettled={onSettled}
@@ -458,6 +479,28 @@ function editorPromptInput(screen: Awaited<ReturnType<typeof renderScreen>>) {
 const admissions = () => startPlan.mock.calls;
 
 describe('Review through the real Account Action owner and HTTP storage boundary', () => {
+    it.each([['allow', 'workflow-review-use'], ['deny', 'workflow-review-stop-wait']] as const)(
+        'shows the scheduled Action in the Run and lets its owner choose %s', async (decision, button) => {
+            const h = await harness({ actionApproval: true, runScreen: true });
+            await vi.waitFor(() => expect(h.screen.getTextContent()).toContain(actionApprovalFacts.input.serverId));
+            expect(h.screen.getTextContent()).toContain(resolveActionTitle(actionApprovalFacts.actionId, getActionSpec('projects.sources.list')));
+            expect(h.screen.getTextContent()).not.toContain(actionApprovalFacts.actionId);
+            expect(h.screen.getTextContent()).not.toContain(heldId);
+            await h.screen.pressByTestIdAsync(button);
+            await vi.waitFor(() => expect(h.rows.get(actionApprovalId)?.index.lifecycle).toBe('completed'));
+            expect(h.readProgress().result).toEqual({ ...actionApprovalFacts, answer: { decision, revision: '7' } });
+        });
+
+    it('keeps the scheduled Action waiting when a teammate tries to allow it', async () => {
+        const h = await harness({ actionApproval: true, access: 'edit' });
+        expect(h.screen.getTextContent()).toContain(actionApprovalFacts.input.serverId);
+        expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull();
+        await expect(workflowRunDetailActions.completeReview({ runId, invocation: { recordId: actionApprovalId },
+            expectedContentRevision: '7', mode: 'use_result', value: 'allow' })).rejects.toMatchObject({ code: 'run_access_denied' });
+        expect(h.rows.get(actionApprovalId)?.index.lifecycle).toBe('waiting_for_review');
+        expect(h.operations.filter(operation => operation.operation === 'invocations.complete_review')).toHaveLength(0);
+    });
+
     it.each(['edited', 'as-is', 'refused'] as const)('reconciles the mounted Plan buffer only after acceptance (%s)', async (choice) => {
         const h = await harness({ plan: true });
         if (choice !== 'as-is') {

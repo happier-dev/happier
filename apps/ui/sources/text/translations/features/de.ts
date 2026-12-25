@@ -24684,6 +24684,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
         editPlanBody: "Übernimmt diesen Plan und öffnet den vorgeschlagenen Ablauf als ungespeicherten Entwurf.",
         editPlanFallback: "Übernimmt diesen Plan und öffnet einen einstufigen Ablauf mit diesem Plan als Prompt.",
         waitingMachine: ({ machine }) => "Wartet auf " + machine,
+        actionApprovalPrompt: "Diese Aktion wird erst ausgeführt, wenn die Person, der der Lauf gehört, sie erlaubt.",
+        actionApprovalDeny: "Nicht erlauben",
         prAdmissionTitle: "Neuesten Commit des Pull Requests freigeben",
         prAdmissionApprove: "Diesen Commit freigeben",
         prAdmissionUnknownAuthor: "Unbekannt",

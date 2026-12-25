@@ -1,4 +1,4 @@
-import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, isWorkflowAdmissionReviewInvocationV1, workflowAdmissionReviewIdV1, type WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, isWorkflowAdmissionReviewInvocationV1, isWorkflowActionApprovalInvocationV1, workflowAdmissionReviewIdV1, type WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { serializeUsageCostUsd } from '@happier-dev/protocol/usage/usageMoney';
 import { readSettledPaidAutomaticWorkMonthInTx } from '@/app/usage/usageQueryService';
 import { recordWorkflowPaidWorkUsageInTx } from '@/app/usage/usageWriteService';
@@ -3092,14 +3092,14 @@ async function loadWorkflowReviewMutationTx(tx: Tx, input: WorkflowReviewMutatio
             invocationAttention: true,
         }
         : await resolveOriginDeliverySignalFromRowTx(tx, ownerAccountId, input.runId, run);
-    return { ownerAccountId, run, row, deliveryBefore, triggerAdmission };
+    return { ownerAccountId, run, row, deliveryBefore, triggerAdmission, actionApproval: isWorkflowActionApprovalInvocationV1(row) };
 }
 
 /** Publication replaces one private draft without releasing its leaf or contending on the parent revision. */
 export async function publishWorkflowInvocationDraft(input: WorkflowReviewMutationInput) {
     return inTx(async (tx) => {
         const current = await loadWorkflowReviewMutationTx(tx, input);
-        if (current.triggerAdmission || !isWorkflowDraftPublicationLifecycleV1(current.row.lifecycle as WorkflowInvocationLifecycleV1)) throw new WorkflowRunServiceError("ineligible_state");
+        if (current.triggerAdmission || current.actionApproval || !isWorkflowDraftPublicationLifecycleV1(current.row.lifecycle as WorkflowInvocationLifecycleV1)) throw new WorkflowRunServiceError("ineligible_state");
         if (current.row.contentEnvelope === input.contentEnvelope) return { invocation: { index: projectInvocation(current.row),
             contentEnvelope: current.row.contentEnvelope }, parentRevision: current.run.revision };
         const now = new Date();
@@ -3140,6 +3140,12 @@ export async function completeWorkflowInvocationReview(input: WorkflowReviewMuta
             if (input.authentication?.authenticationAuthority !== "present_user") throw new WorkflowRunServiceError("run_access_denied");
             if (input.mode !== "use_result" || input.contentEnvelope !== current.row.contentEnvelope
                 || current.run.state !== "waiting_for_review") throw new WorkflowRunServiceError("invalid_input");
+        }
+        if (current.actionApproval) {
+            if (input.accountId !== current.ownerAccountId || input.authentication?.authenticationAuthority !== "present_user") {
+                throw new WorkflowRunServiceError("run_access_denied");
+            }
+            if (input.mode !== "use_result") throw new WorkflowRunServiceError("invalid_input");
         }
         const wake = current.run.state === "waiting_for_review";
         const now = new Date();

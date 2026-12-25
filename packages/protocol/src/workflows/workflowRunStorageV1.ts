@@ -2,6 +2,10 @@ import { SerializedUsageCostUsdSchema } from '../usage/usageMoney.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { WorkflowRunSummariesRequestV1 } from './actionsV1.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { WORKFLOW_ACTION_APPROVAL_SIGNING_KIND_BYTE } from '../crypto/accountScopedCipherEnvelope.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 
 export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
@@ -39,6 +43,46 @@ export function workflowAdmissionReviewIdV1(runId: string): string {
 
 export function isWorkflowAdmissionReviewInvocationV1(row: Readonly<{ id: string; runId: string; sequence: string | bigint }>): boolean {
   return String(row.sequence) === WORKFLOW_ADMISSION_REVIEW_SLOT_V1.sequence && row.id === workflowAdmissionReviewIdV1(row.runId);
+}
+
+export function workflowActionApprovalIdV1(actionRecordId: string): string {
+  return `approval-${deriveWorkflowReplacementId(['workflow.action-approval', actionRecordId])}`;
+}
+
+export function isWorkflowActionApprovalInvocationV1(row: Readonly<{ id: string; parentRecordId: string | null }>): boolean {
+  return row.parentRecordId !== null && row.id === workflowActionApprovalIdV1(row.parentRecordId);
+}
+
+export const WorkflowActionApprovalDecisionV1Schema = lazyZodSchema(() => z.enum(['allow', 'deny']));
+export const WorkflowActionApprovalFactsV1Schema = lazyZodSchema(() => z.strictObject({
+  actionId: z.string().check(z.minLength(1)),
+  input: StrictJsonValueSchema,
+  actionRecordId: z.string().check(z.minLength(1)),
+  answer: z.optional(z.strictObject({
+    decision: WorkflowActionApprovalDecisionV1Schema,
+    revision: z.string().check(z.regex(/^(?:0|[1-9][0-9]*)$/)),
+    signature: z.optional(z.string()),
+  })),
+}));
+export type WorkflowActionApprovalFactsV1 = z.infer<typeof WorkflowActionApprovalFactsV1Schema>;
+
+export function digestWorkflowActionApprovalInputV1(input: WorkflowActionApprovalFactsV1['input']): string {
+  return computeCanonicalDomainSeparatedDigest('workflow.action-approval.input.v1', [createCanonicalJsonSigningInput(input)]);
+}
+
+export function createWorkflowActionApprovalSigningInputV1(facts: Readonly<{
+  runId: string;
+  recordId: string;
+  actionId: string;
+  inputDigest: string;
+  revision: string;
+  decision: z.infer<typeof WorkflowActionApprovalDecisionV1Schema>;
+}>): Uint8Array {
+  const payload = new TextEncoder().encode(createCanonicalJsonSigningInput(facts));
+  const message = new Uint8Array(payload.length + 1);
+  message[0] = WORKFLOW_ACTION_APPROVAL_SIGNING_KIND_BYTE;
+  message.set(payload, 1);
+  return message;
 }
 
 export const WorkflowPrAdmissionReviewFactsV1Schema = lazyZodSchema(() => z.strictObject({

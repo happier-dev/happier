@@ -1,4 +1,13 @@
-import { workflowAdmissionReviewIdV1, isWorkflowAdmissionReviewInvocationV1, WorkflowPrAdmissionReviewFactsV1Schema } from '../../workflows/workflowRunStorageV1.js';
+import {
+  createWorkflowActionApprovalSigningInputV1,
+  digestWorkflowActionApprovalInputV1,
+  isWorkflowActionApprovalInvocationV1,
+  isWorkflowAdmissionReviewInvocationV1,
+  WorkflowActionApprovalDecisionV1Schema,
+  WorkflowActionApprovalFactsV1Schema,
+  workflowAdmissionReviewIdV1,
+  WorkflowPrAdmissionReviewFactsV1Schema,
+} from '../../workflows/workflowRunStorageV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actionIds.js';
 import { projectTriageEntryAutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
 import type { TriageEntryRefV1 } from '../../tasks/entryRefV1.js';
@@ -683,6 +692,7 @@ export type WorkflowMissingAgentsV1 = Readonly<{
 export type WorkflowAccountRunActionDeps = Readonly<{
   readCombinedRunHost?: ReadCombinedRunHostV1;
   approveRepositoryReview?: (review: WorkflowRepositoryRunReviewCustodyV1, context: ActionExecutorContext) => Promise<void>;
+  signWorkflowActionApproval?: (message: Uint8Array, signal?: AbortSignal) => Promise<string | null>;
   /** Private authenticated local ingress; never derived from Action input or Run ownership. */
   resolveLocalAuthenticatedStarter?: (context: ActionExecutorContext) => Promise<NonNullable<
     NonNullable<WorkflowAcceptedSnapshotV1['origin']>['authenticatedStarterV1']> | undefined>;
@@ -3753,6 +3763,55 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return { kind: 'json', schema: schema.data };
   };
 
+  const sealReviewProgress = (opened: OpenedRun, index: OpenedRow['index'], progress: WorkflowProgressEnvelopeV1) =>
+    serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...sealMode(opened.enc, deps.randomBytes), binding: { v: 1, purpose: 'invocation_progress', accountId: opened.accountId,
+        runId: index.runId, recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+        memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress }));
+
+  const reviewActionStep = async (args: ReviewArgs, opened: OpenedRun, prior: OpenedRow) => {
+    const { context, input } = args;
+    const signal = context.signal;
+    if (context.surface !== 'ui' || !isPresentUserHostInvocation(context)
+      || context.actionCaller?.kind === 'session' || context.actionCaller?.kind === 'workflowRun'
+      || context.externalActionTarget !== undefined
+      || await deps.resolveAccountId(signal) !== opened.snapshot.run.ownerAccountId) throw workflowError('run_access_denied');
+    if (args.actionId !== 'workflow.run.invocations.complete_review') throw workflowError('ineligible_state');
+    if (args.input.mode !== 'use_result' || args.input.note !== undefined || args.input.followUp !== undefined) throw workflowError('invalid_input');
+    const decision = WorkflowActionApprovalDecisionV1Schema.safeParse(args.input.value);
+    if (!decision.success) throw workflowError('invalid_input');
+    const facts = WorkflowActionApprovalFactsV1Schema.safeParse(prior.progress.result).data;
+    if (!facts || facts.actionRecordId !== prior.index.parentRecordId) throw workflowError('content_unavailable');
+    const revision = input.expectedContentRevision;
+    const output = (run: unknown, invocation: unknown) =>
+      WorkflowActionOutputSchemasV1['workflow.run.invocations.complete_review'].parse({ run, invocation, disposition: 'completed' });
+    if (prior.index.lifecycle === 'completed' && facts.answer?.decision === decision.data
+      && facts.answer.revision === revision) return output(opened.snapshot.run, prior.index);
+    if (prior.index.contentRevision !== revision) throw workflowError('currentness_conflict');
+    if (prior.index.lifecycle !== 'waiting_for_review' || facts.answer) throw workflowError('ineligible_state');
+    const { runId, id: recordId } = prior.index;
+    const signature = opened.enc.runCrypto.mode === 'e2ee' ? await deps.signWorkflowActionApproval?.(
+      createWorkflowActionApprovalSigningInputV1({ runId, recordId, actionId: facts.actionId,
+        inputDigest: digestWorkflowActionApprovalInputV1(facts.input), revision, decision: decision.data }), signal) : undefined;
+    if (opened.enc.runCrypto.mode === 'e2ee' && !signature) throw workflowError('automation_rearm_required');
+    const progress = applyWorkflowInvocationFactV1({
+      ...prior.progress,
+      result: { ...facts, answer: { decision: decision.data, revision, ...(signature ? { signature } : {}) } },
+      review: { resultSource: { kind: 'human', accountId: opened.snapshot.run.ownerAccountId },
+        decision: { kind: 'use_result', requestedFromContentRevision: revision } },
+    }, {}, { previousLifecycle: prior.index.lifecycle, lifecycle: 'completed', observedAtMs: Date.now() });
+    let stored: unknown;
+    try {
+      stored = await deps.storage.execute({ operation: 'invocations.complete_review', runId, invocationId: recordId,
+        invocationAttempt: prior.index.attempt, expectedContentRevision: revision, accountCurrentness: opened.enc.witness,
+        contentEnvelope: sealReviewProgress(opened, prior.index, progress), mode: 'use_result' }, signal ? { signal } : {});
+    } catch (error) {
+      translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
+    }
+    const result = record(stored);
+    return output(result.run, record(result.invocation).index);
+  };
+
   const review = async (args: ReviewArgs, ingressContext?: WorkflowIngressContextV1) => {
     const { input } = args;
     const signal = args.context.signal;
@@ -3779,6 +3838,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         invocation: record(result.invocation).index, disposition: result.disposition });
     }
     const opened = await openAccepted(input.runId, signal);
+    const prior = await readPriorProgress(input.runId, input.invocation.recordId, opened, signal);
+    if (prior.index.runId !== input.runId || prior.index.id !== input.invocation.recordId) throw workflowError('content_unavailable');
+    if (isWorkflowActionApprovalInvocationV1(prior.index)) return await reviewActionStep(args, opened, prior);
     const completing = args.actionId === 'workflow.run.invocations.complete_review';
     // Use and Generate both admit work on the admitted Run: this decide step is
     // their one authority check (step 2, check once at admission).
@@ -3794,8 +3856,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const suppliedResultSource = author?.kind === 'agent'
       ? { kind: 'published', by: 'agent' } as const
       : { kind: 'human', accountId: callerAccountId } as const;
-    const prior = await readPriorProgress(input.runId, input.invocation.recordId, opened, signal);
-    if (prior.index.runId !== input.runId || prior.index.id !== input.invocation.recordId) throw workflowError('content_unavailable');
     const structure = await reviewStructure(opened, prior, signal);
     const contract = reviewResultContract(opened, structure);
     const wait = structure.leaf.kind === 'wait' ? structure.leaf : undefined;
@@ -3902,10 +3962,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         previousLifecycle: prior.index.lifecycle, lifecycle: 'completed', observedAtMs: Date.now(),
       });
     }
-    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
-      ...sealMode(opened.enc, deps.randomBytes), binding: { v: 1, purpose: 'invocation_progress', accountId: opened.accountId,
-        runId: input.runId, recordId: prior.index.id, sequence: prior.index.sequence, parentRecordId: prior.index.parentRecordId,
-        memberOrdinal: prior.index.memberOrdinal, attempt: prior.index.attempt }, progress }));
+    const contentEnvelope = sealReviewProgress(opened, prior.index, progress);
     let stored: unknown;
     try {
       stored = await deps.storage.execute({ operation: completing ? 'invocations.complete_review' : 'invocations.publish_draft',

@@ -25065,6 +25065,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         editPlanBody: "接受此計畫，然後將建議的工作流程作為未儲存的草稿開啟。",
         editPlanFallback: "接受此計畫，然後開啟以計畫為提示詞的單步驟工作流程。",
         waitingMachine: ({ machine }) => "等待 " + machine,
+        actionApprovalPrompt: "此動作只有在執行擁有者允許後才會執行。",
+        actionApprovalDeny: "不允許",
         prAdmissionTitle: "核准拉取請求的最新提交",
         prAdmissionApprove: "核准此提交",
         prAdmissionUnknownAuthor: "未知作者",
