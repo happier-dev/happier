@@ -6843,7 +6843,8 @@ or taken over meanwhile, the computer lets go of it until the Home gives it out
 again. A Run whose steps have begun continues from its saved steps. Its
 coordinator fails it when the error can't pass; a lost connection never ends it.
 Errors outside the steps, such as a bill that can't be read yet, are tried again
-after each lease until they pass or a person stops the Run.
+after each lease until they pass, a person stops the Run, or the time or hours of
+a cloud computer made for the Run end.
 
 Such a computer may name only the saved Workflow stored on its own Run
 (`sourceArtifactId`). Another Workflow, and one for a Run made without any, are
