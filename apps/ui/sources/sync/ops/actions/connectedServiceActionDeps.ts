@@ -5,7 +5,8 @@ import { CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD, CONNECTED_SERVICE_PO
     ConnectedServicePoolSelectionBatchResponseV1Schema, ConnectedServicePoolSelectionBatchResultV1Schema,
     type ConnectedServicePoolSelectionBatchRequestV1, type ConnectedServicePoolSelectionBatchResultV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
-import { QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
+    type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ConnectedServiceApiError, throwConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
@@ -52,7 +53,11 @@ export async function readUiConnectedServicePoolSelectionBatch(account: LazyActi
     return ConnectedServicePoolSelectionBatchResponseV1Schema.parse(raw);
 }
 
-export function createUiConnectedServiceAction(account: LazyActionAccountContext, quotaReadOptions?: ProviderAccountUsageQuotaActionOptions): NonNullable<ActionExecutorDeps['connectedServiceAction']> {
+export function createUiConnectedServiceAction(
+    account: LazyActionAccountContext,
+    quotaReadOptions?: ProviderAccountUsageQuotaActionOptions,
+    homeDomainAction?: ActionExecutorDeps['homeDomainAction'],
+): NonNullable<ActionExecutorDeps['connectedServiceAction']> {
     const content = createUiConnectedAccountContent(account);
     const invoke = async ({ actionId, input, signal, context }: Parameters<NonNullable<ActionExecutorDeps['connectedServiceAction']>>[0], prepare: boolean) => {
         const assertCurrent = () => { signal?.throwIfAborted(); account.assertCurrent(); };
@@ -70,6 +75,12 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                         signal, requestPurpose: 'connected-accounts:persistence', retry: 'none' });
                 },
                 openAccountCredential: async envelope => content.open('credential', await content.resolveAccountMode(), envelope),
+                ...(homeDomainAction && context.surface === 'ui' && context.authority === 'present_user' ? {
+                    renewPoolSharesForAccount: async (pool: QualifiedConnectedAccountGroupRef, accountId: string) => {
+                        const { renewPoolSharesForOwnedAccount } = await import('@/sync/ops/teams/teamCredentialOperations');
+                        return await renewPoolSharesForOwnedAccount(account, pool, accountId, homeDomainAction, context, signal ?? context.signal);
+                    },
+                } : {}),
                 sealAccountCredential: async payload => {
                     const mode = await content.resolveAccountMode('fresh-authority');
                     assertCurrent();

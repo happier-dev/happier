@@ -1197,7 +1197,8 @@ export const english = {
         credentials: {
             share: {
                 accountsTitle: "Accounts in this pool",
-                accountsDescription: "You share every account of your own listed here, including any that are switched off. An account you add later isn’t included until you share again.",
+                accountsDescription: "People who can use this pool can use every account of your own in it, including any that are switched off and any you add later.",
+                addPoolAccountDescription: "People who can use this pool can use this account too.",
                 accountOff: "Switched off",
                 accountNew: "Not shared yet",
                 accountBorrowed: "Shared with you. People need their own access to it.",

@@ -69,6 +69,8 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
   /** Existing Account-scoped snapshot owner for entered-key edits and incumbent revision admission. */
   readAccountCredential?(ref: QualifiedConnectedAccountCredentialSnapshotV4['ref']): Promise<QualifiedConnectedAccountCredentialSnapshotV4 | null>;
   openAccountCredential?(content: StoredJsonContentEnvelope): Promise<unknown>;
+  /** The App records the account the person agreed to add before the Pool changes. */
+  renewPoolSharesForAccount?(pool: QualifiedConnectedAccountGroupRef, accountId: string): Promise<ActionExecuteFailure | null>;
   /**
    * The Saved Secret owner's update content for held resources, sealed but not
    * sent: the Home applies it inside the credential write's own transaction.
@@ -651,6 +653,11 @@ export async function executeConnectedServiceConfigurationActionV1(
     case 'connectedServices.pools.members.remove': {
       const body = inputs[actionId].parse(input);
       const operation = actionId === 'connectedServices.pools.members.add' ? 'addMember' : actionId === 'connectedServices.pools.members.patch' ? 'patchMember' : 'removeMember';
+      if (operation === 'addMember' && 'connectedAccountId' in body && body.connectedAccountId && host.renewPoolSharesForAccount) {
+        const failure = await host.renewPoolSharesForAccount(body.group, body.connectedAccountId);
+        if (failure) return failure;
+        host.assertCurrent();
+      }
       const group = readGroup(await host.request(buildQualifiedConnectedAccountGroupMutationRequestV4(operation, body)), body.group);
       host.assertCurrent();
       return { group };

@@ -19643,7 +19643,6 @@ const shareSheetTranslations = { ja: {
             oneLevel: "共有すると相手に値が渡ります。管理できるのはあなただけです。",
         },
         credentials: {
-            poolPaidCredits: "このプールにアクセスできるチームメンバーは、あなたの有料クレジットを利用できます。",
             title: '使える人',
             levels: { canUse: "使用を許可", giveValue: "値を渡す" },
             help: { use: 'エージェントは、これを保持しているマシン経由で使います。値は渡りません', value: '値のコピーもできます。アクセスを削除してもコピーは消えません' },
@@ -20987,7 +20986,8 @@ const japanese: TeamsTranslationRoot = {
         credentials: {
             share: {
                 accountsTitle: "このプールのアカウント",
-                accountsDescription: "この一覧にある自分のアカウントを、オフのものも含めてすべて共有します。後から追加したアカウントは、もう一度共有するまで含まれません。",
+                accountsDescription: "このプールを使える人は、無効にしているものや後から追加するものも含め、プール内にあるあなた自身のアカウントをすべて使えます。",
+                addPoolAccountDescription: "このプールを使える人は、このアカウントも使えます。",
                 accountOff: "オフ",
                 accountNew: "まだ共有されていません",
                 accountBorrowed: "あなたに共有されています。ほかの人には自分のアクセス権が必要です。",

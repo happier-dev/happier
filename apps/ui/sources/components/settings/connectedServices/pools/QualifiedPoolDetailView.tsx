@@ -178,6 +178,7 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     onConnectAccount?: (anchor?: PopoverAnchor) => void;
     settled?: React.ReactNode;
     sharedWithTeamsAdministration?: React.ReactNode;
+    hasTeamShares?: boolean;
     /** Clock for countdowns; the live page passes nothing. */
     now?: number;
     /** Fixture frames (PLa) open these as the lab shows them. */
@@ -503,8 +504,9 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         for (const account of accounts) {
             const identity = identityOf(account.ref.accountId);
             const mode = presentConnectedAccountAccessModeForAccount(account, memberQuota[account.ref.accountId]?.snapshot?.planLabel);
-            const subtitle = [identity.email, mode].filter(Boolean).join(' · ');
             const id = `owned:${account.ref.accountId}`;
+            const subtitle = [identity.email, mode, props.hasTeamShares && !membershipIds.includes(id)
+                ? t('teams.credentials.share.addPoolAccountDescription') : null].filter(Boolean).join(' · ');
             choices.set(id, { accountId: id, title: identity.name, ...(subtitle ? { subtitle } : {}) });
         }
         for (const candidate of sharedById.values()) {
@@ -520,7 +522,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
             choices.set(id, { accountId: id, title: identity.name, subtitle: identity.email ?? undefined });
         }
         return choices;
-    }, [accounts, identityForMember, identityOf, memberQuota, sharedById, sortedMembers]);
+    }, [accounts, identityForMember, identityOf, memberQuota, membershipIds, props.hasTeamShares, sharedById, sortedMembers]);
     const membershipCandidates = React.useMemo(() => [...membershipChoices.values()], [membershipChoices]);
     const accountsByMembership = React.useMemo(() => new Map(accounts.map(account => [`owned:${account.ref.accountId}`, account.ref])), [accounts]);
     const sharesByMembership = React.useMemo(() => new Map(

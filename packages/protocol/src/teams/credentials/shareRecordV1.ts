@@ -118,7 +118,7 @@ export class TeamCredentialSharesUnreadableError extends Error {
   }
 }
 
-/** Edits one share of the record. */
+/** Edits shares in the person's record. */
 export function createTeamCredentialShareStoreV1(transport: ShareRecordTransportV1) {
   const parse = (value: unknown): TeamCredentialSharesV1 => {
     if (value === null) return emptyTeamCredentialSharesV1();
@@ -126,20 +126,38 @@ export function createTeamCredentialShareStoreV1(transport: ShareRecordTransport
     if (!parsed.success) throw new TeamCredentialSharesUnreadableError();
     return parsed.data;
   };
-  /** `expected` limits the write to an entry no other device has changed since; it resolves false otherwise. */
-  const edit = (resourceId: string, next: TeamCredentialShareEntryV1 | null,
-    expected?: Readonly<{ entry: TeamCredentialShareEntryV1 | null }>): Promise<boolean> => editShareRecordV1(transport, parse, current => {
+  /** `expected` limits the write to an entry no other device has changed since. */
+  const change = (current: TeamCredentialSharesV1, resourceId: string, next: TeamCredentialShareEntryV1 | null,
+    expected?: Readonly<{ entry: TeamCredentialShareEntryV1 | null }>): TeamCredentialSharesV1 | boolean => {
     const existing = current.shares.find(share => share.resourceId === resourceId);
     if (next ? sameStrictJsonValue(existing, next) : !existing) return true;
     if (expected && (expected.entry ? !sameStrictJsonValue(existing, expected.entry) : existing)) return false;
     return { ...current, shares: [...current.shares.filter(share => share.resourceId !== resourceId), ...(next ? [next] : [])] };
-  });
+  };
+  const edit = (resourceId: string, next: TeamCredentialShareEntryV1 | null,
+    expected?: Readonly<{ entry: TeamCredentialShareEntryV1 | null }>) =>
+    editShareRecordV1(transport, parse, current => change(current, resourceId, next, expected));
+  const replaceMany = (entries: readonly Readonly<{ seen: TeamCredentialShareEntryV1; next: TeamCredentialShareEntryV1 }>[]) => {
+    const replacements = entries.map(({ seen, next }) => ({ seen, next: TeamCredentialShareEntryV1Schema.parse(next) }));
+    return editShareRecordV1(transport, parse, current => {
+      let document = current;
+      for (const { seen, next } of replacements) {
+        const updated = change(document, next.resourceId, next, { entry: seen });
+        // An ended share stays gone. Changed terms on a living share require a fresh Add.
+        if (updated === false && document.shares.some(share => share.resourceId === next.resourceId)) return false;
+        if (typeof updated !== 'boolean') document = updated;
+      }
+      return document === current ? true : document;
+    });
+  };
   return {
     read: async () => parse((await transport.read()).value),
     put: async (share: TeamCredentialShareEntryV1) => { await edit(share.resourceId, TeamCredentialShareEntryV1Schema.parse(share)); },
     /** Writes only over the entry the caller last saw, so it never revives a share another device ended. */
     replace: (seen: TeamCredentialShareEntryV1 | null, share: TeamCredentialShareEntryV1) =>
       edit(share.resourceId, TeamCredentialShareEntryV1Schema.parse(share), { entry: seen }),
+    /** A single record write that skips ended shares and refuses changed terms. */
+    replaceMany,
     remove: async (resourceId: string) => { await edit(resourceId, null); },
   };
 }

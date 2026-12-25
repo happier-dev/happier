@@ -126,6 +126,7 @@ const SharedWithTeamsSourceAdministration = React.memo(function SharedWithTeamsS
         binding: ServerCredentialAccountScopeBinding | null;
         observationKey: string;
         source: TeamCredentialSourceLocatorV1;
+        onHasShares?: (hasShares: boolean) => void;
     }>,
 ) {
     const router = useRouter();
@@ -140,6 +141,12 @@ const SharedWithTeamsSourceAdministration = React.memo(function SharedWithTeamsS
     const page = observed?.owner === owner && owner.isCurrent()
         ? observed.page : teamCredentialSourceResourcePages.get(observationKey) ?? null;
     const rows = page?.items ?? null;
+    const hasShares = rows !== null && rows.length > 0;
+    const { onHasShares } = props;
+    React.useEffect(() => {
+        onHasShares?.(hasShares);
+        return () => onHasShares?.(false);
+    }, [hasShares, onHasShares]);
     const nextCursor = page?.nextCursor ?? null;
     const [error, setError] = React.useState<string | null>(null);
     const [pendingId, setPendingId] = React.useState<string | null>(null);
@@ -416,6 +423,7 @@ const SharedWithTeamsSourceAdministration = React.memo(function SharedWithTeamsS
 export const SharedWithTeamsForSource = React.memo(function SharedWithTeamsForSource(props: Readonly<{
     serverId: string;
     source: TeamCredentialSourceLocatorV1;
+    onHasShares?: (hasShares: boolean) => void;
 }>) {
     const { binding, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
     const owner = binding?.isCurrent() ? readServerAccountScopeOwnerLifetime(binding)
@@ -424,7 +432,7 @@ export const SharedWithTeamsForSource = React.memo(function SharedWithTeamsForSo
     const observationKey = serverAccountScopedResourceKey(owner.scope, 'team-credential-source-resources',
         teamCredentialSourceLocatorKeyV1(props.source));
     return <SharedWithTeamsSourceAdministration key={observationKey} owner={owner}
-        binding={binding} observationKey={observationKey} source={props.source} />;
+        binding={binding} observationKey={observationKey} source={props.source} onHasShares={props.onHasShares} />;
 });
 
 const styles = StyleSheet.create((theme) => ({

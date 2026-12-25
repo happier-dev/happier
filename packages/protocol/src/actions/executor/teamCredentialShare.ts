@@ -1,4 +1,5 @@
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 } from '../../teams/credentials/actionIdsV1.js';
@@ -43,6 +44,35 @@ const unrecorded = (resourceId: string, result: unknown) => readActionFailureEnv
   : shareAgain(resourceId, ' from the Happier app or your own computer before anyone can use it');
 const teamChanged = () => refuse('resource_changed', 'This share belongs to another Team than the one you chose. Nothing changed. Open it again and check the Team.');
 const poolAccountsRequired = () => refuse('share_pool_accounts_required', 'Name every account of the pool in share.poolAccountIds.');
+
+/** Adding an account to a shared Pool renews the recorded agreement for that account alone. */
+export async function renewTeamCredentialPoolSharesForAccountV1(input: Readonly<{
+  openRecord(): Promise<TeamCredentialShareRecordHost>;
+  readShareIds(): Promise<ReadonlySet<string> | ActionExecuteFailure>;
+  pool: QualifiedConnectedAccountGroupRef;
+  accountId: string;
+}>): Promise<ActionExecuteFailure | null> {
+  const host = await input.openRecord().catch(() => null);
+  if (!host) return recordUnavailable();
+  if (host.mode !== 'e2ee') return null;
+  const active = await input.readShareIds();
+  if ('ok' in active) return active;
+  if (!active.size) return null;
+  try {
+    const { shares } = await host.store.read();
+    const replacements = shares.flatMap(seen => {
+      const { source } = seen;
+      if (!active.has(seen.resourceId) || source.kind !== 'connected_pool'
+        || !sameQualifiedConnectedAccountGroupRef(source.pool, input.pool)
+        || source.accountIds.includes(input.accountId)) return [];
+      return [{ seen, next: { ...seen, source: { ...source, accountIds: [...source.accountIds, input.accountId] } } }];
+    });
+    if (!replacements.length) return null;
+    return await host.store.replaceMany(replacements) ? null : recordUnavailable();
+  } catch {
+    return recordUnavailable();
+  }
+}
 
 /**
  * The Home shows a share's source only to the person who shared it, so only their own shares move.

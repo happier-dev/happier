@@ -156,6 +156,8 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
     if (cause) return cause;
 
     switch (code) {
+        case 'share_record_unavailable':
+            return t('teams.credentials.share.notSaved');
         case 'connected_account_machine_required':
             return t('settingsPlugins.registriesNoMachine');
         case '-32081':

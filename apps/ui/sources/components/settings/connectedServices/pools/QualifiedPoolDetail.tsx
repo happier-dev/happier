@@ -31,6 +31,8 @@ import type { PoolGatewayChoice } from './poolGatewayChoices';
 import { useAgentDefaultChoices } from '../defaults/useAgentDefaultChoices';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { SharedWithTeamsForSource } from '@/components/settings/teams/credentials/SharedWithTeamsSourceAdministration';
+import { poolTeamCredentialSource } from '@/sync/ops/teams/teamCredentialOperations';
 import {
     QualifiedPoolDetailView,
     type PoolMemberQuota,
@@ -44,7 +46,7 @@ import {
  * `useQualifiedConnectedAccountGroups`.
  */
 export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
-    props: Omit<QualifiedPoolDetailViewProps, 'poolSettings' | 'turnEndSwitchAgents' | 'memberQuotaByAccountId' | 'presentIdentity' | 'agentDefaults' | 'gatewayUsage' | 'presentGatewayTarget' | 'onOpenGateway' | 'onOpenAccount' | 'now' | 'onResetLabel' | 'onSetLabel'>,
+    props: Omit<QualifiedPoolDetailViewProps, 'poolSettings' | 'turnEndSwitchAgents' | 'memberQuotaByAccountId' | 'presentIdentity' | 'agentDefaults' | 'gatewayUsage' | 'presentGatewayTarget' | 'onOpenGateway' | 'onOpenAccount' | 'now' | 'onResetLabel' | 'onSetLabel' | 'sharedWithTeamsAdministration' | 'hasTeamShares'>,
 ) {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
@@ -70,6 +72,11 @@ export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
         service: group.ref.service,
         groupId: group.ref.groupId,
     }), [group.ref.groupId, group.ref.service]);
+    const shareServerId = props.shareSource?.kind === 'connected_pool' ? props.shareSource.serverId : null;
+    const [sharedTarget, setSharedTarget] = React.useState<typeof target | null>(null);
+    const onHasShares = React.useCallback((shared: boolean) => {
+        setSharedTarget(current => shared ? target : current === target ? null : current);
+    }, [target]);
     const agentDefaults = useAgentDefaultChoices(target);
     const { agentEntries, appShellProjection } = useConnectedServicesAgents({ agents: 'cached' });
     // Agents whose live Sessions take this pool's early switch only once the current turn ends.
@@ -136,6 +143,11 @@ export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
         <ConnectedAccountActionApprovalNotice execution={labelExecution} testID="connected-pool-label-approval-pending" />
         <QualifiedPoolDetailView
             {...props}
+            hasTeamShares={shareServerId !== null && sharedTarget === target}
+            sharedWithTeamsAdministration={shareServerId ? (
+                <SharedWithTeamsForSource serverId={shareServerId}
+                    source={poolTeamCredentialSource(group.ref)} onHasShares={onHasShares} />
+            ) : null}
             poolSettings={poolSettings}
             turnEndSwitchAgents={turnEndSwitchAgents}
             settled={settled ? <ServiceAccountSettled account={settled.account} completion={settled} onDismiss={() => setSettled(null)} /> : null}

@@ -420,10 +420,6 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 // without it a rejected change just reconciles away silently.
                 error={groups.error}
                 {...(shareServerId && props.teamCredentialResourcesEnabled === true ? {
-                    sharedWithTeamsAdministration: <SharedWithTeamsForSource
-                        serverId={shareServerId}
-                        source={{ v: 1, kind: 'connected_pool', target: { kind: 'group', service: group.ref.service, groupId: group.ref.groupId } }}
-                    />,
                     shareSource: {
                         kind: 'connected_pool',
                         serverId: shareServerId,

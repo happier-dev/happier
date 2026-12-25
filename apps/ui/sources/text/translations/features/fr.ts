@@ -19780,7 +19780,6 @@ const shareSheetTranslations = { fr: {
             oneLevel: "Le partage donne la valeur aux destinataires. Toi seul peux la gérer.",
         },
         credentials: {
-            poolPaidCredits: "Les membres de l’équipe qui ont accès à ce pool peuvent utiliser tes crédits payants.",
             title: 'Qui peut l’utiliser',
             levels: { canUse: "Les laisser l’utiliser", giveValue: "Leur donner la valeur" },
             help: { use: 'leurs agents l’utilisent via la machine qui le conserve ; ils ne reçoivent pas la valeur', value: 'ils peuvent aussi copier la valeur ; retirer l’accès n’efface pas les copies' },
@@ -21124,7 +21123,8 @@ const french: TeamsTranslationRoot = {
         credentials: {
             share: {
                 accountsTitle: "Comptes de ce pool",
-                accountsDescription: "Tu partages tous tes comptes de cette liste, même ceux qui sont désactivés. Un compte ajouté plus tard n’est inclus qu’après un nouveau partage.",
+                accountsDescription: "Les personnes qui peuvent utiliser ce pool peuvent utiliser tous les comptes qui t’appartiennent et qui en font partie, y compris ceux qui sont désactivés et ceux que tu ajouteras plus tard.",
+                addPoolAccountDescription: "Les personnes qui peuvent utiliser ce pool peuvent aussi utiliser ce compte.",
                 accountOff: "Désactivé",
                 accountNew: "Pas encore partagé",
                 accountBorrowed: "Partagé avec toi. Les autres ont besoin de leur propre accès.",

@@ -19720,7 +19720,6 @@ const shareSheetTranslations = { ca: {
             oneLevel: "Compartir dona el valor als destinataris. Només tu el pots gestionar.",
         },
         credentials: {
-            poolPaidCredits: "Els membres de l’equip amb accés a aquest pool poden fer servir els teus crèdits de pagament.",
             title: 'Qui el pot fer servir',
             levels: { canUse: "Deixa'ls fer-lo servir", giveValue: "Dona'ls el valor" },
             help: { use: 'els seus agents el fan servir a través de la màquina que el guarda; no reben el valor', value: 'també poden copiar el valor; treure l’accés no n’esborra les còpies' },
@@ -21064,7 +21063,8 @@ const catalan: TeamsTranslationRoot = {
         credentials: {
             share: {
                 accountsTitle: "Comptes d’aquest pool",
-                accountsDescription: "Comparteixes tots els teus comptes d’aquesta llista, també els desactivats. Un compte que afegeixis després no s’inclou fins que tornis a compartir.",
+                accountsDescription: "Les persones que poden fer servir aquest grup poden utilitzar tots els teus comptes que hi ha, inclosos els que estan desactivats i els que hi afegeixis més endavant.",
+                addPoolAccountDescription: "Les persones que poden fer servir aquest grup també poden utilitzar aquest compte.",
                 accountOff: "Desactivat",
                 accountNew: "Encara no compartit",
                 accountBorrowed: "Compartit amb tu. Els altres hi necessiten el seu propi accés.",

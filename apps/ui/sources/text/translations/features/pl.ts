@@ -19735,7 +19735,6 @@ const shareSheetTranslations = { pl: {
             oneLevel: "Udostępnienie przekazuje wartość odbiorcom. Tylko Ty możesz nią zarządzać.",
         },
         credentials: {
-            poolPaidCredits: "Członkowie zespołu z dostępem do tej puli mogą korzystać z Twoich płatnych kredytów.",
             title: 'Kto może go używać',
             levels: { canUse: "Pozwól używać", giveValue: "Przekaż wartość" },
             help: { use: 'ich agenci używają go przez maszynę, która go przechowuje; nie dostają wartości', value: 'mogą też skopiować wartość; odebranie dostępu nie usuwa kopii' },
@@ -21079,7 +21078,8 @@ const polish: TeamsTranslationRoot = {
         credentials: {
             share: {
                 accountsTitle: "Konta w tej puli",
-                accountsDescription: "Udostępniasz wszystkie swoje konta z tej listy, także wyłączone. Konto dodane później zostanie objęte dopiero po ponownym udostępnieniu.",
+                accountsDescription: "Osoby, które mogą korzystać z tej puli, mogą używać wszystkich Twoich kont w tej puli, także wyłączonych i dodanych później.",
+                addPoolAccountDescription: "Osoby, które mogą korzystać z tej puli, mogą też używać tego konta.",
                 accountOff: "Wyłączone",
                 accountNew: "Jeszcze nieudostępnione",
                 accountBorrowed: "Udostępnione Tobie. Inni potrzebują własnego dostępu.",

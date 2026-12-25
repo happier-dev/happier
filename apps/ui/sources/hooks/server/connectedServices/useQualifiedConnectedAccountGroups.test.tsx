@@ -1,10 +1,18 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { renderScreen, teamCredentialSourceResourceFixture } from '@/dev/testkit';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { encodeBase64 } from '@/encryption/base64';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import type { TeamCredentialShareEntryV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { installConnectedServicesCommonModuleMocks } from '@/components/settings/connectedServices/connectedServicesTestHelpers';
 import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
@@ -61,15 +69,24 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-async function poolHome() {
+async function poolHome(mode: 'plain' | 'e2ee' = 'plain', sharingEnabled = false, hasKey = true) {
     const home = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(home);
     setRuntimeFetch(home.request);
     const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
     const restoreLoader = await installRealActionExecutorModuleLoader();
     const serverUrl = 'https://pool-hook-races.test';
-    const serverId = await home.addHome({ name: 'Pool races', serverUrl, accountId: 'pool-race-owner', currentAccount: true });
-    const features = createRootLayoutFeaturesResponse({ capabilities: {
+    const accountId = 'pool-race-owner';
+    const secret = new Uint8Array(32).fill(11);
+    const credentials = mode === 'e2ee' ? {
+        token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        ...(hasKey ? { secret: encodeBase64(secret, 'base64url') } : {}),
+    } : undefined;
+    const serverId = await home.addHome({ name: 'Pool races', serverUrl, accountId, currentAccount: true,
+        accountEncryptionMode: mode, credentials });
+    const features = createRootLayoutFeaturesResponse({
+        features: { teams: { enabled: sharingEnabled, credentialResources: { enabled: sharingEnabled, externalApi: { enabled: false } } } },
+        capabilities: {
         connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } },
     } });
     home.answer(serverId, '/v1/features', { body: features });
@@ -79,8 +96,10 @@ async function poolHome() {
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     authState.credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
     cleanup = async () => { restoreLoader(); await home.reset(); };
-    home.answer(serverId, 'GET /v1/account/encryption/currentness', { body: { mode: 'plain', version: 1,
-        settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
+    const contentKeyFingerprint = mode === 'e2ee' ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+        createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint) : null;
+    home.answer(serverId, 'GET /v1/account/encryption/currentness', { body: { mode, version: 1,
+        settingsVersion: 1, signingKeyFingerprint: mode === 'e2ee' ? 'signing' : null, contentKeyFingerprint, updatedAt: 1 } });
     let groups: PoolWire[] = [wireGroup()];
     home.answer(serverId, listPath, { select: () => ({ body: { groups } }) });
     const encodedGroup = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, wireGroup().ref));
@@ -93,15 +112,70 @@ async function poolHome() {
     });
     const { useQualifiedConnectedAccountGroups } = await import('./useQualifiedConnectedAccountGroups');
     const { storage } = await import('@/sync/domains/state/storage');
-    const scope = { serverId, accountId: 'pool-race-owner' };
+    const scope = { serverId, accountId };
     storage.getState().activateProfileScope(scope);
+    if (mode === 'e2ee' && !hasKey) await storage.getState().activateSettingsScope(scope);
     const publishGroups = (next: PoolWire[]) => {
         groups = next;
         storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: scope.accountId, connectedAccountGroupsV4: next });
     };
     publishGroups(groups);
-    return { home, serverId, TokenStorage, useQualifiedConnectedAccountGroups, publishGroups,
+    return { home, serverId, scope, TokenStorage, useQualifiedConnectedAccountGroups, publishGroups,
         groups: () => groups, setGroups: publishGroups };
+}
+
+async function sharedPoolHome(options: Readonly<{ mode: 'plain' | 'e2ee'; shared?: boolean; hasKey?: boolean }>) {
+    const fixture = await poolHome(options.mode, true, options.hasKey);
+    const kv = createAccountKvHttpFixture();
+    const events: string[] = [];
+    let beforeRecordWrite: (() => Promise<Response | undefined>) | undefined;
+    setRuntimeFetch(async (input, init) => {
+        if (new URL(String(input)).pathname === '/v1/kv' && init?.method === 'POST') {
+            const beforeWrite = beforeRecordWrite;
+            beforeRecordWrite = undefined;
+            const refusal = await beforeWrite?.();
+            if (refusal) return refusal;
+            events.push('record');
+        }
+        return await kv.handleFetch(input, init) ?? await fixture.home.request(input, init);
+    });
+    const ref = wireGroup().ref;
+    const first = { resourceId: 'share-1', statement: { v: 1, teamIds: ['team-1'] },
+        source: { kind: 'connected_pool', pool: { kind: 'group', ...ref }, accountIds: ['old'] },
+        routes: ['brokered'], unencryptedRecipients: false } satisfies TeamCredentialShareEntryV1;
+    const second = { ...first, resourceId: 'share-2', statement: { v: 1 as const, teamIds: ['team-2'] },
+        source: { ...first.source, accountIds: ['different'] }, unencryptedRecipients: true };
+    fixture.home.answer(fixture.serverId, '/v1/teams/credential-resources/source-resources/list', { body: {
+        resources: options.shared === false ? [] : [first, second].map(entry => teamCredentialSourceResourceFixture({
+            id: entry.resourceId, team: { id: entry.statement.teamIds[0], name: 'Team' },
+        })),
+    } });
+    fixture.home.answer(fixture.serverId, 'POST /v4/connect/qualified/group/members', { select: input => {
+        const mutation = QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(input);
+        const current = fixture.groups()[0];
+        const next: PoolWire = { ...current, generation: current.generation + 1, members: [...current.members, {
+            v: 1, connectedAccountId: mutation.connectedAccountId, priority: 100, enabled: true, state: {}, createdAt: 0, updatedAt: 0,
+        }] };
+        events.push('pool');
+        fixture.setGroups([next]);
+        return { body: { group: next } };
+    } });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { openTeamCredentialShareRecord } = await import('@/sync/ops/teams/teamCredentialShareRecord');
+    const useRecord = async <T,>(read: (store: Extract<Awaited<ReturnType<typeof openTeamCredentialShareRecord>>, { mode: 'e2ee' }>['store']) => Promise<T>) => {
+        const account = await captureLazyActionAccountContext(fixture.serverId, undefined, undefined, fixture.scope);
+        try {
+            const host = await openTeamCredentialShareRecord(account);
+            if (host.mode !== 'e2ee') throw new Error('Expected the Account record');
+            return await read(host.store);
+        } finally { account.dispose(); }
+    };
+    if (options.mode === 'e2ee' && options.shared !== false && options.hasKey !== false) {
+        await useRecord(async store => { await store.put(first); await store.put(second); });
+        events.length = 0;
+    }
+    return { ...fixture, first, second, events, kv, useRecord,
+        interceptRecordWrite: (callback: NonNullable<typeof beforeRecordWrite>) => { beforeRecordWrite = callback; } };
 }
 
 async function mountedPools(fixture: Awaited<ReturnType<typeof poolHome>>) {
@@ -111,7 +185,108 @@ async function mountedPools(fixture: Awaited<ReturnType<typeof poolHome>>) {
     return hook;
 }
 
+async function renderPoolAdd(fixture: Awaited<ReturnType<typeof sharedPoolHome>>, hasTeamShares = true) {
+    const { QualifiedPoolDetailView } = await import('@/components/settings/connectedServices/pools/QualifiedPoolDetailView');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { t } = await import('@/text');
+    const restoreGlobals = withPopoverWebGlobals();
+    const disposeFixture = cleanup;
+    cleanup = async () => { restoreGlobals(); await disposeFixture?.(); };
+    const accounts = [{ ref: { service, accountId: 'new' }, displayName: 'New account', status: 'connected' as const }];
+    function PoolPage() {
+        const pools = fixture.useQualifiedConnectedAccountGroups({ serverId: fixture.serverId, service });
+        const group = pools.groups[0];
+        return group && pools.execution.ready ? <QualifiedPoolDetailView group={group} serviceLabel="Codex"
+            accounts={accounts} mutations={pools} error={pools.error} hasTeamShares={hasTeamShares} /> : null;
+    }
+    const screen = await renderScreen(<PoolPage />);
+    const members = () => screen.root.findAllByType(DropdownMenu).find(node => node.props.closeOnSelect === false);
+    await waitForHomeGovernance(() => expect(members()).toBeDefined());
+    const pressAdd = async () => {
+        await act(async () => { members()!.props.onOpenChange(true); });
+        await act(async () => {
+            const option = members()!.props.items.find((item: { id: string }) => item.id === 'owned:new');
+            const description = t('teams.credentials.share.addPoolAccountDescription');
+            expect(option?.subtitle?.includes(description) ?? false).toBe(hasTeamShares);
+            members()!.props.onSelect('owned:new');
+        });
+        await act(async () => { members()!.props.onOpenChange(false); });
+    };
+    return { screen, pressAdd };
+}
+
 describe('useQualifiedConnectedAccountGroups', () => {
+    it('records only the pressed account before adding it, even when another device ends a share', async () => {
+        const fixture = await sharedPoolHome({ mode: 'e2ee' });
+        const { pressAdd } = await renderPoolAdd(fixture);
+        fixture.interceptRecordWrite(async () => {
+            await fixture.useRecord(store => store.remove(fixture.second.resourceId));
+            return undefined;
+        });
+        await pressAdd();
+        await waitForHomeGovernance(() => expect(fixture.events.at(-1)).toBe('pool'));
+        const record = await fixture.useRecord(store => store.read());
+        expect(record.shares).toEqual([{ ...fixture.first, source: { ...fixture.first.source, accountIds: ['old', 'new'] } }]);
+        expect(fixture.events.at(-1)).toBe('pool');
+        expect(fixture.events.slice(0, -1)).toContain('record');
+        expect(fixture.groups()[0].members.map(member => member.connectedAccountId)).toEqual(['new']);
+    });
+
+    it('shows the record failure and can retry the same add with the Pool unchanged', async () => {
+        const fixture = await sharedPoolHome({ mode: 'e2ee' });
+        const { screen, pressAdd } = await renderPoolAdd(fixture);
+        const { t } = await import('@/text');
+        fixture.interceptRecordWrite(async () => Response.json({ error: 'internal' }, { status: 500 }));
+        await pressAdd();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.credentials.share.notSaved')));
+        expect(fixture.events).toEqual([]);
+        expect(fixture.groups()[0].members).toEqual([]);
+        await pressAdd();
+        await waitForHomeGovernance(() => expect(fixture.events.at(-1)).toBe('pool'));
+        const record = await fixture.useRecord(store => store.read());
+        expect(record.shares).toEqual([
+            { ...fixture.first, source: { ...fixture.first.source, accountIds: ['old', 'new'] } },
+            { ...fixture.second, source: { ...fixture.second.source, accountIds: ['different', 'new'] } },
+        ]);
+        expect(fixture.events.at(-1)).toBe('pool');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain(t('teams.credentials.share.notSaved')));
+    });
+
+    it('can retry when another device changes the terms of a living share', async () => {
+        const fixture = await sharedPoolHome({ mode: 'e2ee' });
+        const { screen, pressAdd } = await renderPoolAdd(fixture);
+        const { t } = await import('@/text');
+        const changed = { ...fixture.second, unencryptedRecipients: false };
+        fixture.interceptRecordWrite(async () => {
+            await fixture.useRecord(store => store.put(changed));
+            return undefined;
+        });
+        await pressAdd();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.credentials.share.notSaved')));
+        expect(fixture.groups()[0].members).toEqual([]);
+        const record = await fixture.useRecord(store => store.read());
+        expect(record.shares).toEqual([fixture.first, changed]);
+        await pressAdd();
+        await waitForHomeGovernance(() => expect(fixture.events.at(-1)).toBe('pool'));
+        const retried = await fixture.useRecord(store => store.read());
+        expect(retried.shares).toEqual([
+            { ...fixture.first, source: { ...fixture.first.source, accountIds: ['old', 'new'] } },
+            { ...changed, source: { ...changed.source, accountIds: ['different', 'new'] } },
+        ]);
+    });
+
+    it.each([
+        { mode: 'plain', shared: true, hasKey: false },
+        { mode: 'e2ee', shared: true, hasKey: false },
+        { mode: 'e2ee', shared: false, hasKey: true },
+    ] as const)('adds without a record write for $mode, shared=$shared, key=$hasKey', async options => {
+        const fixture = await sharedPoolHome(options);
+        const { pressAdd } = await renderPoolAdd(fixture, options.shared);
+        await pressAdd();
+        await waitForHomeGovernance(() => expect(fixture.events).toEqual(['pool']));
+        expect(fixture.groups()[0].members.map(member => member.connectedAccountId)).toEqual(['new']);
+    });
+
     it('opens the selected pool with one Action read and merges it into the live profile', async () => {
         const fixture = await poolHome();
         const selected = { ...wireGroup(), displayName: 'Selected read', generation: 2 };

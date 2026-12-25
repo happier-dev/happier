@@ -1,5 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { evaluateServerFeatureDecisions } from '@happier-dev/protocol/features/featureDecisionEngine';
 import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1, TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import {
@@ -70,6 +71,10 @@ import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDo
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 import { runTeamAction, type HomeDomainFailure } from './teamActionClient';
+import type { QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { renewTeamCredentialPoolSharesForAccountV1 } from '@happier-dev/protocol/actions/executor/teamCredentialShare';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { openTeamCredentialShareRecord } from './teamCredentialShareRecord';
 
 /**
  * Team shared-credential reads and mutations, addressed to one explicit Home.
@@ -362,6 +367,57 @@ export function listTeamCredentialSourceResources(params: Readonly<{
         input: { source: params.source, ...(params.cursor ? { cursor: params.cursor } : {}) },
         parse: (value) => TeamCredentialSourceResourceListOutputV1Schema.parse(value),
         ...(params.signal ? { signal: params.signal } : {}),
+    });
+}
+
+export function poolTeamCredentialSource(pool: QualifiedConnectedAccountGroupRef): TeamCredentialSourceLocatorV1 {
+    return { v: 1, kind: 'connected_pool', target: { kind: 'group', ...pool } };
+}
+
+/** Renews only existing agreements. Home rows identify the live shares and supply no terms. */
+export async function renewPoolSharesForOwnedAccount(
+    account: LazyActionAccountContext,
+    pool: QualifiedConnectedAccountGroupRef,
+    accountId: string,
+    homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>,
+    context: ActionExecutorContext,
+    signal?: AbortSignal,
+) {
+    const scope = account.accountLifetime.scope;
+    const featureId = 'teams.credentialResources';
+    const snapshot = await getServerFeaturesSnapshot({ serverId: scope.serverId, signal });
+    account.assertCurrent();
+    if (snapshot.status !== 'ready' || evaluateServerFeatureDecisions({
+        serverPayload: snapshot.features,
+        featureIds: [featureId],
+    }).get(featureId)?.state !== 'enabled') return null;
+
+    return await renewTeamCredentialPoolSharesForAccountV1({
+        openRecord: () => openTeamCredentialShareRecord(account, signal),
+        pool,
+        accountId,
+        readShareIds: async () => {
+            const ids = new Set<string>();
+            const source = poolTeamCredentialSource(pool);
+            let cursor: string | null = null;
+            do {
+                // The Pool Add is already admitted. Use its captured Home read and requester.
+                const raw = await homeDomainAction({
+                    actionId: 'teams.credentials.sourceResources.list',
+                    input: { source, ...(cursor ? { cursor } : {}) },
+                    context,
+                    signal,
+                });
+                const failure = readActionFailureEnvelope(raw);
+                if (failure) return failure;
+                const page = TeamCredentialSourceResourceListOutputV1Schema.parse(raw);
+                for (const resource of page.resources) {
+                    if (resource.enabled) ids.add(resource.id);
+                }
+                cursor = page.nextCursor;
+            } while (cursor);
+            return ids;
+        },
     });
 }
 

@@ -2054,7 +2054,7 @@ function deferActionPort<T>(create: () => T): () => T {
     };
   });
   const readConnectedServiceAction = deferActionPort(() => accountContext
-    ? createUiConnectedServiceAction(accountContext, opts?.connectedServiceQuotaReadOptions) : undefined);
+    ? createUiConnectedServiceAction(accountContext, opts?.connectedServiceQuotaReadOptions, homeDomainAction) : undefined);
   const readWorkBoardArtifacts = deferActionPort(() => accountContext
     ? opts?.workBoardArtifacts ?? createWorkBoardArtifactPortV1(accountContext.workflowArtifacts, {
       shouldContinue: accountContext.accountLifetime.isCurrent,

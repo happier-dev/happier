@@ -64,7 +64,7 @@ function createCredentialShareAdapter(
   return {
     namespace: 'credential-share',
     title: t('shareSheet.credentials.title'),
-    description: [source.kind === 'connected_pool' ? t('shareSheet.credentials.poolPaidCredits') : null, accounts, description]
+    description: [source.kind === 'connected_pool' ? t('teams.credentials.share.accountsDescription') : null, accounts, description]
       .filter(Boolean).join('\n'),
     // Every recipient here is a Team (the directory lists no people), so the Team terms line always applies.
     footnote: <TeamCredentialSharingTermsNote />,

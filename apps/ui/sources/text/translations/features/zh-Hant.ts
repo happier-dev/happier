@@ -19603,7 +19603,6 @@ const shareSheetTranslations = { 'zh-Hant': {
             oneLevel: "共用會將值提供給接收者。只有你可以管理。",
         },
         credentials: {
-            poolPaidCredits: "有權使用此集區的團隊成員可以使用你的付費額度。",
             title: '誰可以使用',
             levels: { canUse: "讓他們使用", giveValue: "給他們值" },
             help: { use: '他們的代理透過保存它的機器使用它，不會拿到值', value: '他們也可以複製該值；移除存取權限不會刪除副本' },
@@ -20947,7 +20946,8 @@ const traditionalChinese: TeamsTranslationRoot = {
         credentials: {
             share: {
                 accountsTitle: "此帳號池中的帳號",
-                accountsDescription: "你會共用此清單中你自己的所有帳號，包括已關閉的帳號。之後新增的帳號要等你再次共用後才會包含在內。",
+                accountsDescription: "可以使用此集區的人可以使用其中所有屬於你的帳號，包括已停用的帳號和你之後新增的帳號。",
+                addPoolAccountDescription: "可以使用此集區的人也可以使用這個帳號。",
                 accountOff: "已關閉",
                 accountNew: "尚未共用",
                 accountBorrowed: "已與你共用。其他人需要有自己的存取權限。",
