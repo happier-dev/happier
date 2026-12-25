@@ -2210,6 +2210,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.access.editing": "Happier からの編集",
   "plugins.database.access.editingOff": "この環境ではデータベースの編集が無効です。",
   "plugins.database.access.level.ask": "読み取りと書き込み（事前確認あり）",
+  "plugins.database.access.level.default": "読み取りと書き込み（設定した承認ルールに従う）",
   "plugins.database.access.level.none": "アクセスなし",
   "plugins.database.access.level.read": "読み取り",
   "plugins.database.access.level.write": "読み取りと書き込み（承認不要）",

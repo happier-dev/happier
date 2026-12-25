@@ -2210,6 +2210,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.access.editing": "Редактирование из Happier",
   "plugins.database.access.editingOff": "Редактирование базы данных в этой среде отключено.",
   "plugins.database.access.level.ask": "Чтение и запись (после запроса)",
+  "plugins.database.access.level.default": "Чтение и запись (по вашим правилам согласования)",
   "plugins.database.access.level.none": "Нет доступа",
   "plugins.database.access.level.read": "Чтение",
   "plugins.database.access.level.write": "Чтение и запись (без подтверждения)",

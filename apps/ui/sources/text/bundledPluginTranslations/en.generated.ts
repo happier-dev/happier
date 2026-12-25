@@ -2210,6 +2210,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.access.editing": "Editing from Happier",
   "plugins.database.access.editingOff": "Database editing is off for this Environment.",
   "plugins.database.access.level.ask": "Read and write (asks first)",
+  "plugins.database.access.level.default": "Read and write (your approval rules)",
   "plugins.database.access.level.none": "None",
   "plugins.database.access.level.read": "Read",
   "plugins.database.access.level.write": "Read and write (no approval)",

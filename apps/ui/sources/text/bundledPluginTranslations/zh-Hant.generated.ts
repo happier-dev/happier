@@ -2210,6 +2210,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.access.editing": "從 Happier 編輯",
   "plugins.database.access.editingOff": "此環境已停用資料庫編輯。",
   "plugins.database.access.level.ask": "讀取和寫入（先徵求核准）",
+  "plugins.database.access.level.default": "讀取和寫入（依你的核准規則）",
   "plugins.database.access.level.none": "無權限",
   "plugins.database.access.level.read": "讀取",
   "plugins.database.access.level.write": "讀取和寫入（無須核准）",
