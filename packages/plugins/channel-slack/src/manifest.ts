@@ -106,7 +106,7 @@ function createSlackPlugin() {
     connectedAccountDescriptors: {
       [SLACK_CONNECTED_ACCOUNT_ID]: {
         declaration: {
-          title: { key: 'plugins.channelSlack.text.slackBot', fallback: 'Slack bot' }, description: { key: 'plugins.channelSlack.text.credentialsForASlackBotUsingSocket', fallback: 'The tokens of your Slack app’s bot.' },
+          title: { key: 'plugins.channelSlack.text.slackBot', fallback: 'Slack bot' }, ui: { shortName: 'Slack' }, description: { key: 'plugins.channelSlack.text.credentialsForASlackBotUsingSocket', fallback: 'The tokens of your Slack app’s bot.' },
           authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'bot-tokens', modes: [{ id: 'bot-tokens', kind: 'manual', browserReachability: 'unreachable',
             setup: {
               url: 'https://api.slack.com/apps',

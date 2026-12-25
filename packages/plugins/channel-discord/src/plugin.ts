@@ -258,6 +258,7 @@ function createDiscordPlugin() {
     [DISCORD_BOT_CONNECTED_ACCOUNT_ID]: {
       declaration: {
         title: { key: 'plugins.channelDiscord.text.discordBot', fallback: 'Discord bot' },
+        ui: { shortName: 'Discord' },
         description: { key: 'plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup', fallback: 'The bot Happier reads and writes with in Discord.' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },

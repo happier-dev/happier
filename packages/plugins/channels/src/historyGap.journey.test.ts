@@ -94,7 +94,7 @@ describe('Channels pairing across Discord history notices', () => {
       return { kind: 'environment', env: { DISCORD_BOT_TOKEN: 'journey-only-bot-token' } };
     });
     // Connected Accounts is the genuine host credential boundary.
-    const connectedAccounts = { materialize } as unknown as PluginServices['connectedAccounts'];
+    const connectedAccounts = { materialize, watch: () => ({ dispose() {} }) } as unknown as PluginServices['connectedAccounts'];
     async function executeHostAction(action: string): Promise<JsonValue> {
       if (action === 'session.transcript.get') return { sessionId: 'paired-session', items: [], hasMore: false, scannedThroughSeq: 0 };
       if (action === 'automation.event.sources.list') return {

@@ -227,6 +227,9 @@ picker; account-local editing offers Session target controls only.
   Telegram is told to forget the address too, as long as it still points to this
   connection. If Telegram can't be reached, the page says that the address is
   still set there and how to clear it.
+  If you added the webhook yourself at the provider (Resend, or a Team GitHub
+  App), Happier can't remove it there: the page asks you to delete it where you
+  added it.
   A connection can also be deleted when the computer that ran it is gone: any of
   your computers finishes the removal as soon as it is on. A message that was
   being sent at that moment isn't sent again. Until the removal has ended,
@@ -288,7 +291,7 @@ channel at it.
 | --- | --- | --- |
 | Discord | `discord-bot-credential`, or none through the Home's own bot | Discord REST plus a persistent gateway worker, or messages delivered to your Home |
 | Telegram | `telegram-bot-credential` | The Telegram bot API |
-| Slack | `slack-credentials` | Socket Mode, or Slack events delivered to your Home for a public Home address or the Home's own app |
+| Slack | `slack-credentials` | Socket Mode for your own app, or Slack events delivered to your Home through the Home's own app |
 | GitHub | `github-connected-account` | Checkpointed REST polling, or a signed webhook for a Team GitHub App on a Home where App mode is enabled |
 | Email | `email-mailbox` | IMAP over TLS and SMTP submission through an “Email account” Connected Account |
 
@@ -297,7 +300,7 @@ only messages that arrive at your Home can, and only on a computer that Home run
 
 | App | Wakes it | Doesn't wake it |
 | --- | --- | --- |
-| Slack | Channels and direct messages, through the Home's own app or events sent to a public Home address | Socket Mode |
+| Slack | Channels and direct messages, through the Home's own app | Your own app (Socket Mode) |
 | Discord | The approved channel and its threads, or direct messages with you, through the Home's bot | Your own bot |
 | Telegram | One private chat, with **Telegram sends them** | Groups, topics and every chat with **Happier checks regularly** |
 | Email | Mail received through Resend | A mailbox the computer reads itself |

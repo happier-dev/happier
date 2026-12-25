@@ -133,6 +133,7 @@ function createTelegramPluginDefinition() {
     [TELEGRAM_BOT_CONNECTED_ACCOUNT_ID]: {
       declaration: {
         title: { key: 'plugins.channelTelegram.text.telegramBot', fallback: 'Telegram bot' },
+        ui: { shortName: 'Telegram' },
         description: { key: 'plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup', fallback: 'The bot Happier reads and writes with in Telegram.' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },

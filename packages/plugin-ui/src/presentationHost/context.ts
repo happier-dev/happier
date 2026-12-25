@@ -249,6 +249,8 @@ export type PluginUiPaneHeaderHost = Readonly<{
 
 /** A Machine that is off while something waits for it, with the app's own way to start it. */
 export type PluginUiWaitingMachine = Readonly<{
+  /** The machine as a sentence names it, for content that says more than "waiting"; absent from older hosts. */
+  machineName?: string;
   /** "Waiting for MacBook Pro", or "Starting MacBook Pro" once a start was asked for. */
   title: string;
   /** Why it is still off, when that is known: a refused start, or one waiting for approval. */
@@ -343,7 +345,7 @@ export type PluginUiPresentationHost = Readonly<{
   /** Same-realm presentation capability; task reads and grants remain with the incumbent ShareSheet. */
   taskShareSheet?: HostTaskShareSheet;
   /** Same-realm hook: a Machine this content waits for, in the app's words; null once it answers or is unknown. */
-  useWaitingMachine?(machineId: string | null): PluginUiWaitingMachine | null;
+  useWaitingMachine?(machine: PluginUiMachineTarget): PluginUiWaitingMachine | null;
   /** Same-realm hook: a role this content needs on a Machine that doesn't run it; null once it does or is unknown. */
   useMachineRoleOff?(machine: PluginUiMachineTarget, roleId: string): PluginUiMachineRoleOff | null;
   /** Same-realm hook: the channel apps this Home runs, and adding one to the person's workspace. */
@@ -849,8 +851,8 @@ export function useProjectFolderAudienceGroupNames(
 }
 
 /** The Machine this content waits for, while it is off. `null` asks nothing; a host without the reader says nothing. */
-export function useWaitingMachine(machineId: string | null): PluginUiWaitingMachine | null {
-  return useOptionalPluginUiPresentationHost()?.useWaitingMachine?.(machineId) ?? null;
+export function useWaitingMachine(machine: PluginUiMachineTarget): PluginUiWaitingMachine | null {
+  return useOptionalPluginUiPresentationHost()?.useWaitingMachine?.(machine) ?? null;
 }
 
 /** The role this content needs, while that Machine doesn't run it. `null` asks nothing. */

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
 import { Button as PluginButton } from '@happier-dev/plugin-ui';
-import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
+import type { PluginUiMachineTarget, PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { SavedSecretChoiceListProps } from '@happier-dev/plugin-ui/components';
 
 import { DeploymentWorkbenchAccessObserver, DeploymentWorkbenchAccessSettings } from '@/components/projects/deployments/DeploymentWorkbenchAccess';
@@ -57,8 +57,10 @@ export function createMountedPluginUiPresentationHost(
         renderSavedSecretChoiceList(input: SavedSecretChoiceListProps) {
             return <PluginUiPrivateSavedSecretChoice {...input} />;
         },
-        useWaitingMachine(machineId: string | null) {
-            return useWaitingMachine(automations?.accountLifetime?.scope.serverId ?? null, machineId);
+        useWaitingMachine(machine: PluginUiMachineTarget) {
+            const page = automations?.context?.externalActionTarget;
+            return useWaitingMachine(automations?.accountLifetime?.scope.serverId ?? null,
+                machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : null);
         },
         ...(automations ? {
             databaseWorkbench: {

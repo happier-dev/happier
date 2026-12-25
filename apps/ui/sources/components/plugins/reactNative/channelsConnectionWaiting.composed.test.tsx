@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import * as React from 'react';
+import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -177,6 +178,26 @@ describe('a messaging connection whose machine is off', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Waiting for '));
         expect(screen.getTextContent()).toContain(t('runs.openMachine'));
         expect(home.requestsFor('/v1/plugins/webhooks/status')).toHaveLength(0);
+    });
+
+    it('names the page’s own computer while it is off, for what the page can’t do until it is back', async () => {
+        home.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+        const base = createHydratedPlainMachineFixture({ id: 'page-computer', accountId: 'owner', machine: { active: false, activeAt: 0 } });
+        const machine = (active: boolean) => ({ ...base, active, activeAt: active ? Date.now() : 0, metadata: { ...base.metadata!, displayName: 'Studio Mac' } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(false)]);
+        function Page() {
+            const { binding } = useServerCredentialAccountScopeBinding(serverId);
+            const host = React.useMemo(() => createMountedPluginUiPresentationHost({ displayName: 'Channels' }, {
+                pluginId: 'happier.channels',
+                automations: { accountLifetime: binding ?? undefined, target: { kind: 'app' }, isCurrent: () => true,
+                    context: { externalActionTarget: { kind: 'machine', machineId: 'page-computer' } } },
+            }), [binding]);
+            return <Text>{host.useWaitingMachine('page')?.machineName ?? 'answers'}</Text>;
+        }
+        const screen = await renderScreen(<Page />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Studio Mac'));
+        await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(true)]); });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toBe('answers'));
     });
 
     it.each([['durablePush'], ['checkpointedPull']] as const)('says that a machine without Work intake answers nobody, also with nothing waiting, and turns it on (%s)', async transport => {

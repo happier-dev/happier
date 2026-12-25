@@ -31,7 +31,7 @@ export function useWaitingMachine(serverId: string | null, machineId: string | n
 
     if (!off) return null;
     const name = presence.sentenceName ?? presence.name ?? t('common.machine');
-    if (start?.pending) return { title: t('managedMachines.creation.starting', { name }), tone: 'neutral' };
+    if (start?.pending) return { machineName: name, title: t('managedMachines.creation.starting', { name }), tone: 'neutral' };
     const open = (href: string) => () => { runGuardedNavigation(() => router.push(href as never)); };
     const failure = start?.failure ?? null;
     const state = managed ? describeManagedCreation(managed, { startWaiting: approvalId !== null }) : null;
@@ -40,6 +40,7 @@ export function useWaitingMachine(serverId: string | null, machineId: string | n
         : state && (state.tone === 'warning' || state.tone === 'danger' || approvalId !== null) ? state.line : undefined;
     const review = start?.reviewApproval ?? (approvalId ? open(buildApprovalHref(approvalId, serverId)) : null);
     return {
+        machineName: name,
         title: t('managedMachines.controller.waiting', { controller: name }),
         ...(reason ? { reason } : {}),
         tone: failure || state?.tone === 'warning' || state?.tone === 'danger' ? 'warning' : 'neutral',

@@ -90,6 +90,7 @@ import {
   useLivePluginResource,
   usePluginBrandDisplayNameResolver,
   usePluginHostApi,
+  usePluginHostReadiness,
   usePluginSurfaceActivity,
   usePluginTheme,
   usePluginTranslation,
@@ -103,7 +104,7 @@ import {
   type SessionStateReadV1,
   SetupSteps,
 } from '@happier-dev/plugin-ui';
-import { useHomeChannelApps, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
+import { useHomeChannelApps, useWaitingMachine, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import {
   usePluginUiDataClient,
   type PluginUiAccountCollectionForDefinition,
@@ -10060,6 +10061,17 @@ function useAccountLocalChannels(signal: AbortSignal, t: Translate) {
   const connectionState: 'loading' | 'error' | 'ready' = connectionsRead.connections === undefined
     ? connectionsRead.resource.pending === 'initial' ? 'loading' : 'error'
     : 'ready';
+  const bindingsSectionState: BindingsSectionState = bindingsRead.bindings !== undefined
+    ? BINDINGS_SECTION_READY
+    : bindingsRead.resource.pending === 'initial'
+      ? { kind: 'loading' }
+      : {
+        kind: 'error',
+        description: t(
+          'plugins.channels.surface.bindingsErrorDescription',
+          'Happier couldn’t read your linked conversations.',
+        ),
+      };
   return {
     collection,
     deliveriesCollection,
@@ -10068,6 +10080,7 @@ function useAccountLocalChannels(signal: AbortSignal, t: Translate) {
     sortedConnections,
     presentations,
     connectionState,
+    bindingsSectionState,
   };
 }
 
@@ -10081,7 +10094,7 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
   const navigation = useChannelsPageNavigation();
   const channels = useAccountLocalChannels(props.signal, t);
   const { collection, deliveriesCollection } = channels;
-  const { bindings, resource, refresh, publishBinding } = channels.bindingsRead;
+  const { resource, refresh, publishBinding } = channels.bindingsRead;
   const refreshConnections = channels.connectionsRead.refresh;
   const refreshPage = React.useCallback(() => {
     refresh();
@@ -10114,17 +10127,6 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
     : channels.presentations.find((presentation) => (
       presentation.binding.bindingId === editor.editing?.bindingId
     ));
-  const sectionState: BindingsSectionState = bindings !== undefined
-    ? BINDINGS_SECTION_READY
-    : resource.pending === 'initial'
-      ? { kind: 'loading' }
-      : {
-        kind: 'error',
-        description: t(
-          'plugins.channels.surface.bindingsErrorDescription',
-          'Happier couldn’t read your linked conversations.',
-        ),
-      };
 
   return (
     <BindingsContent
@@ -10145,7 +10147,7 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
           action={<Button variant="secondary" title={t('plugins.channels.page.showAll', 'Show all conversations')} onPress={navigation.openRoot} />}
         />
       )}
-      sectionState={sectionState}
+      sectionState={channels.bindingsSectionState}
       savedPendingMachineReconciliation={savedPendingMachineReconciliation}
       onEdit={editor.openEditor}
       {...(editor.editing === undefined ? {} : {
@@ -10205,6 +10207,7 @@ function AccountLocalBindingsSurface(props: Readonly<{
   const { collection, deliveriesCollection } = channels;
   const refreshBindings = channels.bindingsRead.refresh;
   const refreshConnections = channels.connectionsRead.refresh;
+  const { openConversation } = useChannelsPageNavigation();
   const [expandedConnectionId, setExpandedConnectionId] = useSettingsExpandedConnection(props.subPath);
   const [savedPendingMachineReconciliation, setSavedPendingMachineReconciliation] = React.useState(false);
   if (useReplacedAccountCollectionScope([collection, deliveriesCollection])) {
@@ -10277,10 +10280,22 @@ function AccountLocalBindingsSurface(props: Readonly<{
                 setExpandedConnectionId((current) => current === connectionId ? undefined : connectionId);
               }}
               onConnectionCreated={() => {}}
+              // Reading linked chats needs no Machine; only linking another one does.
+              beforeConnectApp={(
+                <SettingsConversationsSection
+                  presentations={channels.presentations}
+                  connections={channels.sortedConnections}
+                  sectionState={channels.bindingsSectionState}
+                  onOpen={openConversation}
+                  t={t}
+                />
+              )}
               onRefresh={refreshConnectionPolicy}
               t={t}
             />
           )}
+          {channels.connectionState === 'ready' && channels.sortedConnections.length > 0
+            ? <ConnectAppWaiting connections={channels.sortedConnections} t={t} /> : null}
         </Stack>
       </ScrollArea>
     </Screen>
@@ -10448,6 +10463,17 @@ function ConnectionListRow(props: Readonly<{
   );
 }
 
+/** A refusal said what could not run at that moment; once the Machine runs things again it is no longer true. */
+function useClearRefusalWhenReachable(execution: Pick<PluginActionExecution, 'status'>, reset: () => void): void {
+  const { revision } = usePluginHostReadiness();
+  const cleared = React.useRef(revision);
+  React.useEffect(() => {
+    if (cleared.current === revision) return;
+    cleared.current = revision;
+    if (execution.status === 'error') reset();
+  }, [execution.status, reset, revision]);
+}
+
 function ConnectionRow(props: Readonly<{
   connection: ChannelsConnection;
   showGithubPermissionRefusal?: boolean | undefined;
@@ -10475,6 +10501,7 @@ function ConnectionRow(props: Readonly<{
   const policyExecution = props.policyOperation?.execution ?? updateAction.execution;
   const executePolicy = props.policyOperation?.execute ?? updateAction.execute;
   const resetPolicy = props.policyOperation?.reset ?? updateAction.reset;
+  useClearRefusalWhenReachable(policyExecution, resetPolicy);
   const providerDependentOperationsAvailable = props.providerDependentOperationsAvailable !== false;
   const updateUnavailable = props.connection.deletionState !== 'none';
   const waiting = useConnectionWaiting(props.connection, props.untakenMessages, props.t);
@@ -10615,6 +10642,7 @@ function ConnectionRow(props: Readonly<{
             connection={props.connection}
             execution={policyExecution}
             execute={executePolicy}
+            transferring={transferOpen}
             onRefresh={requestRefresh}
             t={props.t}
           />
@@ -10637,10 +10665,14 @@ function ConnectionPolicy(props: Readonly<{
   connection: ChannelsConnection;
   execution: ConnectionPolicyOperation['execution'];
   execute: ConnectionPolicyOperation['execute'];
+  /** The open transfer says how messages arrive itself. */
+  transferring: boolean;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement {
   const { connection, execution, t } = props;
+  // A connection the app refuses takes in nothing, whatever the switch says; its notice above says why.
+  const refusedByApp = connection.attention.providerReadiness !== null || connection.attention.pollFailure?.phase === 'blocked';
   const [asked, setAsked] = React.useState<Readonly<{ revision: number; enabled: boolean }> | undefined>();
   const enabledLabel = t('plugins.channels.surface.enabledPolicy', 'Enabled');
   const setEnabled = async (enabled: boolean) => {
@@ -10657,12 +10689,12 @@ function ConnectionPolicy(props: Readonly<{
     <Stack gap="small">
       <ItemGroup testID="channels-connection-policy">
         <Item
-          showDivider
+          showDivider={!props.transferring}
           title={enabledLabel}
-          subtitle={t(
+          {...(refusedByApp ? {} : { subtitle: t(
             'plugins.channels.surface.enabledPolicyDescription',
             'Happier takes in messages here and answers them.',
-          )}
+          ) })}
           accessoryOutsidePressable
           accessory={(
             <Form.Toggle
@@ -10675,14 +10707,16 @@ function ConnectionPolicy(props: Readonly<{
             />
           )}
         />
-        <Item
+        {props.transferring ? null : <Item
           title={t('plugins.channels.surface.transport', 'How messages arrive')}
           detail={transportOutcomeLabel(connection.selectedTransport, t)}
-        />
+        />}
       </ItemGroup>
       {execution.status === 'error' && !isPluginActionConfirmationDeclined(execution) ? (
         <Stack testID="channels-save-error">
-          <Action.Failure execution={execution}
+          <Action.Failure
+            title={t('plugins.channels.surface.connectionEnableFailedTitle', 'Couldn’t turn this connection on or off')}
+            execution={execution}
             onRetry={props.onRefresh} retryLabel={t('plugins.channels.surface.refresh', 'Refresh')}
           />
         </Stack>
@@ -10955,7 +10989,7 @@ function ConnectionHistoryGapNotice(props: Readonly<{
 }
 
 /** Where a deleted connection's webhook address is still set: at the Home, at the app, or nowhere. */
-type DeletedConnectionWebhook = Readonly<{ leftOn: boolean; mayRemainAtProvider: boolean }>;
+type DeletedConnectionWebhook = Readonly<{ leftOn: boolean; mayRemainAtProvider: boolean; addedByPerson: boolean }>;
 
 /**
  * Destructive connection lifecycle decisions stay at the registered mounted
@@ -10972,7 +11006,9 @@ function ConnectionLifecycleControls(props: Readonly<{
   const deleteAction = useExecutePluginAction(
     CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete,
   );
+  useClearRefusalWhenReachable(deleteAction.execution, deleteAction.reset);
   const hostApi = usePluginHostApi();
+  const { targetedContributions } = useSurfaceContext();
   const mayDelete = connectionMayDelete(props.connection);
   const outcomeUnknown = deleteAction.execution.status === 'outcomeUnknown';
   const requestRefresh = useExplicitFreshRereadAfterUnknownOutcome({
@@ -10997,15 +11033,20 @@ function ConnectionLifecycleControls(props: Readonly<{
     if (settled.status === 'success') {
       const deleted = ConversationConnectionDeleteResultV1Schema.safeParse(settled.result);
       const released = await releaseConnectionWebhook(hostApi, webhook);
+      const targetPluginId = targetedContributions?.target.pluginId ?? '';
+      const [setup] = currentProviderSetupOperations(targetedContributions, targetPluginId, props.connection.providerPluginId);
       props.onSettled?.(props.connection.connectionId, {
-        leftOn: !released,
+        leftOn: released === 'leftOn',
         mayRemainAtProvider: deleted.success && deleted.data.webhookAtProvider === 'mayRemain',
+        // An address of this Account that no app enters by itself was put there by hand, and only a hand can remove it.
+        addedByPerson: typeof webhook !== 'string' && webhook.routing === 'accountEndpoint' && released !== 'inUse'
+          && setup !== undefined && !providerRegistersOwnWebhook(targetedContributions, targetPluginId, setup),
       });
     }
     if (settled.status !== 'pending' && settled.status !== 'outcomeUnknown') {
       props.onRefresh();
     }
-  }, [deleteAction, hostApi, mayDelete, props.connection, props.onRefresh, props.onSettled]);
+  }, [deleteAction, hostApi, mayDelete, props.connection, props.onRefresh, props.onSettled, targetedContributions]);
 
   if (!mayDelete) return null;
 
@@ -11627,10 +11668,12 @@ function ConnectionTransferControls(props: Readonly<{
             focusTarget={formHeadingFocusTarget}
           />
           <Text
-            value={props.t(
-              'plugins.channels.surface.connectionTransferDescription',
-              'Choose the setup that replaces this connection. Its conversations stay linked.',
-            )}
+            value={preparedPresentation === undefined
+              ? props.t(
+                'plugins.channels.surface.connectionTransferDescription',
+                'Choose the setup that replaces this connection. Its conversations stay linked.',
+              )
+              : props.t('plugins.channels.surface.connectionTransferChosen', 'Its conversations stay linked.')}
           />
           {selectedOperationKey === undefined ? null : (
             <>
@@ -11921,6 +11964,7 @@ function useConnectionRetest(props: ConnectionRetestProps): Readonly<{
     onRefresh: props.onRefresh,
     onReconciled: retestAction.reset,
   });
+  useClearRefusalWhenReachable(retestAction.execution, retestAction.reset);
   const [verdict, setVerdict] = React.useState<
     | Readonly<{ kind: 'ready' }>
     | Readonly<{ kind: 'notReady'; reason: string; diagnostic?: string }>
@@ -12822,6 +12866,8 @@ function ProviderSetupButton(props: Readonly<{
   choice: ProviderSetupChoice;
   busy: boolean;
   disabled: boolean;
+  /** The whole app waits, not only its button. */
+  waiting?: boolean;
   onPress: (choice: ProviderSetupChoice) => Promise<void>;
   /** Handed down by the section, which rules every row but its last. */
   showDivider?: boolean;
@@ -12832,6 +12878,7 @@ function ProviderSetupButton(props: Readonly<{
   return (
     <Item
       showDivider={props.showDivider}
+      disabled={props.waiting === true}
       title={providerDisplayName}
       {...(description === undefined ? {} : { subtitle: description })}
       rowRole="catalogRow"
@@ -12857,6 +12904,40 @@ function ProviderSetupButton(props: Readonly<{
         />
       )}
     />
+  );
+}
+
+/**
+ * "Connect an app" while its Machine can't be reached: the same section in the same place, saying what connecting
+ * waits for, with the apps the Machine last offered.
+ */
+function ConnectAppWaiting(props: Readonly<{
+  connections: readonly ChannelsConnection[];
+  t: Translate;
+}>): React.ReactElement {
+  const { t } = props;
+  const { targetedContributions } = useSurfaceContext();
+  const homeApps = useHomeChannelApps();
+  const machineName = useWaitingMachine('page')?.machineName;
+  const connected = new Set(props.connections.map((connection) => connection.providerPluginId));
+  const choices = providerSetupChoices(
+    currentProviderSetupOperations(targetedContributions, targetedContributions?.target.pluginId ?? ''),
+    homeApps,
+  ).filter((choice) => !connected.has(choice.operation.contributor.pluginId));
+  return (
+    <ItemGroup
+      testID="channels-provider-setup-waiting"
+      surface="none"
+      title={t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
+      description={machineName === undefined
+        ? t('plugins.channels.page.connectBotUnavailable', 'This isn’t available right now.')
+        : t('plugins.channels.surface.providerSetupWaiting', 'Connecting waits until {machine} is back.', { machine: machineName })}
+    >
+      {choices.map((choice) => (
+        <ProviderSetupButton key={providerSetupChoiceKey(choice)} choice={choice} busy={false} disabled waiting
+          onPress={async () => {}} t={t} />
+      ))}
+    </ItemGroup>
   );
 }
 
@@ -14446,6 +14527,17 @@ function ConnectionsContent(props: Readonly<{
           )}
         />
       ) : null}
+      {deletedWebhook?.addedByPerson === true ? (
+        <Banner
+          testID="channels-connection-webhook-added-by-person"
+          tone="warning"
+          title={props.t('plugins.channels.surface.webhookAddedByPersonTitle', 'Now remove the webhook you added')}
+          description={props.t(
+            'plugins.channels.surface.webhookAddedByPersonDescription',
+            'The connection is deleted, but the app still sends messages to its old address. Delete the webhook there, where you added it.',
+          )}
+        />
+      ) : null}
       {/*
         First setup must not dead-end after the connection exists. The two
         domain Actions stay separate; this composes their UI journeys with one
@@ -14707,7 +14799,6 @@ function DaemonChannelsSurface(props: Readonly<{
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const theme = usePluginTheme();
-  const hostApi = usePluginHostApi();
   const channels = useDaemonChannelsResources(t);
   const hasIngressAttentionDemand = channels.connections.length > 0
     || channels.connectionState === 'error'
@@ -14738,9 +14829,7 @@ function DaemonChannelsSurface(props: Readonly<{
     setBindingCreateRequest(undefined);
     setPendingBindingConnection(undefined);
   }, []);
-  const openConversation = React.useCallback((subPath: string) => {
-    void hostApi.openSurface(CHANNELS_PAGE_VIEW_ID, undefined, { subPath }).catch(() => undefined);
-  }, [hostApi]);
+  const { openConversation } = useChannelsPageNavigation();
   // A finished pairing continues into review on the conversation's page, the
   // one owner of reviewing and turning on a saved binding.
   const onPairingCompleted = React.useCallback((bindingId: string) => {

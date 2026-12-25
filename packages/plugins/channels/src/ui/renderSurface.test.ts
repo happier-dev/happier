@@ -8326,6 +8326,27 @@ describe('Channels connection switch', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('takes back a refusal about the Machine once the Machine answers again', async () => {
+    const current = connectionsResourceAtRevision({ revision: 1, enabled: true, digestDigit: 'b' });
+    const refuse = async () => { throw new PluginError({ code: 'unavailable', message: 'The Machine can’t be reached.', retryable: true }); };
+    const fixture = await openConnections(() => current, refuse, 'connection-switch-back-again');
+    const machine = (ready: boolean) => fixture.updateSurface({ ...createChannelsSurfaceContext(),
+      machineConnectionPending: !ready, machineExecutionReady: ready });
+    try {
+      await machine(true);
+      await pressByTestId('channels-connection-connection-1');
+      await machine(false);
+      await pressByTestId('channels-connection-enabled');
+      await pressByTestId('channels-connection-retest');
+      const refusals = () => ['channels-save-error', 'channels-connection-retest-error']
+        .filter((id) => document.querySelector(`[data-testid="${id}"]`) !== null);
+      await vi.waitFor(() => expect(refusals()).toHaveLength(2));
+      await machine(true);
+      await vi.waitFor(() => expect(refusals()).toEqual([]));
+      expect(switchState()).toBe('true');
+    } finally { await fixture.dispose(); }
+  });
+
   it('opens a healthy bot without a banner, whatever way it listens', async () => {
     const healthy = JSON.parse(new TextDecoder().decode(connectionsResourceForTransport('socket').bytes));
     healthy.connections[0].attention = { ...healthy.connections[0].attention, historyGap: null, pollFailure: null,
@@ -8687,6 +8708,11 @@ describe('Channels connection lifecycle actions', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer with Integration provider' }));
       await expect(fixture.getByText('Operations account')).resolves.toBeDefined();
       await expect(fixture.getByText('Office workstation')).resolves.toBeDefined();
+      // Chosen: the form asks for no choice any more, and only its own review says how messages arrive.
+      const opened = document.querySelector('[data-testid="channels-connection-expanded-connection-1"]')?.textContent ?? '';
+      expect(opened).not.toContain('Choose the setup');
+      expect(opened).toContain('Its conversations stay linked.');
+      expect(opened.split('How messages arrive')).toHaveLength(2);
       await chooseFieldOption('How messages arrive', 'Receives messages while this machine is online');
       // Cancel is the way back; a transfer opened again asks for a fresh choice.
       await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
@@ -9241,9 +9267,12 @@ describe('Channels connection lifecycle actions', () => {
   });
 
   it.each([
-    { webhook: 'is turned off', revoke: () => ({ kind: 'revoked', webhookEndpointId: 'wh_ep_connection1', revision: 4 }), leftOn: false, atProvider: true },
+    { webhook: 'is turned off', revoke: () => ({ kind: 'revoked', webhookEndpointId: 'wh_ep_connection1', revision: 4 }), leftOn: false, atProvider: true, registersOwn: true },
+    { webhook: 'the person added in the app by hand', revoke: () => ({ kind: 'revoked', webhookEndpointId: 'wh_ep_connection1', revision: 4 }), leftOn: false, addedByPerson: true },
+    { webhook: 'belongs to an app of the Home', routing: 'providerInstallation', revoke: () => ({ kind: 'revoked', webhookEndpointId: 'wh_ep_connection1', revision: 4 }), leftOn: false },
+    { webhook: 'was cleared by the app itself', registersOwn: true, revoke: () => ({ kind: 'revoked', webhookEndpointId: 'wh_ep_connection1', revision: 4 }), leftOn: false },
     { webhook: 'stays for a trigger that uses it', revoke: () => ({ kind: 'inUse', webhookEndpointId: 'wh_ep_connection1', revision: 3 }), leftOn: false },
-    { webhook: 'could not be turned off', revoke: () => { throw new Error('unavailable'); }, leftOn: true },
+    { webhook: 'could not be turned off', revoke: () => { throw new Error('unavailable'); }, leftOn: true, addedByPerson: true },
   ])('deletes a connection whose webhook $webhook', async ({ revoke, leftOn, ...app }) => {
     let deleted = false;
     const actions: unknown[] = [];
@@ -9254,7 +9283,8 @@ describe('Channels connection lifecycle actions', () => {
         return { kind: 'deleteFinalizing', connectionId: 'connection-1', revision: 2, authorityEpoch: 2, acceptedPossibleLoss: false,
           ...('atProvider' in app ? { webhookAtProvider: 'mayRemain' } : {}) };
       }
-      if (action === 'plugin.webhook.endpoint.read') return { webhookEndpointId: 'wh_ep_connection1', revision: 3, publicUrl: 'https://home.example/own' };
+      if (action === 'plugin.webhook.endpoint.read') return { webhookEndpointId: 'wh_ep_connection1', revision: 3, publicUrl: 'https://home.example/own',
+        routing: 'routing' in app ? app.routing : 'accountEndpoint' };
       if (action === 'plugin.webhook.endpoint.revoke') return revoke();
       throw new Error(`Unexpected mounted Action: ${String(action)}`);
     });
@@ -9265,7 +9295,7 @@ describe('Channels connection lifecycle actions', () => {
       identity: { instanceId: 'fixture-instance-webhook-release', mountNonce: 'fixture-mount-webhook-release' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
+      surfaceContext: createChannelsSurfaceContext(undefined, false, 'registersOwn' in app),
       adapter: createChannelsSemanticAdapter(),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
@@ -9292,6 +9322,7 @@ describe('Channels connection lifecycle actions', () => {
       ]);
       expect(document.querySelector('[data-testid="channels-connection-webhook-left-on"]') !== null).toBe(leftOn);
       expect(document.querySelector('[data-testid="channels-connection-webhook-at-provider"]') !== null).toBe('atProvider' in app);
+      expect(document.querySelector('[data-testid="channels-connection-webhook-added-by-person"]') !== null).toBe('addedByPerson' in app);
     } finally {
       await fixture.dispose();
     }
@@ -9855,19 +9886,41 @@ describe('Channels offline Account-local binding policy', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('lists the saved connections while the Machine is unavailable without a second unavailable line below them', async () => {
+  it('keeps linked conversations and the apps to connect while the Machine is unavailable, and says what connecting waits for', async () => {
+    const openedSurfaces: string[] = [];
+    const account = createOfflineChannelStateFixture();
+    account.collection.rows.set('connection-1', JSON.parse(JSON.stringify(offlineConnectionRow())
+      .replaceAll(offlineMaterialization.pluginId, providerContributor().pluginId)));
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'channels-offline-listed', mountNonce: 'channels-offline-listed' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: { ...createChannelsSurfaceContext(), machineExecutionReady: false },
-      adapter: createChannelsSemanticAdapter(createOfflineChannelStateFixture().dataClient, offlineMachinePresentation),
-      handlers: { readResource: readOfflineMachineResource },
+      surfaceContext: { ...createChannelsSurfaceContextWithForeignProvider(), machineExecutionReady: false },
+      adapter: createChannelsSemanticAdapter(account.dataClient, {
+        ...offlineMachinePresentation,
+        useWaitingMachine: (machine) => machine === 'page'
+          ? { machineName: 'Studio Mac', title: 'Waiting for Studio Mac', tone: 'neutral' } : null,
+      }),
+      handlers: {
+        readResource: readOfflineMachineResource,
+        openSurface: ({ subPath }) => { openedSurfaces.push(subPath ?? ''); },
+      },
     });
     try {
       await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connection-connection-1"]')).not.toBeNull());
       // An unavailable state speaks for the whole page ("nothing cached yet"), which this list disproves.
       expect(document.querySelector('[data-testid="channels-provider-setup-unavailable"]')).toBeNull();
+      // Reading a linked chat needs no Machine; linking another one does.
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-settings-conversation-binding-1"]')).not.toBeNull());
+      await expect(fixture.queryByRole('button', { name: 'Link a conversation' })).resolves.toBeUndefined();
+      await pressByTestId('channels-settings-conversation-binding-1');
+      expect(openedSurfaces).toEqual(['binding-1']);
+      const waiting = document.querySelector('[data-testid="channels-provider-setup-waiting"]');
+      expect(waiting?.textContent).toContain('Connecting waits until Studio Mac is back.');
+      const app = 'com.example.alt-conversation-provider-conversation-setup';
+      expect(waiting?.querySelector(`[data-testid="channels-provider-setup-${app}"]`)?.getAttribute('aria-disabled')).toBe('true');
+      // Only what isn't connected yet waits here.
+      expect(waiting?.querySelectorAll('button, [role="button"]')).toHaveLength(1);
     } finally { await fixture.dispose(); }
   });
 
@@ -11944,6 +11997,8 @@ describe('Channels Connected Services handoff', () => {
         expect(disclosure?.textContent).toContain('Happier can’t sign in to this account any more');
         expect(disclosure?.textContent).not.toContain('raw provider text');
       });
+      // The switch keeps its place, without claiming that messages come in.
+      expect(document.querySelector('[data-testid="channels-connection-policy"]')?.textContent).not.toContain('takes in messages');
 
       // The credential owner is Connected Services. This surface names that
       // destination in words and hands over; it never grows a second place to
