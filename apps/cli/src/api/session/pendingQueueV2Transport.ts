@@ -785,6 +785,17 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
     }));
 }
 
+/** What each queued row asks for; null when the row names no readable action. */
+export async function listQueuedPendingQueueV2RequestedActionsFromServer(params: {
+    token: string;
+    sessionId: string;
+}): Promise<(PendingRequestedActionV1 | null)[]> {
+    const pending = await fetchPendingQueueV2Projection(params);
+    return pending
+        .filter((entry) => entry.deliveryStatus.status === 'queued')
+        .map((entry) => entry.requestedAction);
+}
+
 export async function listPendingQueueV2ProviderDeliveryLocalIdsFromServer(params: {
     token: string;
     sessionId: string;

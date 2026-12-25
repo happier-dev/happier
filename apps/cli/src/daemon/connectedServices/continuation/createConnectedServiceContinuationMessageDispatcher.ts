@@ -3,10 +3,15 @@ import { createHash } from 'node:crypto';
 import {
   buildUsageLimitIssueFingerprint,
   readPendingLocalId,
+  resolvePendingPriorityInvocation,
   type SessionContinuationResumePromptModeV1,
 } from '@happier-dev/protocol';
+import { resolveSessionPendingQueueDeliveryTiming } from '@/agent/runtime/sessionInput/pendingQueueDrainPolicy';
+import { listQueuedPendingQueueV2RequestedActionsFromServer } from '@/api/session/pendingQueueV2Transport';
 import type { Credentials } from '@/persistence';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { logger } from '@/ui/logger';
 
 import { buildContinuationResumePrompt } from './continuationResumePrompt';
@@ -86,10 +91,24 @@ function createContinuationLocalId(sessionId: string, attemptId: string, interru
   return validated;
 }
 
+/**
+ * Queued messages wait until the Session's background work is done, and it still runs: nothing in the queue
+ * goes out now, so nothing there would start the stopped turn again. The queue keeps waiting.
+ */
+async function queuedInputWaitsForRuntimeIdle(token: string, rawSession: RawSessionRecord): Promise<boolean> {
+  if (rawSession.active !== true || rawSession.runtimeActivityState !== 'active'
+    || resolveSessionPendingQueueDeliveryTiming(getActiveAccountSettingsSnapshot()?.settings) !== 'after_runtime_idle') return false;
+  const queued = await listQueuedPendingQueueV2RequestedActionsFromServer({ token, sessionId: rawSession.id });
+  return queued.length > 0
+    && !queued.some((action) => action !== null && resolvePendingPriorityInvocation(action.kind, 'ready', true) !== null);
+}
+
 export function createConnectedServiceContinuationMessageDispatcher(
   deps: ConnectedServiceContinuationMessageDispatcherDeps,
 ) {
   const sendMessage = deps.sendMessage ?? sendSessionMessage;
+  const admitBesideQueuedInput = async (rawSession: RawSessionRecord) =>
+    await queuedInputWaitsForRuntimeIdle(deps.credentials.token, rawSession);
 
   return {
     async sendContinuationPrompt(input: Readonly<{
@@ -105,6 +124,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
         localId: input.localId,
         requestedAction: { v: 1, kind: 'send_now' },
         pendingAdmissionMode: 'continuation_if_no_queued_user_input',
+        admitBesideQueuedInput,
         ...(input.isCurrent ? { canAdmit: input.isCurrent } : {}),
         resumeInactiveSession: false,
         wait: false,

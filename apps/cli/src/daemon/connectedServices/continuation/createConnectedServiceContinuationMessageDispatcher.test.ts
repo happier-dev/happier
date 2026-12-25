@@ -36,6 +36,7 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
       localId: 'connected-service-continuation:test',
       requestedAction: { v: 1, kind: 'send_now' },
       pendingAdmissionMode: 'continuation_if_no_queued_user_input',
+      admitBesideQueuedInput: expect.any(Function),
       resumeInactiveSession: false,
       wait: false,
       timeoutMs: 1,
