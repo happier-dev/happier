@@ -162,7 +162,7 @@ export const frCrews = {
     setUpLater: 'Configurer plus tard',
     copiedWith: 'Copié avec elle',
     copiedWithHint: 'Ils rejoignent vos rôles et préréglages de session à l’enregistrement.',
-    alsoCopied: 'Aussi copié pour vous',
+    alsoCopied: 'Aussi copié',
     alsoCopiedHint: 'Utilisé par cette équipe. Modifiez-les dans Rôles et Préréglages de session.',
     fromListing: ({ title }) => `Depuis ${title}`,
     fromListingBy: ({ title, name }) => `Depuis ${title}, par ${name}`,

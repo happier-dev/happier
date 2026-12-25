@@ -164,7 +164,7 @@ export const enCrews = {
     setUpLater: 'Set up later',
     copiedWith: 'Copied with it',
     copiedWithHint: 'They go to your Roles and Session presets when you save.',
-    alsoCopied: 'Also copied to you',
+    alsoCopied: 'Also copied',
     alsoCopiedHint: 'Used by this crew. Change them in Roles and Session presets.',
     fromListing: ({ title }: { title: string }) => `From ${title}`,
     fromListingBy: ({ title, name }: { title: string; name: string }) => `From ${title} by ${name}`,

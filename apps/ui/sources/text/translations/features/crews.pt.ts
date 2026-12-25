@@ -162,7 +162,7 @@ export const ptCrews = {
     setUpLater: 'Configurar mais tarde',
     copiedWith: 'Copiado junto',
     copiedWithHint: 'Vão para suas funções e predefinições de sessão quando você salva.',
-    alsoCopied: 'Também copiado para você',
+    alsoCopied: 'Também copiado',
     alsoCopiedHint: 'Usado por esta equipe. Altere em Funções e Predefinições de sessão.',
     fromListing: ({ title }) => `De ${title}`,
     fromListingBy: ({ title, name }) => `De ${title}, por ${name}`,

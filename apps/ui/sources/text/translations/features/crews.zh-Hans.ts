@@ -162,7 +162,7 @@ export const zhHansCrews = {
     setUpLater: '稍后设置',
     copiedWith: '一并复制',
     copiedWithHint: '保存后，它们会加入你的角色和会话预设。',
-    alsoCopied: '同时复制给你',
+    alsoCopied: '同时复制',
     alsoCopiedHint: '供此小队使用。可在“角色”和“会话预设”中更改。',
     fromListing: ({ title }) => `来自 ${title}`,
     fromListingBy: ({ title, name }) => `来自 ${name} 的 ${title}`,

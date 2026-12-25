@@ -162,7 +162,7 @@ export const esCrews = {
     setUpLater: 'Configurar más tarde',
     copiedWith: 'Se copia con él',
     copiedWithHint: 'Van a tus roles y preajustes de sesión cuando guardas.',
-    alsoCopied: 'También se copia para ti',
+    alsoCopied: 'También se copia',
     alsoCopiedHint: 'Lo usa este equipo. Cámbialo en Roles y Preajustes de sesión.',
     fromListing: ({ title }) => `De ${title}`,
     fromListingBy: ({ title, name }) => `De ${title}, por ${name}`,

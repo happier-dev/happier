@@ -162,7 +162,7 @@ export const jaCrews = {
     setUpLater: '後で設定',
     copiedWith: '一緒にコピーされるもの',
     copiedWithHint: '保存すると、ロールとセッションプリセットに追加されます。',
-    alsoCopied: 'あなたにもコピーされるもの',
+    alsoCopied: '一緒にコピーされるもの',
     alsoCopiedHint: 'このクルーが使います。「ロール」と「セッションプリセット」で変更できます。',
     fromListing: ({ title }) => `${title} から`,
     fromListingBy: ({ title, name }) => `${name} の ${title} から`,

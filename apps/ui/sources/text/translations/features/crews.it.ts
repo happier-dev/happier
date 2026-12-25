@@ -162,7 +162,7 @@ export const itCrews = {
     setUpLater: 'Configura più tardi',
     copiedWith: 'Copiato insieme',
     copiedWithHint: 'Vanno nei tuoi ruoli e nelle preimpostazioni di sessione quando salvi.',
-    alsoCopied: 'Copiato anche per te',
+    alsoCopied: 'Copiati anche',
     alsoCopiedHint: 'Usati da questa squadra. Modificali in Ruoli e Preimpostazioni di sessione.',
     fromListing: ({ title }) => `Da ${title}`,
     fromListingBy: ({ title, name }) => `Da ${title}, di ${name}`,

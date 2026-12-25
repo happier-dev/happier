@@ -162,7 +162,7 @@ export const ruCrews = {
     setUpLater: 'Настроить позже',
     copiedWith: 'Копируется вместе с ней',
     copiedWithHint: 'При сохранении они попадут в ваши роли и наборы настроек сеанса.',
-    alsoCopied: 'Также копируется вам',
+    alsoCopied: 'Также копируется',
     alsoCopiedHint: 'Использует эта команда. Изменить можно в разделах «Роли» и «Наборы настроек сеанса».',
     fromListing: ({ title }) => `Из ${title}`,
     fromListingBy: ({ title, name }) => `Из ${title}, автор: ${name}`,

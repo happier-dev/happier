@@ -162,7 +162,7 @@ export const deCrews = {
     setUpLater: 'Später einrichten',
     copiedWith: 'Wird mitkopiert',
     copiedWithHint: 'Beim Speichern kommen sie zu deinen Rollen und Session-Voreinstellungen.',
-    alsoCopied: 'Wird auch zu dir kopiert',
+    alsoCopied: 'Wird auch kopiert',
     alsoCopiedHint: 'Wird von dieser Crew verwendet. Ändere sie unter Rollen und Session-Voreinstellungen.',
     fromListing: ({ title }) => `Aus ${title}`,
     fromListingBy: ({ title, name }) => `Aus ${title} von ${name}`,

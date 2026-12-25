@@ -162,7 +162,7 @@ export const plCrews = {
     setUpLater: 'Skonfiguruj później',
     copiedWith: 'Kopiowane razem z nią',
     copiedWithHint: 'Po zapisaniu trafią do twoich ról i ustawień wstępnych sesji.',
-    alsoCopied: 'Kopiowane też do ciebie',
+    alsoCopied: 'Kopiowane też',
     alsoCopiedHint: 'Używane przez tę załogę. Zmienisz je w Rolach i Ustawieniach wstępnych sesji.',
     fromListing: ({ title }) => `Z ${title}`,
     fromListingBy: ({ title, name }) => `Z ${title}, autor: ${name}`,

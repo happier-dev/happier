@@ -162,7 +162,7 @@ export const caCrews = {
     setUpLater: 'Configura-ho més tard',
     copiedWith: 'Es copia amb l’equip',
     copiedWithHint: 'Van als teus rols i preajustos de sessió quan deses.',
-    alsoCopied: 'També se’t copia',
+    alsoCopied: 'També es copia',
     alsoCopiedHint: 'Ho fa servir aquest equip. Canvia-ho a Rols i Preajustos de sessió.',
     fromListing: ({ title }) => `De ${title}`,
     fromListingBy: ({ title, name }) => `De ${title}, per ${name}`,

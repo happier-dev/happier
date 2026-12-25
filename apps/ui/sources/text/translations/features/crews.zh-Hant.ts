@@ -162,7 +162,7 @@ export const zhHantCrews = {
     setUpLater: '稍後設定',
     copiedWith: '一併複製',
     copiedWithHint: '儲存後，它們會加入你的角色和工作階段預設。',
-    alsoCopied: '同時複製給你',
+    alsoCopied: '同時複製',
     alsoCopiedHint: '供此小隊使用。可在「角色」和「工作階段預設」中變更。',
     fromListing: ({ title }) => `來自 ${title}`,
     fromListingBy: ({ title, name }) => `來自 ${name} 的 ${title}`,
