@@ -1478,6 +1478,11 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     /** Sign-in or access refusals since the last delivery, so a lasting refusal backs off like any other failure. */
     let refusalsInARow = 0;
+    /**
+     * Passes in a row that found no way to send a kind of row, since the last connection. They set the pace only and
+     * are never counted on the row: an outage must not use up its attempts.
+     */
+    const unavailableInARow = new Map<string, number>();
     let loadedMutationsNeedPersist = false;
     // Set only when already-observed transcript output remains resident after its admission save failed.
     let mutationsNeedPersistBeforeDelivery = false;
@@ -2464,7 +2469,9 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 batch.map(mutation => [mutation.mutationId, mutation] as const),
             );
             const dependencyCyclesByMutationId = findSessionClientDurableMutationDependencyCycles(batch.filter(isDurableMutation));
-            const capabilityBlockedKeys = new Set<string>();
+            /** Kinds this pass could not send, with the time of their next try: rows behind follow that pace. */
+            const capabilityBlockedKeys = new Map<string, number>();
+            if (reason === 'connect' || reason === 'startup' || reason === 'connection_contract') unavailableInARow.clear();
             const mutationsPendingDurableRemoval: QueuedSessionClientDurableMutation[] = [];
             const registeredFieldSettlementsPendingDurableCut: PendingRegisteredFieldSettlement[] = [];
             let runtimeActivitySettlementPendingDurableCut: RuntimeActivitySnapshotTail['settlement'] = null;
@@ -2701,10 +2708,12 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     continue;
                 }
                 if (dependencyState.status === 'pending') {
+                    const { mutationId: prerequisiteId } = dependencyState.dependency;
                     const blockedMutation = {
                         ...mutation,
                         nextAttemptAt: Math.max(
                             mutation.nextAttemptAt,
+                            remaining.find(row => row.mutationId === prerequisiteId)?.nextAttemptAt ?? 0,
                             Date.now() + resolveSessionClientDurableMutationRetryDelayMs(0, env),
                         ),
                     } as QueuedSessionClientDurableMutation;
@@ -2713,13 +2722,11 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     didChange = didChange || blockedMutation.nextAttemptAt !== mutation.nextAttemptAt;
                     continue;
                 }
-                if (capabilityBlockedKeys.has(readCapabilityBlockKey(mutation))) {
+                const blockedUntil = capabilityBlockedKeys.get(readCapabilityBlockKey(mutation));
+                if (blockedUntil !== undefined) {
                     const blockedMutation = {
                         ...mutation,
-                        nextAttemptAt: Math.max(
-                            mutation.nextAttemptAt,
-                            Date.now() + resolveSessionClientDurableMutationRetryDelayMs(0, env),
-                        ),
+                        nextAttemptAt: Math.max(mutation.nextAttemptAt, blockedUntil),
                     } as QueuedSessionClientDurableMutation;
                     remaining.push(blockedMutation);
                     refreshInFlightMutations(index + 1);
@@ -2826,6 +2833,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     if (outcome.delivered) {
                         deliveryTiming.delivered += 1;
                         refusalsInARow = 0;
+                        unavailableInARow.delete(readCapabilityBlockKey(mutation));
                         if (awaitedDeliveryMutationCounts.has(mutation.mutationId)) {
                             acknowledgedAwaitedDeliveryMutations.set(mutation.mutationId, {
                                 ...(outcome.committedSequence === undefined ? {} : { committedSequence: outcome.committedSequence }),
@@ -2907,10 +2915,14 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 }
 
                 if (outcome.unsupportedCapability) {
-                    capabilityBlockedKeys.add(readCapabilityBlockKey(mutation));
+                    const key = readCapabilityBlockKey(mutation);
+                    const earlier = unavailableInARow.get(key) ?? 0;
+                    const nextAttemptAt = Date.now() + resolveSessionClientDurableMutationRetryDelayMs(earlier, env);
+                    unavailableInARow.set(key, earlier + 1);
+                    capabilityBlockedKeys.set(key, nextAttemptAt);
                     remaining.push({
                         ...mutation,
-                        nextAttemptAt: Date.now() + resolveSessionClientDurableMutationRetryDelayMs(0, env),
+                        nextAttemptAt,
                     } as QueuedSessionClientDurableMutation);
                     refreshInFlightMutations(index + 1);
                     didChange = true;

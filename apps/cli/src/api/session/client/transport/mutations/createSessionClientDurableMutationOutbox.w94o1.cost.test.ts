@@ -233,6 +233,67 @@ describe('W94-O1 durable mutation outbox dead-letter recovery cost & correctness
         }
     });
 
+    it('asks ever more rarely while the connection is away, keeps every message and sends them in order when it is back', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: 1_000_000 });
+        const sessionId = 'w94o1-long-outage';
+        const { socket, deliveredLocalIds } = createConnectedTranscriptSocket();
+        socket.connected = false;
+        let tries = 0;
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token',
+            sessionId,
+            flushOnReady: false,
+            getSocket: () => socket,
+            requestReconnect: () => undefined,
+            onTranscriptMessageDeliveryAttempt: () => { tries += 1; },
+        });
+        const say = (localId: string) => outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
+            sessionId,
+            localId,
+            content: localId,
+            createdAt: Date.now(),
+            provenance: { kind: 'non_dependent', source: 'background' },
+        }));
+        /** The saves between two tries are real file work, so the clock moves in small steps. */
+        const away = async (ms: number) => {
+            for (let passed = 0; passed < ms; passed += 250) {
+                await vi.advanceTimersByTimeAsync(250);
+                await outbox.flush('enqueue');
+            }
+        };
+        try {
+            await outbox.awaitReady();
+            await outbox.setSessionSyncPendingInputServerContract(serverContract());
+            await say('first');
+            await say('second');
+            await say('third');
+
+            await away(60_000);
+            const inTheFirstMinute = tries;
+            await away(60_000);
+            // 0.5, 1, 2, 4 ... seconds, then one try every 30 seconds.
+            expect(inTheFirstMinute).toBeLessThanOrEqual(12);
+            expect(tries - inTheFirstMinute).toBeLessThanOrEqual(3);
+            expect(tries - inTheFirstMinute).toBeGreaterThan(0);
+            expect(deliveredLocalIds).toEqual([]);
+
+            // Nobody waits for the next try: the connection itself sends everything.
+            socket.connected = true;
+            await outbox.flush('connect');
+            expect(deliveredLocalIds).toEqual(['first', 'second', 'third']);
+
+            // The next outage starts with short waits again.
+            socket.connected = false;
+            await say('fourth');
+            tries = 0;
+            await away(3_000);
+            expect(tries).toBeGreaterThanOrEqual(2);
+        } finally {
+            await outbox.close();
+            vi.useRealTimers();
+        }
+    });
+
     it('skips redundant startup queuePath readFile in loadSessionClientDurableMutationDeadLetters when dead-letter file is absent', async () => {
         const sessionId = 'w94o1-startup-queue-read';
         const paths = resolveSessionClientDurableMutationJournalPaths({
