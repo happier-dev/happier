@@ -2,35 +2,61 @@ import * as React from 'react';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { buildAcceptedReviewFindingsForVerifyV1 } from '@happier-dev/protocol/reviews/reviewFindingsApplyInputV1';
+import { reviewTriageNeedsDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { projectReviewFindingRoots } from '@/components/reviews/finding/reviewFindingRoots';
 import { formatReviewFindingLocation } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import { useReviewComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
-import type { ApprovalFieldsPresentation, ApprovalFieldsRequest } from './approvalFieldRows';
+import { artifactResourceRoute } from '@/utils/url/resourceRoute';
+import type { ApprovalFieldRow, ApprovalFieldsPresentation, ApprovalFieldsRequest } from './approvalFieldRows';
 
-/** What applying a Review would hand over: each accepted finding by its title and place, first among the facts. */
+/**
+ * What applying a Review would hand over: each accepted finding by its title and place, first among the facts. Findings
+ * nobody has decided yet follow, with the way to choose them: approving hands over only what is accepted by then.
+ */
 export function ReviewApplyApprovalFields(props: Readonly<{
     request: ApprovalFieldsRequest;
     presentation: ApprovalFieldsPresentation;
     serverId: string | null;
     children: (presentation: ApprovalFieldsPresentation) => React.ReactNode;
 }>) {
+    const router = useRouter();
     const { reviewId, commentIds } = readRecord(props.request.actionArgs);
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const { comments, status } = useReviewComments({ scope: binding?.scope ?? null,
         reviewId: typeof reviewId === 'string' ? reviewId : null, enabled: binding !== null });
-    const value = React.useMemo(() => {
-        if (typeof reviewId !== 'string') return null;
-        if (status === 'idle' || status === 'loading' && comments.length === 0) return t('common.loading');
+    const facts = React.useMemo((): readonly ApprovalFieldRow[] => {
+        if (typeof reviewId !== 'string') return [];
+        const row = (path: string, title: string, value: string, note?: string): ApprovalFieldRow =>
+            ({ kind: 'value', path, title, value, lead: true, ...(note ? { note } : {}) });
+        if (status === 'idle' || status === 'loading' && comments.length === 0) {
+            return [row('acceptedFindings', t('runPage.review.findings'), t('common.loading'))];
+        }
         const { rows } = projectReviewFindingRoots(reviewId, comments);
+        const selected = Array.isArray(commentIds) ? commentIds : undefined;
+        const name = (finding: Parameters<typeof formatReviewFindingLocation>[0] & Readonly<{ title: string }>) =>
+            joinHappierFacts(finding.title, formatReviewFindingLocation(finding));
         const accepted = buildAcceptedReviewFindingsForVerifyV1(
             rows.map(({ finding, comment }) => ({ runId: comment.runId ?? comment.id, findings: [{ ...finding, id: comment.findingId ?? comment.id, comment }] })),
-            comments, Array.isArray(commentIds) ? commentIds : undefined);
-        return accepted.map(finding => joinHappierFacts(finding.title, formatReviewFindingLocation(finding))).join('\n') || null;
+            comments, selected);
+        const undecided = rows.filter(({ comment }) => (!selected || selected.includes(comment.id))
+            && reviewTriageNeedsDecisionV1(comment.reviewTriageStatus, comment.state, Boolean(comment.tombstone)));
+        return [
+            ...(accepted.length ? [row('acceptedFindings', t('runPage.review.findings'), accepted.map(name).join('\n'))] : []),
+            ...(undecided.length ? [row('undecidedFindings', t('reviewWalkthrough.detail.glanceToDecide', { count: undecided.length }),
+                undecided.map(({ finding }) => name(finding)).join('\n'),
+                t('reviewWalkthrough.detail.applyChooseFirst', { choice: t('session.reviewFindings.status.accept') }))] : []),
+        ];
     }, [commentIds, comments, reviewId, status]);
-    const presentation = React.useMemo(() => value === null ? props.presentation : { ...props.presentation, rows: [
-        { kind: 'value' as const, path: 'acceptedFindings', title: t('runPage.review.findings'), value }, ...props.presentation.rows,
-    ] }, [props.presentation, value]);
-    return props.children(presentation);
+    const presentation = React.useMemo(() => facts.length === 0 ? props.presentation
+        : { ...props.presentation, rows: [...facts, ...props.presentation.rows] }, [facts, props.presentation]);
+    return <>
+        {props.children(presentation)}
+        {typeof reviewId === 'string' && facts.some(fact => fact.path === 'undecidedFindings')
+            ? <TextLinkButton testID="approvals.review-open" size="row" tone="strong" label={t('reviewWalkthrough.detail.openReview')}
+                onPress={() => router.push(artifactResourceRoute({ kind: 'artifact', artifactId: reviewId }, props.serverId ?? undefined) as never)} /> : null}
+    </>;
 }

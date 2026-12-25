@@ -16275,6 +16275,8 @@ const zhHant: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `正在審查 · ${total} 位審查者中已完成 ${done} 位`,
         glanceFailed: '審查未能完成',
         glanceToDecide: ({ count }) => `${count} 項發現待決定`,
+        applyChooseFirst: ({ choice }) => `請在審查中為要修復的發現選擇「${choice}」，然後核准。`,
+        applyUnchanged: '沒有接受任何發現，未做變更',
         quality: ({ score }) => `品質 ${score}/5`,
         qualityOutOf: ({ score }) => `${score}/5`,
         qualityLowest: ({ count }) => (count === 1 ? '來自 1 位審閱者' : `${count} 位審閱者中的最低分`),

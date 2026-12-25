@@ -1,6 +1,7 @@
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { ReviewGetResponseV1Schema, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -171,6 +172,10 @@ function readKnownResultRows(
   if (value.review !== undefined && value.human !== undefined) {
     const review = ReviewGetResponseV1Schema.safeParse(value);
     if (review.success) return readReviewResultRows(review.data.review);
+  }
+  // Fix found no accepted finding.
+  if (value.status === 'unchanged' && Array.isArray(value.commentIds) && ReviewFindingsApplyResultV1Schema.safeParse(value).success) {
+    return [{ key: 'status', label: formatWorkflowFieldLabel('status'), text: t('reviewWalkthrough.detail.applyUnchanged') }];
   }
   if (Array.isArray(value.profiles)) {
     const policy = ActionPolicyOutputSchemas['actions.policy.get'].safeParse(value);

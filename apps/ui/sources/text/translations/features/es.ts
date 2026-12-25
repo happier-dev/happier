@@ -16261,6 +16261,8 @@ const es: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Revisando · ${done} de ${total} revisores terminados`,
         glanceFailed: 'La revisión no pudo terminar',
         glanceToDecide: ({ count }) => count === 1 ? '1 hallazgo por decidir' : `${count} hallazgos por decidir`,
+        applyChooseFirst: ({ choice }) => `Elige «${choice}» en los hallazgos que quieras corregir en la revisión y luego aprueba.`,
+        applyUnchanged: 'No se aceptó nada, no se cambió nada',
         quality: ({ score }) => `Calidad ${score}/5`,
         qualityOutOf: ({ score }) => `${score}/5`,
         qualityLowest: ({ count }) => (count === 1 ? 'De 1 revisor' : `La más baja de ${count} revisores`),

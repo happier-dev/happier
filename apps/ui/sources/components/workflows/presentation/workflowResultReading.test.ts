@@ -41,6 +41,12 @@ describe('authored Workflow result JSON', () => {
             .toContain('author-id');
     });
 
+    it('says that a Fix had nothing accepted to work on', () => {
+        expect(readWorkflowResultRows({ status: 'unchanged', commentIds: [] })?.map(row => row.text))
+            .toEqual([t('reviewWalkthrough.detail.applyUnchanged')]);
+        expect(readWorkflowResultRows({ status: 'unchanged', note: 'authored' })).toHaveLength(2);
+    });
+
     it('retains authored fields that happen to resemble loop bookkeeping', () => {
         const authored = { index: 7, status: 'needs_review', results: { answer: 'ok' }, owner: 'Alice' };
         const row = readWorkflowResultRows([authored])?.[0];

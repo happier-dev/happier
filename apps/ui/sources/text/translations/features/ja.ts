@@ -16315,6 +16315,8 @@ const ja: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `レビュー中 · ${total} 件中 ${done} 件のレビュアーが完了`,
         glanceFailed: 'レビューを完了できませんでした',
         glanceToDecide: ({ count }) => `判断待ちの指摘${count}件`,
+        applyChooseFirst: ({ choice }) => `レビューで修正したい指摘に「${choice}」を選んでから承認してください。`,
+        applyUnchanged: '承認された指摘がないため、変更はありません',
         quality: ({ score }) => `品質 ${score}/5`,
         qualityOutOf: ({ score }) => `${score}/5`,
         qualityLowest: ({ count }) => (count === 1 ? 'レビュアー1人' : `レビュアー${count}人の最低値`),

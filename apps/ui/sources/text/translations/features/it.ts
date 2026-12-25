@@ -16370,6 +16370,8 @@ const it: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Revisione in corso · ${done} di ${total} revisori completati`,
         glanceFailed: 'La revisione non è riuscita a finire',
         glanceToDecide: ({ count }) => count === 1 ? '1 rilievo da decidere' : `${count} rilievi da decidere`,
+        applyChooseFirst: ({ choice }) => `Scegli «${choice}» per i rilievi da correggere nella revisione, poi approva.`,
+        applyUnchanged: 'Nulla è stato accettato, nulla è cambiato',
         quality: ({ score }) => `Qualità ${score}/5`,
         qualityOutOf: ({ score }) => `${score}/5`,
         qualityLowest: ({ count }) => (count === 1 ? 'Da 1 revisore' : `La più bassa di ${count} revisori`),

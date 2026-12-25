@@ -16363,6 +16363,8 @@ const de: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Wird überprüft · ${done} von ${total} Prüfern fertig`,
         glanceFailed: 'Die Überprüfung konnte nicht abgeschlossen werden',
         glanceToDecide: ({ count }) => count === 1 ? '1 Befund zu entscheiden' : `${count} Befunde zu entscheiden`,
+        applyChooseFirst: ({ choice }) => `Wähle in der Überprüfung „${choice}“ bei den Befunden, die behoben werden sollen, und genehmige dann.`,
+        applyUnchanged: 'Nichts angenommen, nichts geändert',
         quality: ({ score }) => `Qualität ${score}/5`,
         qualityOutOf: ({ score }) => `${score}/5`,
         qualityLowest: ({ count }) => (count === 1 ? 'Von 1 Prüfer' : `Niedrigste von ${count} Prüfern`),

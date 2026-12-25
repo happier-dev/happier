@@ -16395,6 +16395,8 @@ const pl: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Trwa przegląd · ukończono ${done} z ${total} recenzentów`,
         glanceFailed: 'Przegląd nie mógł się zakończyć',
         glanceToDecide: ({ count }) => count === 1 ? '1 ustalenie do decyzji' : `Ustalenia do decyzji: ${count}`,
+        applyChooseFirst: ({ choice }) => `Wybierz „${choice}” przy ustaleniach do poprawienia w przeglądzie, a potem zatwierdź.`,
+        applyUnchanged: 'Nic nie zaakceptowano, nic nie zmieniono',
         quality: ({ score }) => `Jakość ${score}/5`,
         qualityOutOf: ({ score }) => `${score}/5`,
         qualityLowest: ({ count }) => (count === 1 ? 'Od 1 recenzenta' : `Najniższa z ${count} recenzentów`),

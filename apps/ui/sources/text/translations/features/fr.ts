@@ -16398,6 +16398,8 @@ const fr: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Revue en cours · ${done} relecteurs sur ${total} ont terminé`,
         glanceFailed: 'La revue n’a pas pu se terminer',
         glanceToDecide: ({ count }) => count === 1 ? '1 constat à trancher' : `${count} constats à trancher`,
+        applyChooseFirst: ({ choice }) => `Choisissez « ${choice} » pour les constats à corriger dans la revue, puis approuvez.`,
+        applyUnchanged: 'Rien n’a été accepté, rien n’a changé',
         quality: ({ score }) => `Qualité ${score}/5`,
         qualityOutOf: ({ score }) => `${score}/5`,
         qualityLowest: ({ count }) => (count === 1 ? 'D’1 relecteur' : `La plus basse de ${count} relecteurs`),

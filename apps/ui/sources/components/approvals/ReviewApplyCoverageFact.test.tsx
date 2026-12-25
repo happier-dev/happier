@@ -154,13 +154,14 @@ const finding = (id: string, title: string, over: Record<string, unknown>) => ({
   findingIdentity: id.charCodeAt(0).toString(16).repeat(32), reviewTriageStatus: 'accept',
   finding: { id, title, summary: title, severity: 'low', category: 'style', filePath: `src/${id}.ts`, startLine: 4 }, ...over });
 
-it.each(['page', 'card'] as const)('names the accepted findings a Fix would apply on the %s', async (anatomy) => {
+it.each(['page', 'card'] as const)('names what a Fix would apply and what nobody decided yet on the %s', async (anatomy) => {
   answerReview('completed');
   storeRound();
   answerComments([
     finding('a', 'Rename the helper', {}),
     finding('b', 'Not chosen yet', { reviewTriageStatus: undefined }),
     finding('c', 'Fixed already', { state: 'resolved' }),
+    finding('d', 'Removed by its author', { reviewTriageStatus: undefined, tombstone: { deletedAt: 2, deletedBy: { kind: 'user', userId: 'alice' }, redacted: true } }),
   ]);
   const actionArgs = { sessionId: 'session-1', reviewId };
   const request = { actionId: 'review.apply' as const, actionArgs, preview: null, status: 'open' as const };
@@ -170,8 +171,14 @@ it.each(['page', 'card'] as const)('names the accepted findings a Fix would appl
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Rename the helper'));
     expect(screen.getTextContent()).toContain('src/a.ts:4');
     expect(screen.getTextContent()).toContain(t('runPage.review.findings'));
-    expect(screen.getTextContent()).not.toContain('Not chosen yet');
+    const text = screen.getTextContent();
+    const toDecide = text.indexOf(t('reviewWalkthrough.detail.glanceToDecide', { count: 1 }));
+    expect(toDecide).toBeGreaterThan(text.indexOf('Rename the helper'));
+    expect(text.indexOf('Not chosen yet')).toBeGreaterThan(toDecide);
+    expect(text).toContain(t('reviewWalkthrough.detail.applyChooseFirst', { choice: t('session.reviewFindings.status.accept') }));
+    expect(screen.findByTestId('approvals.review-open')).not.toBeNull();
     expect(screen.getTextContent()).not.toContain('Fixed already');
+    expect(screen.getTextContent()).not.toContain('Removed by its author');
   } finally { await screen.unmount(); }
 });
 
