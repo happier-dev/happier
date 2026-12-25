@@ -1473,6 +1473,43 @@ describe('createCliActionDeps hook dispatch', () => {
     },
   );
 
+  it.each([
+    { permissionModes: ['read-only' as const, 'default' as const], launched: 'default' },
+    { permissionModes: null, launched: undefined },
+  ])('names the permission a caller limit is checked against when the start names none ($launched)', async ({ permissionModes, launched }) => {
+    const realCatalog = await vi.importActual<typeof import('@/agent/catalog/snapshot')>('@/agent/catalog/snapshot');
+    readAgentCatalogSnapshot.mockImplementation(realCatalog.readAgentCatalogSnapshot);
+    const realCreation = await vi.importActual<typeof import('@/session/services/createSpawnedSession')>('@/session/services/createSpawnedSession');
+    createSpawnedSession.mockImplementation(realCreation.createSpawnedSession);
+    lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
+    validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
+    const spawn = vi.fn<DirectSpawnedSessionTransport['spawn']>(async () => buildProviderSpawnErrorResult(createProviderErrorV1('permission_mode_not_granted')));
+    const deps = createCliActionDeps({
+      token: 'token', credentials: { token: 'token', encryption: null }, sessionId: 'sess-parent', mode: 'plain', ctx: null,
+      sessionSpawnDirectTargetTransport: {
+        machineId: 'machine-1',
+        prepare: async () => ({ ok: true, directory: '/repo', directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+      },
+    });
+    const creationKey = SessionCreationKeyV1Schema.parse('limited-caller');
+    const result = await deps.sessionSpawnNew({
+      creationKey, sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+      executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-1' },
+      directory: { kind: 'path' as const, path: '/repo' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      connectedServices: { v: 2, bindingsByServiceId: {} },
+      callerInputConstraints: { models: null, permissionModes },
+      actionCaller: { kind: 'host' },
+    });
+    const request = spawn.mock.calls[0]?.[0];
+    expect(request?.permissionMode).toBe(launched);
+    // A Session whose first launch failed starts again from this record.
+    expect(request?.sessionCreationCorrespondence?.recipe.requestedPermissionMode).toBe(launched ?? null);
+    expect(result).toMatchObject({ type: 'error', launchError: { code: 'permission_mode_not_granted',
+      message: launched ? expect.stringContaining('read-only, default') : 'permission_mode_not_granted' } });
+  });
+
   it('reaches the daemon transport with the canonical Agent key the model selection was authored with', async () => {
     const agentTargetKey = 'agent:happier.agent.claude/claude';
     const realCatalog = await vi.importActual<typeof import('@/agent/catalog/snapshot')>('@/agent/catalog/snapshot');

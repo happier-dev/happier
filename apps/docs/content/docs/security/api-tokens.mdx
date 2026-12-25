@@ -105,8 +105,10 @@ A Session you start this way on your own computer can use the connected accounts
 that the start or its Preset names, including Team accounts you may use. A Preset
 that says **your saved default** uses that account, as in the app. What a start by a
 full token leaves open, such as the account, model or permission mode, comes from
-your saved defaults, as in the app. A limited token gets none of them and can't
-start with a Preset that names an account.
+your saved defaults, as in the app. A limited token doesn't use your saved account and
+can't start with a Preset that names one. If it limits permission modes, a start that
+names none runs in **Default**, or is refused when Default isn't allowed; if it limits
+models, your saved model must be one of them, or the start has to name one.
 
 A token can also start a Session on a computer somebody else shared with you. The
 Session is yours, as if you had started it in the app. The computer never gets the

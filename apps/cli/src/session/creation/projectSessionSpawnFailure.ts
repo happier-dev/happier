@@ -7,8 +7,9 @@ import { sanitizeConnectedServiceDiagnosticString } from '@/daemon/connectedServ
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ProviderErrorCodeV1Schema, createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { readTeamCredentialLaunchFailureCode } from '@/session/services/sessionTeamCredentialLaunchError';
+import { describeCallerLimitRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
-import type { SpawnFailureV1 } from '@happier-dev/protocol';
+import type { CallerInputConstraintsV1, SpawnFailureV1 } from '@happier-dev/protocol';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 
 type SpawnFailureInput = Readonly<{
@@ -18,6 +19,8 @@ type SpawnFailureInput = Readonly<{
   errorDetail?: unknown;
   requestId?: string;
   sessionId?: unknown;
+  /** The caller's own limits, so its refusal can name what they allow. */
+  callerInputConstraints?: CallerInputConstraintsV1;
 }>;
 
 /** Retain the daemon's typed cause and the Session identity it committed. */
@@ -87,7 +90,8 @@ function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionS
     const failureCause = readSessionRuntimeFailureCause(providerError, 'client_start');
     return { type: 'error', code: 'spawn_failed', retryable: providerError.retryable,
       providerError,
-      launchError: { kind: 'launch_error', code: providerError.code, message: providerError.code,
+      launchError: { kind: 'launch_error', code: providerError.code,
+        message: describeCallerLimitRefusal(providerError.code, input.callerInputConstraints) ?? providerError.code,
         ...(failureCause ? { failureCause } : {}) } };
   }
   const detail = SessionSpawnLaunchErrorV1Schema.safeParse(input.errorDetail);

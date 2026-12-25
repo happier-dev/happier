@@ -1,6 +1,7 @@
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import {
+  type CallerInputConstraintsV1,
   type ProviderErrorCodeV1,
   type ProviderErrorV1,
   type ProviderRecoveryActionV1,
@@ -179,6 +180,17 @@ export function presentProviderCliRefusal(error: ProviderErrorV1): readonly stri
     ...(error.sourceProfileId ? [presentBoundedCliContext('Source profile', error.sourceProfileId)] : []),
     ...(error.retryAfterMs !== undefined ? [`Retry after: ${error.retryAfterMs} ms`] : []),
   ]);
+}
+
+/** Names what the caller may choose when its own limits refuse a start. */
+export function describeCallerLimitRefusal(code: ProviderErrorCodeV1, limits: CallerInputConstraintsV1 | undefined): string | undefined {
+  if (code === 'permission_mode_not_granted' && limits?.permissionModes?.length) {
+    return `This access allows only these permission modes: ${limits.permissionModes.join(', ')}. A start that names none uses "default". Name an allowed one.`;
+  }
+  if (code === 'model_not_granted' && limits?.models?.length) {
+    return `This access allows only these models: ${limits.models.map(({ modelId }) => modelId).join(', ')}. Name one of them with the start.`;
+  }
+  return undefined;
 }
 
 /** Names what has to be turned on where. Only for the caller's own answer: the short lines above also reach the Home. */

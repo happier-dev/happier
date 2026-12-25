@@ -1245,7 +1245,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           })
         : undefined;
       const resolvedModelSelection = modelSelection;
-      const resolvedPermissionMode = permissionMode;
+      // A caller's permission limit is checked against Default when the start names no mode. The start and its record
+      // name it, so no saved choice fills in another one, now or when the Session is started again.
+      const resolvedPermissionMode = permissionMode ?? (callerInputConstraints?.permissionModes ? 'default' as const : undefined);
       const resolvedAgentModeId = agentModeId
         ?? configurationSnapshot?.mode.value
         ?? undefined;
@@ -1943,7 +1945,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             return { type: 'error', code: 'update_required', retryable: false, details: detail };
           }
           if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR) {
-            return projectSessionSpawnFailure({ errorCode: code, errorMessage: detail.providerError.code, errorDetail: detail, sessionId });
+            return projectSessionSpawnFailure({ errorCode: code, errorMessage: detail.providerError.code, errorDetail: detail, sessionId,
+              ...(callerInputConstraints ? { callerInputConstraints } : {}) });
           }
         }
         return projectSessionSpawnFailure({
