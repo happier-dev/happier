@@ -90,6 +90,8 @@ export function registerRestrictedRunnerMachineServices(input: Readonly<{
   const terminal = registerMachineTerminalRpcHandlers({
     rpcHandlerManager: input.rpcHandlerManager,
     deps: {
+      // Whose terminal it is, is decided against the Home that this Runner belongs to.
+      serverId,
       ...input.terminalDeps,
       workingDirectory: input.workingDirectory,
       accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY,

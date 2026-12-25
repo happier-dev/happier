@@ -6,7 +6,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { resolveEphemeralRunnerMachineRpcAuthority } from '@happier-dev/protocol/rpc';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignIn';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createLocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
@@ -15,14 +15,28 @@ import type { PtyProcess } from '@/terminal/pty/provider';
 import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { LocalServicePreviewResourceV1Schema, LocalServicePreviewSnapshotRowV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 
+import * as serverProfiles from '@/server/serverProfiles';
 import { registerRestrictedRunnerMachineServices } from './registerRestrictedRunnerMachineServices';
 import { createRestrictedRunnerLocalServicesRoutes } from './restrictedRunnerLocalServices';
 
 type Handler = (input: unknown, context?: RpcHandlerContext) => Promise<unknown>;
 
 const temporaryDirectories: string[] = [];
+/** The Session's owner, as the Home admits them to the Runner. */
+const context: RpcHandlerContext = { signal: new AbortController().signal,
+  // What the Home says of a person who works in the App.
+  callerAuthority: 'present_user',
+  authorization: { kind: 'session.write', sessionId: 'runner-session' },
+  machineAdmission: { actorAccountId: 'runner-account', custodianAccountId: 'runner-account', machineId: 'runner-machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+  verifyMachineAdmissionCurrent: async () => true };
+
+beforeEach(() => {
+  // The Runner saved the Home it was started by.
+  vi.spyOn(serverProfiles, 'resolveServerProfileHomeIdentityId').mockResolvedValue('srv_runner_home');
+});
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await Promise.all(temporaryDirectories.splice(0).map(async (directory) => {
     await rm(directory, { recursive: true, force: true });
@@ -137,13 +151,13 @@ describe('restricted Runner ordinary Machine services', () => {
 
     await expect(handlers.get(RPC_METHODS.STOP_SESSION)?.({ sessionId: 'runner-session' }))
       .resolves.toEqual({ status: 'requested' });
-    expect(stopSession).toHaveBeenCalledExactlyOnceWith('runner-session');
+    expect(stopSession).toHaveBeenCalledExactlyOnceWith('runner-session', expect.objectContaining({ transport: 'machine_rpc' }));
 
     const writeResult = await handlers.get(RPC_METHODS.WRITE_FILE)?.({
       path: join(workingDirectory, 'nested', 'proof.txt'),
       content: Buffer.from('runner-scoped').toString('base64'),
       expectedHash: null,
-    });
+    }, context);
     expect(writeResult).toMatchObject({ success: true });
     await expect(readFile(join(workingDirectory, 'nested', 'proof.txt'), 'utf8')).resolves.toBe('runner-scoped');
 
@@ -152,7 +166,7 @@ describe('restricted Runner ordinary Machine services', () => {
       workingDirectory,
       path: 'nested/proof.txt',
       asZip: false,
-    }) as { success: true; transferId: string; endpointCandidates: readonly unknown[] };
+    }, context) as { success: true; transferId: string; endpointCandidates: readonly unknown[] };
     expect(directExport).toMatchObject({
       success: true,
       transferId: expect.any(String),
@@ -160,13 +174,13 @@ describe('restricted Runner ordinary Machine services', () => {
     });
     await expect(handlers.get(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE)?.({
       transferId: directExport.transferId,
-    })).resolves.toEqual({ success: true });
+    }, context)).resolves.toEqual({ success: true });
     await expect(handlers.get(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE)?.({
       t: 'workspace_file_download_v1',
       workingDirectory: '/',
       path: '/etc/passwd',
       asZip: false,
-    })).resolves.toMatchObject({ success: false });
+    }, context)).resolves.toMatchObject({ success: false });
 
     const attachmentContent = Buffer.from('runner-attachment', 'utf8');
     const uploadInit = await handlers.get(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT)?.({
@@ -174,7 +188,7 @@ describe('restricted Runner ordinary Machine services', () => {
       path: 'attachments/proof.txt',
       sizeBytes: attachmentContent.byteLength,
       overwrite: false,
-    }) as { success: true; uploadId: string; recipientPublicKeyBase64: string };
+    }, context) as { success: true; uploadId: string; recipientPublicKeyBase64: string };
     expect(uploadInit).toMatchObject({
       success: true,
       uploadId: expect.any(String),
@@ -191,10 +205,10 @@ describe('restricted Runner ordinary Machine services', () => {
       index: 0,
       payloadBase64: encryptedChunk.payloadBase64,
       encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
-    })).resolves.toMatchObject({ success: true });
+    }, context)).resolves.toMatchObject({ success: true });
     await expect(handlers.get(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE)?.({
       uploadId: uploadInit.uploadId,
-    })).resolves.toMatchObject({ success: true, sizeBytes: attachmentContent.byteLength });
+    }, context)).resolves.toMatchObject({ success: true, sizeBytes: attachmentContent.byteLength });
     await expect(readFile(join(workingDirectory, 'attachments', 'proof.txt'), 'utf8'))
       .resolves.toBe('runner-attachment');
 
@@ -281,10 +295,6 @@ describe('restricted Runner ordinary Machine services', () => {
       RPC_METHODS.DAEMON_TERMINAL_RESTART,
     ]) expect(handlers.has(method)).toBe(true);
 
-    const context: RpcHandlerContext = { signal: new AbortController().signal,
-      authorization: { kind: 'session.write', sessionId: 'runner-session' },
-      machineAdmission: { actorAccountId: 'runner-account', custodianAccountId: 'runner-account', machineId: 'runner-machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' },
-      verifyMachineAdmissionCurrent: async () => true };
     const ensured = await handlers.get(RPC_METHODS.DAEMON_TERMINAL_ENSURE)?.({
       terminalKey: 'runner-terminal',
       cwd: 'nested',
@@ -312,7 +322,7 @@ describe('restricted Runner ordinary Machine services', () => {
       terminalKey: 'invalid-path',
       sessionId: 'runner-session',
       cwd: '\0',
-    })).resolves.toMatchObject({ ok: false, errorCode: 'terminal_cwd_denied' });
+    }, context)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_cwd_denied' });
 
     await handlers.get(RPC_METHODS.DAEMON_TERMINAL_INPUT)?.({ terminalId, data: 'pwd\r' }, context);
     await handlers.get(RPC_METHODS.DAEMON_TERMINAL_RESIZE)?.({ terminalId, cols: 120, rows: 40 }, context);
@@ -385,7 +395,7 @@ describe('restricted Runner ordinary Machine services', () => {
         diagnostics: [],
       }),
       endpointEnricher: {
-        resolve: async () => null,
+        resolve: async entry => ({ scheme: 'http', host: '127.0.0.1', port: entry.port, probeState: 'ready', probedAt: 1 }),
         enrich: async (snapshot) => ({
           ...snapshot,
           entries: snapshot.entries.map((entry) => ({
