@@ -39,13 +39,13 @@ function createLifetime(): ServerAccountScopeLifetime {
     } as unknown as ServerAccountScopeLifetime;
 }
 
-function createEligibleProjection(machineId: string) {
+function createEligibleProjection(machineId: string, source: Readonly<{ strangersCanWrite?: true }> = {}) {
     return {
         automationEligibleEvents: [
             {
                 event: {
                     identity: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed,
-                    automation: { subjectKind: 'environment' },
+                    automation: { subjectKind: 'environment', source: { supportedObservationTransports: ['checkpointedPull'], ...source } },
                     payloadSchema: { type: 'object', properties: {} },
                 },
                 observationBinding: {
@@ -165,5 +165,21 @@ describe('enrollWorkflowNativeTriggers', () => {
             'machine-fallback',
             createLifetime(),
         )).rejects.toThrow('projection_unavailable');
+    });
+
+    it('leaves a trigger strangers can write to for the person to finish', async () => {
+        loadDaemonMergedProjectionInputsMock.mockImplementation(async (input: { machineId: string }) =>
+            createEligibleProjection(input.machineId, { strangersCanWrite: true }));
+        configurePluginEventAutomationSetupMock.mockResolvedValue({ kind: 'configured', trigger: { kind: 'event', enabled: true } });
+
+        const result = await enrollWorkflowNativeTriggers(
+            EMPTY_WORKFLOW_TRIGGER_DRAFT,
+            [createDeploymentPendingRow('client-1', 'env-1')],
+            'machine-fallback',
+            createLifetime(),
+        );
+
+        expect(result).toBeNull();
+        expect(configurePluginEventAutomationSetupMock).not.toHaveBeenCalled();
     });
 });
