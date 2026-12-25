@@ -232,6 +232,9 @@ describe('Project terminal through the incumbent pane workspace', () => {
             ], true, { sourceServerId: serverId }));
             await vi.waitFor(() => expect(shell().notice?.detail).toContain(t('machines.sharing.memberUsersDetail', { machine: getMachineDisplayName(base!) ?? workspace.machineId })));
             expect(shell().notice?.lead).toBe(t('machines.terminals.authority.member'));
+            // The next terminal is opened from the same "+", beside the open one.
+            await screen.pressByTestIdAsync('project-terminal-workspace-strip-new');
+            await vi.waitFor(() => expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs).toHaveLength(2));
         } finally { await screen?.unmount(); await home.dispose(); }
     });
     it.each(['running', 'missing'])('keeps desktop-created Shell Close, phone renderer and each New intent usable when the native Shell is %s', async nativeState => {

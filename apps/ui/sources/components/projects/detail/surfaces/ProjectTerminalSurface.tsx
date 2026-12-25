@@ -181,7 +181,7 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
     }, [authority, clearPressedTerminal, pressedTerminalId, props.scopeId, tabMenu.presentationId]);
     const terminalMachine = context.sessionMachineName ?? props.machineId;
     const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(props.serverId, authority?.machineId);
-    const canOpenNewShell = managed ? running.status === 'ready' || workspace.tabs.length > 0 : shell.state.kind === 'available';
+    const canOpenNewShell = workspace.tabs.length > 0 || (managed ? running.status === 'ready' : shell.state.kind === 'available');
     const shellStateBlocksEmpty = !managed && workspace.tabs.length === 0 && shell.state.kind !== 'available';
     if (!authority || retired || running.status === 'loading' || running.status === 'unavailable' || shellStateBlocksEmpty) {
         const loading = authority && !retired && (running.status === 'loading' || !managed && shell.state.kind === 'loading');
