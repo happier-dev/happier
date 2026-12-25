@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
@@ -29,6 +28,8 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 const incomingHomes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(incomingHomes);
 
+// After the platform is chosen: the shared rows read it when they load.
+const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
 // Install the real translation boundary before the store and approval runtime capture it.
 const { preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text/i18n');
 const { readOpenApprovalInboxEntry } = await import('@/sync/domains/artifacts/approvalArtifactAdmission');
