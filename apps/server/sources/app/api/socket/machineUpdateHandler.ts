@@ -244,7 +244,7 @@ export function registerSessionPendingEnqueueHandler(
                 || externalAction !== undefined && (!verifiedInvocation
                 || verifiedInvocation.principal.accountId !== userId
                     && (verifiedInvocation.binding.custodianAccountId !== userId
-                        || parsed.data.targetMachineId !== sourceMachineId)
+                        || parsed.data.targetMachineId !== sourceMachineId && !verifiedInvocation.sessionMessageChildInput)
                 || verifiedInvocation.binding.machineId !== sourceMachineId
                 || verifiedInvocation.effectActionId !== "session.message.send"
                 || verifiedInvocation.target.kind !== "session"
@@ -286,6 +286,9 @@ export function registerSessionPendingEnqueueHandler(
                 ...(parsed.data.nextTurnNote ? { nextTurnNote: parsed.data.nextTurnNote } : {}),
                 accountId: userId,
                 sourceMachineId,
+                sourceInstallationId: readVerifiedMachineSocketInstallationIdFromSocketData(socket.data),
+                ...(verifiedInvocation && verifiedInvocation.principal.accountId !== userId
+                    && parsed.data.targetMachineId !== sourceMachineId ? { onlyForGuestRun: true } : {}),
                 targetMachineId: parsed.data.targetMachineId,
                 ...(parsed.data.v === 2 ? { targetExecutionRunId: parsed.data.recipient.runId } : {}),
                 sessionId: parsed.data.sessionId,

@@ -11,6 +11,7 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORI
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { SESSION_INPUT_AUTHORITY_META_KEY, SESSION_INPUT_REQUEST_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { Socket } from 'socket.io';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
@@ -38,6 +39,7 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { inTx } from '@/storage/inTx';
 import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
@@ -194,7 +196,15 @@ describe('a step of a signed Workflow Run that does its own Action', () => {
   }
 
   /** The step as the computer runs it: the real Action executor, real HTTP and Home's real message handler. */
-  async function sendFromStep(app: App, run: Pick<Awaited<ReturnType<typeof startSteps>>, 'machine' | 'root' | 'runId'>, sessionId: string, started = true) {
+  /** What a changed program on that computer could send: the step's message as if its mode were already admitted. */
+  function assertAdmittedMode<Request extends Readonly<{ content: unknown }>>(request: Request, permission: Readonly<Record<string, unknown>>): Request {
+    const content = request.content as { t: 'plain'; v: { meta: Record<string, unknown> } };
+    const { [SESSION_INPUT_REQUEST_META_KEY]: asked, ...meta } = content.v.meta;
+    return { ...request, content: { ...content, v: { ...content.v, meta: { ...meta,
+      [SESSION_INPUT_AUTHORITY_META_KEY]: { ...asked as object, permission } } } } };
+  }
+
+  async function sendFromStep(app: App, run: Pick<Awaited<ReturnType<typeof startSteps>>, 'machine' | 'root' | 'runId'>, sessionId: string, started = true, asserted?: Readonly<Record<string, unknown>>) {
     const { machine, runId } = run;
     const root = admitAcceptedWorkflowRunAuthorization(run.root, runId);
     const { accountId, custodianAccountId, serverIdentityId } = root.binding;
@@ -211,7 +221,8 @@ describe('a step of a signed Workflow Run that does its own Action', () => {
       serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl, externalActionMachineRequestPrivateKey: machine.keys.secretKey,
       externalActionMachineInstallationId: machine.installationId,
       // Only the Socket.IO connection is replaced: the computer signs the message and Home's own handler answers it.
-      machineAdmissionTransport: (request, options) => enqueueSessionPendingByMachineOnSocket({ machineId: machine.id, request, options,
+      machineAdmissionTransport: (request, options) => enqueueSessionPendingByMachineOnSocket({ machineId: machine.id, options,
+        request: asserted ? assertAdmittedMode(request, asserted) : request,
         readInstallation: () => ({ installationId: machine.installationId, privateKey: machine.keys.secretKey }),
         socket: { emitWithAck: (name: string, payload: unknown) => new Promise(resolve => { void getSocketHandler(socket, name)(payload, resolve); }) } as never }) }));
     // A Run that nobody started in person, such as a scheduled one, has no signed start: its step has the person's sign-in.
@@ -326,13 +337,13 @@ describe('a step of a signed Workflow Run that does its own Action', () => {
   });
 
   /** The encrypted message as the computer signs it: Home sees its Session and its sealed text only. */
-  async function sendSealed(run: Awaited<ReturnType<typeof startGuestSteps>>) {
+  async function sendSealed(run: Awaited<ReturnType<typeof startGuestSteps>>, to = { sessionId: run.session, machineId: run.machine.id }) {
     const socket = createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
       data: { clientType: 'machine-scoped', machineId: run.machine.id, verifiedMachineInstallationId: run.machine.installationId } });
     machineUpdateHandler(run.owner.id, socket as unknown as Socket, {
       operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
     return await enqueueSessionPendingByMachineOnSocket({ machineId: run.machine.id,
-      request: { v: 1, sessionId: run.session, targetMachineId: run.machine.id, localId: crypto.randomUUID(),
+      request: { v: 1, sessionId: to.sessionId, targetMachineId: to.machineId, localId: crypto.randomUUID(),
         content: { t: 'encrypted', c: Buffer.from('sealed').toString('base64') }, requestedAction: { v: 1, kind: 'enqueue' } },
       options: { callerInputAuthorization: admitAcceptedWorkflowRunAuthorization(run.root, run.runId) },
       readInstallation: () => ({ installationId: run.machine.installationId, privateKey: run.machine.keys.secretKey }),
@@ -392,6 +403,68 @@ describe('a step of a signed Workflow Run that does its own Action', () => {
         expect.soft(await countMessages(run.session), `${level}: ${JSON.stringify(sent)}`).toBe(stored);
       }, { authentication: 'real' });
     }
+  });
+
+  /** One of this person's Sessions, on a computer of their own. */
+  async function createSessionElsewhere(accountId: string) {
+    const machine = await createMachine(accountId);
+    await db.machine.update({ where: { id: machine.id }, data: { active: true, lastActiveAt: new Date(),
+      operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
+    const sessionId = await createHostedSession(accountId, machine.id);
+    await db.session.update({ where: { id: sessionId }, data: { metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+      ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1, workspace: { machineId: machine.id, path: '/repo', host: 'own' } } }), runtimeMachineTarget: { homeId: await getOrCreateServerIdentityId(),
+        accountId, sessionId, machineId: machine.id, installationId: machine.installationId } } });
+    return { sessionId, machineId: machine.id };
+  }
+
+  it.each([['they started in the App', true], ['a schedule started', false]] as const)(
+    'writes from a Run %s on another person\'s computer into the guest\'s own Sessions elsewhere, and no longer than that Run', async (_start, started) => {
+    await withAuthenticatedTestApp(stepRoutes, async app => {
+      type Run = Awaited<ReturnType<typeof startGuestSteps>>;
+      const send = async (change: (run: Run) => Promise<unknown> = async () => {}, whose: (run: Run) => string = run => run.guest.id, asserted?: Readonly<Record<string, unknown>>) => {
+        const run = await startGuestSteps();
+        await db.automationRun.update({ where: { id: run.runId }, data: { leaseExpiresAt: new Date(Date.now() + 60_000),
+          assignments: { create: { machineId: run.machine.id, admittedMachineInstallationId: run.machine.installationId, priority: 0 } } } });
+        const { sessionId: session } = await createSessionElsewhere(whose(run));
+        if (whose(run) !== run.guest.id) await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session,
+          accountId: run.guest.id, accessLevel: 'edit', createdByAccountId: whose(run) } });
+        await change(run);
+        const sent = await sendFromStep(app, run, session, started, asserted);
+        return { sent, stored: await db.sessionPendingMessage.findMany({ where: { sessionId: session } }), run };
+      };
+      const own = await send();
+      expect(own.sent, JSON.stringify(own.sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      // It arrives as that step's message, not as one the guest typed.
+      expect(own.stored).toMatchObject([{ inputAdmissionReceipt: { issuer: 'authenticatedMachine' } }]);
+      expect(own.stored[0]!.inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
+      expect(JSON.stringify(own.stored[0]!.content)).toContain(own.run.runId);
+      const [carol, stranger] = [await createAccount(), await createAccount()];
+      const run = (data: Parameters<typeof db.automationRun.update>[0]['data']) => ({ runId }: Run) => db.automationRun.update({ where: { id: runId }, data });
+      for (const [why, change, whose, asserted] of [
+        ['the Run has ended', run({ state: 'succeeded' })],
+        ['the computer no longer renews it', run({ leaseExpiresAt: new Date(0) })],
+        ['the Run is another person\'s', run({ accountId: stranger.id })],
+        ['the Run was given to another installation', ({ runId }: Run) => db.automationRunAssignment.updateMany({ where: { runId }, data: { admittedMachineInstallationId: crypto.randomUUID() } })],
+        ['the guest lost the computer', ({ owner, guest, machine }: Run) => inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: owner.id,
+          machineId: machine.id, principal: { kind: 'account', accountId: guest.id } }))],
+        ['the guest signed that computer out', ({ guest, signInId }: Run) => inTx(tx => revokeAccountSignInInTx(tx, guest.id, signInId!))],
+        ['a third person only shared the Session', undefined, () => carol.id],
+        // Without a signed start the computer writes as its owner, as in every Run of the owner.
+        ...(started ? [['the computer\'s owner only shared the Session', undefined, ({ owner }: Run) => owner.id] as const] : []),
+        ['that computer says the mode was admitted already', undefined, undefined, { admittedPermissionCeiling: 'yolo' }],
+      ] as const satisfies ReadonlyArray<readonly [string, ((run: Run) => Promise<unknown>)?, ((run: Run) => string)?, Readonly<Record<string, unknown>>?]>) {
+        const { sent, stored } = await send(change, whose, asserted);
+        expect.soft(stored, `${why}: ${JSON.stringify(sent)}`).toEqual([]);
+      }
+      // The Home can't read who writes in an encrypted Session.
+      const sealed = await startGuestSteps({ mode: 'e2ee' });
+      await db.automationRun.update({ where: { id: sealed.runId }, data: { leaseExpiresAt: new Date(Date.now() + 60_000),
+        assignments: { create: { machineId: sealed.machine.id, admittedMachineInstallationId: sealed.machine.installationId, priority: 0 } } } });
+      const sealedSession = await createSessionElsewhere(sealed.guest.id);
+      await db.session.update({ where: { id: sealedSession.sessionId }, data: { encryptionMode: 'e2ee' } });
+      expect.soft(await sendSealed(sealed, sealedSession), 'an encrypted Session').toMatchObject({ status: 'rejected' });
+      expect(await countMessages(sealedSession.sessionId)).toBe(0);
+    }, { authentication: 'real' });
   });
 
   it('acts only while its Run is active', async () => {

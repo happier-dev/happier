@@ -467,7 +467,9 @@ sign-in. The routes that only this mark closes use `requireOwnSignIn`.
 
 A step of the person's Workflow that names its Run there carries the mark too. The Home
 takes such a request only while the Run is active and the sign-in made for it still
-stands (`isWorkflowStepEffect`), so signing it out in Devices ends both.
+stands (`isWorkflowStepEffect`), so signing it out in Devices ends both. While such a
+Run is active, that computer can also write as that Run into the person's own plain
+Sessions on their other computers (`isWorkflowRunHeldForGuestInTx`).
 
 Another signed Action request doesn't carry the mark. Work the person approved there can
 still share a saved secret, disconnect the Account certificate or revoke an API

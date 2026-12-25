@@ -1,6 +1,8 @@
 import type { Prisma } from "@prisma/client";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { hasOtherComputerSignIn } from "@/app/auth/accountSignIns";
+import { readActiveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { workflowRunIdentityWhere } from "./workflowRunService";
 
 /** The computer has the Run and still renews its lease on it. */
@@ -13,4 +15,20 @@ export async function isWorkflowRunHeldByMachine(params: Readonly<{ accountId: s
     client: Pick<Tx, 'automationRun'> = db): Promise<boolean> {
     return await client.automationRun.findFirst({ select: { id: true },
         where: { ...workflowRunIdentityWhere(params), ...workflowRunHeldByMachineWhere(params.machineId) } }) !== null;
+}
+
+/**
+ * Whether this installation, another person's, runs that Run for its owner right now: the Run was given to it, the owner
+ * still has access to the computer, and the sign-in made for it there still stands.
+ */
+export async function isWorkflowRunHeldForGuestInTx(tx: Tx, params: Readonly<{
+    accountId: string; runId: string; machineId: string; installationId: string;
+}>): Promise<boolean> {
+    const { machineId, installationId } = params;
+    const run = await tx.automationRun.findFirst({ select: { createdAt: true }, where: {
+        ...workflowRunIdentityWhere(params), ...workflowRunHeldByMachineWhere(machineId),
+        assignments: { some: { machineId, admittedMachineInstallationId: installationId } } } });
+    return run !== null
+        && (await readActiveMachineAdmissionInTx(tx, { actorAccountId: params.accountId, machineId }))?.installationId === installationId
+        && await hasOtherComputerSignIn(tx, params.accountId, machineId, run.createdAt);
 }

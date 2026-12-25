@@ -70,6 +70,7 @@ import { isPendingLocalId, readPendingLocalId } from '@happier-dev/protocol/sess
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
+import { isWorkflowRunHeldForGuestInTx } from '@/app/workflows/workflowRunHeldByMachine';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -877,6 +878,10 @@ type PendingMessageAdmissionContext =
     | Readonly<{
         kind: "machine";
         sourceMachineId: string;
+        /** The installation that proved itself on the sending connection. */
+        sourceInstallationId?: string | null;
+        /** A guest signed the start of this Run and the target is another computer: only their own Sessions, only as that Run. */
+        onlyForGuestRun?: boolean;
         targetMachineId: string;
         verifiedSignedSenderAccountId?: string;
         inputAdmissionReceipt: Extract<SessionInputAdmissionReceiptV1, { issuer: "authenticatedMachine" }>;
@@ -1268,8 +1273,14 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             // custodian, not the Session owner. Only the exact hosting Machine
             // may use that owner's tuple; current AccessKey/C41 admission below
             // still decides whether that tuple can receive input.
-            const actorUserId = admission.kind === "machine" && admission.sourceMachineId === admission.targetMachineId
-                ? session.accountId : requestAccountId;
+            // Another computer writes for the owner only while it runs that person's Workflow, and only as that Run.
+            const forSessionOwner = admission.kind === "machine" && (admission.sourceMachineId === admission.targetMachineId
+                || await isWorkflowRunInputForSessionOwnerInTx(tx, { admission, requestAccountId, ownerAccountId: session.accountId, content,
+                    ordinaryMessage: requestedAction.v === 1 && requestedAction.kind !== 'reset_start' && targetExecutionRunId === null && !recovery }));
+            if (admission.kind === "machine" && admission.onlyForGuestRun && !forSessionOwner) {
+                return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
+            }
+            const actorUserId = forSessionOwner ? session.accountId : requestAccountId;
             const access = admission.kind === "account" && !admission.requireOwner
                 ? { ok: true, access: admission.access } as const
                 : await assertSessionOwnerInTx({ tx, accountId: actorUserId, sessionId });
@@ -2218,6 +2229,10 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     resumeWhenAvailable?: boolean;
     accountId: string;
     sourceMachineId: string;
+    /** The installation that proved itself on the sending connection. */
+    sourceInstallationId?: string | null;
+    /** A guest signed the start of this Run and the target is another computer: only their own Sessions, only as that Run. */
+    onlyForGuestRun?: boolean;
     targetMachineId: string;
     sessionId: string;
     targetExecutionRunId?: string | null;
@@ -2275,6 +2290,8 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     }, {
         kind: "machine",
         sourceMachineId: params.sourceMachineId,
+        sourceInstallationId: params.sourceInstallationId,
+        onlyForGuestRun: params.onlyForGuestRun,
         targetMachineId: params.targetMachineId,
         verifiedSignedSenderAccountId: params.verifiedSignedSenderAccountId,
         inputAdmissionReceipt,
@@ -2438,6 +2455,21 @@ function bindWorkflowReplyAdmission(reply: SessionMessageReplyAdmissionV1, conte
     const meta = readPlainMessageMeta(content);
     const request = readSessionInputRequest(meta) ?? readSessionInputAuthority(meta);
     return request?.v === 2 ? { ...reply, workflow: request.workflow } : reply;
+}
+
+/**
+ * The Home can read the step only in a Session that isn't encrypted. It takes the step's request, never a mode the
+ * sending computer says was already admitted: the Session's own computer admits it under that Session's mode.
+ */
+async function isWorkflowRunInputForSessionOwnerInTx(tx: Tx, params: Readonly<{
+    admission: Extract<PendingMessageAdmissionContext, { kind: "machine" }>; requestAccountId: string; ownerAccountId: string;
+    content: PrismaJson.SessionPendingMessageContent; ordinaryMessage: boolean;
+}>): Promise<boolean> {
+    const { admission: { sourceMachineId, sourceInstallationId }, ownerAccountId } = params;
+    if (ownerAccountId === params.requestAccountId || !sourceInstallationId || !params.ordinaryMessage) return false;
+    const request = params.content.t === 'plain' ? readSessionInputRequest(readPlainMessageMeta(params.content)) : null;
+    return request?.v === 2 && await isWorkflowRunHeldForGuestInTx(tx, { accountId: ownerAccountId, runId: request.workflow.runId,
+        machineId: sourceMachineId, installationId: sourceInstallationId });
 }
 
 /** Retry and target settlement must preserve the same original routing facts. */
