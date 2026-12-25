@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,11 +17,11 @@ import { PluginHostedWebBridgeEnvelopeV1Schema, PluginUiJsonValueV1Schema,
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import * as persistence from '../../../../../cli/src/persistence';
 import * as sessionsHttp from '../../../../../cli/src/session/transport/http/sessionsHttp';
-import * as accountEncryption from '../../../../../cli/src/api/client/connectedServiceCredentialApi';
+import * as accountEncryption from '../../../../../cli/src/api/client/accountEncryptionCurrentnessObservation';
 import { buildSessionMetadataEnvelopeFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { seedCurrentLocalPathPluginFixture } from '../../../../../cli/src/plugins/store/registry/currentState.testkit';
 import { loadInstalledPlugins } from '../../../../../cli/src/plugins/discovery/load/installed';
-import { projectLoadedPluginContributes } from '../../../../../cli/src/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '../../../../../cli/src/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry';
 import { registerDaemonContributionRegistryProjectionHandler } from '../../../../../cli/src/rpc/handlers/daemonContributionRegistryProjection';
 import type { RpcHandler } from '../../../../../cli/src/api/rpc/types';
@@ -68,7 +69,8 @@ it('uses the public UI client of installed external plugins for per-view consent
     let runtime: ResolvedExecutablePluginRuntimeRegistry | undefined;
     try {
         const credentials = { token: 'fixture-media-account', encryption: null };
-        vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+        // No Home answers here: signed in, the plugins' Account switches would count as unreadable and leave them out.
+        const signIn = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(null);
         for (const pluginId of ids) {
             const pluginRoot = join(root, pluginId);
             await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
@@ -89,6 +91,7 @@ it('uses the public UI client of installed external plugins for per-view consent
         runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir,
             contributes: createResolvedContributionRegistry(projectLoadedPluginContributes({ loadResult: installed,
                 provenance: 'external', existingAgentIds: new Set() })) });
+        signIn.mockResolvedValue(credentials);
         const handlers = new Map<string, RpcHandler>();
         const capture = createMachineLiveStreamCaptureRegistry();
         capture.register({ sourceId: 'host-screen', streamFamily: 'screen', adapter: unavailableMachineLiveStreamCaptureAdapter,
@@ -103,7 +106,7 @@ it('uses the public UI client of installed external plugins for per-view consent
             if (!handler) throw new Error(`Unregistered media RPC: ${request.method}`);
             return await handler(request.payload);
         });
-        vi.spyOn(accountEncryption, 'fetchAccountEncryptionCurrentness').mockResolvedValue({ mode: 'plain', version: 1,
+        vi.spyOn(accountEncryption, 'readAccountEncryptionCurrentnessForRead').mockResolvedValue({ mode: 'plain', version: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
         const metadata = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
             metadata: { path: cwd, machineId: 'media-machine' }, agentState: null });
@@ -123,10 +126,17 @@ it('uses the public UI client of installed external plugins for per-view consent
                 placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] };
             const requests: ApprovalRequest[] = [];
             let decision: 'approve' | 'reject' = 'reject';
+            const approvals = new Map<string, ApprovalRequest>();
+            const decided = new Map<string, Promise<unknown>>();
             const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-                approvalsCreate: async input => { requests.push(input.request); return { artifactId: `view-${requests.length}` }; },
-                approvalsUpdate: async () => ({ ok: true }),
-                approvalsWaitForDecision: async ({ request }) => ({ decision, request }),
+                approvalsCreate: async input => {
+                    requests.push(input.request);
+                    const artifactId = `view-${requests.length}`;
+                    approvals.set(artifactId, input.request);
+                    return { artifactId };
+                },
+                approvalsGet: async ({ artifactId }) => approvals.get(artifactId) ?? null,
+                approvalsUpdate: async input => { approvals.set(input.artifactId, input.request); return { ok: true }; },
                 isApprovalExecutionOriginCurrent: async () => true,
                 readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
             }));
@@ -140,7 +150,18 @@ it('uses the public UI client of installed external plugins for per-view consent
                     executionRunTargetMachineId: 'media-machine' } },
             });
             const viewing = createPluginSurfaceLiveStreamOwner({ pluginId, occurrenceId, machineId: 'media-machine', serverId: 'media-home',
-                lifetimeSignal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, executeAction: async (request, options) => {
+                lifetimeSignal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, scope: { serverId: 'media-home', accountId: 'media-account' },
+                // The person answers through the real Action owner; the page then reads the record it saved.
+                fetchArtifact: async artifactId => {
+                    if (!approvals.has(artifactId)) return null;
+                    if (!decided.has(artifactId)) decided.set(artifactId, executor.execute('approval.request.decide', { artifactId, decision },
+                        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'media-home', runtimeAccountId: 'media-account' }));
+                    await decided.get(artifactId);
+                    const settled = approvals.get(artifactId)!;
+                    return { id: artifactId, title: null, header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled),
+                        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2, isDecrypted: true };
+                },
+                executeAction: async (request, options) => {
                     const admission = await actionHost.handleRequest(request, options);
                     admissions.push(admission);
                     return admission;

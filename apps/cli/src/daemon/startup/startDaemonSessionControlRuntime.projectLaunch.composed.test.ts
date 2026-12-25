@@ -881,10 +881,13 @@ it.each(['retained', 'associated retained', 'current', 'associated current', 're
   const legacyOwnerRows = generation === 'released .17' || generation === 'associated .17 owner rows';
   const selectedSecret = associated && ordinaryAccountSession;
   const secretValue = 'synthetic-project-owner-value';
+  const { homeSavedSecretFixture } = await import('@/settings/secrets/savedSecretCatalog.testkit');
+  const { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+  const ownerSecret = homeSavedSecretFixture({ resourceId: 'project-owner-secret', name: 'Project owner secret', value: secretValue, ownerAccountId: 'requester' });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, !associated, undefined, undefined, {
     externalActionAccountId: 'requester', homeServerIdentityId: home, ordinaryAccountSession,
-    ...(selectedSecret ? { accountSettings: { secrets: [{ id: 'project-owner-secret', name: 'Project owner secret', kind: 'token', updatedAt: 1,
-      encryptedValue: { _isSecretValue: true, value: secretValue } }] } } : {}),
+    ...(selectedSecret ? { readAdditionalHttpResponse: async (url: string) => new URL(url).pathname === SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1
+      ? { status: 200, data: ownerSecret.materials } : undefined } : {}),
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
   });
@@ -921,7 +924,7 @@ it.each(['retained', 'associated retained', 'current', 'associated current', 're
     const { projectRuntimeAccountRowsInput } = await import('@/workspaces/projectAccountRows');
     const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
     const { createSavedSecretMaterializerFromSnapshotV1 } = await import('@/settings/secrets/savedSecretCatalog');
-    const bindings = { v: 1 as const, bindings: { PROJECT_TOKEN: { ref: 'project-owner-secret' } } };
+    const bindings = { v: 1 as const, bindings: { PROJECT_TOKEN: { ref: ownerSecret.ref, revision: ownerSecret.resource.revision } } };
     h.tracked.runnerAgentInvocationContext = { ...h.tracked.runnerAgentInvocationContext!, secretReferenceOverlay: bindings };
     await writeFile(join(h.cwd, '.happier/project.json'), JSON.stringify({ version: 1,
       toolchain: { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
@@ -934,7 +937,8 @@ it.each(['retained', 'associated retained', 'current', 'associated current', 're
       serverHttpBaseUrl: runtime.serverHttpBaseUrl, account: projectRuntimeAccountRowsInput(runtime),
       nativeIo: runtime.nativeIo, successHomeDir: runtime.successHomeDir, signal: h.signal,
       environmentBindings: bindings, secretEnvironment: { accountSettings: snapshot.rawSettings ?? snapshot.settings,
-        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent: () => !h.signal.aborted }),
+        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1({ ...snapshot, savedSecretCatalogState: 'ready',
+          savedSecretResources: [ownerSecret.resource] }, { isCurrent: () => !h.signal.aborted }),
         settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys } });
     if (prepared.kind !== 'prepared') throw new Error(`Missing exact selected-secret Project review: ${prepared.kind === 'refused' ? prepared.code : prepared.kind}`);
     expect(await createProjectSetupTrustClient({ credentials: runtime.credentials, serverHttpBaseUrl: runtime.serverHttpBaseUrl })
