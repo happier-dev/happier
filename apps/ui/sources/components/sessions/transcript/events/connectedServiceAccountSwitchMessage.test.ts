@@ -19,8 +19,8 @@ describe('buildConnectedServiceAccountSwitchMessage', () => {
             labelsByKey: { 'openai-codex/work': 'team@happier.dev', 'openai-codex/backup': 'leeroy.brun@gmail.com' },
         });
 
-        expect(message).toBe('Switched ChatGPT group Happier from team@happier.dev to leeroy.brun@gmail.com');
-        expect(message).not.toContain('from group');
+        expect(message).toBe('Switched ChatGPT pool Happier from team@happier.dev to leeroy.brun@gmail.com');
+        expect(message).not.toContain('from pool');
         expect(message).not.toContain('to profile');
     });
 
