@@ -266,6 +266,7 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
     versionRecovery: 'Actualitza el component més antic, el teu Home o el dimoni de la màquina, i torna-ho a provar.',
     inconclusive: 'Sense conclusió',
     change: 'Canvi des del desplegament anterior',
+    errorsStarted: 'Pitjor: la versió anterior no tenia errors.',
     incompleteMeasurements: 'En un interval falten mesures comparables.',
     zeroBaseline: 'La variació percentual no està disponible perquè el valor de referència és zero.',
     previousDeploymentRequired: 'No hi ha cap desplegament anterior diferent per comparar.',

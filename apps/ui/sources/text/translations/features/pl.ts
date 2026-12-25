@@ -266,6 +266,7 @@ const pl: Shared_deploymentTelemetryTranslations.Copy = {
     versionRecovery: 'Zaktualizuj starszy element, Home lub demona na komputerze, i spróbuj ponownie.',
     inconclusive: 'Brak jednoznacznego wyniku',
     change: 'Zmiana od poprzedniego wdrożenia',
+    errorsStarted: 'Gorzej: poprzednie wydanie nie miało błędów.',
     incompleteMeasurements: 'W jednym okresie brakuje porównywalnych pomiarów.',
     zeroBaseline: 'Zmiana procentowa jest niedostępna, ponieważ wartość bazowa wynosi zero.',
     previousDeploymentRequired: 'Nie ma wcześniejszego, odrębnego wdrożenia do porównania.',

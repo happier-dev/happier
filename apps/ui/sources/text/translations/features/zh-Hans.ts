@@ -266,6 +266,7 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
     versionRecovery: '请更新 Home 和机器守护进程中版本较旧的一方，然后重试。',
     inconclusive: '无法得出结论',
     change: '自上次部署以来的变化',
+    errorsStarted: '变差了：上一个版本没有错误。',
     incompleteMeasurements: '其中一个时间段缺少可比较的测量数据。',
     zeroBaseline: '基准值为零，无法计算百分比变化。',
     previousDeploymentRequired: '没有可供比较的其他历史部署。',

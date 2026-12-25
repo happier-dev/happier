@@ -266,6 +266,7 @@ const fr: Shared_deploymentTelemetryTranslations.Copy = {
     versionRecovery: 'Mettez à jour le composant le plus ancien, votre Home ou le daemon de la machine, puis réessayez.',
     inconclusive: 'Non concluant',
     change: 'Évolution depuis le déploiement précédent',
+    errorsStarted: 'Moins bien : la version précédente n’avait aucune erreur.',
     incompleteMeasurements: 'Il manque des mesures comparables sur une période.',
     zeroBaseline: 'La variation en pourcentage est indisponible, car la valeur de référence est nulle.',
     previousDeploymentRequired: 'Il n’existe aucun autre déploiement antérieur à comparer.',

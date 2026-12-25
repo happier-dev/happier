@@ -305,11 +305,11 @@ describe('Environment Telemetry tabs', () => {
 
   it('compares a selected route on demand and reruns the same operands after an inconclusive result', async () => {
     let comparisonCount = 0;
-    function evidence(value: number, version: string, since: number) {
+    function evidence(value: number, version: string | undefined, since: number) {
       return {
         status: 'up', observedAt: since + 60_000,
         measurements: { measure: 'p95', value, unit: 'ms', basis: 'metric_points',
-          producers: [{ serviceName: checkout.serviceName, serviceVersion: version }],
+          producers: [{ serviceName: checkout.serviceName, ...(version ? { serviceVersion: version } : {}) }],
           window: { since, until: since + 60_000 }, completeness: 'complete', reasons: [], requestCount: 312 },
         evidence: { v: 1, items: [{ source: { kind: 'entry', label: 'Telemetry' }, author: { kind: 'process' }, text: 'Request timing' }] },
       };
@@ -318,6 +318,10 @@ describe('Environment Telemetry tabs', () => {
       if (call.actionId !== TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) return answers(call);
       if (comparisonCount++ === 0) return { status: 'inconclusive', reasons: ['mixed_versions', 'no_traffic'] };
       const zeroBaseline = comparisonCount === 3;
+      if (comparisonCount === 4) return { status: 'comparable', change: 0.25, changePercent: null, worsePercent: null,
+        changePercentUnavailableReason: 'zero_baseline', fromZero: 'regression',
+        previousDeploymentId: 'previous-release', liveDeploymentId: 'live-release',
+        before: evidence(0, undefined, Date.UTC(2026, 10, 17, 18)), after: evidence(0.25, undefined, Date.UTC(2026, 10, 17, 19)) };
       return { status: 'comparable',
         ...(zeroBaseline ? { change: 320, changePercent: null, worsePercent: null, changePercentUnavailableReason: 'zero_baseline' }
           : { change: 120, changePercent: 60, worsePercent: 60 }),
@@ -363,6 +367,13 @@ describe('Environment Telemetry tabs', () => {
       expect(screen.findByTestId('project-deployments.telemetry.comparison.changePercentUnavailable')).not.toBeNull();
       expect(screen.findAll(node => node.props.children === '0 ms').length).toBeGreaterThan(0);
       expect(screen.getTextContent()).toContain('320 ms');
+
+      // The first errors after a clean release read as worse; a release without a version is known by its time.
+      await screen.pressByTestIdAsync('project-deployments.telemetry.compare');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.comparison.fromZero')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.comparison.changePercentUnavailable')).toBeNull();
+      expect(screen.getTextContent()).not.toMatch(/previous-release|live-release/);
     } finally { await screen.unmount(); }
   });
 
@@ -1877,7 +1888,7 @@ describe('Environment Telemetry capability views', () => {
     serviceVersion: 'v1.43', genAi: { provider: 'openai', modelId: 'gpt-5-mini', requestedModel: 'gpt-5-mini', operation: 'chat',
       tokens: { input: 900, output: 340, total: 1240, reasoning: null, cacheRead: null, cacheWrite: null },
       tokenCategories: null, reportedCost: { amount: 0.0021, currency: 'USD' } } };
-  const capabilityAnswers = (sampled: Readonly<{ metrics: number | null; appLlmCost: number | null; exceptions: number | null }>) =>
+  const capabilityAnswers = (sampled: Readonly<{ metrics: number | null; appLlmCost: number | null; exceptions: number | null }>, heapBytes?: number) =>
     (call_: Call) => {
       if (call_.actionId.endsWith('/capture/status'))
         return { ok: true, source, coverage: { lostObservations: 0, reason: null }, lastReceivedAt: now, capabilityLastSampleAt: sampled };
@@ -1902,9 +1913,12 @@ describe('Environment Telemetry capability views', () => {
         const input = call_.input as { view?: string; serviceName?: string; serviceVersion?: string };
         const http = httpRead(412);
         const unknownMetric = { result: { status: 'unknown', observedAt: now, evidence }, trend: [] };
+        const heap = heapBytes === undefined ? unknownMetric : { result: { status: 'up', observedAt: now, evidence, measurements: {
+          measure: 'v8js.memory.heap.used', value: heapBytes, unit: 'By', basis: 'metric_points', producers: [{ serviceName: 'billing-api' }],
+          window: { since: now - 86_400_000, until: now }, completeness: 'complete', reasons: [] } }, trend: [] };
         return { view: 'overview', services: [{ serviceName: 'billing-api', versions: ['v1.43'] }],
           selected: { serviceName: input.serviceName ?? 'billing-api', serviceVersion: input.serviceVersion ?? null },
-          metrics: { http: { result: http.result, trend: http.trend }, heap: unknownMetric, gc: unknownMetric,
+          metrics: { http: { result: http.result, trend: http.trend }, heap, gc: unknownMetric,
             activeRequests: unknownMetric } };
       }
       return answers(call_);
@@ -2320,7 +2334,7 @@ describe('Environment Telemetry capability views', () => {
   });
 
   it('compares the selected service heap only when asked from Metrics', async () => {
-    const regular = capabilityAnswers({ metrics: now, appLlmCost: null, exceptions: null });
+    const regular = capabilityAnswers({ metrics: now, appLlmCost: null, exceptions: null }, 48_000_000);
     const { invoke, calls } = collector(call => call.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
       ? { status: 'inconclusive', reasons: ['previous_deployment_required'] }
       : regular(call));
@@ -2437,6 +2451,7 @@ describe('Environment Telemetry capability views', () => {
       ]);
       expect(textIn('project-deployments.telemetry.metrics.p95')).toContain('412');
       expect(textIn('project-deployments.telemetry.metrics.heap')).toContain('doesn’t report heap use');
+      expect(screen.findByTestId('project-deployments.telemetry.compare')).toBeNull();
       await screen.pressByTestIdAsync('project-deployments.telemetry.metrics.version');
       await waitForHomeGovernance(() => {
         expect(screen.findByTestId('project-deployments.telemetry.metrics.version:v1.43')).not.toBeNull();

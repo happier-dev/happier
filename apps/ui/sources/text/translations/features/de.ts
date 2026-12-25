@@ -260,6 +260,7 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
     versionRecovery: 'Aktualisiere die ältere Komponente, dein Home oder den Daemon des Computers, und versuche es erneut.',
     inconclusive: 'Keine eindeutige Aussage',
     change: 'Änderung seit der vorherigen Bereitstellung',
+    errorsStarted: 'Schlechter: Die vorherige Version hatte keine Fehler.',
     incompleteMeasurements: 'In einem Zeitfenster fehlen vergleichbare Messwerte.',
     zeroBaseline: 'Die prozentuale Änderung ist nicht verfügbar, weil der Ausgangswert null ist.',
     previousDeploymentRequired: 'Es gibt keine andere vorherige Bereitstellung für den Vergleich.',

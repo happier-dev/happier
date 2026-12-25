@@ -141,30 +141,34 @@ function ComparisonDetail({ result, metric, locale }: Readonly<{ result: Result;
         </>
       ) : delta ? (
         <TelemetryChartHead title={t('deploymentTelemetry.comparison.change')} latest={delta} detail={null} />
+      ) : result.fromZero === 'regression' ? (
+        <Text testID="project-deployments.telemetry.comparison.fromZero" variant="label">
+          {t('deploymentTelemetry.comparison.errorsStarted')}
+        </Text>
       ) : result.changePercentUnavailableReason ? (
         <Text testID="project-deployments.telemetry.comparison.changePercentUnavailable" variant="meta" style={styles.meta}>
           {telemetryComparisonReasons([result.changePercentUnavailableReason], key => t(`deploymentTelemetry.comparison.${key}`))[0]}
         </Text>
       ) : null}
       <ComparisonEvidence title={t('deploymentTelemetry.product.impact.before')} evidence={result.before}
-        deploymentId={result.previousDeploymentId} metric={metric} locale={locale} />
+        metric={metric} locale={locale} />
       <ComparisonEvidence title={t('deploymentTelemetry.product.impact.after')} evidence={result.after}
-        deploymentId={result.liveDeploymentId} metric={metric} locale={locale} />
+        metric={metric} locale={locale} />
     </View>
   );
 }
 
-function ComparisonEvidence({ title, evidence, deploymentId, metric, locale }: Readonly<{
-  title: string; evidence: Result['before']; deploymentId?: string; metric: Metric; locale: string;
+/** A release is named by the version it reported; without one, its time says which it is. */
+function ComparisonEvidence({ title, evidence, metric, locale }: Readonly<{
+  title: string; evidence: Result['before']; metric: Metric; locale: string;
 }>) {
   const measurement = evidence?.measurements;
-  if (!measurement && !deploymentId) return null;
-  const versions = [...new Set(measurement?.producers.flatMap(producer => producer.serviceVersion ? [producer.serviceVersion] : []))];
-  const window = measurement?.observedWindow ?? measurement?.window;
+  if (!measurement) return null;
+  const versions = [...new Set(measurement.producers.flatMap(producer => producer.serviceVersion ? [producer.serviceVersion] : []))];
+  const window = measurement.observedWindow ?? measurement.window;
   const timestamp = (at: number) => formatWithCachedDateTimeFormatter(at, locale, DATE_OPTIONS);
-  const release = versions.length ? versions.join(', ') : deploymentId;
-  const detail = [release, window ? `${timestamp(window.since)} – ${timestamp(window.until)}` : null].filter(Boolean).join(' · ');
-  return <TelemetryChartHead title={title} latest={formatTelemetryMetric(metric, measurement?.value ?? null, locale)} detail={detail} />;
+  const detail = [...(versions.length ? [versions.join(', ')] : []), `${timestamp(window.since)} – ${timestamp(window.until)}`].join(' · ');
+  return <TelemetryChartHead title={title} latest={formatTelemetryMetric(metric, measurement.value ?? null, locale)} detail={detail} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

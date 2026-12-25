@@ -5,7 +5,7 @@
 import type { TelemetryComparisonReasonKey } from '@happier-dev/plugins-telemetry/capture-views';
 
 type ComparisonCopy = Readonly<Record<
-  'measure' | 'comparing' | 'rerun' | 'start' | 'unavailable' | 'versionRecovery' | 'inconclusive' | 'change' | TelemetryComparisonReasonKey,
+  'measure' | 'comparing' | 'rerun' | 'start' | 'unavailable' | 'versionRecovery' | 'inconclusive' | 'change' | 'errorsStarted' | TelemetryComparisonReasonKey,
   string
 >>;
 
@@ -386,6 +386,7 @@ const en: Copy = {
     versionRecovery: 'Update the older of your Home and the machine’s daemon, then try again.',
     inconclusive: 'Inconclusive',
     change: 'Change since previous deployment',
+    errorsStarted: 'Worse: the release before had no errors.',
     incompleteMeasurements: 'One window is missing comparable measurements.',
     zeroBaseline: 'Percentage change is unavailable because the baseline is zero.',
     previousDeploymentRequired: 'There is no previous distinct deployment to compare.',

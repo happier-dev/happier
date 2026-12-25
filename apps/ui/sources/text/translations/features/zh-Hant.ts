@@ -266,6 +266,7 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
     versionRecovery: '請更新 Home 和機器常駐程式中版本較舊的一方，然後再試一次。',
     inconclusive: '無法得出結論',
     change: '自上次部署以來的變化',
+    errorsStarted: '變差了：前一個版本沒有錯誤。',
     incompleteMeasurements: '其中一個時間區間缺少可比較的量測資料。',
     zeroBaseline: '基準值為零，無法計算百分比變化。',
     previousDeploymentRequired: '沒有其他先前的部署可供比較。',

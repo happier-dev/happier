@@ -266,6 +266,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     versionRecovery: 'Home とマシンのデーモンのうち、古い方を更新してからもう一度お試しください。',
     inconclusive: '判定不能',
     change: '前回のデプロイからの変化',
+    errorsStarted: '悪化しました：前のリリースではエラーがありませんでした。',
     incompleteMeasurements: '一方の期間に比較可能な測定値がありません。',
     zeroBaseline: '基準値がゼロのため、変化率は表示できません。',
     previousDeploymentRequired: '比較対象となる別の過去のデプロイがありません。',

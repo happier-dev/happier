@@ -207,7 +207,7 @@ export function TelemetryMetrics(props: Readonly<{
                   {...(first && last ? { axisTicks: serviceCheckWindowEnds(first.since, last.until, Date.now()) } : {})}
                 />
               ) : null}
-              {chart.metric === 'heap' && active && lifetime ? (
+              {chart.metric === 'heap' && !unreported && active && lifetime ? (
                 <DeploymentTelemetryComparison reads={reads} lifetime={lifetime} serviceName={serviceName}
                   windowMs={windowMs} locale={locale} />
               ) : null}
