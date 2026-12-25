@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { freemem, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -583,6 +583,31 @@ test('a worker installs again only for what an installation reads, and keeps the
   assert.deepEqual([seen.scripts, seen.exports], [{ check: 'true' }, { './*': './src/*' }]);
   manifest({ keywords: ['four'], scripts: { postinstall: 'true' } });
   assert.equal(installs()[0], true);
+});
+
+test('an installation that fails or is broken off leaves no folder on the worker', { skip }, t => {
+  const { run, write, base, worker } = checkout(t);
+  const show = () => run('--target=w', '--', 'cat', 'gone.txt');
+  assert.equal(show().stdout, 'here');
+  const mirrors = join(worker, '.happier-stack/run/mirrors');
+  const mirror = join(mirrors, readdirSync(mirrors)[0]);
+  const folders = () => readdirSync(mirror, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && entry.name.startsWith('installed-')).map(entry => entry.name).sort();
+  const [good] = folders();
+  writeFileSync(join(base, 'worker-bin/pnpm'), '#!/bin/sh\necho "the lockfile is outdated"; exit 1\n', { mode: 0o755 });
+  write('packages/a/package.json', '{"name":"@happier-dev/a","version":"1.0.1"}');
+  const failed = show();
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /the lockfile is outdated/);
+  assert.deepEqual(folders(), [good]);
+  // A killed installation has no mark. One that still runs has none either, but holds its lock.
+  for (const name of ['installed-killed', 'installed-running']) mkdirSync(join(mirror, name, 'files'), { recursive: true });
+  const lock = openSync(join(mirror, 'installed-running.lock'), 'w');
+  t.after(() => closeSync(lock));
+  execFileSync('flock', ['-n', '3'], { stdio: ['ignore', 'inherit', 'inherit', lock] });
+  write('packages/a/package.json', '{"name":"@happier-dev/a","version":"1.0.0","main":"src/index.js"}');
+  assert.equal(show().stdout, 'here');
+  assert.deepEqual(folders(), [good, 'installed-running'].sort());
 });
 
 test('a run on a worker finds the Session holder and the Iroh addon, compiled once for all installations, or hears that they are missing', { skip }, t => {

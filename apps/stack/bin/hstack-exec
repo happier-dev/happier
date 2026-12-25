@@ -389,6 +389,10 @@ serve() { # checkout-id folder wait size places command...
   for old in $(ls -t "$mirror"/installed-*.ok 2>/dev/null | grep -Fvx "$installed.ok" | tail -n +5); do
     old=${old%.ok}; (lock -n 7 && rm -rf "$old.ok" "$old") 7>"$old.lock"
   done
+  # An installation that was broken off has no mark, and nobody holds its lock.
+  for old in "$mirror"/installed-*/; do
+    old=${old%/}; [ ! -d "$old" ] || [ -e "$old.ok" ] || (lock -n 7 && [ ! -e "$old.ok" ] && discard "$old") 7>"$old.lock"
+  done
   exec 7>"$installed.lock"
   sources=$mirror aside=$base/places/$place.sources; discard "$aside"
   if ! lock -s -n 7 || [ ! -f "$installed.ok" ]; then
@@ -411,7 +415,7 @@ serve() { # checkout-id folder wait size places command...
           [ -z "$earlier" ] || ! (set -o pipefail; cd "${earlier%/native}/files" && tar -cf - apps/cli/tools/unpacked/happier-process-custody* \
             apps/cli/.project/tmp/*-publication.json packages/iroh-native/native | tar -C "$installed/files" -xf -) || taken=taken
           if build_native host "$taken"; then echo "$native" >"$installed/native"; else say 'the native helpers could not be built'; fi; }) \
-        </dev/null >"$installed/install.log" 2>&1 || { tail -30 "$installed/install.log" >&2; discard "$aside"; exit 1; }
+        </dev/null >"$installed/install.log" 2>&1 || { tail -30 "$installed/install.log" >&2; discard "$aside"; discard "$installed"; exit 1; }
       grep -F '[hstack-exec]' "$installed/install.log" >&2
       # Only what the installation added stays.
       mv "$installed/files/node_modules" "$installed/"
