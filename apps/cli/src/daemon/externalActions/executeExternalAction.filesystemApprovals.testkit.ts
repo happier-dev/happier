@@ -1765,9 +1765,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       } finally { await client.close(); await mcp.close(); }
     },
     async runOriginalCli(input: unknown, requestedActionId: ActionId = 'projects.worker.copy.inspect',
-      options?: Readonly<{ serverId: string; authority: 'present_user' | 'account_automation' }>) {
+      options?: Readonly<{ serverId: string; authority: 'present_user' | 'account_automation'; fromAnotherComputer?: true }>) {
       writeDaemonState({ pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test',
-        httpPort: runtime.controlPort, controlToken: runtime.controlToken, machineId: target.machineId, accountId: 'account' });
+        httpPort: runtime.controlPort, controlToken: runtime.controlToken,
+        machineId: options?.fromAnotherComputer ? 'callers-own-computer' : target.machineId, accountId: 'account' });
       return await createCliActionExecutorFromCredentials({ credentials: cliCredentials,
         serverId: options?.serverId ?? 'srv_n2', serverApiUrl: params.serverHttpBaseUrl,
         serverIdentityId: homeId, machineId: target.machineId, externalActionClient: true, actionsSettingsProvider: originalCliSettings,

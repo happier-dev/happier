@@ -4958,7 +4958,9 @@ the address for a scoped update or retry.
 
 The host-private Action declaration may set
 `originalExecution.requesterCredentials: 'none'` for an Action that needs no
-requester Account credentials. `machines.agents.signIn.status`,
+requester Account credentials. That computer then gets none of the person's Settings
+either, so their own App, terminal or MCP client settles their Off and Ask before the
+request leaves. `machines.agents.signIn.status`,
 `machines.agents.list`, `machines.agents.install.status`,
 `machines.agents.install.cancel`, `machines.work.summary.get`,
 `localServices.actions.stopManaged`, `daemon.filesystem.listRoots` and

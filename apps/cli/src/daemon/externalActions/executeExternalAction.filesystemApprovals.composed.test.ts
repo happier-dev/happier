@@ -37,6 +37,7 @@ import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 
 import { createHarness, resetFilesystemApprovalSocketBoundary } from './executeExternalAction.filesystemApprovals.testkit';
@@ -2049,6 +2050,34 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       if (operationId) await h.cancelOperation(operationId);
       await h.close();
     }
+  });
+  it.each([
+    ['present_user', 'off', 'refused'], ['present_user', 'ask', 'asked'], ['present_user', 'nothing', 'runs'],
+    ['account_automation', 'off', 'refused'], ['account_automation', 'ask', 'asked'], ['account_automation', 'nothing', 'asked'],
+  ] as const)('follows a guest\'s own choice when they use the terminal of their own computer (%s, %s: %s)', async (authority, choice, outcome) => {
+    const actionId = 'daemon.filesystem.browseDirectory';
+    const h = await createHarness(actionId, choice === 'off' ? 'denied' : choice === 'ask' ? 'ask' : 'default', false, 'srv_n2', undefined, false, false,
+      { authentication: 'account', machineCustodianAccountId: 'host', machineRole: 'use' });
+    try {
+      await runWithServerHttpBaseUrl('https://home.example.test', () => bootstrapAccountSettingsContext({
+        credentials: { token: h.humanToken, encryption: null }, mode: 'blocking', refresh: 'force' }));
+      const answer = await h.runOriginalCli({ path: h.rootPath }, actionId, { serverId: 'srv_n2', authority, fromAnotherComputer: true });
+      const sent = () => h.networkPaths.filter(path => path.startsWith(`POST /v1/actions/${actionId}`));
+      if (outcome === 'runs') {
+        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, result: { ok: true } });
+        return;
+      }
+      // Off and Ask are settled before anything leaves for the other computer.
+      expect(sent()).toEqual([]);
+      if (outcome === 'refused') {
+        expect(answer).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+        return;
+      }
+      const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse((answer as { result?: unknown }).result);
+      const decided = await h.runPublicCli({ artifactId, decision: 'approve' }, 'approval.request.decide', { yes: true });
+      expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, data: { status: 'executed', execution: { ok: true, result: { ok: true } } } });
+      expect(h.networkPaths.filter(path => path === 'POST /v1/artifacts')).toHaveLength(1);
+    } finally { await h.close(); }
   });
   it.each(['cli', 'mcp'] as const)('approves a fresh cross-Account Stop from %s through its original Account without disclosing a sign-in', async surface => {
     const h = await createHarness('localServices.actions.stopManaged', 'ask', false, 'srv_n2', undefined, false, false,

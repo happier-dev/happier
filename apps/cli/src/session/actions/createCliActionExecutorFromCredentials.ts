@@ -2326,7 +2326,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             const machineProofRequired = requiresOriginalAccountMachineActionProof(parsedActionId.data, admittedInput, context, executionPlacement, target);
             if (!ownLocal || machineProofRequired) {
               try {
-                if (machineProofRequired) {
+                // That computer gets nothing of this person's Account, so their Off and Ask are settled here, before it is asked.
+                const settlesChoicesHere = spec.originalExecution?.requesterCredentials === 'none';
+                if (machineProofRequired || settlesChoicesHere) {
                   if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
                   const policy = params.actionsSettingsProvider ?? createActionSettingsProvider({
                     scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
@@ -2339,6 +2341,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   if (isUnpreservableOriginalCliApproval(parsedActionId.data, admittedInput, originalContext, settings, policy)) {
                     return actionFailure('approval_context_unavailable');
                   }
+                }
+                if (settlesChoicesHere && (await readCliAsk(spec, admittedInput)).required) {
+                  return await (await resolveExecutor(credentials, undefined, context)).execute(parsedActionId.data, admittedInput,
+                    { ...context, externalActionTarget: target, ...(signal ? { signal } : {}) });
                 }
                 const requestId = context.actionRequestId ?? randomUUID();
                 const requesterTarget = target;
