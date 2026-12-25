@@ -1136,9 +1136,9 @@ it.each([
         const action = parseQualifiedPluginActionId(leaf.actionId);
         if (!action || action.pluginId !== PLUGIN_MANIFEST.id) throw new Error('Expected the qualified Forge status Action');
         if (publicationStatus === 'pending') {
-            if (!storedOperation || !status.project) throw new Error('Expected the retained approval and project');
+            if (!storedOperation || !status.project?.machineId) throw new Error('Expected the retained approval and project');
             const { materialized } = await materializeWorkflowTriggerActionDefinition({
-                definition, inputs: {}, project: status.project, deferTargetAvailability: true,
+                definition, inputs: {}, project: { ...status.project, machineId: status.project.machineId }, deferTargetAvailability: true,
                 materializer: { effects: { readActionContract: f.readActionContract, resolveTargetAvailability: async () => true } },
                 async resolveWorkflow() { throw new Error('The saved Workflow is inline'); },
             });

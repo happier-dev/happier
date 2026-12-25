@@ -4263,8 +4263,9 @@ describe('installed Account Review custody for another Account Run on this Machi
       if (path === reviewPath) {
         expect(roundAccess).toBe(true);
         expect(hasReviewAccess).toBe(true);
-        expect(body.reviewMetadata).toMatchObject({ currentRoundOrdinal: 1 });
-        const content = decodePlainArtifactStoredContent(body.body);
+        const update = z.object({ reviewMetadata: z.unknown(), body: z.string() }).parse(body);
+        expect(update.reviewMetadata).toMatchObject({ currentRoundOrdinal: 1 });
+        const content = decodePlainArtifactStoredContent(update.body);
         if (typeof content !== 'object' || content === null
           || !('body' in content) || typeof content.body !== 'string') throw new Error('Missing Review body');
         persistedReview = ReviewArtifactBodyV1Schema.parse(JSON.parse(content.body));
@@ -4467,7 +4468,7 @@ describe('installed Account Review custody for another Account Run on this Machi
       const path = new URL(String(url)).pathname;
       const review = reviews.get(path.split('/').at(-1)!);
       if (path.startsWith('/v1/artifacts/') && review) {
-        const content = decodePlainArtifactStoredContent(body.body) as { body: string };
+        const content = decodePlainArtifactStoredContent(z.object({ body: z.string() }).parse(body).body) as { body: string };
         review.body = ReviewArtifactBodyV1Schema.parse(JSON.parse(content.body));
         review.version++;
         return { status: 200, data: { success: true, headerVersion: review.version, bodyVersion: review.version } };
@@ -4565,9 +4566,10 @@ describe('installed Account Review custody for another Account Run on this Machi
       registerHandlers: (rpc) => {
         // invokeLocal drops transport authorization; call the registered handler as Home delivers it.
         const register = rpc.registerHandler.bind(rpc);
-        rpc.registerHandler = ((method: string, handler: never, ...rest: never[]) => {
-          if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) startHandler = handler;
-          return register(method, handler, ...rest);
+        rpc.registerHandler = ((...args: Parameters<typeof register>) => {
+          const [method, handler] = args;
+          if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) startHandler = async (request, context) => await Reflect.apply(handler, undefined, [request, context]);
+          return register(...args);
         }) as typeof rpc.registerHandler;
         registerExecutionRunHandlers(rpc, {
           sessionId: 'sess_alice', cwd: process.cwd(), parentProvider: 'claude',
@@ -4805,9 +4807,10 @@ describe('installed Account Review custody for another Account Run on this Machi
       scopePrefix: sessionId,
       registerHandlers: rpc => {
         const register = rpc.registerHandler.bind(rpc);
-        rpc.registerHandler = ((method: string, handler: never, ...rest: never[]) => {
-          if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) startHandler = handler;
-          return register(method, handler, ...rest);
+        rpc.registerHandler = ((...args: Parameters<typeof register>) => {
+          const [method, handler] = args;
+          if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) startHandler = async (request, context) => await Reflect.apply(handler, undefined, [request, context]);
+          return register(...args);
         }) as typeof rpc.registerHandler;
         registerExecutionRunHandlers(rpc, {
           sessionId, cwd: process.cwd(), parentProvider: 'claude', runtimeAccountId: 'bob', sessionInteractionHost,

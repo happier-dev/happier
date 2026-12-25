@@ -90,7 +90,7 @@ function harness(options: { authorityAvailable?: boolean; currentPermissionMode?
   const definitions = createWorkflowDefinitionActions({ artifactStore,
       readPluginWorkflows: () => pluginSources,
       // Remote machine availability is a boundary; selection and admission stay real.
-      resolveMaterializer: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      resolveMaterializer: async () => ({ readUnpreparedAgent: () => undefined, effects: { resolveTargetAvailability: async () => true,
         readActionContract: async actionId => actionId === 'workflow.starters.list'
           ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId))) : null,
         readWorkflowDefinition: ref => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), { readPluginWorkflows: () => pluginSources }),

@@ -16,7 +16,7 @@ describe('revision file delivery', () => {
                     if (input.payloadSource?.kind !== 'file') throw new Error('File-backed publication required');
                     capturedPath = input.payloadSource.filePath;
                     return { transferId: input.transferId, transferToken: 'token', expiresAt: Date.now() + 60_000,
-                        endpointCandidates: [{ kind: 'tcp', url: 'tcp://127.0.0.1:1234', expiresAt: Date.now() + 60_000 }] };
+                        endpointCandidates: [{ kind: 'https', url: 'tcp://127.0.0.1:1234', expiresAt: Date.now() + 60_000 }] };
                 },
             } })).rejects.toThrow();
         expect(clearedTransferId).toMatch(/^scm-file-read:/);

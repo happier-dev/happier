@@ -17,6 +17,8 @@ import { createWorkflowRunActionOwner } from './workflowRunActions';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 
+const unexpectedDefinition = async (): Promise<never> => { throw new Error('unexpected_definition_read'); };
+
 describe('local root Review requester', () => {
   it.each(['person', 'missing-custody', 'stale', 'foreign-account', 'foreign-home', 'foreign-machine', 'foreign-installation', 'nonlocal-session', 'autonomous', 'agent'] as const)(
     'retains only an authenticated current person through private root ingress (%s)', async scenario => {
@@ -63,7 +65,8 @@ describe('local root Review requester', () => {
         workflowAction: async args => {
           observedContext = args.context;
           return createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner,
-            definitions: { get: async () => { throw new Error('unexpected_definition_read'); } } })(args);
+            definitions: { list: unexpectedDefinition, get: unexpectedDefinition, create: unexpectedDefinition, update: unexpectedDefinition,
+              edit: unexpectedDefinition, delete: unexpectedDefinition, importDocument: unexpectedDefinition, exportDocument: unexpectedDefinition } })(args);
         },
       });
       // The private HTTP listener and immutable storage are real boundaries.

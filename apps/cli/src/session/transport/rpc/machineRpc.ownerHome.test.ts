@@ -272,7 +272,7 @@ describe('Machine RPC replacement Home custody', () => {
     const rebound = rebindRequesterAccountActionContext(projected, projected);
     expect(readRequesterAccountActionContext(rebound)).toBeNull();
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: rebound,
-      serverId: 'srv_readiness_home', serverIdentityId: 'srv_readiness_home', serverHttpBaseUrl: owner.url, target: envelope.target,
+      serverId: 'srv_readiness_home', serverIdentityId: 'srv_readiness_home', serverHttpBaseUrl: owner.url, target: encryptionBinding.target,
       installationId: 'installation', privateKey: keys.secretKey, rootAdmitted: true });
     if (!authorization) throw new Error('Expected original Home HTTP projection');
     const transport = createCliMachineActionTransport({ credentials: foreignRuntime ? { token: 'foreign-daemon', encryption: null } : credentials,

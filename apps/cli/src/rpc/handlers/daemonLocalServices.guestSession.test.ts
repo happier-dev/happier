@@ -287,10 +287,10 @@ describe("Services ingress read of a guest's own Session", () => {
     expect(definitionAccounts).toEqual([null]);
   });
 
-  it.each([
+  it.each<[string, Parameters<typeof setup>]>([
     ['without their sign-in', [{}]],
     ['with their sign-in, but not the keys to their Projects', [undefined, true]],
-  ] as const)("lists what the files in their folder declare, under the id their own Projects have for it, without its command, in a Session that runs here %s", async (_label, session) => {
+  ])("lists what the files in their folder declare, under the id their own Projects have for it, without its command, in a Session that runs here %s", async (_label, session) => {
     const { snapshot, guestRoot, ownerRoot } = await setup(...session);
     for (const [root, name] of [[guestRoot, 'guest-api'], [ownerRoot, 'owner-api']] as const) {
       await mkdir(join(root, '.happier'), { recursive: true });

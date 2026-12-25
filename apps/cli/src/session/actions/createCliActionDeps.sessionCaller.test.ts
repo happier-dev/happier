@@ -184,7 +184,7 @@ describe('daemon Account Action Session caller context', () => {
     });
     try {
       const settings = getActiveAccountSettingsSnapshot();
-      if (!settings) throw new Error('Expected the Account settings fixture');
+      if (!settings?.scopeKey) throw new Error('Expected the Account settings fixture');
       expect(commitActiveApprovalProfileCatalog({ scopeKey: settings.scopeKey,
         lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog: [] })).toBe(true);
       const deps = createCliActionDeps({ ...fixture.params, credentials, runtimeActionMachineId: fixture.metadata.machineId,

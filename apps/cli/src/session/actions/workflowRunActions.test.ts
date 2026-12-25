@@ -209,6 +209,7 @@ describe('workflow Run Actions', () => {
     expect(authorization.principal).toMatchObject({ kind: 'plugin', pluginId: 'acme.panel' });
     expect(origin?.authenticatedStarterV1?.requester).toEqual(person ? { serverId: 'home', accountId: 'account-1' } : undefined);
     const step = buildWorkflowActionContext({ runId, authorization, origin });
+    if (!step.actionCaller) throw new Error('Expected the Workflow step caller');
     expect('startApprovedByOwner' in step.actionCaller).toBe(person);
     // A recorded request names whom a question goes to, whether or not they pressed.
     if (!cause) expect(resolveApprovalRequesterConfirmationV1({ actionId: 'artifact.create', required: false, input: {},

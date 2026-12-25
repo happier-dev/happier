@@ -222,7 +222,11 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             ...(requester ? { savedSecretOperationContext: requester.savedSecretOperationContext } : {}),
             ...(requester?.accountSettingsContext ? {
                 actionsSettingsProvider: createSnapshotActionSettingsProvider(
-                    () => requester.savedSecretOperationContext.readSnapshot(), requester.savedSecretOperationContext) } : {}),
+                    () => {
+                        const snapshot = requester.savedSecretOperationContext.readSnapshot();
+                        if (!snapshot) throw new Error('Expected the requester Account settings');
+                        return snapshot;
+                    }, requester.savedSecretOperationContext) } : {}),
             managedMachineAction: input.managedMachineAction ?? createDaemonManagedMachineActionAdapter({
                 credentials: scopedCredentials, controllerCredentials: credentials,
                 machineId: home.machineId, serverId: home.serverId, serverBaseUrl: home.baseUrl,
@@ -249,10 +253,11 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         });
         return installed ? { ...executor, ...installed } : executor;
     };
-    const resolveEncryption: NonNullable<ExternalActionRpcRegistrationOptions['resolveEncryption']> = async () =>
-        home.encryptionMode === 'e2ee' && home.encryption
-            ? { serverIdentityId: home.serverId, material: home.encryption }
-            : null;
+    const resolveEncryption: NonNullable<ExternalActionRpcRegistrationOptions['resolveEncryption']> = async () => {
+        if (home.encryptionMode !== 'e2ee' || !home.encryption) return null;
+        if (home.encryption.type !== 'dataKey') throw new Error('Expected the current Account key material');
+        return { serverIdentityId: home.serverId, material: home.encryption };
+    };
     const resolveTarget = createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: home.baseUrl });
     const executor = createExecutor(credentials);
     const machineContent = home.encryptionMode === 'e2ee' && home.machineEncryptionKey

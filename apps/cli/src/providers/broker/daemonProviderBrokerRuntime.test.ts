@@ -1,3 +1,4 @@
+import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol';
 import { plainShare, plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -2154,7 +2155,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     // policy and source adapter consume their real production owners below.
     const readRawCatalog = (): ProviderSourceModelCatalogResult => ({
       status: 'success', catalogs: [{ application: authority.payload.application, sourceRevision: catalogRevision,
-        rows: [{ id: 'gpt-5', name: 'GPT' }, { id: 'denied-model' }].map(descriptor => ({
+        rows: [{ id: 'gpt-5', name: 'GPT' }, { id: 'denied-model', name: 'Denied' }].map(descriptor => ({
           application: authority.payload.application, descriptor,
           sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
           compatibility: { result: { status: 'verified', selectedProtocol: 'openai-responses',
@@ -2727,8 +2728,12 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         isCurrent: async () => true,
       };
     });
+    const observation = { profiles: [], authentication: PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{
+      id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+      fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }],
+    }] }) };
     const readBrokerSelection = async () => borrowed!.after && options.pool!.currentMember() === borrowed!.after
-      ? { displayName: 'Account 1', account: { service: options.pool!.source.target.service, accountId: borrowed!.after } }
+      ? { displayName: 'Account 1', observation, account: { service: options.pool!.source.target.service, accountId: borrowed!.after } }
       : { borrowedMemberKey: borrowed!.memberKey };
     const runtime = await startDaemonProviderBrokerRuntime({
       shareAdmission: options.shareAdmission ?? plainShareAdmission(), machineId: 'broker-machine',

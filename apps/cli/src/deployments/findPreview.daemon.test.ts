@@ -55,6 +55,9 @@ describe('Machine-placed PF-02 findPreview typed refusal preservation', () => {
                     pluginId: ingested.manifest.id,
                     manifest: ingested.manifest,
                     pluginRootPath: '/virtual/deploy-cloudflare',
+                    manifestPath: '/virtual/deploy-cloudflare/plugin.json',
+                    daemonEntryPath: null,
+                    devDaemonEntryPath: null,
                     sourceSpec: { kind: 'bundled', locator: 'happier.deploy.cloudflare', trustPolicy: 'local_trusted', installPolicy: 'link' },
                 }],
                 diagnosticsByPluginId: {},
@@ -141,7 +144,9 @@ describe('Machine-placed PF-02 findPreview typed refusal preservation', () => {
                 machineId: 'controller-1',
                 acquirePluginRuntimeRegistryLease: async () => ({
                     registry: { contributes } as never,
-                    release: () => {},
+                    source: 'active',
+                    durableRevision: 1,
+                    release: async () => {},
                 }),
             });
 

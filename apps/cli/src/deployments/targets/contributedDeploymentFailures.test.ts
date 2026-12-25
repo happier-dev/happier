@@ -119,6 +119,8 @@ it('falls back to result.details when classifying non-PluginError observation fa
         return { ...child, input: child.input };
     });
 
+    // These observations answer from their reviewed child; the generic Action body is never reached.
+    const admitted = { actionId: 'deployments.receipts.get' as const, input: {}, execute: unavailable };
     const offlineFailure = {
         ok: false as const,
         errorCode: 'target_unavailable',
@@ -126,6 +128,7 @@ it('falls back to result.details when classifying non-PluginError observation fa
         details: { reason: 'machine_offline' },
     };
     const outcome = await prepared.executeAdmittedAction!({
+        ...admitted,
         context: {
             hostReviewedChild: {
                 preparedChildren: withInput(prepared.children),
@@ -142,7 +145,7 @@ it('falls back to result.details when classifying non-PluginError observation fa
     if (!('executeAdmittedAction' in live)) throw new Error(JSON.stringify(live));
     for (const observation of [prepared, live]) for (const result of [{ odd: true },
         { v: 1, state: 'running', providerDeploymentId: 'dpl_another', observedAtMs: 1001 }]) {
-        await expect(observation.executeAdmittedAction!({ context: { hostReviewedChild: {
+        await expect(observation.executeAdmittedAction!({ ...admitted, context: { hostReviewedChild: {
             preparedChildren: withInput(observation.children), invoke: async () => ({ ok: true, result }) } } }))
             .resolves.toMatchObject({ ok: false, errorCode: 'provider_response_invalid' });
     }

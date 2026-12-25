@@ -451,7 +451,7 @@ describe('Project snapshot refresh availability', () => {
         : failure === 'invalid content'
           ? { status: 200, data: { status: 'present', row: { ...row, content: { t: 'encrypted', c: 'invalid' } } } }
           : { status: 200, data: { status: 'account-mode-mismatch' } });
-      const mutate = vi.fn<Parameters<typeof mutateProjectAccountOrganization>[0]['mutate']>(value => value);
+      const mutate = vi.fn(<Value,>(value: Value) => value);
       const code = failure === 'mode authentication' ? 'project_account_mode_unavailable'
         : failure === 'row authentication' ? 'access_denied'
           : failure === 'invalid content' ? 'project_account_mode_mismatch' : 'project_account_rows_account-mode-mismatch';

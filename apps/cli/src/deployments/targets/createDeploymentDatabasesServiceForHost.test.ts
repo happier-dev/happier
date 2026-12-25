@@ -1,3 +1,6 @@
+import { createTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/targetActionRegistry';
+import { createUnavailablePluginServicesFactory } from '@/plugins/runtime/invocation/services/factory';
+import { createTargetActionHostBindingResolver } from '@/plugins/runtime/hostAccess/resolve';
 import { projectDeploymentException } from '@/deployments/deploymentFailure';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { execFileSync, spawn } from 'node:child_process';
@@ -101,9 +104,8 @@ describe('managed database attachment at the deployment owner', () => {
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
         const signal = new AbortController().signal;
         const service = createDeploymentDatabasesServiceForHost({
-            seed: { plugin: { id: action.pluginId, version: '0.0.0' },
-                contribution: { id: action.localId, qualifiedId: DATABASE_STATS_ENABLE_ACTION_ID_V1 },
-                occurrenceId: 'dbw', correlationId: 'stats-setup', surface: 'cli', signal,
+            seed: {
+                correlationId: 'stats-setup', surface: 'cli', signal,
                 approvalContext: { ...stored.request.context, authority: 'present_user', externalActionExecutionAuthorization: signed },
                 isOccurrenceCurrent: () => true },
             contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [],
@@ -143,8 +145,7 @@ describe('managed database attachment at the deployment owner', () => {
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
         let hostReads = 0;
         const service = createDeploymentDatabasesServiceForHost({ seed: {
-            plugin: { id: 'happier.database', version: '0.0.0' }, contribution: { id: action.localId, qualifiedId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 },
-            occurrenceId: 'dbw', correlationId: 'held-read', surface: 'agent', signal: new AbortController().signal,
+            correlationId: 'held-read', surface: 'agent', signal: new AbortController().signal,
             approvalContext: { ...stored.request.context, surface: 'agent', authority: 'account_automation', externalActionExecutionAuthorization },
             isOccurrenceCurrent: () => true,
         }, contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [],
@@ -173,8 +174,7 @@ describe('managed database attachment at the deployment owner', () => {
                     policyRevision: revision, summary: deploymentDatabaseAccess };
                 else delete binding.deploymentDatabaseAccess;
                 return createDeploymentDatabasesServiceForHost({ seed: {
-                    plugin: { id: 'happier.database', version: '0.0.0' }, contribution: { id: action.localId, qualifiedId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 },
-                    occurrenceId: 'dbw', correlationId: 'held-read', surface: 'agent', signal: new AbortController().signal,
+                    correlationId: 'held-read', surface: 'agent', signal: new AbortController().signal,
                     approvalContext: { ...stored.request.context, surface: 'agent', authority: 'account_automation',
                         externalActionExecutionAuthorization: { ...externalActionExecutionAuthorization, binding } },
                     isOccurrenceCurrent: () => true,
@@ -205,8 +205,7 @@ describe('managed database attachment at the deployment owner', () => {
         expect(stored.state.environment.targetLinks.some(row => row.targetLink.id === servingLinkId)).toBe(true);
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
         const service = createDeploymentDatabasesServiceForHost({ seed: {
-            plugin: { id: 'happier.telemetry', version: '0.0.0' }, contribution: { id: 'key-flows-read', qualifiedId: 'happier.telemetry/actions/key-flows-read' },
-            occurrenceId: 'telemetry', correlationId: 'telemetry-admission', surface: 'cli', signal: new AbortController().signal,
+            correlationId: 'telemetry-admission', surface: 'cli', signal: new AbortController().signal,
             approvalContext: { ...stored.request.context, surface: 'agent', authority: 'present_user' }, isOccurrenceCurrent: () => true,
         }, contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [], readHost: async () => stored.host,
             createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy });
@@ -297,9 +296,7 @@ describe('managed database attachment at the deployment owner', () => {
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
         const service = createDeploymentDatabasesServiceForHost({
             seed: {
-                plugin: { id: action.pluginId, version: '0.0.0' },
-                contribution: { id: action.localId, qualifiedId: TELEMETRY_FUNNEL_READ_ACTION_ID_V1 },
-                occurrenceId: 'telemetry', correlationId: `own-funnel-${mode}`, surface: 'ui', signal: new AbortController().signal,
+                correlationId: `own-funnel-${mode}`, surface: 'ui', signal: new AbortController().signal,
                 approvalContext: { ...stored.request.context, authority: 'present_user', externalActionExecutionAuthorization: authorization },
                 isOccurrenceCurrent: () => true,
             },
@@ -381,9 +378,7 @@ describe('managed database attachment at the deployment owner', () => {
         let hostReads = 0;
         const makeService = (externalActionExecutionAuthorization: typeof projected) => createDeploymentDatabasesServiceForHost({
             seed: {
-                plugin: { id: action.pluginId, version: '0.0.0' },
-                contribution: { id: action.localId, qualifiedId: TELEMETRY_FUNNEL_READ_ACTION_ID_V1 },
-                occurrenceId: 'telemetry', correlationId: 'codec-funnel', surface: 'ui', signal: new AbortController().signal,
+                correlationId: 'codec-funnel', surface: 'ui', signal: new AbortController().signal,
                 approvalContext: { ...stored.request.context, authority: 'present_user', externalActionExecutionAuthorization },
                 isOccurrenceCurrent: () => true,
             },
@@ -447,9 +442,7 @@ describe('managed database attachment at the deployment owner', () => {
         let hostReads = 0;
         const makeService = (externalActionExecutionAuthorization: typeof parsed) => createDeploymentDatabasesServiceForHost({
             seed: {
-                plugin: { id: action.pluginId, version: '0.0.0' },
-                contribution: { id: action.localId, qualifiedId: TELEMETRY_FUNNEL_READ_ACTION_ID_V1 },
-                occurrenceId: 'telemetry', correlationId: 'projected-funnel', surface: 'api', signal: new AbortController().signal,
+                correlationId: 'projected-funnel', surface: 'api', signal: new AbortController().signal,
                 approvalContext: { ...stored.request.context, authority: 'account_automation', externalActionExecutionAuthorization },
                 isOccurrenceCurrent: () => true,
             },
@@ -514,8 +507,7 @@ describe('managed database attachment at the deployment owner', () => {
         const receiptStarted = createDeferred<void>();
         let providerStarts = 0;
         const service = createDeploymentDatabasesServiceForHost({ seed: {
-            plugin: { id: 'happier.database.workbench', version: '0.0.0' }, contribution: { id: 'targets-list', qualifiedId: 'happier.database.workbench/actions/targets-list' },
-            occurrenceId: 'workbench', correlationId: 'native-selection', surface: 'cli', signal: new AbortController().signal,
+            correlationId: 'native-selection', surface: 'cli', signal: new AbortController().signal,
             approvalContext: { ...stored.request.context, authority: 'present_user' }, isOccurrenceCurrent: () => true,
         }, contributes: { deploymentTargets: [{ pluginId: provider.id, identity: { pluginId: provider.id, localId: definition.id },
             definition, provenance: 'first_party', source: { kind: 'bundled' }, manifestPath: '/fixture/neon/plugin.json' }],
@@ -711,8 +703,7 @@ describe('managed database attachment at the deployment owner', () => {
         const createService = (approvalContext: ActionExecutorContext = { ...stored.request.context, authority: 'present_user' },
             requesterAccount?: ReturnType<typeof createInvocationSavedSecretOperationContextV1>) =>
             createDeploymentDatabasesServiceForHost({ seed: {
-            plugin: { id: 'happier.database.workbench', version: '0.0.0' }, contribution: { id: 'targets-list', qualifiedId: 'happier.database.workbench/actions/targets-list' },
-            occurrenceId: 'workbench', correlationId: 'host-selection', surface: 'cli', signal: new AbortController().signal,
+            correlationId: 'host-selection', surface: 'cli', signal: new AbortController().signal,
             databaseEngines, approvalContext, requesterAccount, isOccurrenceCurrent: () => true,
         }, contributes: { deploymentTargets: [{ pluginId, identity: { pluginId, localId: definition.id }, definition,
             provenance: 'first_party', source: { kind: 'bundled' }, manifestPath: '/fixture/neon/plugin.json', pluginVersion: pluginManifest.version }],
@@ -1024,7 +1015,7 @@ describe('managed database attachment at the deployment owner', () => {
                 readConnectedAccountPurposes: () => ({ owner: purposeOwner }) };
             const context: ActionExecutorContext = { ...stored.request.context, authority: 'present_user', surface: 'cli' };
             const createService = (approvalContext = context) => createDeploymentDatabasesServiceForHost({ seed: {
-                occurrenceId: 'workbench', correlationId: 'supabase-direct', surface: 'cli', signal: new AbortController().signal,
+                correlationId: 'supabase-direct', surface: 'cli', signal: new AbortController().signal,
                 approvalContext, isOccurrenceCurrent: () => true,
                 databaseEngines: createDatabaseEnginesService({ targets: [], registry: { targetRegistrations: [],
                     async activateContributionsOnDemand() { return []; } } }),
@@ -1047,10 +1038,16 @@ describe('managed database attachment at the deployment owner', () => {
             if (changed === 'backup archive') {
                 bind('readOnlyPassword');
                 retainedReader = true;
+                const noActions = createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined, actions: [],
+                    createServices: createUnavailablePluginServicesFactory(), resolveHostBinding: createTargetActionHostBindingResolver(),
+                    readCurrentPluginOccurrenceId: () => null,
+                    resolveAuthorizationFacts: action => ({ generation: { targetGeneration: action.occurrenceId,
+                        desiredGeneration: action.occurrenceId, appliedGeneration: action.occurrenceId },
+                        resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }) });
                 const port = createManagedPostgresBackupPortForHost({ ...host,
                     async acquirePluginRuntimeRegistryLease() {
                         return { registry: { withManagedDataEndpoint: service.withManagedDataEndpoint,
-                            targetActionInvocations: [], contributes: { backupDestinations: [] },
+                            targetActionInvocations: noActions, contributes: { backupDestinations: [] },
                             async activateContributionsOnDemand() { return []; } }, release() {} };
                     },
                 });
@@ -1261,9 +1258,6 @@ describe('managed database attachment at the deployment owner', () => {
             const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
             return createDeploymentDatabasesServiceForHost({
                 seed: {
-                    plugin: { id: action.pluginId, version: '0.0.0' },
-                    contribution: { id: action.localId, qualifiedId: TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1 },
-                    occurrenceId: 'telemetry',
                     correlationId: 'delete-actor-test',
                     surface: 'cli',
                     signal: new AbortController().signal,

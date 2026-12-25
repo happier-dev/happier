@@ -257,7 +257,8 @@ describe('registerExternalActionRpcHandler', () => {
       approvalsWaitForDecision: args => {
         const pending = coordinator.waitForDecision(args);
         waiting();
-        return pending;
+        return pending.then(decision => decision.decision === 'approve'
+          ? { ...decision, request: ApprovalRequestV2Schema.parse(decision.request) } : decision);
       },
       approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
       // The computer that holds the waiting call decides here.

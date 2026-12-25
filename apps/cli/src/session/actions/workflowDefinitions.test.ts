@@ -25,7 +25,7 @@ const agentStartContext = resolveCliAgentStartContextV1({
 });
 if (!agentStartContext || 'ok' in agentStartContext) throw new Error('expected current host authority fixture');
 // The machine catalog is a system boundary. Materialization and policy remain real.
-const resolveMaterializer = async () => ({ effects: { resolveTargetAvailability: async () => true } });
+const resolveMaterializer = async () => ({ readUnpreparedAgent: () => undefined, effects: { resolveTargetAvailability: async () => true } });
 
 const definitionBody = JSON.stringify({
   kind: 'workflow-definition.v1',
@@ -184,7 +184,7 @@ describe('workflow definition Actions', () => {
       roles: [{ ...role, engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }], blocks: [step] };
     const create = vi.fn();
     const actions = createWorkflowDefinitionActions({ artifactStore: { create, read: async () => null } as never,
-      resolveMaterializer: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      resolveMaterializer: async () => ({ readUnpreparedAgent: () => undefined, effects: { resolveTargetAvailability: async () => true,
         readWorkflowDefinition: async () => ({ sourceKey: 'builtin:child', definition: child }),
       } }),
     });

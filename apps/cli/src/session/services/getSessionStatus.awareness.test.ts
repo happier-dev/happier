@@ -578,8 +578,8 @@ describe('getSessionStatus awareness acquisition', () => {
     const replacement = { requests: { [requestId]: { ...first.requests[requestId], createdAt: 200 } } };
     const fields = buildSessionMetadataEnvelopeFields({
       writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
-      credentials: selectedCredentials, accountEncryptionMode: mode, storedContentMode: mode,
-      ...(mode === 'e2ee' ? { encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' as const } : {}),
+      credentials: selectedCredentials, accountEncryptionMode: mode,
+      ...(mode === 'e2ee' ? { storedContentMode: mode, encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' as const } : { storedContentMode: mode }),
       metadata: { path: '/workspace', host: 'host' }, agentState: replacement,
     });
     const turns = buildSessionTurnsProjectionV1({ sessionId, updatedAt: 300,
@@ -609,7 +609,7 @@ describe('getSessionStatus awareness acquisition', () => {
     );
     const sessionStatusGet = createCliActionDeps({
       credentials: selectedCredentials, token: selectedCredentials.token, sessionId,
-      mode, ctx: mode === 'plain' ? null : { encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' },
+      ...(mode === 'plain' ? { mode, ctx: null } : { mode, ctx: { encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' as const } }),
     }).sessionStatusGet;
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionStatusGet,
       notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),

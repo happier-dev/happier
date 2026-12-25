@@ -187,6 +187,7 @@ describe('personal Saved Secret key rotation', () => {
         let writes = 0;
         let retiredKey: Uint8Array | undefined;
         const source = await createSecretSourceHostFixture({ runtime: {
+            async acquire() { throw new Error('This source only stores'); },
             async store(input) {
                 writes += 1;
                 if (writes === 1) {
@@ -427,7 +428,7 @@ describe('personal Saved Secret key rotation', () => {
                 return { status: 'accepted', localId };
             },
             approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); history.push(structuredClone(approval)); return { artifactId: 'secret-approval' }; },
-            approvalsGet: async () => structuredClone(approval),
+            approvalsGet: async () => structuredClone(approval) ?? null,
             approvalsUpdate: async ({ request, expectedStatus }) => {
                 if (!approval) throw new Error('Missing approval');
                 const next = ApprovalRequestV2Schema.parse(request);

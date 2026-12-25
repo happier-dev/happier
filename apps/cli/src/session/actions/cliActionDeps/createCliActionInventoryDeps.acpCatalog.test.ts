@@ -139,7 +139,7 @@ describe('ACP Action inventory row authority', () => {
     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, settingsWithheld: true,
       serverHttpBaseUrl: 'http://127.0.0.1:9', isCurrent: async () => isCurrent.value });
     const deps = createCliActionInventoryDeps({ token: credentials.token, credentials, savedSecretOperationContext,
-      sessionId: null, mode: 'plain', ctx: null });
+      sessionId: '', mode: 'plain', ctx: null });
     const read = () => deps.reviewEnginesList!({ sessionId: null, includeDisabled: true, engineIds: ['claude'] });
     expect(await read()).toMatchObject({ items: [expect.objectContaining({ value: 'agent:happier.agent.claude/claude', enabled: true })] });
     isCurrent.value = false;
@@ -507,11 +507,11 @@ describe('ACP Action inventory row authority', () => {
     const reviews = await deps.reviewEnginesList!({ sessionId: 'requester-session' });
     expect(reviews).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ engineId: 'claude' })]) });
     expect(reviews).toMatchObject({ items: expect.not.arrayContaining([expect.objectContaining({ engineId: targetKey })]) });
-    await expect(deps.agentsModelsList!({ agentId: 'customAcp', backendTargetKey: targetKey }))
+    await expect(deps.agentsModelsList!({ agentId: 'customAcp', backendTargetKey: targetKey }, {}))
       .rejects.toMatchObject({ code: 'ACP_CATALOG_UNAVAILABLE' });
     await expect(deps.agentsSessionModesList!({ agentId: 'customAcp', backendTargetKey: targetKey }))
       .rejects.toMatchObject({ code: 'ACP_CATALOG_UNAVAILABLE' });
-    await expect(deps.agentsConfigOptionsList!({ agentId: 'customAcp', backendTargetKey: targetKey }))
+    await expect(deps.agentsConfigOptionsList!({ agentId: 'customAcp', backendTargetKey: targetKey }, {}))
       .rejects.toMatchObject({ code: 'ACP_CATALOG_UNAVAILABLE' });
   });
 

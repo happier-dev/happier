@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import axios from 'axios';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -159,7 +160,7 @@ describe('openProject as a forwarded session_project_files_source child on Boat'
     const execution = {
       method,
       requestId,
-      params,
+      params: StrictJsonValueSchema.parse(params),
       originalActionEnvelope: envelope,
       externalActionExecution: {
         v: 1 as const,

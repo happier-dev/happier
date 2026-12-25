@@ -100,7 +100,7 @@ it('arms an after-Action trigger for an installed Account Action from the retain
                 surface: 'cli', approvalRequired: false,
             }) },
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
-                features: { ...homeFeatures, features: { ...homeFeatures.features, automations: { enabled: true }, workflows: { enabled: true } } } }),
+                features: { ...homeFeatures, features: { ...homeFeatures.features, automations: { enabled: true }, workflows: { enabled: true, hostedEscrow: { enabled: false } } } } }),
         });
         const accountAction = (localId: string) => formatQualifiedPluginActionId({ pluginId: authored.pluginId, localId });
         const arm = (actionId: string, subject?: unknown) => executor.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, {

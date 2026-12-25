@@ -157,12 +157,16 @@ const agentId = 'fixture';
  * declared in the manifest and readable without activating the plugin, which is
  * what lets a never-run Agent still appear in the passive hook inventory.
  */
+/** Each case declares the source fields that it reads. */
+type FixtureExternalSource = Readonly<{ sourceKind: string; resumeOnly?: boolean; schema?: unknown; key?: unknown; instances?: readonly unknown[] }>;
+const fixtureExternalSources: readonly FixtureExternalSource[] = [{ sourceKind: 'fixtureSource' }];
+
 const externalSessionRichDefinition = {
     provenance: 'external' as const,
     definition: {
         surfaces: {
             externalSession: {
-                sources: [{ sourceKind: 'fixtureSource' }],
+                sources: fixtureExternalSources,
             },
         },
     },
@@ -2785,8 +2789,8 @@ describe('createPluginSessionHookManagementHost', () => {
             },
         });
         const resolveInstallation = fixture.resolveInstallation.getMockImplementation()!;
-        fixture.resolveInstallation.mockImplementation((request) => (
-            resolveInstallation(validateAgentExternalSessionHookResolveInstallationRequest(request))
+        fixture.resolveInstallation.mockImplementation((request, context) => (
+            resolveInstallation(validateAgentExternalSessionHookResolveInstallationRequest(request), context)
         ));
 
         await expect(fixture.host.install({

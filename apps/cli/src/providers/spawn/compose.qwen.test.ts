@@ -1,3 +1,4 @@
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -40,7 +41,7 @@ describe('registered Qwen Provider settings', () => {
         materialization: AgentProviderBindingMaterializationV1Schema.parse(materialization), materializationBaseDir: join(base, 'materialized') });
       cleanup = composed.cleanup;
       if (composed.launchMaterialization.kind !== 'configFile') throw new Error('Expected Qwen settings file');
-      fixture = createAcpMcpPolicyFixture({ agent: declaration, pluginId: PLUGIN_MANIFEST.id,
+      fixture = createAcpMcpPolicyFixture({ agent: PluginAgentContributionV2Schema.parse(declaration), pluginId: PLUGIN_MANIFEST.id,
         // Qwen Code 0.29.4 advertises the Responses-specific ACP model selector.
         models: { currentModelId: 'native-default', availableModels: [
           { modelId: 'selected-model(openai-responses)', name: 'Native selected', description: 'Selected native model' },
@@ -48,8 +49,10 @@ describe('registered Qwen Provider settings', () => {
         ] },
         async factory(context) {
           const runtime = await agent.factory!(context);
-          return { ...runtime, sessions: { ...runtime.sessions, open(request, host) {
-            return runtime.sessions!.open({ ...request, launchEnvironment: {
+          const { sessions } = runtime;
+          if (!sessions) throw new Error('Expected the Qwen Session runtime');
+          return { ...runtime, sessions: { ...sessions, open(request, host) {
+            return sessions.open({ ...request, launchEnvironment: {
               values: { ...request.launchEnvironment?.values, QWEN_HOME: native, QWEN_RUNTIME_DIR: runtimeRoot,
                 HAPPIER_QWEN_PROVIDER_API_KEY: 'selected-provider-fixture' },
               unset: request.launchEnvironment?.unset.filter(key => !['QWEN_HOME', 'QWEN_RUNTIME_DIR', 'HAPPIER_QWEN_PROVIDER_API_KEY'].includes(key)) ?? [],

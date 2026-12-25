@@ -12,7 +12,7 @@ const applied = { status: 'applied' as const, backendTarget: { kind: 'agent' as 
   modelId: 'session-model', modelSelection: { agentTargetKey: CODEX, providerConnectionId: 'session-provider', modelId: 'session-model' },
   connectedServices: null };
 const own: ActionExecutorContext = { surface: 'cli', actionCaller: { kind: 'host' }, authority: 'present_user' };
-const machine = { custodianAccountId: 'installed-account', machineId: 'machine', installationId: 'installation', role: 'owner' as const };
+const machine = { custodianAccountId: 'installed-account', machineId: 'machine', installationId: 'installation', role: 'manage' as const, encryptionMode: 'plain' as const };
 
 const role = (modelId: string | null) => ({ name: 'Reviewer', instructions: [], runsAs: { kind: 'background_run' as const, intent: 'review' as const }, enabled: true,
   workspaceWrites: 'allow' as const, secondOpinion: 'off' as const, ...(modelId ? { engine: { agentTargetKey: CODEX, modelId } } : {}) });
