@@ -181,8 +181,10 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
     }, [authority, clearPressedTerminal, pressedTerminalId, props.scopeId, tabMenu.presentationId]);
     const terminalMachine = context.sessionMachineName ?? props.machineId;
     const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(props.serverId, authority?.machineId);
-    const canOpenNewShell = workspace.tabs.length > 0 || (managed ? running.status === 'ready' : shell.state.kind === 'available');
-    const shellStateBlocksEmpty = !managed && workspace.tabs.length === 0 && shell.state.kind !== 'available';
+    // Only the Machine's own shell needs Manage. A guest opens one in the folder of their own Project, as in their Session.
+    const machineOpensShells = shell.state.kind === 'available' || shell.state.kind === 'needsManage';
+    const canOpenNewShell = workspace.tabs.length > 0 || (managed ? running.status === 'ready' : machineOpensShells);
+    const shellStateBlocksEmpty = !managed && workspace.tabs.length === 0 && !machineOpensShells;
     if (!authority || retired || running.status === 'loading' || running.status === 'unavailable' || shellStateBlocksEmpty) {
         const loading = authority && !retired && (running.status === 'loading' || !managed && shell.state.kind === 'loading');
         if (authority && !retired && !loading && shell.state.kind === 'offline') {

@@ -426,6 +426,8 @@ describe('Project terminal through the incumbent pane workspace', () => {
         { kind: 'refused', active: true, response: { ok: false, errorCode: 'terminal_forbidden', error: 'terminal_forbidden' } },
         { kind: 'cwd-denied', active: true, response: { ok: true, terminals: [], machineShell: { ok: false, errorCode: 'terminal_cwd_denied', error: 'terminal_cwd_denied' } } },
         { kind: 'online', active: true, response: { ok: true, terminals: [], machineShell: { ok: true, cwd: '/accepted' } } },
+        // The Machine's own shell needs Manage; a guest's shell in their own Project's folder doesn't.
+        { kind: 'guest', active: true, response: { ok: true, terminals: [], machineShell: { ok: false, errorCode: 'machine_manage_required', error: 'machine_manage_required' } } },
     ] as const)('uses typed Shell availability for an empty Project pane: $kind', async ({ kind, active, response }) => {
         const serverId = `srv_shell_state_${kind}`;
         const workspace = { serverId, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
@@ -443,7 +445,7 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 scopeId={scopeId} workspaceRefId={workspace.workspaceId} machineId={workspace.machineId}
                 rootPath={workspace.rootPath} serverId={serverId} workspace={workspace} /></ActiveProjectPane></AppPaneProvider>);
             await vi.waitFor(() => expect(outputRpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_LIST)).toBe(true));
-            if (kind === 'online') {
+            if (kind === 'online' || kind === 'guest') {
                 await vi.waitFor(() => expect(screen.findAllByType(SessionTerminalWorkspaceView)).toHaveLength(1));
                 expect(screen.findAllByType(SessionTerminalWorkspaceView)[0]!.props.emptyAction).toBeTypeOf('function');
             } else if (kind === 'offline') {
