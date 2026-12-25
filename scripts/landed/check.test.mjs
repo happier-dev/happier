@@ -190,7 +190,7 @@ test('a long step on one worker does not hold up a step on another', async t => 
   const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
   t.after(() => { process.kill(-follower.pid); rmSync(home, { recursive: true, force: true }); });
   let page = '';
-  for (let i = 0; i < 100 && !/NOT LANDED[\s\S]*not run: tests:/u.test(page); i += 1) {
+  for (let i = 0; i < 100 && !/files NOT landed[\s\S]*not run: tests:/u.test(page); i += 1) {
     await new Promise(next => setTimeout(next, 100));
     try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
   }
@@ -342,6 +342,9 @@ test('reads messages with and without a file, takes the nearest tests first, sho
   assert.deepEqual(nearestTests(['apps/ui/sources/a.ts'], Object.keys(text), path => text[path]), ['apps/ui/sources/a.test.ts', 'apps/ui/sources/b.test.ts']);
   const hub = { 'packages/a/src/hub.ts': '', 'packages/a/src/own.ts': '', 'packages/a/src/x.test.ts': "import './hub'", 'packages/a/src/y.test.ts': "import './hub'", 'packages/a/src/own.test.ts': "import './own'" };
   assert.equal(nearestTests(['packages/a/src/hub.ts', 'packages/a/src/own.ts'], Object.keys(hub), path => hub[path])[0], 'packages/a/src/own.test.ts', 'the test of a file few import comes first');
+  const made = landed => render({ generated: { sha: 'new', landed, failures: {}, notes: ['13 generated files were out of date'] } }, { restart: 'R' });
+  assert.match(made('old'), /generated\*\*: NOT LANDED, made at new \(13[^\n]*\n  - what was out of date at new is not on v0\.3 yet/u, 'also when nobody could say why');
+  assert.match(made('new'), /generated\*\*: green at new/u);
   assert.match(render({ types: { failures: {}, stopped: 'only 7 GB disk free' } }, { restart: 'R' }), /types\*\*: not run yet[\s\S]*only 7 GB/u);
   assert.match(render({ tests: { sha: 'new', failures: { x: { text: 'x fails', known: true, since: 'new' }, y: { file: 'apps/a/b/c/d/e/f.ts', text: 'y fails', since: 'new' } } } }, { restart: 'R' }),
     /New at this revision \(1\)\n\n### no Lane \(1\)\n- x fails[\s\S]*\n- 1 apps\/a\/b\/c\/d\n/u);

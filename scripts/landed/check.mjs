@@ -535,9 +535,11 @@ export function render(state, { running = {}, landing, note, restart }) {
     const count = Object.keys(entry.failures).length;
     const read = packages.filter(([, one]) => one.sha).length;
     const so = read < packages.length ? `only ${read} of ${packages.length} packages read, ${count ? `${count} failures in those` : 'nothing known about the others'}` : `${count} failures known`;
-    out.push(`- **${name}**: ${entry.notLanded ? 'NOT LANDED, ' : ''}${own.length ? `NOT COMPLETE, ${so}` : count ? `${count} failures` : entry.notLanded ? 'made' : 'green'} at ${entry.sha.slice(0, 11)}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
+    // A round's files count only once the follower has seen them arrive.
+    const missing = name === 'generated' && entry.landed !== entry.sha && (entry.notLanded ?? `what was out of date at ${entry.sha.slice(0, 11)} is not on v0.3 yet, the next complete round makes it again`);
+    out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? `NOT COMPLETE, ${so}` : count ? `${count} failures` : missing ? 'made' : 'green'} at ${entry.sha.slice(0, 11)}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
     // Nothing else looks at these files, so what is wrong with them stays here until it is repaired.
-    if (name === 'generated') out.push(...[entry.notLanded, ...Object.values(entry.failures).map(({ text }) => text)].filter(Boolean).map(text => `  - ${text.slice(0, 1500)}`));
+    if (name === 'generated') out.push(...[missing, ...Object.values(entry.failures).map(({ text }) => text)].filter(Boolean).map(text => `  - ${text.slice(0, 1500)}`));
     // An error counts where its file lives, whichever package's check came upon it, and once, as in the lists by Lane.
     const errors = Map.groupBy(Object.values(entry.failures), ({ file }) => packageOf(file));
     const found = (folder, tests) => (errors.get(folder) ?? []).filter(one => inTests(one) === tests);
@@ -557,7 +559,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     const clean = packages.filter(([folder, one]) => one.sha && !shown.some(([other]) => other === folder)).length;
     if (packages.length) out.push('', `${clean} more packages have no error. ${packages.filter(([, one]) => !one.sha && !one.tried).length} packages were never read yet.`, '');
   }
-  if (landing && !state.generated?.notLanded) out.push(`- ${landing}`);
+  if (landing && !landing.includes('NOT landed')) out.push(`- ${landing}`);
   const all = STEPS.flatMap(name => Object.values(state[name]?.failures ?? {}).map(failure => ({ ...failure, fresh: failure.known && failure.since === state[name].sha })));
   const byLane = (title, list) => {
     if (!list.length) return;
@@ -644,7 +646,7 @@ async function follow(folder) {
         const run = await sh(`${worker === 'here' ? 'sh -c' : `ssh -o BatchMode=yes -o ServerAliveInterval=30 ${worker}`} ${quote(inner)} 2>${quote(errors)}`, { minutes: 750, onLine: line => {
           let message;
           try { message = JSON.parse(line); } catch { return; } // cut off with the connection: the next round makes it again
-          if (message.state) state[name] = { ...message.state[name], notLanded: state[name]?.notLanded }; // the other steps may run elsewhere
+          if (message.state) state[name] = { ...message.state[name], landed: state[name]?.landed, notLanded: undefined }; // the other steps may run elsewhere
           patches ??= message.patches;
           heard(name, message);
         } });
@@ -654,7 +656,8 @@ async function follow(folder) {
         if (run.code !== 0) break;
         if (patches) {
           landing = await land(patches, state[name].sha, folder, lands).catch(error => `generated files NOT landed, the next round tries again: ${error.message}`);
-          state[name].notLanded = landing.includes('NOT landed') ? `${landing} (${Object.keys(patches).join(', ')})`.replace(/\s*\n\s*/gu, ' | ') : undefined;
+          if (/not landed/iu.test(landing)) state[name].notLanded = `${landing} (${Object.keys(patches).join(', ')})`.replace(/\s*\n\s*/gu, ' | ');
+          else state[name].landed = state[name].sha;
           appendFileSync(join(folder, 'LANDED.log'), `${clock(Date.now())} ${landing}\n`);
           publish();
         }
