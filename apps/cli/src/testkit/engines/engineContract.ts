@@ -1,17 +1,25 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
 import { removeTempDir } from '@/testkit/fs/tempDir';
+import { logger } from '@/ui/logger';
 import { canSteer, openSession, startRun, withFailingClose, type BusyChoice, type EngineConversation } from './host';
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 import type { VendorRecording } from './recordings/fill';
 import type { SimulatedEngine, WithSimulatedEngine } from './types';
 
 let home: string;
+let logStart = 0;
+/** Where the running scenario stands, for the report of one that hangs. */
+let readStage: (() => object) | null = null;
+const readLog = () => {
+  logger.flushSync();
+  return existsSync(logger.logFilePath) ? readFileSync(logger.logFilePath, 'utf8') : '';
+};
 beforeEach(() => {
   // The name stays short, because some Agents put a socket into their temporary folder.
   home = mkdtempSync(join(tmpdir(), 'eng-'));
@@ -19,8 +27,12 @@ beforeEach(() => {
   mkdirSync(join(home, 't'));
   for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, join(home, 't'));
   reloadConfiguration();
+  logStart = readLog().length;
 });
-afterEach(async () => {
+afterEach(async ({ task }) => {
+  // A hang that only another computer shows can't be looked at later: say what is known now.
+  if (task.result?.state === 'fail') console.error('Left at the failure:', readStage?.(), readLog().slice(logStart).split('\n').slice(-100).join('\n'));
+  readStage = null;
   vi.unstubAllEnvs();
   reloadConfiguration();
   await removeTempDir(home);
@@ -61,6 +73,8 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       return (fault ? it.fails : it)(fault ? `${name} [open fault ${fault}]` : name,
         context => withEngine(async engine => {
           const folders = readTemporaryFolders();
+          readStage = () => ({ running: engine.vendor.running, messages: engine.vendor.prompts.length, stops: engine.vendor.stops,
+            folders: readTemporaryFolders().filter(name => !folders.includes(name)) });
           await act(engine, why => context.skip(`doesn't apply: ${why}`));
           await vi.waitFor(() => expect({ running: engine.vendor.running, processes: readProcesses(engine.cwd), folders: readTemporaryFolders() },
             'left behind after the end').toEqual({ running: 0, processes: [], folders }), { timeout: 5_000 });
