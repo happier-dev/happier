@@ -37,11 +37,6 @@ vi.mock('expo-router', () => ({
     useGlobalSearchParams: () => ({ ...expoRouterMock.module.useGlobalSearchParams(), ...routeParamsState.value }),
 }));
 
-vi.mock('@tauri-apps/api/window', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@tauri-apps/api/window')>(),
-    getCurrentWindow: () => ({ label: 'main' }),
-}));
-
 let isAuthenticated = true;
 
 const homes = createHomeGovernanceHarness();
@@ -57,7 +52,7 @@ let homeBId = '';
 let profileStorage: Storage | null = null;
 let nextNativeTaskId = 0;
 let relayStatus: Readonly<Record<string, unknown>>;
-let nativeBridge: Readonly<{ invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>; transformCallback: () => number; unregisterCallback: () => void }>;
+let nativeBridge: Readonly<{ metadata: Readonly<{ currentWindow: Readonly<{ label: string }> }>; invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>; transformCallback: () => number; unregisterCallback: () => void }>;
 
 function setDesktop(enabled: boolean) {
     const bridge = enabled ? nativeBridge : undefined;
@@ -144,7 +139,7 @@ async function restoreHome(serverUrl: string, serverIdentityId?: string) {
 
 // The browser persistence port must exist before the real profile owner captures it.
 // Keep that same port for the suite, including the adoption-write failure case.
-browser = await installBrowserRuntimeForTests({ url: 'https://setup-route.test/' });
+browser = await installBrowserRuntimeForTests({ url: 'http://tauri.localhost/' });
 profileStorage = browser.storage;
 afterAll(() => { browser?.restore(); browser = null; });
 // Cold source transformation is setup work, not part of Account restoration's hook deadline.
@@ -163,12 +158,12 @@ pendingTerminal = await import('@/sync/domains/pending/pendingTerminalConnect');
 describe('/ (welcome) setup continuation', () => {
     beforeEach(async () => {
         browser!.activate();
-        browser!.reconfigureUrl('https://setup-route.test/');
+        browser!.reconfigureUrl('http://tauri.localhost/');
         relayStatus = { installed: false, healthy: false, dataPresent: false, relayUrl: PERSONAL_HOME_URL, service: { active: false, enabled: false } };
         const secureStorage = createDesktopSecureStorageBoundary();
         const tasks = new Map<string, ReturnType<typeof SystemTaskSpecSchema.parse>>();
         let callbackId = 0;
-        nativeBridge = {
+        nativeBridge = { metadata: { currentWindow: { label: 'main' } },
             transformCallback: () => ++callbackId,
             unregisterCallback: () => {},
             async invoke(command, args) {
@@ -366,9 +361,6 @@ describe('/ (welcome) setup continuation', () => {
         seedSetupIntent(null);
         const localId = await homes.addHome({ name: 'Personal Home', serverUrl: PERSONAL_HOME_URL,
             serverIdentityId: PERSONAL_HOME_ID, accountId: 'setup-account', currentAccount: true });
-        // Only the managed Personal Home belongs to bootstrap/adoption recovery.
-        const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
-        await upsertServerProfileOnly({ serverUrl: PERSONAL_HOME_URL, source: 'desktop-personal-home' });
         const features = createRootLayoutFeaturesResponse({ homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({
             v: 1, homeServerIdentityId: PERSONAL_HOME_ID, canonicalServerUrl: PERSONAL_HOME_URL, revision: 1,
             endpoints: [{ kind: 'https', url: PERSONAL_HOME_URL }],
@@ -399,6 +391,11 @@ describe('/ (welcome) setup continuation', () => {
         // Prove this is the browser port retained by the real profile owner,
         // not the fresh per-case DOM's unrelated Storage instance.
         expect(profileStorage!.getItem(`${profileKeyPrefix}server-state-v1`)).toContain(PERSONAL_HOME_ID);
+        // First setup signs in without the person choosing a Home; only this Home's completion is still missing.
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        profiles.clearTabActiveServerId();
+        const savedState = JSON.parse(profileStorage!.getItem(`${profileKeyPrefix}server-state-v1`)!);
+        profileStorage!.setItem(`${profileKeyPrefix}server-state-v1`, JSON.stringify({ ...savedState, activeServerIdIsExplicit: false }));
         const storagePrototype = Object.getPrototypeOf(profileStorage!) as Storage;
         const write = storagePrototype.setItem;
         const persistenceFailure = vi.spyOn(storagePrototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
