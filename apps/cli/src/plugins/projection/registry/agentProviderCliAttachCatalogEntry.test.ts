@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 
+import type { HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
+import { isHostProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
 import { projectAgentProviderCliAttachCatalogEntry } from './agentCatalogEntryHooks';
 import { buildOpenCodeAgentRuntimeDescriptorV1 } from '../../../../../../packages/plugins/opencode/src/agent/identity/runtimeDescriptor';
 import {
@@ -136,6 +138,34 @@ describe('Agent provider CLI attach catalog projection', () => {
         } finally {
             await rm(root, { recursive: true, force: true });
         }
+    });
+
+    it.each(['settings', 'agentCli'] as const)('starts the program an open Session finds for its own user, not one of this process (%s)', async selection => {
+        const memberProgram = '/var/lib/happier/members/person/.happier/tools/opencode';
+        const resolveSystemTool = vi.fn<HostAgentNativeLaunchAuthority['resolveSystemTool']>(async request => ({
+            executable: { kind: 'systemTool', id: request.toolId }, executablePath: memberProgram,
+            command: memberProgram, args: ['--member'],
+        }));
+        // The daemon answers for the Session's user; nothing here can read that user's folder.
+        const nativeLaunchAuthority: HostAgentNativeLaunchAuthority = {
+            signal: new AbortController().signal, admit: async () => {}, resolveSystemTool,
+            authorize: async () => { throw new Error('Preparation starts nothing'); },
+        };
+        const hooks = projectAgentProviderCliAttachCatalogEntry({
+            agentId: 'opencode', pluginId: 'happier.agent.opencode', localAgentId: 'opencode',
+            agentCliSystemTool: { toolId: 'opencode-cli' },
+            systemTools: [{ id: 'opencode-cli-v2', title: 'V2', executableNames: ['not-installed-here'] }],
+            providerCliAttach: {
+                ...(selection === 'settings' ? { commandToolIds: ['opencode-cli-v2'], resolveCommandToolId: () => 'opencode-cli-v2' } : {}),
+                resolveTarget: () => ({ ok: true, value: {} }), createArgs: () => ['attach'], resolveReachability: () => null,
+            },
+        });
+        const attach = (await hooks.resolveHostAgentRuntimeSurfaces?.())?.attach;
+        if (!isHostProviderCliAttachSurface(attach)) throw new Error('Expected the host attach surface');
+        await expect(attach.prepareInvocation({ sessionId: 'member-session', metadata: {}, nativeLaunchAuthority }))
+            .resolves.toMatchObject({ ok: true, value: { invocation: { command: memberProgram, args: ['--member', 'attach'] } } });
+        expect(resolveSystemTool.mock.calls.map(([request]) => request.toolId))
+            .toEqual([selection === 'settings' ? 'opencode-cli-v2' : 'opencode-cli']);
     });
 
     it('binds the host fallback reader to the exact plugin contribution and Session', async () => {

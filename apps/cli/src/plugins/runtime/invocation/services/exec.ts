@@ -205,6 +205,8 @@ export type HostAgentNativeLaunchAuthority = Readonly<{
     signal: AbortSignal;
     admit(signal?: AbortSignal): Promise<void>;
     authorize(launch: ResolvedAgentExecLaunch, signal?: AbortSignal): Promise<HostAuthorizedPluginExecLaunch>;
+    /** Finds a program as the Session's own user, who may not be the user this process runs as. */
+    resolveSystemTool(request: Parameters<PluginSystemToolsService['resolve']>[0]): Promise<HostResolvedSystemToolExecutable>;
 }>;
 
 export function requireAgentNativeLaunchAuthorityForHost(authority: HostAgentNativeLaunchAuthority | null | undefined,
@@ -228,6 +230,7 @@ export function captureAgentNativeLaunchAuthorityForHost(service: ExecService,
         admit: async signal => { await authority.admit(kind, combined(signal)); },
         authorize: (launch, signal) => authorizeResolvedAgentNativeExecLaunchForHost(service, launch, combined(signal), nativeLaunch, kind,
             readMcpLaunchMaterial?.()),
+        resolveSystemTool: request => resolvePluginExecSystemToolForHost(service, { ...request, signal: combined(request.signal) }),
     });
 }
 

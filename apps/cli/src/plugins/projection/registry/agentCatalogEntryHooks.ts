@@ -515,8 +515,8 @@ export function projectAgentProviderCliAttachCatalogEntry(params: Readonly<{
             throw new TypeError(`Agent '${params.agentId}' provider attach command tool '${toolId}' is not declared`);
         }
     }
-    const resolveSelectedLaunch = commandToolIds && resolveCommandToolId
-        ? async (environment: NodeJS.ProcessEnv = process.env): Promise<AgentCliLaunchSpec> => {
+    const resolveSelectedToolId = commandToolIds && resolveCommandToolId
+        ? async (): Promise<string> => {
             const settings = await params.resolvePluginSettings?.() ?? null;
             const toolId = resolveSettingsSelectedSystemToolId({
                 commandToolIds,
@@ -526,6 +526,14 @@ export function projectAgentProviderCliAttachCatalogEntry(params: Readonly<{
             if (!toolId) {
                 throw new Error(`Agent '${params.agentId}' provider attach command tool selection is unavailable`);
             }
+            return toolId;
+        }
+        : undefined;
+    const agentCliToolId = params.agentCliSystemTool?.toolId;
+    const readCommandToolId = resolveSelectedToolId ?? (agentCliToolId ? async () => agentCliToolId : undefined);
+    const resolveSelectedLaunch = resolveSelectedToolId
+        ? async (environment: NodeJS.ProcessEnv = process.env): Promise<AgentCliLaunchSpec> => {
+            const toolId = await resolveSelectedToolId();
             const resolved = await createProviderScopedSystemToolResolver({
                 environment: Object.freeze(Object.fromEntries(
                     Object.entries(environment).filter(
@@ -563,6 +571,7 @@ export function projectAgentProviderCliAttachCatalogEntry(params: Readonly<{
                     createArgs: providerCliAttach.createArgs,
                     resolveReachability: providerCliAttach.resolveReachability,
                     ...(resolveSelectedLaunch ? { resolveLaunchSpec: resolveSelectedLaunch } : {}),
+                    ...(readCommandToolId ? { readCommandToolId } : {}),
                     ...(providerCliAttach.cliVersionArgs
                         ? { cliVersionArgs: providerCliAttach.cliVersionArgs }
                         : {}),

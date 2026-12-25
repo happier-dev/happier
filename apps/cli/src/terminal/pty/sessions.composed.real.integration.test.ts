@@ -428,12 +428,15 @@ describe.skipIf(process.platform === 'win32')('native inherited PTY launch trans
         terminal: { accepted: () => process.stdout.write(frame.AGENT_LAUNCH_TERMINAL_ACCEPTED) } });
       process.exitCode = result.code ?? 1;
     `;
-    const nativeSource = 'console.log("presenter-ready");process.stdin.once("data", data=>{console.log("presenter-received:"+data);process.exit(0)})';
+    const nativeSource = 'console.log("presenter-ready:"+process.env.PRESENTER_SERVER_PASSWORD);process.stdin.once("data", data=>{console.log("presenter-received:"+data);process.exit(0)})';
     const attach = createProviderCliAttachSurface({
       agentId: 'codex',
       resolveTarget: () => ({ ok: true, value: { nativeId: 'native-thread' } }),
       createArgs: () => [],
       resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: process.execPath, command: process.execPath, args: ['-e', nativeSource] }),
+      managedServiceTargetBaseUrl: () => 'http://127.0.0.1:49197/', managedServiceCredentialEnvironmentKey: 'PRESENTER_SERVER_PASSWORD',
+      resolveManagedServiceAccess: async () => ({ baseUrl: 'http://127.0.0.1:49197/', request: async () => ({ ok: true }),
+        childEnvironment: { PRESENTER_SERVER_PASSWORD: 'fixture-password' } }),
     });
     const agentId = 'presenter-fixture';
     const credentials = { token: 'synthetic-presenter-session', encryption: null };
@@ -539,7 +542,8 @@ describe.skipIf(process.platform === 'win32')('native inherited PTY launch trans
           offset = result.nextByteOffset;
         }
       })();
-      expect(read).toContain('presenter-ready');
+      // The program signs in to the Session's own server, also as another user.
+      expect(read).toContain('presenter-ready:fixture-password');
       expect(read).toContain('presenter-received:member-input');
       if (isolated) expect(await readFile(sessionFile, 'utf8')).toBe('Session file');
       expect(read).not.toContain('happier-agent-launch-');

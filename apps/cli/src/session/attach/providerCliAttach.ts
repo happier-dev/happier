@@ -89,6 +89,8 @@ export type HostProviderCliAttachPreparation =
         invocation: ReturnType<typeof resolveWindowsCommandInvocation>;
         childEnv: NodeJS.ProcessEnv;
         managedServiceAccess: ProviderCliAttachManagedServiceAccess | undefined;
+        /** The sign-in issued for the Session's own server, never one from this process. Only named variables reach a program of another user. */
+        credentialEnvironmentKeys: readonly string[];
     }> }>;
 
 export function isHostProviderCliAttachSurface(surface: unknown): surface is HostProviderCliAttachSurface {
@@ -122,8 +124,10 @@ export async function attachObservedNativeClient(params: Readonly<{
     });
 }
 
+type ProviderCliAttachLaunch = Pick<AgentCliLaunchSpec, 'command' | 'args'>;
+
 async function readProviderCliVersion(params: Readonly<{
-    launch: AgentCliLaunchSpec;
+    launch: ProviderCliAttachLaunch;
     args: readonly string[];
     env: NodeJS.ProcessEnv;
     nativeLaunchAuthority?: HostAgentNativeLaunchAuthority;
@@ -254,7 +258,7 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
     ) => AgentProviderCliAttachReachabilityV1 | null;
     cliVersionArgs?: readonly string[];
     resolveCliVersion?: (input: Readonly<{
-        launch: AgentCliLaunchSpec;
+        launch: ProviderCliAttachLaunch;
         args: readonly string[];
         env: NodeJS.ProcessEnv;
         nativeLaunchAuthority?: HostAgentNativeLaunchAuthority;
@@ -273,7 +277,9 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
     }>) => Promise<ProviderCliAttachManagedServiceAccess | null>;
     resolveLaunchSpec?: (
         env?: NodeJS.ProcessEnv,
-    ) => AgentCliLaunchSpec | Promise<AgentCliLaunchSpec>;
+    ) => ProviderCliAttachLaunch | Promise<ProviderCliAttachLaunch>;
+    /** The Agent's program tool. An open Session resolves it itself: with separate users, this process can't. */
+    readCommandToolId?: () => Promise<string>;
     resolveCommandInvocation?: (params: Readonly<{
         command: string;
         args: readonly string[];
@@ -287,19 +293,25 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
 }>): HostProviderCliAttachSurface {
     const resolveReachability = params.resolveReachability;
     const resolveInvocation = params.resolveCommandInvocation ?? resolveWindowsCommandInvocation;
-    const resolveLaunch = async (env: NodeJS.ProcessEnv): Promise<AgentCliLaunchSpec> => await (
-        params.resolveLaunchSpec ?? ((processEnv) =>
-            requireAgentCliLaunchSpec(params.agentId, { processEnv }))
-    )(env);
+    const resolveLaunch = async (env: NodeJS.ProcessEnv, nativeLaunchAuthority?: HostAgentNativeLaunchAuthority,
+        signal?: AbortSignal): Promise<ProviderCliAttachLaunch> => {
+        if (nativeLaunchAuthority && params.readCommandToolId) {
+            const resolved = await nativeLaunchAuthority.resolveSystemTool({ toolId: await params.readCommandToolId(),
+                purpose: `Attach ${params.agentId} CLI session`, ...(signal ? { signal } : {}) });
+            return { command: resolved.command, args: resolved.args ?? [] };
+        }
+        return await (params.resolveLaunchSpec ?? ((processEnv) =>
+            requireAgentCliLaunchSpec(params.agentId, { processEnv })))(env);
+    };
     const resolveHostFacts = async (
         env: NodeJS.ProcessEnv,
-        selectedLaunch?: AgentCliLaunchSpec,
+        selectedLaunch?: ProviderCliAttachLaunch,
         nativeLaunchAuthority?: HostAgentNativeLaunchAuthority,
         signal?: AbortSignal,
         cwd?: string,
     ): Promise<ProviderCliAttachHostFacts> => {
         if (!params.cliVersionArgs) return Object.freeze({ cliVersion: null });
-        const launch = selectedLaunch ?? await resolveLaunch(env);
+        const launch = selectedLaunch ?? await resolveLaunch(env, nativeLaunchAuthority, signal);
         return Object.freeze({
             cliVersion: await (params.resolveCliVersion ?? readProviderCliVersion)({
                 launch,
@@ -469,7 +481,7 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                     }
                 }
             }
-            const launch = await resolveLaunch(childEnv);
+            const launch = await resolveLaunch(childEnv, request.nativeLaunchAuthority, signal);
             await request.nativeLaunchAuthority?.admit(signal);
             const invocation = resolveInvocation({
                 command: launch.command,
@@ -483,7 +495,9 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
             if (managedServiceAccess?.isCurrent?.() === false) {
                 return { ok: false, code: 'attach_failed', message: 'Provider attach managed-service access is unavailable.' };
             }
-            return { ok: true, value: { invocation, childEnv, managedServiceAccess } };
+            return { ok: true, value: { invocation, childEnv, managedServiceAccess,
+                credentialEnvironmentKeys: managedServiceAccess
+                    ? credentialEnvironmentDestinations.filter(key => childEnv[key] !== undefined) : [] } };
     };
     const attach = async (request: Parameters<AttachSurface['attach']>[0] | HostProviderCliAttachRequest): Promise<Awaited<ReturnType<AttachSurface['attach']>>> => {
             const { metadata, sessionId, signal } = request;
@@ -502,12 +516,12 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                 throw error;
             }
             if (!prepared.ok) return prepared;
-            const { invocation, childEnv, managedServiceAccess } = prepared.value;
+            const { invocation, childEnv, managedServiceAccess, credentialEnvironmentKeys } = prepared.value;
             const cwd = workingDirectory ?? hostPresentation?.workingDirectory ?? process.cwd();
             if (streamPresentation) childEnv.TERM ??= 'xterm-256color';
             const nativeLaunch = nativeLaunchAuthority
                 ? await nativeLaunchAuthority.authorize({ command: invocation.command, args: [...invocation.args],
-                    cwd, env: Object.fromEntries(Object.entries(childEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }, signal)
+                    cwd, launchEnvironmentKeys: credentialEnvironmentKeys, env: Object.fromEntries(Object.entries(childEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }, signal)
                 : undefined;
             if (streamPresentation) {
                 if (!nativeLaunch || !onAttached) throw new Error('Provider presentation requires the Session launch owner');
