@@ -17,11 +17,12 @@ const NO_MACHINES: never[] = [];
 /**
  * Where a Workflow started from a Discussion runs (the composer's Run… and a second opinion asked of
  * several, which starts Fresh opinions). A Discussion has no Machine of its own, so it starts at the
- * contextual default New Session uses until the person chooses through `WorkflowProjectTargetControl`.
+ * contextual default New Session uses until the person chooses through `WorkflowProjectTargetControl`. A Review
+ * started outside a Session opens on the same default.
  * `project` is the admitted placement, or null while nothing resolves.
  */
 export function useDiscussionWorkflowProject(
-  accountLifetime: ServerAccountScopeLifetime,
+  accountLifetime: ServerAccountScopeLifetime | null,
   enabled = true,
   initialTarget?: WorkflowProjectTargetV1,
 ): Readonly<{
@@ -32,7 +33,7 @@ export function useDiscussionWorkflowProject(
   choose: (target: WorkflowAuthoringTarget) => void;
 }> {
   const machines =
-    useMachineListForServer(accountLifetime.scope.serverId, enabled, true, 'launch') ?? NO_MACHINES;
+    useMachineListForServer(accountLifetime?.scope.serverId ?? '', enabled, true, 'launch') ?? NO_MACHINES;
   const { recentMachinePaths } =
     useWorkflowEditorAccountMemory(enabled ? accountLifetime : null, { workspaceRefs: false });
   const [chosen, setChosen] = React.useState<WorkflowAuthoringTarget | null>(
@@ -43,7 +44,7 @@ export function useDiscussionWorkflowProject(
       resolveContextualWorkflowProjectTarget({
         machines,
         recentMachinePaths,
-        scope: accountLifetime.isCurrent() ? accountLifetime.scope : null,
+        scope: accountLifetime?.isCurrent() ? accountLifetime.scope : null,
       }),
     [machines, accountLifetime, recentMachinePaths],
   );

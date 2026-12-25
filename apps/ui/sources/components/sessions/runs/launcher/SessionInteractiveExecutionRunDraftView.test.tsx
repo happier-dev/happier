@@ -1883,6 +1883,28 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(home.requests.filter(request => request.path.includes('/session_1/resume'))).toEqual([]);
     });
 
+    it('opens a global Review on the Machine and folder New Session starts with, before anything is pressed', async () => {
+        await mount({ sessionId: null, intent: 'review', sheet: { onFooterChange: vi.fn(), onCancel: vi.fn() }, initialActionInput: {
+            target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }],
+        } });
+        await waitFor(() => expect(composer().workspace).toEqual({ machineId: 'machine_1', cwd: expect.stringMatching(/./) }));
+        expect(screen.getTextContent()).not.toContain(t('newSession.folder.chooseMachineFirst'));
+    });
+
+    it('asks for the Machine first, in the sheet\'s body, while no starting place is known', async () => {
+        const machine = createMachineFixture({ id: 'machine_1', activeAt: Date.now(), storageMode: 'plain' });
+        await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [
+            { ...machine, metadata: { ...machine.metadata!, homeDir: '' } },
+        ]);
+        let footer: React.ReactNode = null;
+        await mount({ sessionId: null, intent: 'review', sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            initialActionInput: { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await waitFor(() => expect(screen.findByTestId('agent-input-machine-chip')).not.toBeNull());
+        const footerScreen = await renderScreen(<>{footer}</>);
+        expect(footerScreen.findByTestId('agent-input-machine-chip')).toBeNull();
+        await footerScreen.unmount();
+    });
+
     it('lets a global Review choose a first folder when the Machine has no default folder', async () => {
         const machine = createMachineFixture({ id: 'machine_1', activeAt: Date.now(), storageMode: 'plain' });
         await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [

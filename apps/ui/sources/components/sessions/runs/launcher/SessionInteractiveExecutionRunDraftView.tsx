@@ -114,6 +114,8 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { ReviewChangeTypeSchema, type ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
+import { useDiscussionWorkflowProject } from '@/components/discussions/useDiscussionWorkflowProject';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useExecutionRunLaunchContext } from './useExecutionRunLaunchContext';
 import { useExactModelChoice } from '@/components/sessions/modelPicker/useExactModelChoice';
 import { useExecutionRunChildChoice } from './useExecutionRunChildChoice';
@@ -313,8 +315,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     });
     const serverId = props.sessionId === null ? explicitServerId : preferredServerId;
     const [chosenWorkspace, setChosenWorkspace] = React.useState<typeof props.workspace>();
-    const workspace = chosenWorkspace ?? props.workspace;
     const choosingReviewWorkspace = intent === 'review' && props.sessionId === null && !props.workspace && !props.comparisonReview;
+    // A Review started outside a Session opens where New Session would, until the person chooses its place.
+    const { binding: placeLifetime } = useServerCredentialAccountScopeBinding(choosingReviewWorkspace ? serverId : null);
+    const startingPlace = useDiscussionWorkflowProject(placeLifetime, choosingReviewWorkspace).target;
+    const startingWorkspace = React.useMemo(() => startingPlace && isWorkflowProjectTarget(startingPlace)
+        ? { machineId: startingPlace.machineId, cwd: startingPlace.directory } : undefined, [startingPlace]);
+    const workspace = chosenWorkspace ?? props.workspace ?? startingWorkspace;
     const reviewMachines = useMachineListForServer(serverId ?? '', choosingReviewWorkspace);
     const selectingReviewInput = props.reviewSelectionProjection !== undefined;
     const runtimeSessionId = selectingReviewInput ? null : props.sessionId;
@@ -1433,9 +1440,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const sheetCancel = props.sheet?.onCancel;
     // The sheet's Machine is its footer's one chip beside Start, on every width (plan 04 Start anatomy; lab `start-sheet`).
     // A folder the person chooses, with its checkout, leads the body: the footer has room for one chip. A host's selector
-    // (a Hunt's) keeps the whole place in its body, beside the choices it returns (U8 R9 B2).
+    // (a Hunt's) keeps the whole place in its body, beside the choices it returns (U8 R9 B2). With no starting place the
+    // Machine is the first thing to choose, so it leads the body before its folder.
     const folderFixed = contextualComposer.admissible.folder === 'fixed';
-    const machineInFooter = sheetHosted && (folderFixed || !selectingReviewInput);
+    const machineInFooter = sheetHosted && (folderFixed
+        || (!selectingReviewInput && !(choosingReviewWorkspace && startingWorkspace === undefined)));
     const footerStartDisabled = unavailable || !editable || !mountedComposerRef;
     const footerWhereModel = React.useMemo(() => ({ where: contextualComposer.where, admissible: contextualComposer.admissible,
         source: { enabled: contextualSource.enabled, busy: contextualSource.busy } }),
