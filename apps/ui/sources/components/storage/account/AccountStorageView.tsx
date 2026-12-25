@@ -20,7 +20,6 @@ import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SelectionActionBar, SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
-import { Modal } from '@/modal';
 import { StorageInventoryKindV1Schema, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { PET_PACKAGE_LIMITS_V1 } from '@happier-dev/protocol/pets/constants';
 
@@ -50,6 +49,7 @@ import {
 } from '@/components/artifacts/artifactBrowserModel';
 import { artifactKindFact } from '@/components/artifacts/artifactKindPresentation';
 import { sync } from '@/sync/sync';
+import { confirmSelectedRemoval, describeSelectedArtifactRemoval } from '@/components/artifacts/confirmSelectedRemoval';
 import { isManageableArtifact, useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { formatStorageDay } from '@/components/machines/storage/storageCategoryText';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -1144,15 +1144,10 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
     if (!targets.length) return;
     setRunning(true);
     try {
-      if (!await Modal.confirm(t('sessionsList.selectionSelectedCount', { count: targets.length }), t('approvals.irreversibleNote'), {
-        destructive: true,
-        messageParagraphs: [
-          { text: targets.map(({ label }) => label).join('\n') },
-          { text: t('approvals.irreversibleNote'), irreversible: true },
-        ],
-        confirmText: verb === 'trim' ? t('artifacts.browser.storageView.confirm.trimConfirm')
-          : verb === 'remove' ? t('artifacts.browser.storageView.confirm.removeConfirm') : t('artifacts.delete'),
-      })) return;
+      const lines = verb === 'delete' ? artifacts.map(({ item, artifact }) => describeSelectedArtifactRemoval(itemTitle(item), artifact))
+        : targets.map(({ label }) => label);
+      if (!await confirmSelectedRemoval(lines, verb === 'trim' ? t('artifacts.browser.storageView.confirm.trimConfirm')
+        : verb === 'remove' ? t('artifacts.browser.storageView.confirm.removeConfirm') : t('artifacts.delete'))) return;
       const { executeCatalogActionTargets } = await import('@/components/sessions/actions/openCatalogAction');
       await executeCatalogActionTargets(targets);
       if (verb === 'remove' && changedCount > 0) props.onChanged?.();

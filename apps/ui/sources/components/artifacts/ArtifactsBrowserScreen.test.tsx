@@ -16,6 +16,7 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getStorage } from '@/sync/domains/state/storage';
 import { useStorageInventoryRead } from './artifactActionsClient';
+import { describeSelectedArtifactRemoval } from './confirmSelectedRemoval';
 import { useArtifactOperations } from './useArtifactOperations';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -41,7 +42,7 @@ vi.mock('@/modal', async () => {
     return createModalModuleMock().module;
 });
 vi.mock('@/text', async () => {
-    const { createTextModuleMock } = await import('@/dev/testkit');
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock();
 });
 
@@ -152,6 +153,37 @@ describe('Artifacts browser folders view', () => {
         expect(served.requests.filter(request => request.method === 'DELETE')).toHaveLength(2);
         await hook.unmount();
     });
+    it('asks once for a whole selection and deletes nothing when it is refused', async () => {
+        stubBrowserHTMLElementForTests();
+        Reflect.set(ReactNative.Platform, 'OS', 'web');
+        const documents: DecryptedArtifact[] = [];
+        const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://artifact-selection-once.test', accountId: 'owner' }],
+            route: request => {
+                const artifact = documents.find(row => request.path === `/v1/artifacts/${row.id}`);
+                if (artifact?.isDecrypted === true && request.method === 'GET') return Response.json(createPlainArtifactHttpFixture(artifact, 'owner'));
+                if (request.method === 'DELETE') return Response.json({ success: true });
+                return undefined;
+            } });
+        disposeHome = served.dispose;
+        documents.push(artifactFixture('one', { title: 'One' }), artifactFixture('two', { title: 'Two' }));
+        for (const document of documents) getStorage().getState().addArtifact(document);
+        const screen = await renderRows(documents);
+        for (const { id } of documents) await act(async () => {
+            invokeTestInstanceHandler(screen.findHostByTestId(`artifacts:row:${id}`), 'onKeyDown', { key: 'x', preventDefault() {} });
+        });
+        const deletes = () => served.requests.filter(request => request.method === 'DELETE').length;
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('artifacts:selection:delete');
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        expect(deletes()).toBe(0);
+        const [title, , options] = vi.mocked(Modal.confirm).mock.calls[0]!;
+        expect(title).toBe('sessionsList.selectionSelectedCount(count=2)');
+        expect(options?.messageParagraphs?.[0]?.text.split('\n').sort()).toEqual(['One', 'Two']);
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValue(true);
+        await screen.pressByTestIdAsync('artifacts:selection:delete');
+        await vi.waitFor(() => expect(deletes()).toBe(2));
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+    });
     it('retains one selection across grid, table and folder presentations and narrowed results', async () => {
         stubBrowserHTMLElementForTests();
         Reflect.set(ReactNative.Platform, 'OS', 'web');
@@ -187,8 +219,9 @@ describe('Artifacts browser folders view', () => {
         await act(async () => { await served.switchAccount('owner', 'replacement'); });
         await vi.waitFor(() => expect(screen.findHostByTestId('artifacts:selection')).toBeNull());
     });
-    it.each([{ referenced: true, headerOnly: false }, { referenced: false, headerOnly: false }, { referenced: false, headerOnly: true }])
-        ('routes Overview deletion through its owner with the existing acknowledgement (%j)', async ({ referenced, headerOnly }) => {
+    it.each([{ referenced: true, headerOnly: false }, { referenced: false, headerOnly: false }, { referenced: false, headerOnly: true },
+        { referenced: true, headerOnly: false, selected: true }, { referenced: false, headerOnly: false, selected: true }])
+        ('routes Overview deletion through its owner with the existing acknowledgement (%j)', async ({ referenced, headerOnly, selected = false }) => {
         let artifact: DecryptedArtifact | undefined;
         let surface = { serverId: 'home', accountId: 'owner', owner: { kind: 'project' as const, projectId: 'project' } };
         const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://artifact-overview-delete.test', accountId: 'owner' }],
@@ -220,15 +253,21 @@ describe('Artifacts browser folders view', () => {
         expect(served.requests.filter(request => request.method === 'DELETE')).toEqual([]);
         vi.mocked(Modal.confirm).mockClear().mockResolvedValue(true);
         vi.mocked(Modal.alert).mockClear();
-        await act(async () => { await hook.getCurrent().remove(); });
+        await act(async () => { await (selected ? hook.getCurrent().removeArtifact(opened, false, true, 'bulk') : hook.getCurrent().remove()); });
         expect(deleted, JSON.stringify({ alerts: vi.mocked(Modal.alert).mock.calls,
             paths: served.requests.map(request => `${request.method} ${request.path}`) })).toBe(!referenced);
         expect(served.requests.filter(request => request.method === 'DELETE')).toHaveLength(referenced ? 0 : 1);
         if (referenced) {
             // A protected default is never offered a confirmation it would refuse: its reason, under its name.
             expect(Modal.confirm).not.toHaveBeenCalled();
-            expect(Modal.alert).toHaveBeenCalledTimes(1);
+            // A selection reports its refusals together, at the end.
+            expect(Modal.alert).toHaveBeenCalledTimes(selected ? 0 : 1);
+            if (selected) { await hook.unmount(); return; }
             expect(Modal.alert).toHaveBeenLastCalledWith('Notes', 'projects.dashboard.defaultProtected');
+        } else if (selected) {
+            // The selection's one question named it already.
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(describeSelectedArtifactRemoval('Notes', opened)).toBe('Notes: projects.dashboard.deleteConfirmBody');
         } else {
             expect(Modal.confirm).toHaveBeenCalledTimes(1);
             // A dashboard is confirmed as a dashboard, by name, not as an "artifact".

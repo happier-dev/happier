@@ -6,19 +6,17 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { SessionBoundActionToolContext } from '@happier-dev/protocol/actions/actionToolContext';
 
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
-import { openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
+import { executeCatalogActionTargets, openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
-import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 import { useArtifactFolderCommands } from './ArtifactFolderTree';
-import { presentArtifactActionFailure } from './artifactActionFailure';
-import { readArtifactActionFailure } from './artifactActionsClient';
+import { confirmSelectedRemoval, describeSelectedArtifactRemoval } from './confirmSelectedRemoval';
 import { useArtifactOperations } from './useArtifactOperations';
 
 function artifactContext(artifact: DecryptedArtifact): SessionBoundActionToolContext {
@@ -64,16 +62,10 @@ export function ArtifactBrowserSelection(props: Readonly<{
         if (running || !manageable.length) return;
         setRunning(true);
         try {
-            // Header-only inventory resolves its first draft through the same content owner as ordinary deletion.
-            const first = await operations.prepareRemoval(manageable[0]!);
-            if (!first || first.bodyVersion === undefined) throw new Error('artifact_content_unavailable');
-            await openCatalogAction({ spec: getActionSpec('artifact.delete'), context: artifactContext(first),
-                execute: () => operations.removeArtifact(first, false),
-                targets: manageable.map(artifact => ({ context: artifactContext(artifact.id === first.id ? first : artifact),
-                    label: artifact.title || t('artifacts.untitled'),
-                    execute: () => operations.removeArtifact(artifact.id === first.id ? first : artifact, false) })) });
-        } catch (error) {
-            alertActionFailure(presentArtifactActionFailure(readArtifactActionFailure(error), t('artifacts.deleteError')));
+            const targets = manageable.map(artifact => ({ label: artifact.title || t('artifacts.untitled'), artifact }));
+            if (!await confirmSelectedRemoval(targets.map(({ label, artifact }) => describeSelectedArtifactRemoval(label, artifact)), t('artifacts.delete'))) return;
+            await executeCatalogActionTargets(targets.map(({ label, artifact }) => ({ label,
+                execute: () => operations.removeArtifact(artifact, false, true, 'bulk') })));
         } finally { setRunning(false); }
     };
     const move = async () => {

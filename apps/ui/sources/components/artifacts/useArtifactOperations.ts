@@ -164,7 +164,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
                 if (mounted.isCurrent()) deletions.end(artifact.id);
             }
         }
-        const confirmed = dashboard ? await confirmDashboardDelete(name)
+        const confirmed = dashboard ? confirmation !== undefined || await confirmDashboardDelete(name)
             : locked ? await Modal.confirm(t('artifacts.browser.locked.deleteTitle'), t('artifacts.browser.locked.deleteBody'), {
                 confirmText: t('artifacts.delete'), destructive: true,
             })
