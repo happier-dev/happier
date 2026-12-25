@@ -364,6 +364,32 @@ describe('rpcHandlers.sessionGoals', () => {
       expect.objectContaining({ sessionId, request: expect.objectContaining(input) }));
   });
 
+  it('uses a stopped Session\'s credit when the daemon runs the approved request itself', async () => {
+    registerWithTransport();
+    const sessionId = 'resolved-session';
+    const decisionRoot = (decision: 'approve' | 'reject') => ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'fixture-admitted-root',
+      binding: {
+        accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation',
+        actionId: 'approval.request.decide', approvalDecisionAdmission: { artifactId: 'approval-1', decision },
+        requestId: 'fixture-request', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: 'machine-1' },
+      },
+    });
+    const handler = handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT);
+    if (!handler) throw new Error('Stopped credit receiver was not registered');
+    const input = { sessionId, issueFingerprint: 'usage-limit:codex:turn-1' };
+    const signal = new AbortController().signal;
+    await expect(handler(input, { signal, callerInputAuthorization: decisionRoot('reject') })).resolves.toMatchObject({
+      ok: false, errorCode: 'session_usage_limit_recovery_control_target_unavailable',
+    });
+    expect(routeMocks.routeSessionUsageLimitRecoveryCheckNow).not.toHaveBeenCalled();
+    await expect(handler(input, { signal, callerInputAuthorization: decisionRoot('approve') })).resolves.toMatchObject({ ok: true, sessionId });
+    expect(routeMocks.routeSessionUsageLimitRecoveryCheckNow).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId, request: expect.objectContaining(input) }));
+  });
+
   it('reads a scalar recovery group policy from the qualified V4 owner', async () => {
     qualifiedGroupApiMocks.read.mockResolvedValueOnce({
       policy: { resumePromptMode: 'off' },

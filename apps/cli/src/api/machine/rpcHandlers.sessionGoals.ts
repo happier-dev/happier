@@ -472,7 +472,10 @@ async function executeUsageLimitControl(params: Readonly<{
   const authorization = params.operation === 'consumeResetCredit'
     ? params.context?.callerInputAuthorization ?? params.context?.localActionContext?.externalActionExecutionAuthorization
     : undefined;
-  const binding = authorization?.binding;
+  const root = authorization?.binding;
+  // Running an approved request keeps the decision as its root. The approval owner admitted this exact credit use.
+  const binding = root?.actionId === 'approval.request.decide' && root.approvalDecisionAdmission?.decision === 'approve'
+    ? undefined : root;
   if (binding && (binding.actionId !== SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit
     || binding.target.kind !== 'session' || binding.target.sessionId !== sessionId)) {
     return { result: buildUsageLimitRecoveryOperationError({
