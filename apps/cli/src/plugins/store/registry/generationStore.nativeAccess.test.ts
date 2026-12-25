@@ -8,8 +8,9 @@ import { expect, it, vi } from 'vitest';
 import { ensurePluginStoreDirectories } from '../paths';
 import { createImmutablePluginGenerationRecordFromSource, prepareImmutablePluginGeneration } from './generationStore';
 
-// Native UID and filesystem permissions are the system boundary under test.
-it.skipIf(process.platform !== 'linux')('lets a member UID load installed SCM code while custodian plugin state stays private', async () => {
+// Native UID and filesystem permissions are the system boundary under test. It becomes another user through sudo,
+// which the GitHub step "Run real Linux UID isolation integration" has.
+it.runIf(process.platform === 'linux' && process.env.HAPPIER_RUN_REAL_UID_INTEGRATION === '1')('lets a member UID load installed SCM code while custodian plugin state stays private', async () => {
   // The executor's TMPDIR can itself be beneath its private home. This native
   // Linux test needs an OS-accessible parent for the separate installation.
   const root = await mkdtemp('/tmp/happier-plugin-native-code-');
@@ -76,7 +77,7 @@ it.skipIf(process.platform !== 'linux')('lets a member UID load installed SCM co
         console.log(JSON.stringify({ uid: process.getuid(), checkout, tool, codeWritable, codeFailure, privateUnreadable, homeFilesUnreadable }));
       })().catch(e => { console.error(e.code); process.exitCode = 1; });
     `;
-    const { stdout } = await run('sudo', ['-n', '--', '/usr/bin/node', '-e', script,
+    const { stdout } = await run('sudo', ['-n', '--', process.execPath, '-e', script,
       String(process.getgid?.()), join(installed.rootPath, 'scm.mjs'), custodianHome, ...privatePaths]);
     const result: unknown = JSON.parse(stdout);
     expect(result).toMatchObject({ checkout: 'installed-scm', tool: 'installed-tool', codeWritable: false, codeFailure: null,

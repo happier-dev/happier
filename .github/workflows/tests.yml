@@ -843,6 +843,7 @@ jobs:
           # The CLI dependency step above already refreshed the package indices.
           sudo apt-get install --yes --no-install-recommends acl
           pnpm --dir apps/cli exec vitest run --config vitest.source.integration.config.ts src/daemon/agentIsolation/agentIsolation.real.integration.test.ts
+          pnpm --dir apps/cli exec vitest run src/plugins/store/registry/generationStore.nativeAccess.test.ts
       - name: Upload CLI unit bundled-plugin preparation diagnostics
         if: ${{ always() && contains(matrix.packages, 'cli') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
