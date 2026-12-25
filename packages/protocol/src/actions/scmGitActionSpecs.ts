@@ -159,7 +159,7 @@ function defineScmActionSpec<
   TOutput extends z.ZodMiniType,
 >(spec: Omit<ScmActionSpecDefinition<TId, TInput, TOutput>, 'outputSchema'> & { outputSchema: TOutput }): ScmActionSpecDefinition<TId, TInput, TOutput> {
   return { executionPlacement: 'machine', ...spec,
-    // `surfaces.voice` alone decides. A call finds these by search; commit and push are said so often that they have their own tool.
+    // `surfaces.voice` alone decides. A call finds these by search; commit, push and discard are said so often that they have their own tool.
     ...(spec.surfaces.voice && !spec.bindings?.voiceClientToolName ? { bindings: { ...spec.bindings, voiceActionById: 'mounted_client' as const } } : {}),
     // The native owner may refuse before Git runs: operation-specific result fields
     // (publication evidence, per-file results) do not exist at that boundary.
@@ -180,6 +180,12 @@ const ScmCommitCreateActionInputSchema = lazyZodSchema(() => z.safeExtend(scm.Sc
   workspace: z.optional(ManagedWorkspaceAddressV2Schema),
 }));
 export type ScmCommitCreateActionInput = z.infer<typeof ScmCommitCreateActionInputSchema>;
+
+/** Files by name, or everything pending. `listPendingScmDiscard` turns the latter into names before anybody is asked. */
+const ScmChangeDiscardActionInputSchema = lazyZodSchema(() => z.extend(scm.ScmChangeDiscardRequestSchema, {
+  entries: z.optional(z.array(scm.ScmChangeDiscardEntrySchema).check(z.minLength(1))),
+  scope: z.optional(z.strictObject({ kind: z.literal('all-pending') })),
+}).check(z.refine(input => (input.entries === undefined) !== (input.scope === undefined), 'Name the files in entries, or use scope all-pending')));
 
 const ScmRemotePushActionInputSchema = lazyZodSchema(() => z.safeExtend(scm.ScmRemoteRequestSchema, {
   workspace: z.optional(ManagedWorkspaceAddressV2Schema),
@@ -214,7 +220,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   ScmActionSpecDefinition<'scm.diff.commit', typeof scm.ScmDiffCommitRequestSchema, typeof scm.ScmDiffCommitResponseSchema>,
   ScmActionSpecDefinition<'scm.change.include', typeof scm.ScmChangeApplyRequestSchema, typeof scm.ScmChangeApplyResponseSchema>,
   ScmActionSpecDefinition<'scm.change.exclude', typeof scm.ScmChangeApplyRequestSchema, typeof scm.ScmChangeApplyResponseSchema>,
-  ScmActionSpecDefinition<'scm.change.discard', typeof scm.ScmChangeDiscardRequestSchema, typeof scm.ScmChangeDiscardResponseSchema>,
+  ScmActionSpecDefinition<'scm.change.discard', typeof ScmChangeDiscardActionInputSchema, typeof scm.ScmChangeDiscardResponseSchema>,
   ScmActionSpecDefinition<'scm.commit.create', typeof ScmCommitCreateActionInputSchema, typeof scm.ScmCommitCreateResponseSchema>,
   ScmActionSpecDefinition<'scm.commit.resolveOutcome', typeof scm.ScmCommitResolveOutcomeRequestSchema, typeof scm.ScmCommitResolveOutcomeResponseSchema>,
   ScmActionSpecDefinition<'scm.commit.undoLast', typeof scm.ScmCommitUndoLastRequestSchema, typeof scm.ScmCommitUndoLastResponseSchema>,
@@ -457,18 +463,19 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
       const parsed = scm.ScmChangeDiscardRequestSchema.safeParse(input);
       return !parsed.success || parsed.data.entries.some(entry => entry.kind !== 'comparison');
     } },
-    examples: { voice: { argsExample: '{"entries":[{"path":"src/app.ts","kind":"modified"}]}' } },
+    examples: { voice: { argsExample: '{"scope":{"kind":"all-pending"}}' } },
     workspaceWrite: true,
     titleKey: "common.discardChanges",
     title: 'Discard changes',
-    description: "Discard changes in the explicitly selected source-control repository. For selected working-tree changes, read scm.diff.file with the same path and area:'both', then copy selected reviewUnits[].key values unchanged into entries[].changeKeys with kind:'comparison' and against.source:{kind:'workingTree'}. Captured occurrence ids belong in changeRefs with against.comparisonId, not changeKeys. Omitting both selectors on a comparison entry restores the whole file. Agent/MCP calls requiring approval wait for the decision before executing.",
+    description: "Discard changes in the selected source-control repository. Use scope {kind:'all-pending'} for everything that is not committed, new files included, or name files in entries. In Voice this is what \"discard my changes\" means; \"tell it to discard\" is a message to the Session instead. For selected working-tree changes, read scm.diff.file with the same path and area:'both', then copy selected reviewUnits[].key values unchanged into entries[].changeKeys with kind:'comparison' and against.source:{kind:'workingTree'}. Captured occurrence ids belong in changeRefs with against.comparisonId, not changeKeys. Omitting both selectors on a comparison entry restores the whole file. Agent/MCP calls requiring approval wait for the decision before executing.",
+    prompting: { voiceHotPath: true },
     safety: 'danger',
     placements: [],
-    bindings: { rpcMethod: 'scm.change.discard' },
+    bindings: { rpcMethod: 'scm.change.discard', voiceClientToolName: 'discardChanges', voiceActionById: 'mounted_client' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'danger', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
-    approvalPresentation: { summary: describeScmChangeDiscardApprovalSummary },
-    inputSchema: scm.ScmChangeDiscardRequestSchema,
+    approvalPresentation: { summary: describeScmChangeDiscardApprovalSummary, scmRepository: 'named' },
+    inputSchema: ScmChangeDiscardActionInputSchema,
     outputSchema: scm.ScmChangeDiscardResponseSchema,
     inputHints: {
       description: 'Remove selected working-tree changes and restore the corresponding source-control content.',
@@ -476,6 +483,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
         { path: 'entries', title: 'entries', widget: 'json' },
+        { path: 'scope', title: 'scope', widget: 'json' },
       ],
     },
   }),

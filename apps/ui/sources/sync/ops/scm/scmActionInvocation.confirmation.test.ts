@@ -42,8 +42,9 @@ function fixture(
       record.approvals.push(request.actionId);
       return { artifactId: `approval-${record.approvals.length}` };
     },
-    scmActionExecute: async () => {
-      record.dispatches += 1;
+    scmActionExecute: async ({ actionId }) => {
+      // The question reads the repository first; that changes nothing.
+      if (actionId !== 'scm.status.snapshot') record.dispatches += 1;
       return REMOVED;
     },
   } as Partial<ActionExecutorDeps> as ActionExecutorDeps);

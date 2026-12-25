@@ -525,6 +525,8 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
         }
         case 'scm.change.discard': {
             const request = params.input as scm.ScmChangeDiscardRequest;
+            // The Action's executor lists the files before anybody is asked; nothing is listed here any more.
+            if (!request.entries) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, error: 'A discard needs its list of files.' };
             const headNoteEvidence: { changedPaths: readonly string[] | null } = { changedPaths: null };
             const result = await runMutation(async () => runScmRoute<scm.ScmChangeDiscardRequest, scm.ScmChangeDiscardResponse>({
                 request,

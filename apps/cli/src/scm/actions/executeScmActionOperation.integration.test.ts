@@ -11,6 +11,8 @@ import type { RpcHandler } from '@/api/rpc/types';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions';
 import { ScmChangeDiscardResponseSchema, ScmDiffFileResponseSchema } from '@happier-dev/protocol/scm';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -65,6 +67,59 @@ describe('SCM Action execution at the Git backend', () => {
     expect(previous && 'inlineBase64' in previous && Buffer.from(previous.inlineBase64, 'base64').equals(edited)).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(response))).toBeGreaterThan(300 * 1024);
     expect(await readFile(file)).toEqual(baseline);
+  });
+
+  it.each(['cli', 'agent', 'ui'] as const)('discards everything a repository has pending for a caller on %s, from one list made before it runs', async surface => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-scm-discard-all-' });
+    repositories.push(fixture.rootPath);
+    const git = (...args: string[]) => runScmExecutable(fixture.rootPath, 'git', args);
+    const write = (path: string, text: string) => writeFile(join(fixture.rootPath, path), text);
+    for (const path of ['staged.txt', 'moved.txt', 'both.txt', 'gone.txt']) await write(path, `${path}\n`.repeat(8));
+    git('add', '.'); git('commit', '-m', 'base');
+    git('checkout', '-b', 'other'); await write('both.txt', 'theirs\n'); git('commit', '-am', 'theirs');
+    git('checkout', '-'); await write('both.txt', 'ours\n'); git('commit', '-am', 'ours');
+    const clean = git('ls-tree', '-r', '--name-only', 'HEAD');
+    await write(fixture.trackedPath, 'unstaged\n');
+    await write('staged.txt', 'staged\n'); await write('added.txt', 'added\n'); git('add', 'staged.txt', 'added.txt');
+    git('mv', 'moved.txt', 'renamed.txt'); git('rm', '-q', 'gone.txt');
+    await write('untracked.txt', 'untracked\n');
+
+    const discards: unknown[] = [];
+    const executor = createActionExecutor({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'scm.change.discard': ['cli', 'agent'] } }),
+      presentUserActionConfirmation: async () => true,
+      scmActionExecute: async ({ actionId, input }) => {
+        if (actionId === 'scm.change.discard') discards.push(input);
+        return await executeScmActionOperation({ actionId, input, registry, workingDirectory: fixture.rootPath });
+      },
+    } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+    const discardAll = () => executor.execute('scm.change.discard', { cwd: fixture.rootPath, scope: { kind: 'all-pending' } },
+      { surface, authority: surface === 'agent' ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' } });
+    const result = await discardAll();
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { success: true } });
+    expect(git('status', '--porcelain')).toBe('');
+    expect(git('ls-files')).toBe(clean);
+    expect(discards).toHaveLength(1);
+    expect(discards[0]).not.toHaveProperty('scope');
+    expect(await discardAll()).toMatchObject({ ok: false, error: 'There are no changes to discard.' });
+    // Discarding would leave these open, and the next commit would drop the other side without a word.
+    for (const [command, sentence] of [['merge', 'A merge is in progress.'], ['cherry-pick', 'A cherry-pick is in progress.']] as const) {
+      try { git(command, 'other'); } catch { /* It stops at the conflict this case needs. */ }
+      expect(git('status', '--porcelain')).toContain('UU both.txt');
+      expect(await discardAll()).toMatchObject({ ok: false, errorCode: 'BRANCH_OPERATION_IN_PROGRESS', error: `${sentence} Finish or cancel it first.` });
+      expect(git('status', '--porcelain')).toContain('UU both.txt');
+      git(command, '--abort');
+    }
+    expect(discards).toHaveLength(1);
+  });
+
+  it('refuses a discard whose list nobody made', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-scm-discard-unlisted-' });
+    repositories.push(fixture.rootPath);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'kept\n');
+    expect(await executeScmActionOperation({ actionId: 'scm.change.discard', input: { cwd: fixture.rootPath, scope: { kind: 'all-pending' } },
+      registry, workingDirectory: fixture.rootPath })).toMatchObject({ success: false, errorCode: 'INVALID_REQUEST' });
+    expect(await readFile(join(fixture.rootPath, fixture.trackedPath), 'utf8')).toBe('kept\n');
   });
 
   it('emits one HEAD discard note only for files changed before the successful Action', async () => {

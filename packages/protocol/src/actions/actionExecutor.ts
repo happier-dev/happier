@@ -116,7 +116,7 @@ import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestS
 import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInput.js';
 export { buildActionExecuteResultFromRecordedApprovalExecution, classifyApprovalExecutionOriginCurrentness } from './executor/approvalResults.js';
 import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema } from '../auth/accountErasureReviewBindingV1.js';
-import { prepareScmApproval } from './specs/scmApproval.js';
+import { listPendingScmDiscard, prepareScmApproval } from './specs/scmApproval.js';
 import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest, prepareSessionHookInstallReview } from './executor/approvalPreparation.js';
 export { buildApprovalPreviewSummary, projectPreparedActionOperation } from './executor/approvalPreparation.js';
 import { readTeamArtifactCustodyReview } from './executor/teamArtifactCustodyReview.js';
@@ -4456,6 +4456,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const workspaceFailure = workspaceWriteFailure(spec, admittedInput, ctx);
     if (workspaceFailure) return workspaceFailure;
+    if (actionId === 'scm.change.discard') {
+      const listed = await listPendingScmDiscard({ deps, input: admittedInput, context: ctx });
+      if (!listed.ok) return listed;
+      if (listed.input !== admittedInput) parsed = { success: true as const, data: admittedInput = listed.input };
+    }
     if (!existingAdmission && !options?.approvalReplay
       && (actionId === LOCAL_HISTORY_ACTION.setCleanup || actionId === LOCAL_HISTORY_ACTION.setRetention)) {
       const serverId = readRecord(admittedInput).serverId;
@@ -9810,6 +9815,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             options?.sameHome ?? ((left, right) => isSameHome(left, right, ctx)));
           if (!proposal.ok) return proposal;
           targetArgs = proposal.input;
+        }
+        if (targetActionId === 'scm.change.discard') {
+          const listed = await listPendingScmDiscard({ deps, input: targetArgs, context: ctx });
+          if (!listed.ok) return listed;
+          targetArgs = listed.input;
         }
         const targetDeclaration = readActionSessionTargetDeclaration(targetActionId, targetArgs, ctx);
         if (targetDeclaration) {

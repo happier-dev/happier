@@ -405,7 +405,12 @@ only changes the Account's reviewed marks, never the index. Captured occurrence
 selectors remain accepted and resolve through the same content identity owner.
 `scm.change.discard` is the existing danger Action, not a separate hunk Action;
 its comparison arm supplies guarded per-change or whole-file restoration and
-Undo data. A present person's reversible Discard uses direct confirmation while
+Undo data. A caller names files in `entries` or passes `scope: { kind: 'all-pending' }`.
+The executor turns that scope into the list of files with changes before anybody
+is asked (`listPendingScmDiscard`), for every caller; exactly that list is asked
+about and discarded, new files included. An open merge, rebase, revert or
+cherry-pick, or a file in conflict, refuses it. A Machine refuses a discard without a
+list. A present person's reversible Discard uses direct confirmation while
 automated callers retain normal approval. Selection Ask reuses the existing
 composer transaction and Run draft owners; it seeds a draft, never sends a
 question automatically. See [SCM comparison ownership](scm-diff-summary.md) for

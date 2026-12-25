@@ -99,10 +99,11 @@ describe('actionCatalog action-definition adapter', () => {
     });
   });
 
-  it.each([['scm.commit.create', 'commitChanges'], ['scm.remote.push', 'pushCommits']] as const)(
+  it.each([['scm.commit.create', 'commitChanges'], ['scm.remote.push', 'pushCommits'],
+    ['scm.change.discard', 'discardChanges']] as const)(
     'gives %s its own tool in a call, and only where the call knows the repository', (id, toolName) => {
       expect(listVoicePromptHotPathSpecs().map(spec => spec.id)).toContain(id);
-      const route = (transport: 'named_only' | 'mounted_client') => resolveVoiceActionRoute(toolName, { message: 'Fix' }, transport);
+      const route = (transport: 'named_only' | 'mounted_client') => resolveVoiceActionRoute(toolName, { message: 'Fix', scope: { kind: 'all-pending' } }, transport);
       expect(route('mounted_client').ok).toBe(true);
       expect(route('named_only').ok).toBe(false);
     });

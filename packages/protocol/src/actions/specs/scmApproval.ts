@@ -1,5 +1,5 @@
 import { readRecord } from '../../inputs/inputRecords.js';
-import { parseScmUpstreamRef, SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema } from '../../scm/index.js';
+import { isDirectoryLikeScmPath, parseScmUpstreamRef, SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, type ScmSnapshotDetail, type ScmWorkingSnapshot } from '../../scm/index.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
 import type { ActionSpec } from './definition.js';
 import { checkoutName } from './filesystemApprovalPresentation.js';
@@ -14,6 +14,59 @@ export function readScmApprovalRepository(preview: unknown): ScmApprovalReposito
     ...(typeof changedFiles === 'number' ? { changedFiles } : {}) } : null;
 }
 
+/** Voice passes on `details`, never `error`; without the sentence it only knows a code and looks for another way. */
+const refuseInWords = (errorCode: string, sentence: string): ActionExecuteFailure =>
+  ({ ok: false, errorCode, error: sentence, details: { explanation: sentence } });
+
+async function readRepository(deps: Pick<ActionExecutorDeps, 'scmActionExecute'>, operands: Readonly<Record<string, unknown>>,
+  context: ActionExecutorContext, view: Readonly<{ detail: ScmSnapshotDetail } | { operationStateVersion: 1 }>): Promise<Readonly<{ snapshot: ScmWorkingSnapshot; name: string }> | ActionExecuteFailure> {
+  if (!deps.scmActionExecute) return refuseInWords('unsupported_action', 'The repository cannot be read from here.');
+  let answer: unknown;
+  try {
+    answer = await deps.scmActionExecute({ actionId: 'scm.status.snapshot', context,
+      input: { ...view, ...(operands.cwd === undefined ? {} : { cwd: operands.cwd }),
+        ...(operands.workspace === undefined ? {} : { workspace: operands.workspace }) },
+      executeCanonicalAction: async () => ({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' }) });
+  } catch (error) {
+    context.signal?.throwIfAborted();
+    answer = { error: error instanceof Error ? error.message : undefined };
+  }
+  const snapshot = ScmStatusSnapshotResponseSchema.safeParse(answer).data?.snapshot;
+  if (!snapshot) {
+    const { errorCode, error } = readRecord(answer);
+    return { ok: false, errorCode: typeof errorCode === 'string' ? errorCode : 'approval_context_unavailable',
+      error: typeof error === 'string' ? error : 'The repository could not be read.' };
+  }
+  const name = checkoutName(snapshot.repo.rootPath);
+  return snapshot.repo.isRepo && name ? { snapshot, name }
+    : refuseInWords(SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY, 'This folder is not a repository.');
+}
+
+/**
+ * "Discard everything" becomes the list of files that have changes now, once, before anybody is asked. That list is what
+ * is asked about and what is discarded, whoever calls: a file that changes later stays. It holds the files the App lists.
+ */
+export async function listPendingScmDiscard({ deps, input, context }: Readonly<{
+  deps: Pick<ActionExecutorDeps, 'scmActionExecute'>; input: unknown; context: ActionExecutorContext;
+}>): Promise<Readonly<{ ok: true; input: unknown }> | ActionExecuteFailure> {
+  const { scope, ...operands } = readRecord(input);
+  if (scope === undefined) return { ok: true, input };
+  const repository = await readRepository(deps, operands, context, { operationStateVersion: 1 });
+  if ('ok' in repository) return repository;
+  const { entries, repo, operationState, hasConflicts } = repository.snapshot;
+  // The open merge would stay, and the next commit would finish it without the other side's changes.
+  if (operationState || hasConflicts) {
+    return refuseInWords(SCM_OPERATION_ERROR_CODES.BRANCH_OPERATION_IN_PROGRESS, operationState
+      ? `A ${operationState.kind.replace('_', '-')} is in progress. Finish or cancel it first.` : 'Some files are in conflict. Resolve them first.');
+  }
+  // A renamed file comes back under its old name only when that name is discarded too.
+  const listed = entries.filter(({ path }) => !isDirectoryLikeScmPath(path)).flatMap(({ path, previousPath, kind }) =>
+    [{ path, kind }, ...(kind === 'renamed' && previousPath ? [{ path: previousPath, kind: 'deleted' as const }] : [])]);
+  if (!listed.length) return refuseInWords(SCM_OPERATION_ERROR_CODES.NOT_FOUND, 'There are no changes to discard.');
+  // The paths count from the repository's own folder, also when the call names a folder inside it.
+  return { ok: true, input: { ...operands, cwd: repo.rootPath, entries: listed } };
+}
+
 /**
  * Reads the repository before somebody is asked about it or hears it read back. What is said must be exact: Voice cannot know which
  * remote a push goes to, so the target is read here and becomes part of the request, or nothing is asked.
@@ -25,29 +78,14 @@ export async function prepareScmApproval({ deps, spec, input, context }: Readonl
   // A person's own press in the App already stands in front of the repository, so its question waits for no read.
   if (!question || !deps.scmActionExecute || context.surface === 'ui') return null;
   const spoken = context.surface === 'voice';
-  const refuse = (errorCode: string, error: string) => spoken ? { ok: false as const, errorCode, error } : null;
+  const refuse = (errorCode: string, error: string) => spoken ? refuseInWords(errorCode, error) : null;
   const operands = readRecord(input);
   // Chosen files are counted from the request itself.
   const counted = spoken && question === 'commits' && operands.mode !== 'amend' && !operands.patches
     ? operands.scope === undefined ? 'staged' : readRecord(operands.scope).kind === 'all-pending' ? 'all' : null : null;
-  let answer: unknown;
-  try {
-    answer = await deps.scmActionExecute({ actionId: 'scm.status.snapshot', context,
-      input: { detail: counted ? 'summary' : 'facts', ...(operands.cwd === undefined ? {} : { cwd: operands.cwd }),
-        ...(operands.workspace === undefined ? {} : { workspace: operands.workspace }) },
-      executeCanonicalAction: async () => ({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' }) });
-  } catch (error) {
-    context.signal?.throwIfAborted();
-    answer = { error: error instanceof Error ? error.message : undefined };
-  }
-  const snapshot = ScmStatusSnapshotResponseSchema.safeParse(answer).data?.snapshot;
-  if (!snapshot) {
-    const { errorCode, error } = readRecord(answer);
-    return refuse(typeof errorCode === 'string' ? errorCode : 'approval_context_unavailable',
-      typeof error === 'string' ? error : 'The repository could not be read.');
-  }
-  const name = checkoutName(snapshot.repo.rootPath);
-  if (!snapshot.repo.isRepo || !name) return refuse(SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY, 'This folder is not a repository.');
+  const read = await readRepository(deps, operands, context, { detail: counted ? 'summary' : 'facts' });
+  if ('ok' in read) return spoken ? read : null;
+  const { snapshot, name } = read;
   const { head, upstream } = snapshot.branch;
   const changedFiles = counted === 'staged' ? snapshot.totals.includedFiles : counted ? snapshot.summary?.changedFiles : undefined;
   if (changedFiles === 0) {

@@ -23,7 +23,7 @@ function readDiscardPaths(input: unknown): string[] {
   return paths;
 }
 
-/** "Discard your changes to a.ts." then, on its own line, "This can’t be undone." For many files, the first three are named. */
+/** "Discard your changes to a.ts on main in field-guide." and how many files are deleted because they are new; then, on its own line, "This can’t be undone." For many files, the first three are named. */
 export function describeScmChangeDiscardApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
   const paths = readDiscardPaths(input);
   if (!paths.length) return null;
@@ -39,7 +39,10 @@ export function describeScmChangeDiscardApprovalSummary(input: unknown, context?
         ? `Restore ${nameFiles([paths[index]!], context)} to before turn ${source.turnId}.` : `Restore ${nameFiles([paths[index]!], context)} to its comparison before state.`;
     }).join('\n');
   }
-  return `Discard your changes to ${nameFiles(paths, context)}.\nThis can’t be undone.`;
+  const created = entries.filter(entry => entry.kind === 'untracked' || entry.kind === 'added' || entry.kind === 'copied').length;
+  const removed = !created ? '' : paths.length === 1 ? ' It is new and will be deleted.'
+    : ` ${created === paths.length ? 'All' : created} of them ${created === 1 ? 'is' : 'are'} new and will be deleted.`;
+  return `Discard your changes to ${nameFiles(paths, context)}${describePlace(context, 'on')}.${removed}\nThis can’t be undone.`;
 }
 
 const countFiles = (count: number): string => count === 1 ? '1 file' : `${count} files`;
@@ -153,16 +156,17 @@ export function describeScmRemotePullApprovalSummary(input: unknown): string {
 }
 
 /**
- * "Push your commits to origin/main." For a force push with lease, the commits other people pushed
+ * "Push your commits in field-guide to origin/main." For a force push with lease, the commits other people pushed
  * since the observed remote position can be replaced, so it reads as the replacement it is.
  */
-export function describeScmRemotePushApprovalSummary(input: unknown): string {
+export function describeScmRemotePushApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string {
   const target = describeRemoteTarget(input);
   if (readNonEmptyString(input, 'pushMode') === 'force_with_lease') {
     const oid = readNonEmptyString(input, 'expectedRemoteOid');
     return `Replace ${target ?? 'the remote branch'} with your local history${oid ? ` only if it still points to ${oid.slice(0, 7)}` : ''}.\nOther people’s commits may be removed from that branch. If it has changed, Git refuses the push.`;
   }
-  return target ? `Push your commits to ${target}.` : 'Push your commits to the remote.';
+  const name = context?.scmRepository?.name;
+  return `Push your commits${name ? ` in ${name}` : ''} to ${target ?? 'the remote'}.`;
 }
 
 /** A force push with lease replaces remote history, so it is confirmed whatever the person's remote-confirmation preference. */

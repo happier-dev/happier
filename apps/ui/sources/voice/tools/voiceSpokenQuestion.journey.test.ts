@@ -662,7 +662,7 @@ describe('What Voice asks aloud before it does something', () => {
                 writeFileSync(join(gitOnMachine.folder, 'login.txt'), 'before\n');
                 await begin(shares, SESSION);
                 call.speakExactWords();
-                expect(await asks('scm.commit.create', commitAll)).toMatchObject({ status: 'error', errorCode: 'COMMIT_EMPTY' });
+                expect(await asks('scm.commit.create', commitAll)).toMatchObject({ status: 'error', errorCode: 'COMMIT_EMPTY', errorDetails: { explanation: 'There are no changes to commit.' } });
                 expect(call.readBacks).toEqual([]);
             });
 
@@ -675,7 +675,7 @@ describe('What Voice asks aloud before it does something', () => {
                 call.speakExactWords({ lastWords: () => { before = git(remote, ['log', '-1', '--format=%s', 'main']); } });
                 const done = await asks('scm.remote.push');
                 expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
-                expect(call.readBacks).toEqual(['Push your commits to studio/main.']);
+                expect(call.readBacks).toEqual([`Push your commits ${place()} to studio/main.`]);
                 expect(before).toBe('First');
                 expect(git(remote, ['log', '-1', '--format=%s', 'main'])).toBe('Second');
             });
@@ -704,8 +704,51 @@ describe('What Voice asks aloud before it does something', () => {
                 call.speakExactWords();
                 const done = await asks('scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] });
                 expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
-                expect(call.readBacks).toEqual(['Discard your changes to 1 file.\nThis can’t be undone.']);
+                expect(call.readBacks).toEqual([`Discard your changes to 1 file on main ${place()}.\nThis can’t be undone.`]);
                 expect(git_('status', '--porcelain')).toBe('');
+            });
+
+            describe('when the person says to discard everything', () => {
+                const everything = { scope: { kind: 'all-pending' } };
+
+                it('reads back how many files that is and how many are new, and discards exactly those', async () => {
+                    git_('add', 'login.txt');
+                    mkdirSync(join(gitOnMachine.folder, 'src'));
+                    writeFileSync(join(gitOnMachine.folder, 'src/new.ts'), 'new\n');
+                    await begin(shares, SESSION);
+                    // What appears while Voice still speaks was in no sentence.
+                    call.speakExactWords({ lastWords: () => writeFileSync(join(gitOnMachine.folder, 'later.txt'), 'later\n') });
+                    const done = await call.calls('discardChanges', everything);
+                    expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
+                    expect(call.readBacks).toEqual([`Discard your changes to 2 files on main ${place()}. 1 of them is new and will be deleted.\nThis can’t be undone.`]);
+                    expect(git_('status', '--porcelain')).toBe('?? later.txt');
+                    expect(call.requests()).toEqual([]);
+                });
+
+                it('discards nothing when the person speaks over it', async () => {
+                    await begin(shares, SESSION);
+                    call.speakExactWords({ spoken: call.talkOver });
+                    expect(await asks('scm.change.discard', everything)).toMatchObject({ status: 'error', errorCode: 'approval_canceled' });
+                    expect(git_('status', '--porcelain')).toContain('login.txt');
+                });
+
+                it('says that there is nothing to discard, and asks nothing', async () => {
+                    git_('checkout', '--', 'login.txt');
+                    await begin(shares, SESSION);
+                    call.speakExactWords();
+                    const answered = await asks('scm.change.discard', everything);
+                    expect(answered).toMatchObject({ status: 'error', errorDetails: { explanation: 'There are no changes to discard.' } });
+                    expect(call.readBacks).toEqual([]);
+                    expect(call.requests()).toEqual([]);
+                });
+
+                it('asks for one tap about that list while Voice may not approve requests', async () => {
+                    await begin(shares, SESSION, { canApproveRequests: false });
+                    call.speakExactWords();
+                    expect(await asks('scm.change.discard', everything)).toMatchObject({ output: { result: { voiceApprovalGuidance: 'tap_required' } } });
+                    expect(call.requests()).toMatchObject([{ status: 'open', actionArgs: { entries: [{ path: 'login.txt', kind: 'modified' }] } }]);
+                    expect(git_('status', '--porcelain')).toContain('login.txt');
+                });
             });
 
             it('asks on the card when it may not say where', async () => {
