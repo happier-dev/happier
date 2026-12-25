@@ -9,10 +9,11 @@ import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/pl
 import { PreparedTransferRpcResponseV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { TransferChunkEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createFiniteTransferRecipient, openFiniteTransfer } from '@happier-dev/transfers/node';
 
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
 import { configuration } from '@/configuration';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
@@ -42,9 +43,15 @@ describe('production Machine Plugin UI Artifact export composition', () => {
                     [`${GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH}/ui-artifacts.json`]: JSON.stringify({ version: 2, entries: [graph] }),
                     [`${GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH}/${relativePath}`]: bytes } }] });
         const lifecycle = createDirectTransferServerLifecycle({ bindPort: await reserveEphemeralPort(), listenerClasses: [] });
-        const manager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {} });
+        const manager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {},
+            authorizeRequest: async () => ({ ok: true }) });
         const payloadWrites = vi.spyOn(fs, 'writeFile');
         let registration: ReturnType<typeof registerMachineRpcHandlers> | undefined;
+        // The Machine client owns this admission and hands it to the handlers; the substitute below does the same.
+        const filesystemEffectAdmission = createFilesystemEffectAdmission({
+            resolveHomeServerIdentityId: async () => 'artifact-home',
+            resolveHostIdentity: async () => ({ machineId: 'artifact-machine', installationId: 'installation', custodianAccountId: 'owner' }),
+        });
         // Only the physical Machine socket/subscription boundary is substituted.
         // Bootstrap constructs the export handler, and the real registration,
         // source admission, prepared HTTP handler and encryption stay composed.
@@ -52,7 +59,7 @@ describe('production Machine Plugin UI Artifact export composition', () => {
             updateDaemonState: async () => {}, updateMachineMetadata: async () => {},
             emitExternalSessionTranscriptUpdate() {}, sendMachineTransferEnvelope() {},
             setRPCHandlers: ((handlers, deps) => {
-                registration = registerMachineRpcHandlers({ rpcHandlerManager: manager, handlers, deps });
+                registration = registerMachineRpcHandlers({ rpcHandlerManager: manager, handlers, deps: { ...deps, filesystemEffectAdmission } });
                 return registration;
             }) satisfies ApiMachineClient['setRPCHandlers'],
         };
@@ -72,6 +79,7 @@ describe('production Machine Plugin UI Artifact export composition', () => {
                 directPeerServerLifecycle: lifecycle, directTransferRegistryHost: createCliRegistryHostV1(),
                 connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
                 daemonServerWorkScheduler: createDaemonServerWorkScheduler({ budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) }),
+                resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'artifact-machine', serverIdentityId: 'artifact-home' }),
                 getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {} }) }),
             });
             const request = { t: 'plugin_ui_artifact_download_v1', request: {
@@ -98,28 +106,32 @@ describe('production Machine Plugin UI Artifact export composition', () => {
                 || !('endpointCandidates' in raw) || !Array.isArray(raw.endpointCandidates)) throw new Error('Missing prepared Artifact');
             const prepared = raw as { transferId: string; endpointCandidates: Array<{ url: string; authorizationToken: string }> };
             const candidate = prepared.endpointCandidates[0]!;
-            const recipient = createTransferRecipientKeyPair();
+            const recipient = await createFiniteTransferRecipient();
+            // Home adds the caller's admission to the Machine call; without it the prepared transfer refuses.
+            const rpcContext = { callerAuthority: 'present_user' as const, verifyMachineAdmissionCurrent: async () => true,
+                machineAdmission: { machineId: 'artifact-machine', installationId: 'installation', custodianAccountId: 'owner',
+                    actorAccountId: 'owner', role: 'manage' as const, encryptionMode: 'plain' as const } };
             const basePath = new URL(candidate.url).pathname;
             const call = async (method: string, suffix: string, httpMethod: 'GET' | 'POST', body?: unknown) => {
                 const result = PreparedTransferRpcResponseV1Schema.parse(await manager.invokeLocal(method, {
                     t: 'prepared_machine_transfer_v1', path: `${basePath}/${suffix}`, httpMethod,
                     authorizationToken: candidate.authorizationToken, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
                     ...(body === undefined ? {} : { body }),
-                }));
+                }, { rpcContext }));
                 expect(result.status).toBe(200);
                 return result;
             };
             const opened = JSON.parse((await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, 'open', 'POST')).body) as { totalChunks: number; sizeBytes: number };
+            const receiver = await openFiniteTransfer({ recipient, manifest: opened, context: { homeId: 'artifact-home', accountId: 'owner',
+                transferId: prepared.transferId, grantId: prepared.transferId, direction: 'download' } });
             expect(opened.sizeBytes).toBeGreaterThan(5_000_000);
             const chunks: Buffer[] = [];
             for (let sequence = 0; sequence < opened.totalChunks; sequence += 1) {
                 const result = await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, `chunks/${sequence}`, 'GET');
                 expect(Buffer.byteLength(result.body)).toBeLessThan(1024 * 1024);
                 const chunk = TransferChunkEnvelopeSchema.parse(JSON.parse(result.body));
-                if (chunk.kind !== 'chunk' || !chunk.encryptedDataKeyEnvelopeBase64) throw new Error('Missing encrypted Artifact chunk');
-                const plaintext = decryptEncryptedTransferChunkEnvelope({ transferId: prepared.transferId, sequence,
-                    payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-                    recipientSecretKeySeed: recipient.recipientSecretKeySeed });
+                if (chunk.kind !== 'chunk') throw new Error('Missing Artifact chunk');
+                const plaintext = Buffer.from(await receiver.openChunk(sequence, chunk.payloadBase64));
                 expect(plaintext.length).toBeLessThanOrEqual(resolveDirectPeerTransferChunkBytes());
                 chunks.push(plaintext);
             }
@@ -128,7 +140,7 @@ describe('production Machine Plugin UI Artifact export composition', () => {
             if (!payload.ok) throw new Error('Artifact unavailable');
             expect(Buffer.compare(Buffer.from(payload.files[0]!.bytesBase64, 'base64'), Buffer.from(bytes))).toBe(0);
             expect(await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,
-                { transferId: prepared.transferId })).toEqual({ success: true });
+                { transferId: prepared.transferId }, { rpcContext })).toEqual({ success: true });
             expect(lifecycle.getState().publishedTransferCount).toBe(0);
             expect(payloadWrites.mock.calls.some(([file]) => typeof file === 'string' && file.endsWith('plugin-ui-artifact.json'))).toBe(true);
             await vi.waitFor(async () => {
