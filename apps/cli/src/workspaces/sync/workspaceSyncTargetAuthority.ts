@@ -1996,14 +1996,16 @@ export function createWorkspaceSyncTargetAuthority(
   const projectRetainedLink = (relationshipId: string, workspaceRefId: string,
     isAdmitted: (entry: RetainedBootstrap | RetainedNativeBootstrap) => boolean) => {
     const match = findRetainedTarget({ relationshipId, targetMachineId: localMachineId, targetWorkspaceRefId: workspaceRefId });
-    if (!match || 'kind' in match.entry || !match.entry.readyPublished || !match.entry.sourceRootPath || !isAdmitted(match.entry)) return null;
+    if (!match || 'kind' in match.entry || !match.entry.readyPublished || !isAdmitted(match.entry)) return null;
     const { authorityKey, entry } = match;
+    const { sourceRootPath } = entry;
+    if (!sourceRootPath) return null;
     const relationship = { ...match.relationship, enabled: true };
     const refs: readonly WorkspaceRefV1[] = [
       { id: entry.targetWorkspaceRefId, serverId: localServerId, machineId: entry.targetMachineId,
         rootPath: entry.targetRootPath, createdAtMs: relationship.createdAtMs },
       { id: entry.sourceWorkspaceRefId, serverId: localServerId, machineId: entry.sourceMachineId,
-        rootPath: entry.sourceRootPath, createdAtMs: relationship.createdAtMs },
+        rootPath: sourceRootPath, createdAtMs: relationship.createdAtMs },
     ];
     return { authorityKey, entry, relationship, snapshot: { relationships: [relationship], workspaceRefs: refs } };
   };

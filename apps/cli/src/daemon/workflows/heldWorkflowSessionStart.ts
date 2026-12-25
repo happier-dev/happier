@@ -12,7 +12,7 @@ import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/ke
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -68,7 +68,7 @@ export function prepareHeldSessionAction(deps: Readonly<{
   if (!authored.success || !recordId || (authored.data.executionTarget?.machineId ?? deps.machineId) !== deps.machineId) return null;
   const agentTarget = authored.data.agentTarget ?? readDefaultSessionAgentTarget();
   const { credentials, runId, serverId, machineId } = deps;
-  const creationKey = `workflow:${runId}:${recordId}`;
+  const creationKey = SessionCreationKeyV1Schema.parse(`workflow:${runId}:${recordId}`);
   const input = projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2({ ...authored.data, creationKey,
     ...(agentTarget ? { agentTarget } : {}), executionTarget: authored.data.executionTarget ?? { serverId, machineId } }));
   return { kind: 'ready', invocation: { run: async () => {

@@ -49,9 +49,11 @@ async function readAccountSettings(credentials: StoredCredentials, signal?: Abor
   return await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', publication: 'invocation', ...(signal ? { signal } : {}) });
 }
 
+type WorkflowRequesterCustody = NonNullable<Parameters<typeof createAccountWorkflowTriggerActions>[0]['workflowRequesterCustody']>;
+
 function createCliTriggerRequesterCustody(params: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl?: string; options: CliTriggerRequesterCustodyOptions;
-}>): NonNullable<Parameters<typeof createAccountWorkflowTriggerActions>[0]['workflowRequesterCustody']> {
+}>): WorkflowRequesterCustody {
   const { credentials, options } = params;
   const refuse = (code: string): never => { throw Object.assign(new Error(code), { code }); };
   // One public refusal; its cause names which owner refused, in the existing code vocabulary.
@@ -59,7 +61,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
     code: 'requester_custody_unavailable',
     failureCause: projectActionFailureCauseV1({ code: cause }, 'workflow.trigger.add', { allowUnknownErrorCode: true }) }); };
   return {
-    retain: async ({ scopeId, machineId, automationId, machineInstallationId }, { signal, readKeptWorkflow } = {}) => {
+    retain: async ({ scopeId, machineId, automationId, machineInstallationId }, { signal, readKeptWorkflow }: NonNullable<Parameters<WorkflowRequesterCustody['retain']>[1]> = {}) => {
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const observed = await runWithServerHttpBaseUrl(serverUrl,
         () => readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal, includeAccessClass: true }));

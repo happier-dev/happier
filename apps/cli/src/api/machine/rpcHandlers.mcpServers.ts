@@ -328,11 +328,12 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         await assertMcpStdioExecutionSupported({ kind: 'requester', identity: source.identity });
       } else {
         isolationSnapshot = params.deps?.agentIsolation?.read();
-        if (!context || source.identity.kind === 'unknown' || !prepareRequesterTest)
+        const requesterIdentity = resolveHostRequesterAgentExecutionIdentity(source.identity);
+        if (!context || requesterIdentity.kind === 'unknown' || !prepareRequesterTest)
           return refuseMcpExecutionSource('requester_authority_unavailable');
         requesterOperation = await prepareRequesterTest({ ingress: context,
           isolationSnapshot,
-          requesterIdentity: { ...resolveHostRequesterAgentExecutionIdentity(source.identity), homeServerIdentityId: source.hostHomeServerIdentityId } });
+          requesterIdentity: { ...requesterIdentity, homeServerIdentityId: source.hostHomeServerIdentityId } });
       }
       const assertCurrent = async () => { await source.assertCurrent(); await requesterOperation?.assertCurrent(); };
       const finishCleanup = async (cleanup: () => void | Promise<void>) => {

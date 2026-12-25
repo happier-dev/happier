@@ -271,7 +271,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
 
   /** An encrypted guest's Session opens only in its own process here, so what the daemon admitted to start in it goes straight there. */
   const readOwnProcessContext = async (code: string, sessionId: string, method: string, request: unknown, opts?: ExecutionRunActionTransportOptions) => {
-    const admitted = code === 'encryption_material_unavailable' && isAdmittedForSessionHere(sessionId, opts) ? projectExecutionRunContext(opts) : undefined;
+    if (code !== 'encryption_material_unavailable' || !isAdmittedForSessionHere(sessionId, opts)) return null;
+    const admitted = projectExecutionRunContext(opts);
     if (!admitted || !resolveLocalSessionRpcRoute({ sessionId, method, request, token: params.token,
       ...executionRunAuthorityCeiling(opts), localActionContext: admitted })) return null;
     const { SessionRpcTransportUnavailableError } = await import('@/session/services/resolveSessionTransportContext');

@@ -5452,6 +5452,8 @@ export class ApiMachineClient {
                 ? WorkspaceSyncCommittedCopyPreviewResultV1Schema.parse(result) : WorkspaceSyncCommittedCopyTargetResultV1Schema.parse(result);
             case 'dependencies': return z.array(ProjectWorkerDependencyV1Schema).parse(result);
             case 'remove': return WorkspaceSyncCommittedCopyTargetResultV1Schema.parse(result);
+            // Settling a conflict returns to its owner's result reader unparsed.
+            case 'resolve': return result;
         }
     }
 

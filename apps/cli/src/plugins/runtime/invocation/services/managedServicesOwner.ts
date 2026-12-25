@@ -4778,7 +4778,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                         };
                         entry.project.starting = unestablishedHandle(snapshot.instanceId, () => translateSnapshot(observation.snapshot()), {
                             waitUntilHealthy: async options => (await entry.establishment).waitUntilHealthy(options),
-                            request: async (rawRequest, options) => (await entry.establishment).request(rawRequest, options),
+                            request: async rawRequest => (await entry.establishment).request(rawRequest),
                             async stop(options) {
                                 if (entry.project.handle) return entry.project.handle.stop(options);
                                 await end();

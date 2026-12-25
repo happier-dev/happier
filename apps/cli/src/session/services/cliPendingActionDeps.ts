@@ -24,7 +24,7 @@ async function isSessionOnAnotherPersonsMachine({ credentials, sessionId, signal
     import('@/api/machine/resolveCurrentAccountMachineTarget')]);
   const rawSession = await fetchSessionById({ reason: 'session-action', token: credentials.token, sessionId, ...(signal ? { signal } : {}) });
   const machineId = rawSession && tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: 'e2ee' })?.machineId;
-  if (!machineId) return false;
+  if (typeof machineId !== 'string' || !machineId) return false;
   const [machine] = await listCurrentAccountMachines({ token: credentials.token, credentials, machineIds: [machineId],
     projection: 'hostFacts', ...(signal ? { signal } : {}) });
   return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token);

@@ -95,7 +95,8 @@ export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaem
         crypto, token, sessionId, localId, signal, resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) }));
       if (!waiting) return { ok: false as const, unopenedMessage: true as const };
     }
-    const attach = await buildExistingSessionAttachContext({ rawSession, credentials: null, restrictedRuntimeAdmission: true,
+    const attach: Awaited<ReturnType<typeof buildExistingSessionAttachContext>>
+      & Readonly<{ replaySeedV1?: NonNullable<Awaited<ReturnType<typeof buildScopedMoveRecap>>> }> = await buildExistingSessionAttachContext({ rawSession, credentials: null, restrictedRuntimeAdmission: true,
       ...(crypto.mode === 'plain' ? { accountEncryptionMode: 'plain' as const } : { sessionCrypto: crypto.ctx }) });
     const metadata = attach.ok ? attach.attachPayload.snapshot?.metadata : undefined;
     if (!input.goesOnFromRecap || !attach.ok || !metadata) return attach;

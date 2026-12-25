@@ -2488,7 +2488,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     backend.getSessionConfigOptionsState() ?? [], options.definition?.modelConfigOptionId,
   );
   /** `default` leaves the model to the Agent; it is a model of its own only where the Agent offers one of that name. */
-  const leaveDefaultModelToAgent = (configuration: AgentSessionConfigurationSnapshot): AgentSessionConfigurationSnapshot => (
+  const leaveDefaultModelToAgent = <T extends Pick<AgentSessionConfigurationSnapshot, 'model'>>(configuration: T): T => (
     configuration.model.value !== 'default' || request.providerBinding
       || (readOpenedModelOption()?.options?.some(option => option.value === 'default')
         ?? backend.getSessionModelState()?.availableModels.some(model => model.id === 'default'))

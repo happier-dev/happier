@@ -907,7 +907,7 @@ export function createCliMessageActionDeps(
         ...(context?.authority ? { executionAuthority: context.authority } : {}),
         ...(actionCaller?.kind === 'session' ? { callerSessionId: actionCaller.sessionId } : {}),
         ...(context?.externalActionExecutionAuthorization ? { callerInputAuthorization: context.externalActionExecutionAuthorization } : {}),
-        credentials: params.credentials,
+        credentials: replyCredentials,
         idOrPrefix: sessionId,
         serverId: context?.serverId ?? params.serverId ?? configuration.activeServerId,
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),

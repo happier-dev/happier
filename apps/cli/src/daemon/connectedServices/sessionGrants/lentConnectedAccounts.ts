@@ -78,7 +78,7 @@ export function lendAccountsToSessionRuns(tracked: TrackedSession | null, reques
 }
 
 /** Of the accounts that came along, exactly the asked ones. */
-function selectBroughtAccounts(accounts: WorkflowRunSignInsV1['accounts'] | undefined, connectedServices: ConnectedServiceBindingsV2) {
+function selectBroughtAccounts(accounts: Readonly<WorkflowRunSignInsV1['accounts']> | undefined, connectedServices: ConnectedServiceBindingsV2) {
   const lent = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
   for (const selection of parseConnectedServiceBindingSelections(connectedServices)) {
     const held = accounts?.find(({ account }) => selection.kind === 'profile' && account.accountId === selection.profileId
