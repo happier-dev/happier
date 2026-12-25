@@ -89,7 +89,8 @@ export const WorkflowAttachedTriggerV1Schema = lazyZodSchema(() => z.strictObjec
   triggerId: AutomationTriggerIdSchema,
   workflowDefinitionId: z.nullable(WorkflowAutomationDefinitionRefV1StringSchema),
   workflowAccess: z.optional(z.strictObject({
-    ownerAccountId: ArtifactSavedByPersonV1Schema.shape.accountId,
+    /** Null when a Team owns the Workflow. */
+    ownerAccountId: z.nullable(ArtifactSavedByPersonV1Schema.shape.accountId),
     access: ArtifactCallerAccessV1Schema,
   })),
   relation: z.enum(['direct', 'context']),

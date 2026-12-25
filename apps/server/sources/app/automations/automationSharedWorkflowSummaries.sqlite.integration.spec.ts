@@ -451,6 +451,17 @@ describe('Team workflow schedule summaries', () => {
         expect(viewed.rows.map(row => row.automationId).sort()).toEqual([ownId, teamOwnedId].sort());
         expect(viewed.rows.find(row => row.automationId === teamOwnedId)?.workflowRevision).toBe(3);
         expect((await readAutomationActionIndex({ accountId: outsider!.id })).rows).toEqual([]);
+        const app = createAuthenticatedTestApp();
+        try {
+            registerAutomationV3Routes(app);
+            await app.ready();
+            const page = await app.inject({ method: 'POST', url: '/v3/automations/query',
+                headers: { 'x-test-user-id': viewer!.id }, payload: { subject } });
+            expect(page.statusCode, page.body).toBe(200);
+            const accessOf = new Map(AutomationDefinitionListResponseSchema.parse(page.json()).attached?.map(row => [row.automationId, row.workflowAccess]));
+            expect(accessOf).toEqual(new Map([[ownId, { ownerAccountId: viewer!.id, access: 'owner' }],
+                [teamOwnedId, { ownerAccountId: null, access: 'view' }]]));
+        } finally { await app.close(); }
 
         // A Team that requires a sign-in method keeps its Workflow for the member who used that method.
         await db.account.update({ where: { id: viewer!.id }, data: { publicKey: `viewer-${randomUUID()}` } });
