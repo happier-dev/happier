@@ -74,6 +74,16 @@ describe('deriveSubAgentSidechainSubagents — a launch is not a result', () => 
         expect(subagent.status).toBe('succeeded');
     });
 
+    it('does not present a recorded unknown outcome as a success', () => {
+        const subagent = deriveSingle([subAgentToolMessage({
+            name: 'SubAgent',
+            state: 'completed',
+            result: { sidechainId: 'child-session', status: 'unknown' },
+        })]);
+
+        expect(subagent.status).toBe('unknown');
+    });
+
     it('still reads a failed launch as a failure', () => {
         const subagent = deriveSingle([subAgentToolMessage({
             state: 'error',

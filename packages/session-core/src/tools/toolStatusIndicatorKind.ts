@@ -119,6 +119,8 @@ export function resolveToolStatusIndicatorKind(
         if (status === 'cancelled' || status === 'interrupted') return 'stopped';
     }
     if (isGenericSubAgentToolName(tool.name) && isStoppedSubAgentToolResult(result)) return 'stopped';
+    // Sessions from 0.2 can hold a run whose outcome was never seen: claim neither success nor failure.
+    if (isGenericSubAgentToolName(tool.name) && tool.state === 'completed' && readSubAgentToolResultStatus(result) === 'unknown') return 'none';
     if (tool.state === 'error') return 'error';
     if (tool.state === 'unavailable') {
         return hasToolResultFailure(tool) ? 'error' : 'none';

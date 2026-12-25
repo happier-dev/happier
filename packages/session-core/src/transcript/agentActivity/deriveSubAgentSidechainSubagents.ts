@@ -5,7 +5,7 @@ import { buildToolCallMessageRouteId } from '../../messages/index.js';
 
 import type { SessionSubagent } from './subagentTypes.js';
 import { NativeSubagentControlCapabilitiesV1Schema } from '@happier-dev/protocol/sessions/subagents';
-import { isAsyncSubAgentLaunchToolResult, isGenericSubAgentToolName, isStoppedSubAgentToolResult, readSubAgentToolResultRecord, readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
+import { isAsyncSubAgentLaunchToolResult, isGenericSubAgentToolName, isStoppedSubAgentToolResult, readSubAgentToolResultRecord, readSubAgentToolResultStatus, readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
 import { resolvePendingPermissionRouteForSubAgentTool } from './resolvePendingPermissionRouteForSubAgentTool.js';
 
 function readNonEmptyString(value: unknown): string | null {
@@ -51,7 +51,8 @@ function deriveSubAgentStatus(toolMessage: ToolCallMessage): SessionSubagent['st
         if (isStoppedSubAgentToolResult(result)) return 'cancelled';
         if (toolMessage.tool.state === 'completed') {
             if (isAsyncSubAgentLaunchToolResult(result)) return 'running';
-            return 'succeeded';
+            // Sessions from 0.2 can hold a run whose outcome was never seen.
+            return readSubAgentToolResultStatus(result) === 'unknown' ? 'unknown' : 'succeeded';
         }
     }
     if (toolMessage.tool.state === 'error') return 'failed';

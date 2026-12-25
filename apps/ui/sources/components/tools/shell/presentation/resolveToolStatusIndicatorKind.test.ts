@@ -62,6 +62,12 @@ describe('resolveToolStatusIndicatorKind', () => {
         expect(resolveToolStatusIndicatorKind({ ...stopped, state: 'error', result: { tool_use_result: { status: 'failed' } } })).toBe('error');
     });
 
+    it('claims no success for a subagent whose recorded outcome is unknown', () => {
+        const unknown = { ...createCompletedTool({ sidechainId: 'child-session', status: 'unknown' }), name: 'SubAgent' };
+        expect(resolveToolStatusIndicatorKind(unknown)).toBe('none');
+        expect(resolveToolStatusIndicatorKind({ ...unknown, name: 'Bash' })).toBe('completed');
+    });
+
     it('reads a subagent the person stopped as stopped, also when the stop arrives as a tool error', () => {
         const stopped = { ...createCompletedTool({ tool_use_result: { status: 'stopped' } }), name: 'Agent', state: 'error' as const };
         expect(resolveToolStatusIndicatorKind(stopped)).toBe('stopped');
