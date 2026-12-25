@@ -302,12 +302,12 @@ describe('commitDaemonLaunchSession', () => {
     const input = { creationKey: 'foreign-creation', observeSessionCommit: true, executionTarget: { serverId: homeId, machineId },
       directory: { kind: 'path' as const, path: '/repo' }, agentTarget: { kind: 'agent' as const,
         identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
-    const authorization = { v: 1, token: 'home-signed-spawn', binding: {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
       actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
       accountId, custodianAccountId, serverIdentityId: homeId, machineId, installationId, requestId: 'foreign-spawn',
-      requestEnvelopeDigest: 'a'.repeat(64), target: { kind: 'machine', machineId },
-      ...(fullTeamInstallation ? { restrictedTarget: true as const } : {}),
-    } } as const;
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+      ...(fullTeamInstallation ? { restrictedTarget: true } : {}),
+    } });
     const created = new Array<string>();
     const getOrCreateSession = vi.fn(async () => { throw new Error('An installed birth must use the exact signed POST'); });
     const createRequestHeaders = vi.fn(async () => ({ 'x-test-action-proof': 'installed' }));

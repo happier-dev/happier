@@ -11,6 +11,7 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/prot
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeBase64 } from '@/api/encryption';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { enrollPresetRecipient } from '../../../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -119,7 +120,7 @@ it.each([
     serverId: 'home', serverUrl: 'https://api.example.test', serverIdentityId: 'srv_home',
     // The executor has already chosen the person's own Before rules: here, none.
     context: { ...context, actionAutomationAdmission: createActionAutomationInvocationV1({ actionId: 'session.spawn_new', context,
-      selection: { status: 'ready', subjects: [], before: [], after: [] } }) },
+      selection: { status: 'ready', subjects: [], before: [], after: [] }, port: createEmptyActionAutomationPort('bob') }) },
     input: { executionTarget: { serverId: 'home', machineId: 'alice-machine' }, creationKey: 'agent-start', directory: { kind: 'path', path: '/workspace' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } });
 
