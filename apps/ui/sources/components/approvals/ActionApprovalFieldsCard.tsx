@@ -74,6 +74,7 @@ import { DeploymentEnvironmentApprovalFields, readDeploymentRequestEnvironmentId
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
 import { ReviewApplyApprovalFields } from './ReviewApplyApprovalFields';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getHomeSettingsSnapshot, subscribeHomeSettingsSnapshots } from '@/sync/store/home/governance/homeSettingsSnapshots';
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
@@ -289,8 +290,18 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const allRows = React.useMemo((): readonly ApprovalFieldRow[] => {
         const rows = presentPluginInstallApprovalRows(props.presentation.rows);
         // The thread reads the operand; a second reading of the same parts as a fact would say it twice.
-        const threadPaths = new Set(postThreads?.map(thread => thread.path));
-        return threadPaths.size ? rows.map(row => row.kind === 'value' && threadPaths.has(row.path) ? { ...row, technical: true as const } : row) : rows;
+        if (!postThreads?.length) return rows;
+        const threadPaths = new Set(postThreads.map(thread => thread.path));
+        const isNamedByThread = (reference: ApprovalReference | undefined) => reference?.kind === 'connectedAccount'
+            && postThreads.some(({ account }) => account?.accountId === reference.id
+                && buildQualifiedPluginContributionKey(account.service) === reference.service);
+        return rows.map((row): ApprovalFieldRow => {
+            if (row.kind !== 'value') return row;
+            if (threadPaths.has(row.path) || isNamedByThread(row.reference)
+                || row.entries?.length && row.entries.every(entry => isNamedByThread(entry.reference))) return { ...row, technical: true };
+            // When a post goes out is as much of the question as its words.
+            return row.valueFormat === 'timestamp' ? { ...row, lead: true } : row;
+        });
     }, [postThreads, props.presentation.rows]);
     const threads = postThreads?.length ? <ApprovalPostThreads threads={postThreads} serverId={props.serverId ?? null} /> : null;
     // People read names, choices and values; opaque ids stay present, one disclosure away.

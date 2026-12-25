@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it } from 'vitest';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { describeApprovalRequestFields } from './approvalFieldValues';
 import {
   ActionApprovalFieldsCard,
   type ApprovalFieldsPresentation,
@@ -101,4 +102,47 @@ it('never shows the raw account and service ids a post is published from', async
   expect(text).toContain('Fathom 1.42 is out.');
   expect(text).not.toContain('raw-account-id');
   expect(text).not.toContain('happier.social/mastodon');
+});
+
+it('leads a folded schedule question with its time, and names each account once, above its post', async () => {
+  const account = (accountId: string) => ({ service: { pluginId: 'happier.social', localId: 'mastodon' }, accountId });
+  const screen = await renderScreen(
+    <ActionApprovalFieldsCard
+      presentation={describeApprovalRequestFields({
+        kind: 'plugin_target_action', secretInputPaths: [],
+        inputFields: [
+          { path: 'targets.[].account', title: 'Connected Account' },
+          { path: 'targets.[].parts', title: 'Posts', preview: { kind: 'postThread', accountPaths: ['targets.[].account'] } },
+          { path: 'scheduledAt', title: 'Scheduled time' }, { path: 'project.directory', title: 'Project' },
+        ],
+        input: { scheduledAt: 1798273800000, project: { directory: '/work/lamps' },
+          targets: ['news', 'support'].map(id => ({ account: account(id), parts: [{ text: `Post by ${id}` }] })) },
+      })}
+      collapsed
+    />,
+  );
+  const text = screen.getTextContent();
+  expect(text).toContain('Post by support');
+  expect(text).toContain('Scheduled time');
+  expect(text).not.toContain('Connected Account');
+});
+
+it('keeps the time and the account of a single scheduled post in view', async () => {
+  const screen = await renderScreen(
+    <ActionApprovalFieldsCard
+      presentation={describeApprovalRequestFields({
+        kind: 'plugin_target_action', secretInputPaths: [],
+        inputFields: [
+          { path: 'account', title: 'Connected Account' }, { path: 'parts', title: 'Posts', preview: { kind: 'postThread' } },
+          { path: 'scheduledAt', title: 'Scheduled time' }, { path: 'project.directory', title: 'Project' },
+        ],
+        input: { scheduledAt: 1798273800000, project: { directory: '/work/lamps' }, parts: [{ text: 'One post' }],
+          account: { service: { pluginId: 'happier.social', localId: 'mastodon' }, accountId: 'news' } },
+      })}
+      collapsed
+    />,
+  );
+  const text = screen.getTextContent();
+  expect(text).toContain('Connected Account');
+  expect(text).toContain('Scheduled time');
 });
