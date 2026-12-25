@@ -210,11 +210,11 @@ test('reads first what was never read and changed lately', async t => {
   commit('feat: add one, change one', 'ONE');
   assert.deepEqual((await types()).checked, ['packages/z', 'packages/a']);
 });
-test('the times of a reading survive an error line that comes in pieces', async t => {
+test('the times of a reading survive an error line that comes in pieces, the last after the command has ended', async t => {
   const { write, start, types } = repository(t);
   const measured = JSON.stringify({ project: 'source-tsconfig.core.json', maxRssKiB: 1048576, elapsedMs: 100 });
   write('apps/cli/package.json', JSON.stringify({ name: 'cli', scripts: { typecheck: 'sh check.sh' } }));
-  write('apps/cli/check.sh', `sleep 1; printf 'src/own.ts(1,1): error '; sleep 0.3; echo '[typescript] ${measured}' >&2; sleep 0.3; echo 'TS1: One'; exit 1\n`);
+  write('apps/cli/check.sh', `sleep 1; printf 'src/own.ts(1,1): error '; sleep 0.3; echo '[typescript] ${measured}' >&2; { sleep 0.6; echo 'TS1: One'; } & exit 1\n`);
   write('apps/cli/src/own.ts', "import 'node:fs';\n");
   start();
   const { failures, packages: { 'apps/cli': one } } = await types();

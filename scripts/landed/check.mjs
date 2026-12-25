@@ -54,10 +54,10 @@ function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
     const child = spawn('timeout', ['-k', '10', `${minutes}m`, 'sh', '-c', command], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     const said = [];
     for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream }).on('line', onLine ?? (line => said.push(line)));
-    child.on('exit', code => setTimeout(() => {
+    child.on('close', code => {
       const output = said.join('\n');
       done({ code, output, reason: code === 124 ? `stopped after ${minutes} minutes` : tail(output) || `exit ${code}` });
-    }, 200));
+    });
     child.on('error', error => done({ code: null, output: '', reason: String(error) }));
   });
 }
