@@ -223,6 +223,10 @@ describe('createExternalMcpServer', () => {
       resolveServerFeaturesSnapshot: expect.any(Function),
       serverIdentityId: 'srv_stable-home-identity',
     });
+    const { resolveServerFeaturesSnapshot } = capturedAccountServerInput as unknown as {
+      resolveServerFeaturesSnapshot: () => Promise<unknown>;
+    };
+    expect(await resolveServerFeaturesSnapshot(), 'the supplied features are not fetched again').toBe(serverFeaturesSnapshot);
     expect(capturedDiscussionInput).toMatchObject({ credentials, serverIdentityId: 'srv_stable-home-identity' });
     expect(capturedFollowInput).toMatchObject({
       token: credentials.token,

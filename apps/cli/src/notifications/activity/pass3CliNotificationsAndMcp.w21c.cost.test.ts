@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     accountSettingsParse,
-    FeaturesResponseSchema,
 } from '@happier-dev/protocol';
 import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import {
@@ -10,44 +9,13 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { PinnedHttpStreamResponse } from '@/network/pinnedHttp';
 
-const mcpState = vi.hoisted(() => ({
-    fetchFeaturesCalls: 0,
-    capturedResolveFeatures: null as null | (() => Promise<unknown>),
-}));
-
-vi.mock('@/features/serverFeaturesClient', async (original) => ({
-    ...await original<typeof import('@/features/serverFeaturesClient')>(),
-    fetchServerFeaturesSnapshot: vi.fn(async () => {
-        mcpState.fetchFeaturesCalls += 1;
-        return {
-            status: 'ready' as const,
-            provenance: 'authenticated' as const,
-            features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
-        };
-    }),
-}));
-
-vi.mock('@/session/actions/createCliActionExecutorFromCredentials', async (original) => {
-    const mod = await original<typeof import('@/session/actions/createCliActionExecutorFromCredentials')>();
-    return {
-        ...mod,
-        createCliActionExecutorFromCredentials: (params: Record<string, unknown>) => {
-            mcpState.capturedResolveFeatures = params.resolveServerFeaturesSnapshot as () => Promise<unknown>;
-            return { execute: vi.fn(async () => ({ ok: true, result: {} })) };
-        },
-    };
-});
-
 import { dispatchActivityNotificationAsync as dispatchActivityNotification } from './dispatchActivityNotification';
-import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 
 afterEach(() => {
     resetActiveAccountSettingsSnapshotForTests();
-    mcpState.fetchFeaturesCalls = 0;
-    mcpState.capturedResolveFeatures = null;
 });
 
-describe('CLI Pass 3 Notifications & External MCP W21-C cost contracts', () => {
+describe('CLI Pass 3 Notifications W21-C cost contracts', () => {
     it('dispatches independent webhook channels concurrently (maxInFlight >= 2)', async () => {
         const settings = accountSettingsParse({
             attentionDeliveryPolicyV1: { v: 1, channels: { webhook: { enabled: true } } },
@@ -161,32 +129,5 @@ describe('CLI Pass 3 Notifications & External MCP W21-C cost contracts', () => {
         expect(outcome.attemptedChannels).toBe(3);
         expect(outcome.deliveredChannels).toBe(3);
         expect(maxInFlight).toBeGreaterThanOrEqual(2);
-    });
-
-    it('createExternalMcpServer reuses supplied ready serverFeaturesSnapshot without redundant HTTP fetches (3 -> 0)', async () => {
-        const readySnapshot = {
-            status: 'ready' as const,
-            provenance: 'authenticated' as const,
-            features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
-        };
-
-        createExternalMcpServer({
-            credentials: {
-                token: 'pat-token',
-                credentialProvenance: 'api_token',
-                encryption: null,
-            },
-            serverFeaturesSnapshot: readySnapshot,
-        });
-
-        expect(mcpState.capturedResolveFeatures).not.toBeNull();
-        const r1 = await mcpState.capturedResolveFeatures!();
-        const r2 = await mcpState.capturedResolveFeatures!();
-        const r3 = await mcpState.capturedResolveFeatures!();
-
-        expect(r1).toBe(readySnapshot);
-        expect(r2).toBe(readySnapshot);
-        expect(r3).toBe(readySnapshot);
-        expect(mcpState.fetchFeaturesCalls).toBe(0);
     });
 });
