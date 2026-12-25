@@ -305,7 +305,7 @@ export function DesignTouchQuickBar(props: {
   );
 }
 
-export type DesignTouchSheet = 'layers' | 'inspector' | 'more' | 'history' | 'share' | 'export' | 'viewports' | null;
+export type DesignTouchSheet = 'layers' | 'comments' | 'inspector' | 'more' | 'history' | 'share' | 'export' | 'viewports' | null;
 const PILL: ReadonlyArray<readonly [string, DesignIconName, string]> = [
   ['select', 'select', say('plugins.design.ui.select', 'Select')],
   ['insert', 'plus', say('plugins.design.ui.insert', 'Insert')],

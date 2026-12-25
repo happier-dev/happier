@@ -11,6 +11,7 @@ import { designLocale } from './designText.js';
 let cachedDateTimeCtor: typeof Intl.DateTimeFormat | undefined;
 let cachedShortTime: Intl.DateTimeFormat | undefined;
 let cachedMonthDay: Intl.DateTimeFormat | undefined;
+let cachedDateTime: Intl.DateTimeFormat | undefined;
 
 const SHORT_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
     hour: 'numeric',
@@ -29,6 +30,7 @@ function resolveDateTimeCtor(): typeof Intl.DateTimeFormat | undefined {
     if (ctor !== cachedDateTimeCtor) {
         cachedShortTime = undefined;
         cachedMonthDay = undefined;
+        cachedDateTime = undefined;
         cachedDateTimeCtor = ctor;
     }
     return ctor;
@@ -43,6 +45,17 @@ export function formatDesignTime(epochMs: number): string {
         cachedShortTime = new ctor(designLocale(), SHORT_TIME_OPTIONS);
     }
     return cachedShortTime.format(epochMs);
+}
+
+export function formatDesignDateTime(epochMs: number): string {
+    const ctor = resolveDateTimeCtor();
+    if (ctor === undefined) {
+        return new Date(epochMs).toISOString();
+    }
+    if (cachedDateTime === undefined) {
+        cachedDateTime = new ctor(designLocale() ?? 'en-US', { dateStyle: 'medium', timeStyle: 'short' });
+    }
+    return cachedDateTime.format(epochMs);
 }
 
 export function formatDesignMonthDay(epochMs: number): string {

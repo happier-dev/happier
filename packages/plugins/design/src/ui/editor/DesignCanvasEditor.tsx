@@ -18,6 +18,7 @@ import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -134,6 +135,7 @@ import {
   DESIGN_COLLABORATION_CSS,
   DesignCommentPopover,
   DesignCommentsList,
+  DesignDiscussionDemand,
   DesignPresenceStack,
   type DesignCommentExpressionHost,
   type DesignCommentInput,
@@ -1434,8 +1436,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       resolveAsset={props.resolveAsset} fonts={props.fonts}
       nodeId={activeFrameId === exportPlacement.frameId ? selectedId ?? undefined : undefined}
       renderExports={props.renderExports} implement={implementButton(exportPlacement.frameId, 'dce-btn primary sm', close)} onIssue={({ issue, viewportId }) => {
-        const ownerPage = work.roots.find(page => frameIdsUnder(work, page).includes(issue.frameId));
-        if (ownerPage && ownerPage !== pageId) viewPage(ownerPage);
+        viewPageOf(issue.frameId);
         select(issue.frameId, [issue.nodeId], viewportId);
         setInspectorTab('style');
       }} canFixAlt={frameId => canEditWork && !readOnlyFrameIds?.has(frameId)} onFixAlt={canEditWork ? ({ issue }, alt) => {
@@ -1445,17 +1446,25 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
 
   const comments = collaboration ? (props.comments ?? []) : [];
   const proposalThread = reviewing && comments.find(candidate => candidate.id === reviewing.ref.discussion.discussionId);
-  const openCommentThread = ({ id, frameId, nodeId }: DesignCommentThread) => openThread(id, frameId, nodeId, null);
+  const viewPageOf = (frameId: string) => {
+    const ownerPage = work.roots.find(page => frameIdsUnder(work, page).includes(frameId));
+    if (ownerPage && ownerPage !== pageId) viewPage(ownerPage);
+  };
+  const openCommentThread = ({ id, frameId, nodeId }: DesignCommentThread) => {
+    viewPageOf(frameId);
+    openThread(id, frameId, nodeId, null);
+  };
+  const openListedThread = (threadId: string) => {
+    const found = comments.find((candidate) => candidate.id === threadId);
+    if (found) openCommentThread(found);
+  };
   const layersBody = (
     <LayersBody
       libraryPlacements={props.library?.placements}
       comments={comments}
       commentsTab={collaboration}
       onCreatePage={createPage}
-      onOpenThread={(threadId) => {
-        const found = comments.find((candidate) => candidate.id === threadId);
-        if (found) openCommentThread(found);
-      }}
+      onOpenThread={openListedThread}
       variant={chrome === 'touch' ? 'sheet' : 'rail'}
       work={work}
       pageId={pageId}
@@ -1831,7 +1840,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const quickBar = selectedId && !strokes.length && live;
     const canExport = Boolean(live && exportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
-      || props.checkout?.onOpenFile
+      || collaboration || props.checkout?.onOpenFile
       ? () => setSheet('more') : undefined;
     function askAboutSelection(frameId: string, nodeId: string) {
       const existing = comments.find(comment => !comment.resolved && comment.frameId === frameId && comment.nodeId === nodeId);
@@ -1931,6 +1940,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {keepImproving ? <button type="button" className="dce-btn ghost" onClick={keepImproving}>{say('plugin.design.workflows.panelImprove.title', 'Keep improving')}</button> : null}
           {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
           {editWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); editWithAgent(); }}>{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
+          {collaboration ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('comments')}>{say('plugins.design.ui.comments', 'Comments')}</button> : null}
           {duplicateButton('dce-btn ghost', () => setSheet(null))}
           {canExport ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('export')}>{say('plugins.design.ui.exportCode', 'Export / Code')}</button> : null}
           {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
@@ -1954,6 +1964,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         </DesignSheet> : null}
         {threadOpen ? <DesignSheet label={say('plugins.design.ui.commentThread', 'Comment thread')} title={openedThread ? say('plugins.design.ui.commentsOn', 'Comments on {place}', { place: threadLayer }) : say('plugins.design.ui.feedbackOn2', 'Feedback on {place}', { place: threadLayer })} detent="fit"
           onClose={() => setThread(null)}>{threadPopover}</DesignSheet> : null}
+        {sheet === 'comments' ? <DesignSheet label={say('plugins.design.ui.comments', 'Comments')} title={say('plugins.design.ui.comments', 'Comments')} detent="large" onClose={() => setSheet(null)}>
+          <DesignCommentsList threads={comments} onOpen={(threadId) => { setSheet(null); openListedThread(threadId); }} />
+        </DesignSheet> : null}
         {sheet === 'layers' ? <DesignSheet label={say('plugins.design.ui.layers', 'Layers')} detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
         {sheet === 'inspector' ? <DesignSheet label={say('plugins.design.ui.inspector', 'Inspector')} detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}
         {improveSheet}
@@ -3705,6 +3718,7 @@ type LayersBodyProps = {
 
 /** Pages over Layers (or Comments): one body, placed as a rail, a floating panel or a drawer. */
 function LayersBody(props: LayersBodyProps) {
+  const counted = useContext(DesignDiscussionDemand)?.counted ?? true;
   const { work } = props;
   // Find: `null` while closed; otherwise pages, frames and layers narrow to the names that contain it.
   const [query, setQuery] = useState<string | null>(null);
@@ -3776,7 +3790,7 @@ function LayersBody(props: LayersBodyProps) {
               className={props.tab === 'comments' ? 'on' : ''}
               onClick={() => props.onTab('comments')}
             >
-              {say('plugins.design.ui.comments', 'Comments')}{props.comments.length ? <em> {props.comments.filter((candidate) => !candidate.resolved).length}</em> : null}
+              {say('plugins.design.ui.comments', 'Comments')}{counted && props.comments.length ? <em> {props.comments.filter((candidate) => !candidate.resolved).length}</em> : null}
             </button>
           </div>
         ) : (

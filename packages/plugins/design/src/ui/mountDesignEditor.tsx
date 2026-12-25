@@ -449,6 +449,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   // Guest comments on all associated preview links of this Work: read when the comment list opens and after the owner acts on one.
   type LinkReview = Readonly<{ link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[]; discussionId?: string }>;
   let linkReview: readonly LinkReview[] = [];
+  let linkReviewRead = false;
   let linkReviewReading = false;
   let linkReviewInvalidated = false;
   const linkReviewWatches = new Map<string, { lifetime: AbortController; shareId: string }>();
@@ -490,6 +491,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ? { changeReaction } : {}),
       ...(cursors[discussionState] && !loadingPage ? { loadMore: loadMoreDiscussions } : {}),
       ...linkReviewDemand,
+      counted: !cursors.active && (!linkReviewDemand.openLinkReview || linkReviewRead),
       ...(previousLinkReviews ? { previousLinkReviews } : {}),
     };
   }
@@ -957,6 +959,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     void readLinkReview().then(({ previewArtifactIds, reviews, activeDiscussions, cloudFailure }) => {
       if (!root || input.signal.aborted) return;
       linkReview = reviews;
+      linkReviewRead = !cloudFailure;
       previousLinkReviewArtifactIds = previewArtifactIds;
       previousLinkReviewActiveIds = new Set(activeDiscussions.keys());
       watchLinkReviews(activeDiscussions);
@@ -2272,7 +2275,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         { signal: AbortSignal.any([options.signal, signal]) });
       if (!isRecord(result) || !Array.isArray(result.revisions)) throw new Error(say('plugins.design.ui.designVersionHistoryIsUnavailable', 'Design version history is unavailable.'));
       const versions = result.revisions.flatMap(row =>
-        isRecord(row) && typeof row.bodyVersion === 'number' && row.bodyVersion < current.bodyVersion ? [row.bodyVersion] : []);
+        isRecord(row) && typeof row.bodyVersion === 'number' && row.bodyVersion < current.bodyVersion
+          ? [{ version: row.bodyVersion, ...(typeof row.createdAt === 'number' ? { savedAt: row.createdAt } : {}) }] : []);
       return { current, versions };
     },
     async read(selected) {

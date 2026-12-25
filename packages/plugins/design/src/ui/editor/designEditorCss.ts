@@ -322,6 +322,8 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-thread.dce-history-popover{right:16px;top:16px;max-width:calc(100% - 32px);max-height:calc(100% - 32px);overflow:auto}
 .dce-history-popover>.dce-ib{position:absolute;z-index:1;top:6px;right:6px}
 .dce-history{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:12px;min-height:0;overflow:auto}
+.dce-history>.dce-btn{justify-content:space-between}
+.dce-history time{color:var(--dce-text2);font-size:var(--dce-meta-size);font-weight:var(--dce-regular);font-variant-numeric:tabular-nums}
 .dce-history-selection{display:flex;flex-direction:column;gap:8px}
 .dce-history-preview{position:absolute;inset:0;z-index:15;display:grid;align-content:center;background:var(--dce-canvas);text-align:center}
 .dce-history-preview>p{margin:0 12px 8px;color:var(--dce-text2)}

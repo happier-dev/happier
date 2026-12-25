@@ -2714,6 +2714,23 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
     } finally { await view.unmount(); }
   });
 
+  it('phone More opens the same comment list, and a row goes to its thread on its own page', async () => {
+    const work = createPricingWork();
+    const headline = Object.keys(work.frames.welcome!.layerTree.nodes)[0]!;
+    const editor = await mount({ work, chrome: 'touch', initialSelection: null, comments: [{ id: 'guest', frameId: 'welcome', nodeId: headline,
+      resolved: false, where: 'Welcome', parent: { kind: 'link-review', artifactId: 'preview-1', shareId: 'share-1', commentId: 'guest' },
+      messages: [{ id: 'guest', author: { name: 'Gil', initials: 'GI', color: '#446688' }, at: 'just now', text: 'Also in June?' }] }] });
+    const dialog = (label: string) => editor.container.querySelector<HTMLElement>(`[role=dialog][aria-label="${label}"]`);
+    try {
+      await act(async () => editor.button('More')!.click());
+      await act(async () => [...dialog('More')!.querySelectorAll('button')].find(button => button.textContent === 'Comments')!.click());
+      await act(async () => dialog('Comments')!.querySelector<HTMLButtonElement>('.dce-cm')!.click());
+      expect(dialog('Comments')).toBeNull();
+      expect(dialog('Comment thread')!.textContent).toContain('Also in June?');
+      expect(editor.container.querySelector<HTMLElement>('[data-dce-placement]')!.dataset.dcePlacement).toMatch(/^welcome:/u);
+    } finally { await editor.unmount(); }
+  });
+
   it('phone Ask chooses the active thread when a resolved thread precedes it on the same layer', async () => {
     const work = createPricingWork();
     const hero = name(work, 'Hero');

@@ -200,6 +200,8 @@ export const DesignDiscussionDemand = createContext<Readonly<{
     /** Names of the people in one Work Discussion by Account id, for who reacted. */
     readPeople?: (threadId: string) => Promise<ReadonlyMap<string, string>>;
     loadMore?: () => void;
+    /** Every open comment has been read, guests' included, so their number can be named. */
+    counted?: boolean;
     /** Read the guest comments on the Work's preview link; called when the comment list is shown. */
     openLinkReview?: () => void;
     /** Read-only review history from rotated/revoked preview links (`public-review-discussions`). */

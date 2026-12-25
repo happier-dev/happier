@@ -1439,6 +1439,8 @@ describe('hosted Design editor mounted observation', () => {
             onStatus: showStatus,
         }); });
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list']);
+        // More discussions and any guests' comments are still unread, so Comments names no number yet.
+        expect([...host.querySelectorAll('.dce-railhead [role=tab]')].map(tab => tab.textContent)).toEqual(['Layers', 'Comments']);
         const pin = host.querySelector<HTMLButtonElement>('.dce-pin');
         expect(pin, host.dataset.status).not.toBeNull();
         await act(async () => pin!.click());
@@ -1893,6 +1895,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Guest (unverified)');
         // Guests' comments follow the order of everybody's: the newest thread first.
         expect([...host.querySelectorAll('.dce-cms .dce-cm b')].map(name => name.textContent)).toEqual(['Another guest', 'Jules Roche']);
+        expect(host.querySelector('.dce-railhead [role=tab][aria-selected=true]')?.textContent).toBe('Comments 2');
         const chosenState = () => [...host.querySelectorAll('.dce-cms [aria-label="Discussion state"] button.on')].map(button => button.textContent);
         expect(chosenState()).toEqual(['Open']);
         const pin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')].find(button => button.getAttribute('aria-label')?.includes('Jules Roche'));
@@ -2509,7 +2512,7 @@ describe('hosted Studio parity', () => {
         let refuseRestore = chrome === 'studio';
         const executeAction = vi.fn(async (id: string) => {
             if (id === 'artifact.revisions.list') return { artifactId: 'work', retentionCount: 10,
-                revisions: [{ bodyVersion: 3, createdAt: 3, sizeBytes: 123 }, { bodyVersion: 1, createdAt: 1, sizeBytes: 100 }] };
+                revisions: [{ bodyVersion: 3, createdAt: 3, sizeBytes: 123 }, { bodyVersion: 1, createdAt: Date.UTC(2026, 11, 24, 12, 5), sizeBytes: 100 }] };
             if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: prior, header: { title: 'Original pricing' }, work };
             if (id === DESIGN_ACTION_IDS.restore) {
                 if (refuseRestore) throw new PluginError({
@@ -2553,7 +2556,10 @@ describe('hosted Studio parity', () => {
         }
         expect(executeAction).toHaveBeenCalledWith('artifact.revisions.list', { artifactId: 'work', projection: 'headers' }, expect.anything());
         const history = host.querySelector('[role=dialog][aria-label=History]')!;
-        await act(async () => button('Version 1', history).click());
+        const version1 = () => [...history.querySelectorAll('button')].find(item => item.textContent?.startsWith('Version 1'))!;
+        expect(version1().querySelector('time')?.dateTime).toBe('2026-12-24T12:05:00.000Z');
+        expect(version1().querySelector('time')?.textContent).toContain('Dec 24, 2026');
+        await act(async () => version1().click());
         expect(history.textContent).toContain('Original pricing');
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref, revision: prior }, expect.anything());
         const canvas = host.querySelector('[aria-label="Design canvas"]')!;
@@ -2563,7 +2569,7 @@ describe('hosted Studio parity', () => {
         await act(async () => button('Back to current', history).click());
         expect(retainedCanvas()).toBeNull();
         expect(host.querySelector('[data-dce-placement]')?.shadowRoot?.textContent).toContain('Start a Team');
-        await act(async () => button('Version 1', history).click());
+        await act(async () => version1().click());
         await act(async () => button('Restore version 1', history).click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore,
             { ref, expectedRevision: revision, bodyVersion: 1 }, expect.anything());
