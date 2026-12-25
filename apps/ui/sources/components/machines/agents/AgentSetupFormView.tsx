@@ -27,7 +27,7 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
 import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { canOpenConfiguredNativeSignIn, canPerformMachineAgentAction, canRecoverOutsideHappier, isMachineAgentInstalledBySetup, offersMachineAgentNativeSignIn, resolveAgentSetupPhase, resolveMachineAgentInstallFailure, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
+import { canOpenUnverifiedNativeSignIn, canPerformMachineAgentAction, canRecoverOutsideHappier, isMachineAgentInstalledBySetup, offersMachineAgentNativeSignIn, resolveAgentSetupPhase, resolveMachineAgentInstallFailure, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
 import { formatMachineAgentExecutionState, formatMachineAgentStatus } from './machineAgentCopy';
 
 /** Exact choices from the connected-account chooser, or the Agent's own login. */
@@ -319,7 +319,8 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
             if (installedHere) return <Steps agent={agent} signIn="running" testID={testID} />;
             return <SurfaceStateCard testID={`${testID}.checking`} size="line" kind="loading" title={t('machineAgents.checking')} />;
         case 'unknown':
-            if (canOpenConfiguredNativeSignIn(agent)) return <SignInChoices {...props} />;
+            // Happier can't read a person's own definition at all, so checking it again would never answer.
+            if (agent.definitionId !== undefined && canOpenUnverifiedNativeSignIn(agent)) return <SignInChoices {...props} />;
             return (
                 <>
                 {installedHere ? <Steps agent={agent} signIn="upcoming" testID={testID} /> : null}
@@ -330,6 +331,8 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
                     title={formatMachineAgentStatus(resolveMachineAgentStatus(agent, props.session))}
                     action={{ label: t('machineAgents.checkAgain'), onPress: handlers.onCheckAgain }}
                 />
+                {canOpenUnverifiedNativeSignIn(agent) && offersMachineAgentNativeSignIn(agent, props.canManage !== false)
+                    ? <SignInChoices {...props} /> : null}
                 </>
             );
     }

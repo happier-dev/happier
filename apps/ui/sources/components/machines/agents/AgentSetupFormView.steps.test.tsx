@@ -19,7 +19,7 @@ import {
 } from './AgentSetupFormView';
 import { MachineAgentCard } from './MachineAgentCard';
 import { MachineAgentRow } from './MachineAgentRow';
-import { resolveMachineAgentPickerPlacement, resolveMachineAgentRowAction } from './machineAgentPresentation';
+import { resolveAgentSetupPhase, resolveMachineAgentPickerPlacement, resolveMachineAgentRowAction } from './machineAgentPresentation';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -57,7 +57,7 @@ function pi(
   input: Readonly<{
     installed?: boolean;
     signIn?: 'unknown' | 'signedOut';
-    loginSupport?: 'login_terminal' | 'unsupported';
+    loginSupport?: 'login_terminal' | 'status_only' | 'unsupported';
     signInRequired?: boolean;
     job?: Job | null;
     checking?: boolean;
@@ -246,6 +246,35 @@ describe('agent setup steps', () => {
       expect(screen.getTextContent()).not.toContain(t('machineAgents.unknown'));
       await screen.pressByTestIdAsync('setup.unknown-action');
       expect(onCheckAgain).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
+  });
+
+  it('offers the sign-in of an installed Agent whose sign-in is unknown, without saying it is signed out', async () => {
+    const onOpenNativeSignIn = vi.fn();
+    const agent = pi({ installed: true, signIn: 'unknown' });
+    const screen = await renderScreen(<AgentSetupFormView testID="setup" agent={agent} machineName="devbox"
+      layout="full" handlers={{ ...HANDLERS, onOpenNativeSignIn }} />);
+    try {
+      expect(screen.getTextContent()).toContain(t('machineAgents.signInUnknown'));
+      expect(screen.getTextContent()).not.toContain(t('machineAgents.needsSignIn'));
+      await screen.pressByTestIdAsync('setup.openTerminal');
+      expect(onOpenNativeSignIn).toHaveBeenCalledOnce();
+      // It may well be signed in, so its closed row doesn't ask for it.
+      expect(resolveMachineAgentRowAction(agent)).toBeNull();
+      expect(resolveAgentSetupPhase(agent, { phase: 'waiting', terminalKey: 'login', authUrl: null, startedAtMs: 1, failure: null }))
+        .toBe('waitingForSignIn');
+    } finally { await screen.unmount(); }
+  });
+
+  it.each([
+    ['the Agent has no sign-in Happier can open', { loginSupport: 'status_only' }, true],
+    ['the person may not sign in on this computer', {}, false],
+  ] as const)('offers no sign-in button for an unknown sign-in when %s', async (_reason, input, canManage) => {
+    const screen = await renderScreen(<AgentSetupFormView testID="setup" agent={pi({ installed: true, signIn: 'unknown', ...input })}
+      machineName="devbox" layout="full" canManage={canManage} handlers={HANDLERS} />);
+    try {
+      expect(screen.findByTestId('setup.unknown-action')).not.toBeNull();
+      expect(screen.findByTestId('setup.openTerminal')).toBeNull();
     } finally { await screen.unmount(); }
   });
 

@@ -121,10 +121,10 @@ function isSignInOpen(session: MachineAgentSignInSession | null | undefined): bo
     return session?.phase === 'opening' || session?.phase === 'waiting';
 }
 
-/** A definition with an authored command can open its terminal before its credentials can be verified. */
-export function canOpenConfiguredNativeSignIn(agent: MachineAgent): boolean {
-    return agent.definitionId !== undefined && agent.installed && !agent.stale
-        && !agent.unavailableReason && agent.signIn.nativeLogin === 'terminal';
+/** An installed agent with its own sign-in command can open it while the Machine can't tell whether it is signed in. */
+export function canOpenUnverifiedNativeSignIn(agent: MachineAgent): boolean {
+    return agent.installed && !agent.stale && !agent.unavailableReason
+        && agent.signIn.nativeLogin === 'terminal' && agent.signIn.native?.status !== 'signedIn';
 }
 
 export function resolveAgentSetupPhase(agent: MachineAgent, session?: MachineAgentSignInSession | null): AgentSetupPhase {
@@ -147,7 +147,7 @@ export function resolveAgentSetupPhase(agent: MachineAgent, session?: MachineAge
         case 'checking':
             return 'checking';
         case 'unknown':
-            return canOpenConfiguredNativeSignIn(agent) && isSignInOpen(session) ? 'waitingForSignIn' : 'unknown';
+            return canOpenUnverifiedNativeSignIn(agent) && isSignInOpen(session) ? 'waitingForSignIn' : 'unknown';
     }
 }
 
@@ -178,7 +178,8 @@ export function resolveMachineAgentRowAction(
             return null;
         case 'unknown':
             if (agent.job?.readFailure) return { kind: 'retry' };
-            return canOpenConfiguredNativeSignIn(agent) ? { kind: 'signIn' } : null;
+            // A bundled agent may well be signed in: its open form offers the sign-in, its closed row doesn't ask for one.
+            return agent.definitionId !== undefined && canOpenUnverifiedNativeSignIn(agent) ? { kind: 'signIn' } : null;
     }
 }
 
