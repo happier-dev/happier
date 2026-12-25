@@ -341,7 +341,7 @@ describe('Memory daemon/indexer boundary', () => {
     const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
     const credentials: StoredCredentials = { token: 'fixture', encryption: null };
     const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
-      encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy', metadata: { machineId: 'machine_1', path: '/workspace' }, agentState: null });
+      metadata: { machineId: 'machine_1', path: '/workspace' }, agentState: null });
     const launchActivity = createSpawnRequestCoalescer();
     const launch = deferred();
     const configuration = (await import('@/configuration')).configuration;

@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, symlinkSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ExecutionRunScmDiffSummaryInputV1Schema, ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
-import { createActionExecutor, ExecutionRunSendRequestSchema } from '@happier-dev/protocol';
+import { createActionExecutor, ExecutionRunSendRequestSchema, ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { readExecutionRunProtocolV2Support } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
@@ -338,7 +338,7 @@ describe('ScmDiffSummaryProfile', () => {
   it('retains an authored account source through saved preparation and replacement', async () => {
     return runWithScmAccountScope('account', async () => {
       const modelSelection = { source: 'account_provider_connection' as const, agentTargetKey: 'agent:happier.agent.claude/claude',
-        providerConnectionId: 'account-provider', modelId: 'account-model' };
+        providerConnectionId: ProviderConnectionIdSchema.parse('account-provider'), modelId: 'account-model' };
       await exerciseSavedContinuation('replacement', ({ savedModelSelection, replacementGeneratorModelSelection }) => {
         expect(savedModelSelection).toEqual(modelSelection);
         expect(replacementGeneratorModelSelection).toEqual(modelSelection);

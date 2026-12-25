@@ -477,6 +477,7 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
               expect(terminalRequest.herdr.socketPath).toBe(api.socketPath);
             }
             const pending = routeSpawnModeAndWaitForWebhook({ ...params,
+              withholdsHostEnvironment: false,
               runnerAgentSessionBootstrapAuthorization: bootstrap.authorization,
               extraEnvForChildWithMessage: bootstrap.childEnv,
               terminalPresentation: selected,

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
@@ -147,7 +147,7 @@ describe('plugin Settings administration CLI', () => {
   });
 
   it('parses a non-secret compare-and-set mutation into the canonical Settings administration action', async () => {
-    const execute = vi.fn<ActionExecutor['execute']>(async () => ({
+    const execute = vi.fn<ReturnType<typeof createActionExecutor>['execute']>(async () => ({
       ok: true,
       result: {
         ok: true,
@@ -189,7 +189,7 @@ describe('plugin Settings administration CLI', () => {
   });
 
   it('preserves the shared deferred-approval result instead of treating it as invalid Settings output', async () => {
-    const execute = vi.fn<ActionExecutor['execute']>(async () => ({
+    const execute = vi.fn<ReturnType<typeof createActionExecutor>['execute']>(async () => ({
       ok: true,
       result: { kind: 'approval_request_created', artifactId: 'approval-settings-1' },
     }));
@@ -212,7 +212,7 @@ describe('plugin Settings administration CLI', () => {
   it('preserves canonical Action failure codes in the Settings JSON envelope', async () => {
     const details = { kind: 'settings_snapshot', scope: { kind: 'account' }, target: { kind: 'account' },
       revision: '8', values: { theme: 'dark' } };
-    const execute = vi.fn<ActionExecutor['execute']>(async () => ({
+    const execute = vi.fn<ReturnType<typeof createActionExecutor>['execute']>(async () => ({
       ok: false,
       errorCode: 'plugin_settings_revision_conflict',
       error: 'Plugin Settings changed before the update.',
@@ -239,7 +239,7 @@ describe('plugin Settings administration CLI', () => {
   });
 
   it('parses list, get, and reset through the same scope-selected action family', async () => {
-    const execute = vi.fn<ActionExecutor['execute']>(async (actionId) => ({
+    const execute = vi.fn<ReturnType<typeof createActionExecutor>['execute']>(async (actionId) => ({
       ok: true,
       result: { ok: true, kind: actionId, data: {} },
     }));
@@ -272,7 +272,7 @@ describe('plugin Settings administration CLI', () => {
   });
 
   it('rejects raw secret material and exits silently when its invocation is cancelled', async () => {
-    const execute = vi.fn<ActionExecutor['execute']>();
+    const execute = vi.fn<ReturnType<typeof createActionExecutor>['execute']>();
     const output = captureConsoleText();
     try {
       await handlePluginsCommand([
@@ -327,7 +327,7 @@ describe('plugin Settings administration CLI', () => {
 
   describe('compiled Action field semantics after target resolution', () => {
     it('parses ordinary Settings fields through the shared compiled field parser after resolving the exact daemon target', async () => {
-      const execute = vi.fn<ActionExecutor['execute']>(async () => ({
+      const execute = vi.fn<ReturnType<typeof createActionExecutor>['execute']>(async () => ({
         ok: true,
         result: {
           ok: true,
@@ -376,7 +376,7 @@ describe('plugin Settings administration CLI', () => {
     });
 
     it('parses secret bind fields through the same compiled parser without inventing a target', async () => {
-      const execute = vi.fn<ActionExecutor['execute']>(async () => ({
+      const execute = vi.fn<ReturnType<typeof createActionExecutor>['execute']>(async () => ({
         ok: true,
         result: {
           ok: true,
@@ -408,7 +408,7 @@ describe('plugin Settings administration CLI', () => {
     });
 
     it('rejects one Action field supplied by both a positional and its compiled flag', async () => {
-      const execute = vi.fn<ActionExecutor['execute']>();
+      const execute = vi.fn<ReturnType<typeof createActionExecutor>['execute']>();
       const output = captureConsoleText();
       try {
         await handlePluginsCommand([
@@ -430,7 +430,7 @@ describe('plugin Settings administration CLI', () => {
     });
 
     it('treats tokens after -- as literal positionals while target selection stays flag-owned', async () => {
-      const execute = vi.fn<ActionExecutor['execute']>(async () => ({
+      const execute = vi.fn<ReturnType<typeof createActionExecutor>['execute']>(async () => ({
         ok: true,
         result: {
           ok: true,
@@ -466,7 +466,7 @@ describe('plugin Settings administration CLI', () => {
     });
 
     it('validates mutation requirements through the canonical Action schema before authentication', async () => {
-      const execute = vi.fn<ActionExecutor['execute']>();
+      const execute = vi.fn<ReturnType<typeof createActionExecutor>['execute']>();
       const output = captureConsoleText();
       try {
         await handlePluginsCommand([

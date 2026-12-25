@@ -18,14 +18,10 @@ const credentials: Credentials = {
   },
 };
 
+type UnopenedRow = Extract<Parameters<typeof buildCliSessionRowModelOwner>[0], Readonly<{ credentials: unknown }>>;
+
 function buildCliSessionRowModel(
-  params: Omit<
-    Parameters<typeof buildCliSessionRowModelOwner>[0],
-    'accountEncryptionMode'
-  > & Partial<Pick<
-    Parameters<typeof buildCliSessionRowModelOwner>[0],
-    'accountEncryptionMode'
-  >>,
+  params: Omit<UnopenedRow, 'accountEncryptionMode'> & Partial<Pick<UnopenedRow, 'accountEncryptionMode'>>,
 ) {
   return buildCliSessionRowModelOwner({
     ...params,

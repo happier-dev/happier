@@ -127,13 +127,13 @@ describe('recoverStrandedTerminalControlServiceability', () => {
             raw.metadataVersion += 1;
             raw.ownerMetadata = request.target.ownerMetadata;
             raw.agentState = request.target.agentState.ciphertext;
-            raw.agentStateVersion += 1;
+            raw.agentStateVersion = raw.agentStateVersion! + 1;
             if (request.target.displayProjectionV1 === null) delete raw.displayProjectionV1;
             else if (request.target.displayProjectionV1 !== undefined) raw.displayProjectionV1 = request.target.displayProjectionV1;
           } else if (request.mode === 'owner') {
             raw.ownerMetadata = request.ownerMetadata;
             raw.agentState = request.agentState.ciphertext;
-            raw.agentStateVersion += 1;
+            raw.agentStateVersion = raw.agentStateVersion! + 1;
           } else throw new Error(`Unexpected retirement patch: ${request.mode}`);
           return { status: 200, data: { success: true, metadataLayoutVersion: 1,
             sharedMetadata: { version: raw.metadataVersion }, agentState: { version: raw.agentStateVersion } } };
@@ -212,11 +212,11 @@ describe('recoverStrandedTerminalControlServiceability', () => {
           raw.metadataVersion += 1;
           raw.ownerMetadata = request.target.ownerMetadata;
           raw.agentState = request.target.agentState.ciphertext;
-          raw.agentStateVersion += 1;
+          raw.agentStateVersion = raw.agentStateVersion! + 1;
         } else if (request.mode === 'owner') {
           raw.ownerMetadata = request.ownerMetadata;
           raw.agentState = request.agentState.ciphertext;
-          raw.agentStateVersion += 1;
+          raw.agentStateVersion = raw.agentStateVersion! + 1;
         } else throw new Error(`Unexpected retirement patch: ${request.mode}`);
         return { status: 200, data: { success: true, metadataLayoutVersion: 1,
           sharedMetadata: { version: raw.metadataVersion }, agentState: { version: raw.agentStateVersion } } };
@@ -407,7 +407,7 @@ describe('recoverStrandedTerminalControlServiceability', () => {
           raw.metadataVersion += 1;
           raw.ownerMetadata = request.target.ownerMetadata;
           raw.agentState = request.target.agentState.ciphertext;
-          raw.agentStateVersion += 1;
+          raw.agentStateVersion = raw.agentStateVersion! + 1;
           if (request.target.displayProjectionV1 === null) delete raw.displayProjectionV1;
           else if (request.target.displayProjectionV1 !== undefined) raw.displayProjectionV1 = request.target.displayProjectionV1;
         } else if (request.mode === 'owner') {

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentDomainIdInUseFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainFailureV1';
 import { createDeploymentEnvironmentOwnerDeployRefusalV1, deploymentDomainIdInUseV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
@@ -65,13 +65,13 @@ describe('finite host operation custody', () => {
     });
     const target = { serverId: 'home', machineId: 'guest' };
     const context = { surface, serverId: 'home', runtimeAccountId: 'requester' };
-    const created = {
-      ok: true as const, result: { type: 'success', disposition: 'created', sessionId: 'new-child',
+    const created: ActionExecuteResult = {
+      ok: true, result: { type: 'success', disposition: 'created', sessionId: 'new-child',
         executionTarget: target, organizationPlacement: { sectionId: null, tagIds: [] },
         initialInput: { status: 'notRequested' } },
     };
-    const refused = {
-      ok: false as const, errorCode: 'spawn_failed', error: 'spawn_failed',
+    const refused: ActionExecuteResult = {
+      ok: false, errorCode: 'spawn_failed', error: 'spawn_failed',
       failureCause: { phase: 'session.launch.authentication', errorClass: 'Error',
         errorCode: 'agent_signed_out', httpStatus: null },
     };
@@ -668,9 +668,9 @@ describe('finite host operation custody', () => {
       let accepted!: () => void;
       const acceptance = new Promise<void>(resolve => { accepted = resolve; });
       let effects = 0;
-      const terminal = outcome === 'succeeded'
-        ? { ok: true as const, result: { completed: true, receiptId: 'receipt' } }
-        : { ok: false as const, errorCode: 'deployment_image_unavailable', error: 'Deployment image is unavailable.',
+      const terminal: ActionExecuteResult = outcome === 'succeeded'
+        ? { ok: true, result: { completed: true, receiptId: 'receipt' } }
+        : { ok: false, errorCode: 'deployment_image_unavailable', error: 'Deployment image is unavailable.',
           ...(outcome === 'thrown' ? { failureCause: { phase: 'deployments.deploy', errorCode: 'deployment_image_unavailable',
             errorClass: 'Error', httpStatus: null } } : {}) };
       const execute: Parameters<typeof runtime.runActionOperation>[0]['execute'] = async context => {

@@ -89,7 +89,7 @@ it('preserves the sole Processes viewer sampling cadence across reply re-arms', 
             pending = view.watch({ ...request, since }, requester, cancellation.signal).then(reply => {
                 if (!reply.changed) return;
                 since = reply.answer.capturedAtMs;
-                readings.push(reply.answer.owners[0]?.members[0]?.memoryBytes);
+                readings.push(reply.answer.owners[0]?.members[0]?.memoryBytes ?? undefined);
                 settled = true;
             });
         };

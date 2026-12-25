@@ -247,7 +247,8 @@ describe('projectRuntimeTranscriptEvent', () => {
     } });
     await surfacePrimarySessionRuntimeIssue({ provider: 'codex', cause: 'session_error',
       sessionTurnId: 'provider-turn', occurredAt: 1, error: createProviderErrorV1('provider_endpoint_auth_required'),
-      publishRuntimeEvent: async event => { await project({ ...event, sequence: 1, emittedAtMs: 1, sessionId: 'provider-auth' }); },
+      publishRuntimeEvent: async event => { if (event.kind !== 'turn-failed') throw new Error('Expected the failed turn');
+        await project({ ...event, sequence: 1, emittedAtMs: 1, sessionId: 'provider-auth' }); },
     });
     expect(reducer(createReducer(), stored, null).messages).toEqual([expect.objectContaining({ kind: 'agent-text',
       text: expect.stringContaining('The Provider endpoint requires a credential.'),
@@ -267,7 +268,7 @@ describe('projectRuntimeTranscriptEvent', () => {
       },
     } });
     await project({ sessionId: 'named-failure', kind: 'input-rejected', inputIds: ['input-1'], emittedAtMs: 1,
-      diagnostic: { message: 'Prompt context could not be prepared.' } } as Parameters<typeof project>[0]);
+      diagnostic: { code: 'prompt_context_unavailable', severity: 'error', message: 'Prompt context could not be prepared.' } });
     expect(bodies).toContainEqual(expect.objectContaining({
       message: expect.stringMatching(/^Codex CLI input rejected: /) }));
   });

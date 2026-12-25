@@ -662,7 +662,7 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
       expect(settled).toEqual([]);
       if (outcome === 'persisted') persist({ ok: true });
       else if (outcome === 'dispose') publication();
-      else publication.observeRuntimeEvent({ ...stamp, kind: 'runtime-ended', sequence: 2 });
+      else publication.observeRuntimeEvent({ ...stamp, kind: 'runtime-ended', cause: 'processExited', retryable: false, sequence: 2 });
       await setImmediate();
       expect(settled).toEqual(outcome === 'persisted' ? ['resolved', 'resolved'] : ['refused', 'refused']);
       expect(harness.sessionState.writeHappierField).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import type { StoredCredentials } from '@/persistence';
 import { join } from 'node:path';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -307,7 +308,7 @@ describe('signed Project clean preparation', () => {
                 source: { ...source, sourceContext: source.sourceContext }, target: descriptor.routing },
               verifyMachineAdmissionCurrent: async () => true };
         // The TARGET is a separate installed daemon: it reads its own published rows first.
-        const readRows = (credentials: Parameters<typeof readProjectAccountRows>[0]['credentials']) => runWithServerHttpBaseUrl('https://bind-child-home.invalid',
+        const readRows = (credentials: StoredCredentials) => runWithServerHttpBaseUrl('https://bind-child-home.invalid',
           () => readProjectAccountRows({ credentials, serverId: current!.serverId, publication: 'installed' }));
         await readRows(targetCredentials);
         await current.settleProjects(targetInstallation.machineId);

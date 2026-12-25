@@ -129,7 +129,7 @@ describe('requester Account follow observation wakes', () => {
           rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] },
         captureLaunchCatalogRead: observer.captureLaunchCatalogRead });
       const prepare = async () => readAdmittedRoleOverrides({ bootstrap: { savedSecretOperationContext: operation,
-        isCurrent, attribution: { accountId, serverId: 'home', machineId: 'machine', installationId: 'installation' } }, isCurrent });
+        isCurrent, attribution: { accountId, serverId: 'home', machineId: 'machine', installationId: 'installation' } }, startRoles: undefined, isCurrent });
       const overrides = (workspaceWrites: 'allow' | 'deny') => ({ ok: true, result: { facts: { accountId,
         overrides: { status: 'ready', overrides: { builder: { workspaceWrites } } } } } });
       await expect(prepare()).resolves.toMatchObject(overrides('allow'));

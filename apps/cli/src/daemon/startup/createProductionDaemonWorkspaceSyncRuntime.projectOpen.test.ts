@@ -53,7 +53,7 @@ it('reports the guest command failure before accepting a managed folder', async 
   }, { serverId, serverHttpBaseUrl: serverUrl, machineId: controller.machineId, accountId: 'owner',
     readCredentials: async () => ({ token, encryption: null }),
     openManagedProjectWorkspace: async ({ lifetime }) => {
-      await ensureManagedGuestSessionHolder({ version: 'test', platform: { os: 'linux', arch: 'x86_64', home: '/home/happier-bootstrap' },
+      await ensureManagedGuestSessionHolder({ version: 'test', platform: { os: 'linux', arch: 'x64', home: '/home/happier-bootstrap' },
         signal: lifetime, io: {
           exec: async () => ({ status: 1, stdout: '', stderr: 'Authorization: Bearer fixture-private-token\nmkdir: Permission denied' }),
           putFile: async () => { throw new Error('A refused placement cannot upload'); },
@@ -256,6 +256,7 @@ it.each(['workspace', 'admitted Source', 'plain folder with external hosting'] a
     onTestFinished(() => sourceRead.mockRestore());
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'managed-project-copy',
       target: { kind: 'machine', machineId: controller.machineId }, input: request });
+    if (envelope.v !== 1 || !envelope.requestId) throw new Error('Expected the exact Project request identity');
     const authority = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-project-open',
       binding: { accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: serverId,
         accountEncryptionMode: 'plain', actionId: 'projects.open', ...controller, custodianAccountId: 'owner',

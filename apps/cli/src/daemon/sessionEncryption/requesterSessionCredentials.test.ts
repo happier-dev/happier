@@ -208,7 +208,6 @@ it.each(['alice', 'bob'])('keeps Workflow startup operation reads and recovery c
   const runId = 'admitted-workflow-run';
   const bindTransport = (withRequester = true) => createWorkflowRunMachineTransport({ runId, credentials,
     ...(withRequester ? { requesterWorkAttributionV1: attribution } : {}),
-    machineAdmissionBoundary: host.boundary,
     boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
       getObservedServerIdentityId: () => 'srv_workflow_home' },
     isCurrent: async () => true,
@@ -338,11 +337,12 @@ it.each([
   const beforePreparation = host.requests.length;
   // Direct receivers must not need Workflow's adapter to retain the receiving
   // Home when their already-admitted profile supplies its exact identity.
-  const prepare = ingress === 'workflow' ? prepareWorkflowSessionRequester : prepareRequesterSessionBootstrap;
-  const prepared = await prepare({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution: birth,
-    boundary: ingress === 'direct' ? { serverId: boundary.serverId,
-      serverHttpBaseUrl: boundary.serverHttpBaseUrl, happyHomeDir: boundary.happyHomeDir } : boundary,
-    machineAdmission: { actorAccountId: birth.accountId, custodianAccountId }, verifyMachineAdmissionCurrent: current });
+  const requester = { credentials, attribution: birth,
+    machineAdmission: { actorAccountId: birth.accountId, custodianAccountId }, verifyMachineAdmissionCurrent: current };
+  const prepared = ingress === 'workflow' ? await prepareWorkflowSessionRequester({ ...requester, boundary })
+    : await prepareRequesterSessionBootstrap({ ...requester, ownRequestEvidence: { kind: 'admitted' },
+      boundary: ingress === 'direct' ? { serverId: boundary.serverId,
+        serverHttpBaseUrl: boundary.serverHttpBaseUrl, happyHomeDir: boundary.happyHomeDir } : boundary });
   if (caller === 'missing-home') {
     expect(prepared).toBeNull();
     expect(host.requests).toHaveLength(beforePreparation);
@@ -2221,7 +2221,7 @@ describe('requester Session lifecycle custody', () => {
               readAdmittedFacts: async (demand: { kind: string }) => {
                 if (demand.kind !== 'role_overrides') throw new Error('requester_admitted_facts_unavailable');
                 // The daemon dispatch runs this producer under the Session Home URL.
-                const response = await runWithServerHttpBaseUrl(origin, () => readAdmittedRoleOverrides({ bootstrap, isCurrent: async () => true }));
+                const response = await runWithServerHttpBaseUrl(origin, () => readAdmittedRoleOverrides({ bootstrap, startRoles: undefined, isCurrent: async () => true }));
                 if (!response.ok || response.result.kind !== 'admitted_facts') throw new Error(response.ok ? 'unexpected' : response.error.code);
                 return response.result.facts;
               },

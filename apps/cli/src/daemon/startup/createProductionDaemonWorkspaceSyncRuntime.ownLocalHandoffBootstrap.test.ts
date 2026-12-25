@@ -185,6 +185,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
         observedContexts.push(context);
         throw Object.assign(new Error('stop_after_context_check'), { code: 'workspace_sync_prepare_failed' });
       }),
+      prepareBetween: vi.fn(async () => { throw new Error('Unexpected preparation between two Machines'); }),
       finalize: vi.fn(async () => { throw new Error('Prepare must succeed before finalize'); }),
       commit: vi.fn(async () => { throw new Error('Prepare must succeed before commit'); }),
       abort: vi.fn(async () => undefined),

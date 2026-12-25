@@ -61,7 +61,9 @@ describe('BL229 Machines CLI Daemon Wave 2 Perf & Count Contracts', () => {
             verifyMachineAdmission: async (input) => {
               verifyCalled += 1;
               await verifyMachineRpcAdmissionCurrent({
-                token: 'token-1',
+                daemonToken: 'token-1',
+                privateKey: nacl.sign.keyPair().secretKey,
+                serverHttpBaseUrl: 'https://home.example',
                 context: input.context,
                 method: input.method,
                 signal: input.signal,

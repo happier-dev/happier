@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { expect, it, vi } from 'vitest';
 import { buildMentionRefForKindV1, MENTION_KIND_V1, HappierStructuredInputV1Schema, StrictJsonValueSchema } from '@happier-dev/protocol';
 import { SessionSkillCatalogListResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import type { AgentSessionControlContext, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionControlContext, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeNativeRuntime } from '../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
 import { createSdkExecFixture, createPluginContextFixture, createTerminalHostFixture, createEventsFixture } from '../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
@@ -106,7 +106,7 @@ it('delivers two native user-only skills from Claude catalog through identity re
   const sessionContext = { services: controlContext.services,
     session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
   } as unknown as AgentSessionRuntimeContext;
-  let session: Awaited<ReturnType<typeof sessions.open>> | undefined;
+  let session: AgentSessionRuntime | undefined;
   try {
     for (const name of ['first', 'second']) {
       await mkdir(join(config, 'skills', name), { recursive: true });
@@ -154,7 +154,7 @@ it('delivers two native user-only skills from Claude catalog through identity re
       input: { text: 'Use $first', structuredInput: { v: 1, skillMentions: [{ name: 'first' }] } },
     })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'claude_skill_source_unavailable' } });
     expect(exec.written.filter(item => item !== null && typeof item === 'object' && Reflect.get(item, 'type') === 'user')).toHaveLength(1);
-    if (!('refreshSkills' in session) || !session.refreshSkills) throw new Error('Expected refreshable Session Skills');
+    if (!session.refreshSkills) throw new Error('Expected refreshable Session Skills');
     const refreshed = session.refreshSkills({ skills: { ...skills,
       items: [{ ...skills.items[0]!, skillId: 'replacement-skill' }] } });
     let reloadId: unknown;

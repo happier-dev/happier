@@ -430,7 +430,7 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
       await expect(h.set({}, guest)).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
       expect(h.counts().writes).toBe(0);
       const executor = createActionExecutor({ machineAdminAccessAction: ({ input }) => {
-        if (input.comparison === 'initial') throw new Error('Initial admin access belongs to Machine setup');
+        if (!('comparison' in input) || input.comparison === 'initial') throw new Error('Initial admin access belongs to Machine setup');
         return h.set({ ...input, comparison: input.comparison }, operation);
       } });
       const execution = await executor.execute(actionId, { machineId: 'machine', expectedMetadataVersion: 1,

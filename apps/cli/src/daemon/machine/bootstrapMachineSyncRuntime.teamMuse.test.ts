@@ -1,3 +1,4 @@
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -58,7 +59,7 @@ it('reads custodian Muse models for a Team member without impersonating requeste
       v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': { source: 'connected', profileId: 'custodian-muse' } },
     } } });
     if (!nativeAvailable) return { ok: false, error: { code: 'native_unavailable', message: 'Unavailable' } };
-    const { models } = await createMuseCatalog({ request: async () => ({ models: [
+    const { models } = await createMuseCatalog({ request: async (): Promise<JsonValue> => ({ models: [
       { providerId: 'other', modelId: 'foreign-model' },
       { providerId: 'meta', modelId: 'muse-spark-1.3-contributor', displayLabel: 'Muse Spark' },
     ] }) }).refresh();
@@ -118,7 +119,7 @@ it('reads custodian Muse models for a Team member without impersonating requeste
     };
     const resource: TeamCredentialResourceSummaryV1 = {
       id: 'shared-muse', teamId: 'team', custodianAccountId: 'owner-a', sourceOwnerDisplayName: null,
-      displayName: 'Shared Muse', enabled: true, revision: 0, deliveryPolicy: { preferredAllowedModes: ['brokered'] },
+      displayName: { content: { t: 'plain', v: 'Shared Muse' }, recipientEnvelope: null }, enabled: true, revision: 0, deliveryPolicy: { preferredAllowedModes: ['brokered'] },
       sessionUsePolicy: 'personal_allowed', source: request.source,
       sourcePresentation: { kind: 'connected_service', service: target.account.service }, directExportSupport: 'unsupported',
       activeUsageLimitCount: 0, requestPolicy: null, brokerPlacement: { kind: 'machine', machineId },

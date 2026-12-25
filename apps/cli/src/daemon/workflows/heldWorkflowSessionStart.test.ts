@@ -281,7 +281,7 @@ async function serveWaitingRule(f: Awaited<ReturnType<typeof createFixture>>, st
       { kind: 'admitted', automationId: 'automation', triggerId: 'before', runId: checkRunId }] }) };
     throw new Error(`Unexpected request ${path}`);
   });
-  vi.spyOn(accountChanges, 'observeAccountChanges').mockReturnValue({ ready: Promise.resolve(), dispose: async () => {} });
+  vi.spyOn(accountChanges, 'observeAccountChanges').mockReturnValue({ dispose: async () => {} });
   const store = (credentials: StoredCredentials) => createCliApprovalsArtifactStore({ credentials, serverIdentityId: homeId,
     serverHttpBaseUrl: 'http://home.test', getAccountEncryptionMode: async () => 'e2ee' });
   return { artifacts, store,  guest: store({ token: f.guest.token, encryption: { type: 'legacy', secret: secrets.guest } }) };

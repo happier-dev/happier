@@ -681,7 +681,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         durableMutationDeliveryInitiallyActive: false,
         transport: { serverId: 'waiter-home', serverUrl: origin,
           createSessionSocketTransport: () => ({ socket: asSessionSocket(socket), transport: createSocketTransportAdapter(socket) }),
-          createAccountUpdatesSocket: () => asSessionSocket(createApiSessionSocketStub()),
+          createAccountUpdatesSocket: () => createApiSessionSocketStub(),
         },
       });
       const sessionContractReady = new Promise<void>(resolve => session!.once('session-sync-server-contract', resolve));
