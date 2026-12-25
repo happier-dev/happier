@@ -784,7 +784,7 @@ export function createWebRtcConnection(input: Readonly<{
           throw new Error('voice_webrtc_control_label_invalid');
         }
         if (!input.createPeerConnection && typeof RTCPeerConnection !== 'function') {
-          throw new Error('voice_webrtc_unavailable');
+          throw connectionError('voice_webrtc_unavailable');
         }
         const nextPeer = input.createPeerConnection?.() ?? new RTCPeerConnection();
         peer = nextPeer;

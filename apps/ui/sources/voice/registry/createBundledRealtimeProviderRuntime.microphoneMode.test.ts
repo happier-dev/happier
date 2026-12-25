@@ -1,4 +1,7 @@
 import { describe, expect, it, vi, type MockInstance } from 'vitest';
+import { createElement } from 'react';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { t } from '@/text';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
 import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWebRtcHarness';
@@ -8,9 +11,10 @@ import { storage } from '@/sync/domains/state/storage';
 import { writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { createBuiltinVoiceAdapterAssembly } from '@/dev/testkit/harness/builtinVoiceAdapters';
 import { getVoiceAdapterRegistry, registerVoiceAdapters } from '@/voice/session/voiceAdapterRegistry';
-import { resetVoiceSessionRuntimeStateForTests } from '@/voice/session/voiceSessionStore';
+import { resetVoiceSessionRuntimeStateForTests, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { createVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleController';
 import { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
+import { VOICE_SETTINGS_PROVIDER_FOCUS_TARGET } from '@/voice/settings/voiceSettingsRouteFocus';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
@@ -28,6 +32,7 @@ import { getExternalVoiceProviderRegistration } from './externalVoiceProviderReg
 import { createWebSocketPcmMedia as createNativeWebSocketPcmMedia } from '@/voice/runtime/connection/WebSocketPcmMedia.native';
 
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 const vendor = vi.hoisted(() => ({ platform: 'web' as 'web' | 'ios', startSession: vi.fn(), setAudioModeAsync: vi.fn(async (_mode: unknown) => {}), requestRecordingPermissionsAsync: vi.fn(async () => ({ granted: true, canAskAgain: true })) }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { get OS() { return vendor.platform; } } }));
 // Native discovery is process-owned and may run during the first static import.
@@ -50,6 +55,8 @@ await loadSyncSingletonForTests();
 
 type MicrophoneMode = 'host_webrtc' | 'host_pcm' | 'provider_managed';
 
+const voiceServerFeatures = { features: { voice: { enabled: true } }, capabilities: {} };
+
 /** Authored external provider: only its SDK mute/connection boundary is controlled. */
 async function createRuntimeForMode(
   mode: MicrophoneMode,
@@ -62,7 +69,7 @@ async function createRuntimeForMode(
   vendor.platform = platform;
   vendor.setAudioModeAsync.mockClear();
   vendor.requestRecordingPermissionsAsync.mockClear();
-  const environment = await createOpenAiVoiceRuntimeEnvironment();
+  const environment = await createOpenAiVoiceRuntimeEnvironment({ serverFeatures: voiceServerFeatures });
   const browser = installVoiceWebRtcBrowserBoundary({ onCreatePeer(peer) {
     peer.setRemoteDescription.mockImplementation(async () => {
       peer.channel.open();
@@ -147,7 +154,52 @@ async function createRuntimeForMode(
   };
 }
 
+async function expectPlatformUnavailable(lifecycle: ReturnType<typeof createVoiceSessionLifecycleController>) {
+  const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+  const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+  const { router } = await import('expo-router');
+  const { resolveHref } = await import('expo-router/build/link/href');
+  vi.mocked(router.push).mockClear();
+  vi.stubGlobal('RTCPeerConnection', undefined);
+  await lifecycle.toggle(null).catch(error => {
+    expect(error).toMatchObject({ code: 'voice_webrtc_unavailable' });
+  });
+  setVoiceSessionSnapshot(lifecycle.getSnapshot());
+  function Dock() {
+    const model = useVoiceSurfaceModel({ variant: 'sidebar', sessionId: null });
+    return model ? createElement(VoiceGlance, { model, presentation: 'popover' }) : null;
+  }
+  const dock = await renderScreen(createElement(Dock));
+  try {
+    expect(dock.getTextContent()).toContain(t('voice.readiness.platform_unsupported'));
+    expect(dock.getTextContent()).toContain(t('voicePresence.recovery.setUp'));
+    expect(lifecycle.getSnapshot().errorMessage).toBe('voice_webrtc_unavailable');
+    await dock.pressByTestIdAsync('voice-glance-transport-recover');
+    await vi.waitFor(() => {
+      expect(router.push).toHaveBeenCalledWith(resolveHref(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET));
+    });
+  } finally {
+    await dock.unmount();
+  }
+}
+
 describe('public provider microphone mode', () => {
+  it('explains unavailable WebRTC for host capture and opens the service chooser', async () => {
+    const runtime = await createRuntimeForMode('host_webrtc');
+    const previousLifecycle = getVoiceSessionLifecycleController();
+    const lifecycle = createVoiceSessionLifecycleController();
+    setVoiceSessionLifecycleController(lifecycle);
+    lifecycle.setConfiguredProviderId(runtime.adapter.id);
+    try {
+      await expectPlatformUnavailable(lifecycle);
+    } finally {
+      await lifecycle.dispose();
+      setVoiceSessionLifecycleController(previousLifecycle);
+      await resetVoiceSessionRuntimeStateForTests();
+      await runtime.dispose();
+    }
+  });
+
   it('uses the admitted PCM mode for mic and connection when the same leaf defaults to WebRTC', async () => {
     const pcm = await createRuntimeForMode('host_webrtc', { preparedMode: 'host_pcm' });
     try {
@@ -205,6 +257,7 @@ async function withGeneratedElevenLabs(
     adapter: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>['adapters'][number];
     assembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>;
     getUserMedia: MockInstance<MediaDevices['getUserMedia']>;
+    allocateCapture: ReturnType<typeof installVoiceWebRtcBrowserBoundary>['allocateCapture'];
   }>) => Promise<void>,
   platform: 'web' | 'ios' = 'web',
 ): Promise<void> {
@@ -220,7 +273,7 @@ async function withGeneratedElevenLabs(
   vendor.platform = platform;
   const browser = installVoiceWebRtcBrowserBoundary();
   const getUserMedia = vi.spyOn(navigator.mediaDevices, 'getUserMedia').mockRejectedValue(new Error('Host must not acquire the provider microphone'));
-  const environment = await createOpenAiVoiceRuntimeEnvironment();
+  const environment = await createOpenAiVoiceRuntimeEnvironment({ serverFeatures: voiceServerFeatures });
   const agentId = 'mode-byo-agent';
   const apiKey = 'mode-byo-api-key';
   await environment.configureVoice({
@@ -282,7 +335,7 @@ async function withGeneratedElevenLabs(
   setVoiceSessionLifecycleController(lifecycle);
   lifecycle.setConfiguredProviderId(entry.providerId);
   try {
-    await run({ lifecycle, adapter, assembly, getUserMedia });
+    await run({ lifecycle, adapter, assembly, getUserMedia, allocateCapture: browser.allocateCapture });
   } finally {
     await lifecycle.dispose();
     setVoiceSessionLifecycleController(previousLifecycle);
@@ -315,6 +368,15 @@ function createVendorConversation(id = 'mode-conversation') {
 }
 
 describe('generated ElevenLabs provider microphone authority', () => {
+  it('explains unavailable WebRTC from the provider SDK and opens the service chooser', async () => {
+    const { Conversation } = await vi.importActual<typeof import('@elevenlabs/client/web')>('@elevenlabs/client/web');
+    vendor.startSession.mockReset().mockImplementation(config => Conversation.startSession(config));
+    await withGeneratedElevenLabs(async ({ lifecycle, getUserMedia, allocateCapture }) => {
+      getUserMedia.mockImplementation(async () => allocateCapture().stream);
+      await expectPlatformUnavailable(lifecycle);
+    });
+  });
+
   it('reports a fallible native release while the real coordinator retains cleanup and the SDK is already closed', async () => {
     const conversation = createVendorConversation();
     vendor.startSession.mockReset().mockResolvedValue(conversation);

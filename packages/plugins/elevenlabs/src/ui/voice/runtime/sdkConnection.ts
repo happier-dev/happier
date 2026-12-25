@@ -250,6 +250,11 @@ export function createElevenLabsSdkConnection(input: Readonly<{
         try {
           sessionId = await handle.startSession(input.startConfig);
         } catch (error) {
+          // The pinned SDK reports unsupported WebRTC with an untyped startup error.
+          if (error instanceof Error && error.message.endsWith('browser extensions are disabling webRTC.')) {
+            const code = 'voice_webrtc_unavailable';
+            throw Object.assign(new Error(code, { cause: error }), { code });
+          }
           const details = readRecord(error);
           const nativeErrorCode = readNumericNativeCode(details.closeCode);
           const unavailable = isUnavailableAgentError(nativeErrorCode, details.closeReason);
