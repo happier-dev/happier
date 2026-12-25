@@ -19,6 +19,7 @@ import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import { readDaemonTerminalPtyConfig } from '@/terminal/pty/config';
 import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
+import { registerExecutionRunActionRpcHandlers } from './executionRuns/actionRpcRegistration';
 import { registerActionSpecRpcHandlers, unwrapActionResultForRpc } from './registerActionSpecRpcHandlers';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
@@ -109,6 +110,27 @@ describe('registered finite Action Machine admission', () => {
       expect(network).toHaveBeenCalledTimes(2);
       expect(runtime.workerAdmission.dependencies()).toEqual([]);
     } finally { network.mockRestore(); terminalSessions.dispose(); }
+  });
+
+  it('takes the Home\'s word for a Session\'s owner only on that Session\'s own host, never on the daemon signed in as the computer\'s owner', async () => {
+    const start = { sessionId: 'guest-session', intent: 'delegate', instructions: 'Look at the change.', permissionMode: 'read_only',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } };
+    // What the Home forwards for `happier session run start`: a person's unsigned call.
+    const ingress = { signal: new AbortController().signal, callerAuthority: 'present_user',
+      authorization: { kind: 'session.write', sessionId: 'guest-session', authority: 'sessionOwner' },
+      machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
+        role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true } as unknown as RpcHandlerContext;
+    const startOn = async (hostSessionId: string | null) => {
+      const handlers = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
+      let reached = false;
+      registerExecutionRunActionRpcHandlers({ registerHandler: (method: string, handler: never) => { handlers.set(method, handler); } } as never, {
+        defaultSessionId: hostSessionId, machineId: 'machine', serverId: 'home', runtimeAccountId: hostSessionId ? 'guest' : 'owner',
+        executor: { execute: async () => { reached = true; return { ok: false, errorCode: 'test_host_reached', error: 'test_host_reached' }; } } });
+      return { answer: await handlers.get('execution.run.start')!(start, ingress), reached };
+    };
+    expect(await startOn('guest-session')).toMatchObject({ reached: true });
+    expect(await startOn(null)).toMatchObject({ reached: false, answer: { errorCode: 'target_unavailable' } });
+    expect(await startOn('another-session')).toMatchObject({ reached: false, answer: { errorCode: 'target_unavailable' } });
   });
 
   it('refuses a guest\'s unsigned managed Machine calls before the owner\'s sign-in is used on any of the owner\'s Machines', async () => {

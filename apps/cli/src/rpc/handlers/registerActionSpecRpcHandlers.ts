@@ -88,6 +88,8 @@ type ActionSpecRpcHandlerParams<TActionId extends ActionId> = Readonly<{
     /** Authority stamped by the host-owned RPC ingress; never inferred from surface. */
     /** Exact current daemon Machine, for request wrappers without a Machine admission and for `defaultMachineTarget`. */
     targetMachineId?: string;
+    /** The Session whose host registers these handlers; that host is signed in as the Session's owner. */
+    hostSessionId?: string;
     /** Machine-scoped handlers must not let an input Session selector choose a different ingress. */
     defaultMachineTarget?: true;
     observeExecution?: import('@/daemon/actionOperations/createHostActionOperationRuntime').HostActionOperationRuntime['observeExecution'];
@@ -382,10 +384,12 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                 && !await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseCustodianAccountForMachineRequest(context)
                 && !(typedActionId !== 'session.spawn_new' && context.callerInputAuthorization?.requesterAccountExecutor
                     && await context.callerInputAuthorization.requesterAccountProjection?.isCurrent())
-                // The Session's owner starts a Run in their own Session, whose host is signed in as
-                // that owner. The Home's word for it is the whole proof: a command isn't signed.
+                // The Session's owner starts a Run in their own Session, whose host is signed in as that owner.
+                // The Home's word for it is the whole proof there: a command isn't signed. The daemon is signed
+                // in as the computer's owner, so it never counts for the daemon.
                 && !(typedActionId === 'execution.run.start' && context.authorization?.kind === 'session.write'
-                    && context.authorization.authority === 'sessionOwner')
+                    && context.authorization.authority === 'sessionOwner'
+                    && params.hostSessionId !== undefined && context.authorization.sessionId === params.hostSessionId)
                 // A protected runner keeps its signed requester's verified root instead of
                 // that Account's credentials. The Run start reconciles it with the admission.
                 && !(typedActionId === 'execution.run.start' && (await import('@/daemon/agentIsolation/verifiedExternalActionRequester'))

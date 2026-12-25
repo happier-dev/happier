@@ -45,6 +45,7 @@ export function registerExecutionRunActionRpcHandlers(rpc: RpcHandlerRegistrar, 
     },
   };
   registerActionSpecRpcHandlers({ rpcHandlerManager: rpc, actionExecutor,
+    ...(params.defaultSessionId ? { hostSessionId: params.defaultSessionId } : {}),
     mapRequestForMethod: ({ method, input }) => {
       if (!isSignedSideQuestionSessionRpc(method)) return { accepted: true, input, actionRequestId: undefined };
       const request = readRecord(input);
