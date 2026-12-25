@@ -99,8 +99,8 @@ export async function readTriageReviewPublicationThreadsV1<Failure>(
   claim: Pick<ReviewCommentClaimPublicationDispatchResponseV1, 'entries'>,
   entryIndexes: readonly number[],
   readMarkers: () => Promise<Readonly<{ match: ReturnType<typeof indexReviewCommentPublicationMarkersV1>; failure?: undefined }>
-    | Readonly<{ failure: Failure }>>,
-): Promise<Readonly<{ threads: ReadonlyMap<number, string>; failure?: undefined }> | Readonly<{ failure: Failure }>> {
+    | Readonly<{ failure: NonNullable<Failure> }>>,
+): Promise<Readonly<{ threads: ReadonlyMap<number, string>; failure?: undefined }> | Readonly<{ failure: NonNullable<Failure> }>> {
   const threads = new Map<number, string>();
   const answers = entryIndexes.flatMap((index) => {
     const answered = claim.entries[index]?.replyToCorrelationId;
