@@ -81,7 +81,7 @@ it('preserves requester custody across unavailable observations and recovers saf
   const purposes = emptyConnectedAccountCatalogRecordV1('purposes');
   const home = fastify();
   home.get('/*', async (request, reply) => {
-    const path = request.url;
+    const path = request.url.split('?')[0]!;
     if (path.endsWith('/profile')) {
       profileReads++;
       const status = profileStatus;
