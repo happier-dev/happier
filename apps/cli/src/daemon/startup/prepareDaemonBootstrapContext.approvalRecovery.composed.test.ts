@@ -181,14 +181,15 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
         expect(bootstrap.machineId).toBe(ownMachineId);
         expect(preparedHomeCredentials).toEqual([bootstrap.credentials]);
         expect(approvalStates.get(own)).toBe('executing');
+        // Settling approvals afterwards asks the saved sign-in again before each write.
+        expect(startupFileOpens.mock.calls.filter(([path]) => path === configuration.privateKeyFile),
+          'Home preparation and daemon identity share one read of the stored credential').toHaveLength(1);
         releaseRecovery();
         await bootstrap.approvalRecovery;
       } finally {
         releaseRecovery();
         await bootstrapPromise.catch(() => undefined);
       }
-      expect(startupFileOpens.mock.calls.filter(([path]) => path === configuration.privateKeyFile),
-        'Home preparation and daemon identity share one read of the stored credential').toHaveLength(1);
       expect(startupFileReads.mock.calls.filter(([path]) => path === configuration.daemonStateFile),
         'The startup lock owner must not re-read its own startup state').toHaveLength(0);
       const states = (selection: URLSearchParams) => selection.get('approvalStates');

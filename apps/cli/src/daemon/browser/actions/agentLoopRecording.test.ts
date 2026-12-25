@@ -55,6 +55,7 @@ function semanticSnapshotAdapter(): BrowserAutomationAdapter {
   return {
     adapterKind: 'chromiumSidecar',
     supportedOperations: new Set(['snapshot', 'semanticSnapshot', 'navigate']),
+    getNavigationGeneration: () => 1,
     execute: vi.fn(async () => ({
       status: 'succeeded' as const,
       fidelity: 'cdp' as const,

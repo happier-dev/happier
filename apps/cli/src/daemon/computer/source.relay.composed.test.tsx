@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/protocol';
 import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 
+import { withComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
 import { native } from './driver/nativeComputerBoundary.testkit';
 import { createComputerCaptureSource } from './source';
 import { createMachineLiveStreamRelayTerminator } from '../peer/mediation/stream/relay';
@@ -61,6 +62,10 @@ const images = [
 const desktopFrame = (data: string) => ({ content: [{ type: 'image', mimeType: 'image/png', data }],
   structuredContent: { display: 'primary', capture_id: 'desktop-capture', screenshot_width: 1, screenshot_height: 1,
     screen_width: 1, screen_height: 1, scale_factor: 1 } });
+
+/** The frame says which part of the desktop it shows, so a click on it lands there. */
+const frameUri = (data: string) => `data:image/jpeg;base64,${Buffer.from(withComputerPngNativeGeometry(Buffer.from(data, 'base64'),
+  { kind: 'display', bounds: { x: 0, y: 0, width: 1, height: 1 }, scaleFactor: 1 })).toString('base64')}`;
 
 describe.skipIf(process.platform !== 'linux')('Computer capture through the server relay and viewer', () => {
   it('renders a second changed native frame after the viewer acknowledges the first', async () => {
@@ -157,14 +162,14 @@ describe.skipIf(process.platform !== 'linux')('Computer capture through the serv
         tree: screen.tree.toJSON() }).toMatchObject({
         received: expect.arrayContaining(['frame']), sourceErrors: [],
       });
-      expect(screen.findHostByTestId('computer-player-frame')?.props.source).toEqual({ uri: `data:image/jpeg;base64,${images[0]}` });
+      expect(screen.findHostByTestId('computer-player-frame')?.props.source).toEqual({ uri: frameUri(images[0]) });
       await act(async () => {
         second.resolve(desktopFrame(images[1]));
         await flushHookEffects({ cycles: 2, turns: 2 });
       });
       await flushDelivery();
       await flushDelivery();
-      expect(screen.findHostByTestId('computer-player-frame')?.props.source).toEqual({ uri: `data:image/jpeg;base64,${images[1]}` });
+      expect(screen.findHostByTestId('computer-player-frame')?.props.source).toEqual({ uri: frameUri(images[1]) });
       expect(received.filter(envelope => envelope.message.kind === 'frame' && envelope.message.frame.payloadKind === 'image_keyframe')).toHaveLength(2);
       expect(transportErrors).toEqual([]);
       expect(sourceSocket.emit.mock.calls).toEqual([]);

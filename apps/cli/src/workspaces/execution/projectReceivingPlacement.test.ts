@@ -5,7 +5,7 @@ import { assertProjectReceivingPlacement } from './projectReceivingPlacement';
 const poolId = '12345678-1234-4234-8234-123456789abc';
 
 describe('assertProjectReceivingPlacement', () => {
-  it('uses recipient-projected Pool wire data only for structural membership admission', async () => {
+  it('admits a connected member of the opened Pool', async () => {
     await expect(assertProjectReceivingPlacement({
       choice: { kind: 'workers', destination: { kind: 'pool', poolId, selection: 'automatic' } },
       sourceMachineId: 'source-machine',
@@ -15,8 +15,8 @@ describe('assertProjectReceivingPlacement', () => {
         result: {
           pool: {
             id: poolId,
-            name: { kind: 'available', label: { content: { t: 'plain', v: 'Private builders' }, recipientEnvelope: null } },
-            description: { kind: 'unavailable' },
+            name: 'Builders',
+            description: null,
             revision: 1,
             createdAt: 1,
             updatedAt: 1,

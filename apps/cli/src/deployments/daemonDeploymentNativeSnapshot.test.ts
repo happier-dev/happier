@@ -1,5 +1,4 @@
 import axios, { AxiosHeaders } from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -7,12 +6,16 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1,
     sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
+import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import type { StoredCredentials } from '@/persistence';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler } from '@/api/rpc/types';
 import { resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createNativeCredentialComposerFixture } from '@/machines/managed/nativeCredentialComposer.testkit';
@@ -26,23 +29,26 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function opaqueSnapshotRead(machine: ReturnType<typeof ManagedMachineV1Schema.parse>, mode: 'plain' | 'e2ee',
-    accountId: string, accountKey: Uint8Array) {
+async function opaqueSnapshotRead(machine: ReturnType<typeof ManagedMachineV1Schema.parse>, mode: 'plain' | 'e2ee',
+    accountId: string, requester?: Readonly<{ credentials: StoredCredentials; secret: Uint8Array }>) {
     const { launch, resource, observation: _observation, reviewedFacts: _reviewedFacts, ...structural } = machine;
     if (!resource || !launch) throw new Error('snapshot_fixture_requires_resource');
     const presetId = 'snapshot-preset';
     const randomBytes = (length: number) => new Uint8Array(length).fill(41);
     const content = { v: 1 as const, name: launch.name, launch };
-    const stored = mode === 'plain'
-        ? sealManagedMachinePresetContentV1({ presetId, mode, content })
-        : sealManagedMachinePresetContentV1({ presetId, mode, content, recipientCensus: [
+    if (mode === 'e2ee' && !requester) throw new Error('snapshot_fixture_requires_requester');
+    const sealedFor = mode === 'plain' ? undefined : requester;
+    const stored = !sealedFor
+        ? sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content })
+        : await sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content, homeId: machine.homeId, recipientCensus: [
             SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
                 account: { kind: 'account', accountId, firstName: 'Requester', lastName: null, username: accountId, avatarUrl: null },
-                readiness: { status: 'available', contentPublicKey: encodeBase64(nacl.box.keyPair.fromSecretKey(accountKey).publicKey, 'base64'),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(nacl.box.keyPair.fromSecretKey(accountKey).publicKey) },
+                readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+                ...await createArtifactOwnerRecipientFixture({ homeId: machine.homeId, accountId, accountSecret: sealedFor.secret }),
                 envelopeStatus: 'missing',
             }),
-        ], randomBytes });
+        ], actor: { accountId, readXWingPublicKey: () =>
+            deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(sealedFor.secret)) }, randomBytes });
     const reviewedFacts = {
         launch,
         ...(machine.controller ? { controller: machine.controller } : {}),
@@ -52,11 +58,12 @@ function opaqueSnapshotRead(machine: ReturnType<typeof ManagedMachineV1Schema.pa
         retention: machine.retention, wakeOnAcceptedMessage: machine.wakeOnAcceptedMessage,
         preset: { id: presetId, revision: 1, name: launch.name },
     };
-    const snapshot = mode === 'plain'
-        ? replaceManagedMachinePresetLaunchNameV1({ presetId, mode, content: stored.content, launchName: launch.name,
-            reviewedFacts, nativeResult: { kind: 'bound', resource } })
-        : replaceManagedMachinePresetLaunchNameV1({ presetId, mode, content: stored.content, recipients: stored.recipients,
-            accountId, accountKey, launchName: launch.name, reviewedFacts, nativeResult: { kind: 'bound', resource }, randomBytes });
+    const dataKey = !sealedFor ? null : await openResourceDataKeyEnvelope({ credentials: sealedFor.credentials, purpose: 'machine-preset',
+        dataEncryptionKey: stored.recipients[0]!.envelope.encryptedDataKey });
+    const replacement = { presetId, content: stored.content, launchName: launch.name, reviewedFacts,
+        nativeResult: { kind: 'bound' as const, resource } };
+    const snapshot = dataKey === null ? replaceManagedMachinePresetLaunchNameV1({ ...replacement, mode: 'plain' })
+        : replaceManagedMachinePresetLaunchNameV1({ ...replacement, mode: 'e2ee', dataKey, randomBytes });
     if (!snapshot) throw new Error('snapshot_fixture_seal_failed');
     return {
         machine: { ...structural, preset: { id: presetId, revision: 1, contentEncryptionMode: mode } },
@@ -89,7 +96,7 @@ describe('installed restore snapshot child', () => {
                 : stage === 'native' ? new PluginError({ code: 'native_failed', details: { nativeCause, token: 'PRIVATE_SNAPSHOT_TOKEN' }, failureCause })
                 : new ManagedMachineControllerError('native_failed', undefined, { kind: 'managedNative', nativeCause }, failureCause);
             const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200,
-                data: opaqueSnapshotRead(machine, 'plain', machine.custodianAccountId, new Uint8Array(32)) });
+                data: await opaqueSnapshotRead(machine, 'plain', machine.custodianAccountId) });
             const context = { surface: 'cli' as const, operationAcceptance: {
                 actionId: 'deployments.backups.restore' as const, operationId: job.actionOperationId, accept() {} } };
             const adapter = createDaemonDeploymentNativeSnapshot({ serverHttpBaseUrl: 'http://home',
@@ -130,14 +137,18 @@ describe('installed restore snapshot child', () => {
             const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'snapshot', actionId: 'deployments.backups.restore',
                 ...machine.controller, actionOperationId: 'restore-operation', input, offer,
                 label: 'Before restore', reason: 'Database restore' });
+            // Keys never reach another person's computer, so an encrypted Account opens its machine on its own.
             const fixture = await createDeploymentChildRequesterHarness({ encryptionMode, job,
+                ...(encryptionMode === 'e2ee' ? { requesterOwnsReceiver: true as const } : {}),
                 receivingIdentity: { ...machine.controller, homeIdentityId: machine.homeId } });
-            const opaque = opaqueSnapshotRead(machine, encryptionMode, fixture.root.binding.accountId, fixture.machineKey);
+            const opaque = await opaqueSnapshotRead(machine, encryptionMode, fixture.root.binding.accountId,
+                { credentials: fixture.bob, secret: fixture.secret });
             expect(opaque.machine.custodianAccountId).not.toBe(fixture.root.binding.accountId);
+            const currentness = await createAccountSealCurrentnessFixture(fixture.bob, machine.homeId);
             vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
                 if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: fixture.root.binding.accountId } };
                 if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: fixture.settingsContent, version: 1 } };
-                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: fixture.currentness };
+                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
                 throw new Error('Unexpected snapshot requester read');
             });
             let managedReads = 0;

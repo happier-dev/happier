@@ -53,7 +53,8 @@ it.each(['deployments.environments.update', 'deployments.bindings.set'] as const
             }),
             async dispatchReceipt() { throw new Error('Scope preparation cannot dispatch a receipt'); },
         });
-        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...storage });
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...storage,
+            actionAutomations: createEmptyActionAutomationPort() });
         const input = { serverId: environment.serverId, environmentId: environment.id, expectedRevision: environment.revision,
             contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
             contentBodyVersion: environment.contentBodyVersion,

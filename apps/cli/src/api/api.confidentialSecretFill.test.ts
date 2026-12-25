@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
@@ -13,15 +14,11 @@ import { createMachineLiveStreamCaptureRegistry } from '@/daemon/peer/mediation/
 
 // The authenticated Home HTTP boundary supplies current mode. API, materializer,
 // Browser route/service and shared input-control logic remain real.
-vi.mock('axios', () => ({ default: {
-  // The real credential decorator reads Axios defaults before invoking the HTTP boundary.
-  defaults: {},
-  get: async () => ({ status: 200, data: { mode: 'plain', version: 1,
-    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }),
-  isAxiosError: () => false,
-}, isAxiosError: () => false }));
-
-afterEach(resetActiveAccountSettingsSnapshotForTests);
+beforeEach(() => {
+  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', version: 1,
+    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
+});
+afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
 describe('ApiClient confidential target preparation', () => {
   it('does not route deferred native fill to a registered computer handler', async () => {
