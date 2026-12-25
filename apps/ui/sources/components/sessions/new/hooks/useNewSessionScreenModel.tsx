@@ -2547,7 +2547,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         cwd: selectedPath,
         includeConfiguredDefaultModel: executionTarget?.kind === 'machine' && directoryKind === 'path'
             && !checkoutCreationDraft && !managedMachineSelection && !managedPlacementPreset && !managedWake
-            && !projectFilesSource && !ownIsolation.launchPreparable
+            && !ownIsolation.launchPreparable
             && selectedMachine?.isShared !== true && !selectedMachine?.managedMachineRef
             && !hostSpawnExecutor && !creationProfile && !modelIsManagedDefault && modelMode === 'default'
             && !modelSelectionForAuthoring && !resumeSessionId.trim() && !selectedProfileId,
@@ -5043,7 +5043,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         preflightModels,
         preflightModelsTargetKey,
         preflightSessionModes,
-        unavailableConfiguredDefaultModel,
         promptStore,
         getSessionName: sessionNameStore.getPrompt,
         setSessionPrompt,
@@ -5415,6 +5414,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // or by nothing, never by a status label (owner 2026-12-15).
     const crewFolderNotice = crewHomeFolderNotice({ crew: previewCrew, path: directoryKind === 'path' ? selectedPath : '',
         homeDir: displayedMachineHomeDir, picked: authoredDirectoryIntent !== null });
+    // The start may still work, so this is said before Send and never holds it up.
+    const configuredModelMissing = poolMaySupplyLaunchRoute ? undefined : unavailableConfiguredDefaultModel?.modelId;
     const homeCloudConsentNotice = (() => {
         if (connectionStatus || !activeCloudConsentRefusal) return null;
         return (
@@ -5443,6 +5444,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (!connectionStatus && !launchStatus.line && crewFolderNotice) return { text: crewFolderNotice, wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('session.composerBanners.promptLink.chooseFolder'), onPress: () => requestComposerPicker('folder') } };
+        if (!connectionStatus && !launchStatus.line && configuredModelMissing) return {
+            text: t('newSession.modelMissingFromCatalogMessage', { model: configuredModelMissing }), wrapText: true, isPulsing: false,
+            color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
+            action: { label: t('session.providerBinding.chooseModelAction'), onPress: () => requestComposerPicker('model') } };
         if (connectionStatus?.recovery === 'machine' || !launchStatus.line || (connectionStatus && !agentLaunchRefusal && !startFailureLine)) return connectionStatus;
         return launchStatus.line.kind === 'blocked'
             ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
@@ -5451,7 +5456,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [agentLaunchRefusal, startFailureLine, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus, crewFolderNotice,
+    }, [agentLaunchRefusal, startFailureLine, cloudAccountMissing, cloudAccountPickerKey, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,
         launchStatus.line, openCloudAccountPicker, requestComposerPicker, theme, translateCloud]);
     const crewLeadName = previewCrew?.lead?.label ?? (startRole ? roleDisplayName(startRole) : undefined);
     const showHomeCloudPlainBadge = cloudUsesHome && homeCloudConsentNotice === null;

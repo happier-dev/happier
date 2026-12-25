@@ -236,6 +236,9 @@ describe('failure line anatomy', () => {
         modelNotFound: failureRow({ code: 'provider_model_not_found', source: 'agent_session_error',
             failureCause: { code: 'provider_model_not_found', phase: 'turn', failureReason: 'unclassified_provider_error',
                 providerErrorCode: 'model_not_found' } }),
+        namedModel: failureRow({ code: 'provider_model_not_found', source: 'agent_session_error',
+            failureCause: { code: 'provider_model_not_found', phase: 'turn', failureReason: 'plan',
+                providerErrorCode: 'model_not_found', providerErrorMessage: "The connected account cannot use model 'example-1'." } }),
         modelTransition: failureRow({ code: 'session_model_transition_apply_failed', source: 'agent_session_error',
             sanitizedPreview: 'native_model_restart_required' }),
         teamRefusal: failureRow({ code: 'team_credential', source: 'team_credential',
@@ -250,6 +253,10 @@ describe('failure line anatomy', () => {
                 providerErrorCode: -32603, providerErrorMessage: 'stage=exec errno=EACCES' } }),
         unexplained: failureRow({ code: 'agent_session_error', source: 'agent_session_error', sanitizedPreview: 'exit 1' }),
     };
+
+    it('names the refused model when the Agent said which one it was', () => {
+        expect(rows.namedModel).toContain("'example-1'");
+    });
 
     it.each(Object.entries(rows))('%s reads as one line ending as a sentence', (_name, text) => {
         expect(text).toBeTruthy();

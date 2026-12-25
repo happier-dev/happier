@@ -2932,47 +2932,6 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         }
     });
 
-    it.each([
-        { reportedPath: '/tmp', confirm: false, warning: true, admitted: false },
-        { reportedPath: '/tmp', confirm: true, warning: true, admitted: true },
-        { reportedPath: '/different-checkout', confirm: false, warning: false, admitted: true },
-    ])('warns before a fresh Default launch only for its current folder with configured model evidence $reportedPath, continue $confirm', async ({ reportedPath, confirm, warning, admitted }) => {
-        const { Modal } = await import('@/modal');
-        const answer = createDeferred<boolean>();
-        vi.mocked(Modal.confirm).mockReturnValue(answer.promise);
-        const beginLaunch = vi.fn();
-        const promptStore = createNewSessionPromptStore('Keep this draft');
-        const hook = await mount(await readCurrentProjection(), {
-            unavailableConfiguredDefaultModel: { cwd: reportedPath, modelId: 'configured-model' },
-            onLaunchUserAttemptIdChange: beginLaunch,
-            promptStore,
-        });
-        let pending: void | Promise<void> = undefined;
-        try {
-            await act(async () => { pending = hook.getCurrent().handleCreateSession(); });
-            if (warning) {
-                await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledWith(expect.any(String),
-                    expect.stringContaining('configured-model'), expect.any(Object)));
-                expect(beginLaunch).not.toHaveBeenCalled();
-                expect(spawnRequests).toEqual([]);
-                await act(async () => { answer.resolve(confirm); });
-            }
-            if (admitted) await vi.waitFor(() => expect(beginLaunch).toHaveBeenCalledWith(expect.any(String)));
-            else {
-                await vi.waitFor(() => expect(hook.params.setIsCreating).toHaveBeenLastCalledWith(false));
-                expect(beginLaunch).not.toHaveBeenCalled();
-                expect(spawnRequests).toEqual([]);
-                expect(promptStore.getPrompt()).toBe('Keep this draft');
-            }
-            expect(Modal.confirm).toHaveBeenCalledTimes(warning ? 1 : 0);
-        } finally {
-            answer.resolve(false);
-            spawnResult.resolve({ type: 'error', code: 'machine_offline', retryable: true });
-            await act(async () => { await pending; });
-            await hook.unmount();
-        }
-    });
-
     it('fails closed without emitting a spawn payload when the current projection cannot qualify the target', async () => {
         const hook = await mount(null);
         await act(async () => { await Promise.resolve(hook.getCurrent().handleCreateSession()); });

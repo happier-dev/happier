@@ -217,6 +217,7 @@ describe('New Session selected credential launch gate', () => {
             } } };
             if (method === 'capabilities.invoke' && payload?.method === 'probeModels') return { ok: true, result: {
                 source: 'dynamic', availableModels: [{ id: 'gpt-6-luna', name: 'GPT 6 Luna' }], supportsFreeform: false,
+                ...(source === 'native' ? { configuredDefaultModel: { cwd: '/repo', modelId: 'configured-model' } } : {}),
                 runtimeDescriptorV1Accepted: true,
             } };
             if (method === 'capabilities.invoke' && payload?.method === 'probeConfigOptions') return { ok: true, result: {
@@ -310,6 +311,12 @@ describe('New Session selected credential launch gate', () => {
             expect(secretMaterialReads - materialReadsBeforeComposer).toBe(0);
             const model = hook.getCurrent();
             if (model.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
+            if (source === 'native') {
+                // The model of the person's own CLI settings isn't in the list: said before Send, without holding it up.
+                expect(model.wizardProps.footer.connectionStatus?.text).toContain('configured-model');
+                expect(model.wizardProps.footer.connectionStatus?.action?.label).toBe(t('session.providerBinding.chooseModelAction'));
+                expect(model.wizardProps.footer.canCreate).toBe(true);
+            } else expect(model.wizardProps.footer.connectionStatus?.text ?? '').not.toContain('configured-model');
             const selection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId } };
             await act(async () => {
                 model.wizardProps.agent.setModelSelection?.(selection);
@@ -2867,12 +2874,14 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 expect(renders - before).toBeLessThan(30);
             }
             await vi.waitFor(() => expect(screen.findAllByType(NewSessionEngineOptionDetail)).toHaveLength(1));
-            vi.useFakeTimers();
-            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
-            if (phase === 'late') expect(readNewSessionDraftFromRepository(fixture)?.backendTarget).toMatchObject(bundledTarget);
+            // The save was armed in real time, so it is awaited there.
+            if (phase === 'late') await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(readNewSessionDraftFromRepository(fixture)?.backendTarget).toMatchObject(bundledTarget);
+            }, { timeout: 5_000 });
             if (phase === 'late') expect(readNewSessionDraftFromRepository(fixture)?.backendNewSessionOptionStateByTargetKey)
                 .toMatchObject({ [pluginKey]: { reasoningEffort: 'low' } });
-        } finally { vi.useRealTimers(); await hook.unmount(); }
+        } finally { await hook.unmount(); }
     });
 
     it.each(['deferred', 'missed'] as const)('updates the rendered Agent picker after a %s Machine answer and browses Codex', async (outcome) => {

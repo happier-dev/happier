@@ -392,6 +392,10 @@ describe('createCodexAppServerTurnFailure', () => {
         groupId: 'happier',
       },
     });
+    // The failure row names the model with these words.
+    expect(failure).toMatchObject({ details: { failureCause: {
+      providerErrorMessage: expect.stringContaining("'gpt-6.1-sol'"),
+    } } });
     expect(
       readCodexAppServerTurnFailureDiagnostic(failure).providerErrorCode,
     ).toBe('model_not_found');

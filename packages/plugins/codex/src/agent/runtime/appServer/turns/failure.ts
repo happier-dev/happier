@@ -807,6 +807,7 @@ export function createCodexAppServerTurnFailure(
     !authContext.groupId;
   const sanitizedClassification =
     sanitizeCodexAppServerRuntimeAuthClassification(runtimeAuthClassification);
+  const refusedModelId = readCodexAppServerRefusedModelId({ runtimeAuthClassification });
   const applicationRejection = readJsonRpcApplicationRejection(params.value);
   const providerErrorCode =
     upstreamDiagnosticCode ??
@@ -886,11 +887,7 @@ export function createCodexAppServerTurnFailure(
       isWorkspaceRoutingUnauthorized:
         isCodexWorkspaceRoutingUnauthorizedFailure(params.value),
       isRejectedStartModelEntitlement:
-        params.providerStartRejected !== undefined &&
-        sanitizedClassification?.kind === 'plan' &&
-        sanitizedClassification.limitCategory === 'plan_invalid' &&
-        sanitizedClassification.quotaScope === 'model' &&
-        typeof sanitizedClassification.providerLimitId === 'string',
+        params.providerStartRejected !== undefined && refusedModelId !== null,
       ...(providerErrorCode === undefined ? {} : { providerErrorCode }),
       ...(payload?.httpStatus === undefined
         ? {}
@@ -910,12 +907,13 @@ export function createCodexAppServerTurnFailure(
       agentId: 'codex',
       source: readCodexAppServerRuntimeIssueSource(failure),
       ...startupDetails,
-      failureCause: projectCodexAppServerFailureCause({
+      failureCause: { ...projectCodexAppServerFailureCause({
         ...readCodexAppServerFailureCause(failure),
         ...retainedCause,
         ...(payload?.requestId ? { requestId: payload.requestId } : {}),
         ...(preparationCause ? { preparationCause } : {}),
       }, applicationRejection, startupDetails, vendorMessage, structuredTurnResponse),
+        ...(refusedModelId ? { providerErrorMessage: `The connected account cannot use model '${refusedModelId}'.` } : {}) },
       ...(providerError ? { providerError } : {}),
     },
   });

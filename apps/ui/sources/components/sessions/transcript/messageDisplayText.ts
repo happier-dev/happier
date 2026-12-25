@@ -98,13 +98,15 @@ export function prepareTranscriptMessageBody(
     const runtimeFailure = runtimeIssue?.code === EXECUTION_RUN_TOOL_REFUSED
         ? presentExecutionRunFailure({ code: runtimeIssue.code, refusedTool: message.meta?.runtimeRefusedToolV1 })?.message ?? null
         : presentedIssue?.recoveryAction === 'choose_model'
-        ? formatSessionFailureLine([presentedIssue.summary])
+        ? formatSessionFailureLine([presentedIssue.summary],
+            // Which model it was, in the Agent's own words.
+            runtimeIssue?.code === 'provider_model_not_found' ? runtimeIssue.failureCause?.providerErrorMessage : null)
         : usageLimitIssue
         // Worded like the usage card's cause; the card owns the recovery action.
         ? formatSessionFailureLine([usageLimitIssue.summary, usageLimitIssue.reset])
         : presentedIssue?.transcriptSummary
         ? formatSessionFailureLine([presentedIssue.transcriptSummary])
-        : runtimeIssue?.code === 'provider_model_not_found' || readAgentStartupFailureCode(runtimeIssue?.code) !== null
+        : readAgentStartupFailureCode(runtimeIssue?.code) !== null
         ? formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage)
         // A refused model change reads as its status; the Agent's own words wait in the row's Details.
         : readSessionModelTransitionFailureStatus(runtimeIssue?.code) !== null

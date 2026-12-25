@@ -45,11 +45,6 @@ import { getPromptLibraryCatalogValue } from '@/sync/store/settings/promptLibrar
 import { readCurrentPromptLibraryCatalogValue } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 import { resolveEffectiveWindowsRemoteSessionLaunchMode } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchMode';
 import { getAgentCore, isBundledAgentId, type AgentId } from '@/agents/catalog/catalog';
-import { readMachineAgentIsolationPolicyV1, resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
-import { selectMachineIsolationWorkChoiceV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
-import { readSyncedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
-import { resolveAbsolutePath } from '@/utils/path/pathUtils';
-import type { UnavailableConfiguredDefaultModel } from '@/sync/ops/modelDiscovery';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { buildLastUsedBackendTargetSettings } from '@/agents/backendCatalog/buildLastUsedBackendTargetSettings';
 import { buildSpawnEnvironmentVariablesFromUiState, buildSpawnSessionExtrasFromUiState, getAgentResumeExperimentsFromSettings, getNewSessionPreflightIssues } from '@/agents/catalog/catalog';
@@ -541,7 +536,6 @@ export function useCreateNewSession(params: Readonly<{
     preflightModels?: PreflightModelList | null;
     preflightModelsTargetKey?: string | null;
     preflightSessionModes?: PreflightSessionModeList | null;
-    unavailableConfiguredDefaultModel?: UnavailableConfiguredDefaultModel | null;
     presentConnectedAccountPoolFailure?: NewSessionConnectedServicesResult['presentConnectedAccountPoolFailure'];
     /** Services whose account the person picked; `agentNewSessionOptions` also carries their defaults. */
     authoredConnectedServices?: ConnectedServiceBindingsV2 | null;
@@ -2013,51 +2007,6 @@ export function useCreateNewSession(params: Readonly<{
                     targetServerId: resolvedTargetServerId,
                 },
             }) : undefined;
-            const unavailableModel = current.unavailableConfiguredDefaultModel;
-            const liveModel = latestParamsRef.current.unavailableConfiguredDefaultModel;
-            const placement = current.authoringDraft?.sessionPlacement;
-            // The inventory probe ran in the daemon's selected folder and process identity.
-            const isolation = unavailableModel ? readSyncedMachineIsolationPolicy(current.selectedMachine ?? null) : null;
-            const sessionIsolation = isolation?.status === 'ready'
-                ? selectMachineIsolationWorkChoiceV1(isolation.policy, { workKind: 'sessions' }) : null;
-            const agentIsolation = unavailableModel ? readMachineAgentIsolationPolicyV1(current.selectedMachine?.metadata) : null;
-            const agentExecutionPlacement = agentIsolation?.status === 'ready'
-                ? resolveMachineAgentExecutionPlacementV1({
-                    policy: agentIsolation.policy, platform: current.selectedMachine?.metadata?.platform ?? '',
-                }) : null;
-            const usesSelectedFolder = !placement || (placement.kind === 'machine'
-                && placement.target.machineId === selectedMachineId
-                && areServerProfileIdentifiersEquivalent(placement.target.serverId, resolvedTargetServerId)
-                && !placement.projectFiles && !placement.projectFilesSource && !placement.configuredSandbox);
-            if (!current.poolLaunchSelection?.suppliesLaunchRoute && unavailableModel
-                && liveModel?.cwd === unavailableModel.cwd && liveModel.modelId === unavailableModel.modelId
-                && current.modelMode === 'default' && !current.authoringDraft?.modelSelection
-                && !current.resumeSessionId.trim() && !current.sourceContext && !current.continuationSourceSessionId
-                && !opts?.startFreshUnderNewAccount
-                && !launchUserAttemptIdForCurrentIntentRef.current && !launchAttemptRef.current
-                && !current.authoringDraft?.automation?.enabled && !current.authoringDraft?.initialSessionFacts?.bot && !insertsPromptTemplate
-                && !hostSpawnExecutorRef.current && !launchesWithoutFolder && !current.checkoutCreationDraft
-                && !current.selectedMachine?.isShared && !current.selectedMachine?.managedMachineRef
-                && !sessionCreationReview && usesSelectedFolder
-                && sessionIsolation?.status === 'selected' && sessionIsolation.choice.kind === 'directly'
-                && agentExecutionPlacement === 'daemon'
-                && !current.authoringDraft?.isolationOverride && !current.selectedProfileId && !agentInstallConsent
-                && !current.managedDefaultsUnavailable
-                && Object.keys(environmentVariables ?? {}).length === 0
-                && unavailableModel.cwd === resolveAbsolutePath(effectiveSelectedPath, current.selectedMachine?.metadata?.homeDir)) {
-                const accepted = await launchDialogs.confirm(
-                    t('newSession.modelMissingFromCatalogTitle'),
-                    t('newSession.modelMissingFromCatalogMessage', { model: unavailableModel.modelId }),
-                    { confirmText: t('common.continue'), cancelText: t('common.back') },
-                );
-                if (!accepted || !isLaunchScopeStillActive() || sourceDraftCancellation.signal.aborted
-                    || inventoryLifetime?.isCurrent() === false
-                    || readLaunchIntent(latestParamsRef.current) !== submittedIntent.signature) {
-                    reportAfterCreatedSettlement({ status: 'rejected' });
-                    current.setIsCreating(false);
-                    return;
-                }
-            }
             await prepareSubmittedInstructions();
             if (!isLaunchScopeStillActive()) {
                 settleStalePreparation();
