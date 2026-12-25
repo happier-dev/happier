@@ -79,9 +79,10 @@ export async function writeGenerated({ log = () => {}, groups = generators.lengt
     const started = Date.now();
     const name = nameOf(generator);
     const run = typeof generator.run === 'function' ? generator.run() : generator.run;
-    const child = spawn(process.execPath, ['--conditions=happier-source', '--max-old-space-size=8192',
+    const child = spawn(process.execPath, ['--conditions=happier-source',
       '--import', resolve(root, 'packages/cli-common/registerSourceRuntime.mjs'), ...run],
-    { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...generator.env } });
+    // Through the environment, because a writer's own child processes need the memory too.
+    { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=8192', ...generator.env } });
     let output = '';
     for (const stream of [child.stderr, child.stdout]) stream.setEncoding('utf8').on('data', text => { output += text; });
     child.on('error', error => { output += error; });
