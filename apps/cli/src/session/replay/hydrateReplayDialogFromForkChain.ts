@@ -21,7 +21,7 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import type { HappierReplayDialogItem } from './types';
 import { fetchEncryptedTranscriptMessagesPage } from './fetchEncryptedTranscriptMessages';
 import { decryptTranscriptReplaySlice } from './decryptTranscriptReplaySlice';
-import { fetchForkTranscriptSegments } from './fetchForkTranscriptSegments';
+import { fetchForkTranscriptSegments, type OpenedReplaySession } from './fetchForkTranscriptSegments';
 
 export const DEFAULT_REPLAY_FORK_CHAIN_MAX_DEPTH = 10;
 
@@ -192,6 +192,8 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   /** A fork's history lease, for Sessions in the chain written before a recovery-key replacement. */
   history?: ResourceDataKeyHistory;
   resolveAuthorizationHeaders?: Parameters<typeof fetchEncryptedTranscriptMessagesPage>[0]['resolveAuthorizationHeaders'];
+  /** Set where only this one Session's key is at hand. Then no Account material is read and no other Session. */
+  opened?: OpenedReplaySession;
   startingSessionId: string;
   sourceKind?: string;
   /** Transcript page size. The server caps a single request at 500 rows. */
@@ -319,18 +321,26 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
       ? rows
       : rows.filter((row) => typeof row.seq === 'number' && row.seq > afterSeqExclusive);
 
-  const currentnessAuthorizationHeaders = params.resolveAuthorizationHeaders?.({
-    method: 'GET', path: '/v1/account/encryption/currentness',
-  });
-  if (params.resolveAuthorizationHeaders && !currentnessAuthorizationHeaders) {
-    throw createExternalActionHeaderRefusalError();
-  }
-  const accountEncryptionCurrentness = await readAccountEncryptionCurrentnessForRead({
-    credentials: params.credentials, token: params.credentials.token,
-    ...(currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
-  });
-  const { segments, chainTerminatedNaturally, acquisitionError } = await fetchForkTranscriptSegments({
-    credentials: params.credentials, accountEncryptionMode: accountEncryptionCurrentness.mode,
+  const { opened } = params;
+  const readAccountEncryptionMode = async () => {
+    const currentnessAuthorizationHeaders = params.resolveAuthorizationHeaders?.({
+      method: 'GET', path: '/v1/account/encryption/currentness',
+    });
+    if (params.resolveAuthorizationHeaders && !currentnessAuthorizationHeaders) {
+      throw createExternalActionHeaderRefusalError();
+    }
+    return (await readAccountEncryptionCurrentnessForRead({
+      credentials: params.credentials, token: params.credentials.token,
+      ...(currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
+    })).mode;
+  };
+  const accountEncryptionMode = opened ? opened.crypto.mode : await readAccountEncryptionMode();
+  const { segments, chainTerminatedNaturally, acquisitionError } = opened ? {
+    segments: [{ sessionId: params.startingSessionId, rawSession: opened.rawSession, metadata: opened.metadata, crypto: opened.crypto,
+      ...(params.upToSeqInclusive === undefined ? {} : { upToSeqInclusive: params.upToSeqInclusive }) }],
+    chainTerminatedNaturally: !opened.beganAsFork, acquisitionError: undefined,
+  } : await fetchForkTranscriptSegments({
+    credentials: params.credentials, accountEncryptionMode,
     startingSessionId: String(params.startingSessionId ?? ''), upToSeqInclusive: params.upToSeqInclusive,
     afterSeqExclusive, maxDepth,
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -394,7 +404,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
 
   const startingMetadata = startingSegment.metadata
     ?? (await openSessionForRead({ credentials: params.credentials, rawSession: startingSegment.rawSession,
-      accountEncryptionMode: accountEncryptionCurrentness.mode, ...(params.history ? { history: params.history } : {}) })).metadata;
+      accountEncryptionMode, ...(params.history ? { history: params.history } : {}) })).metadata;
   const sourceTitleText = readSessionTitleText(startingMetadata);
 
   // Resolved BEFORE the walk, because the summary is part of the frame the

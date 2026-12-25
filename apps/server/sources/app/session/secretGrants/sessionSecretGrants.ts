@@ -14,7 +14,7 @@ import { isConnectedServiceCredentialHealthStatusUsable } from '@happier-dev/pro
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -30,9 +30,10 @@ import { verifyCurrentExternalActionPrincipalInTx } from '@/app/auth/externalAct
 import { eventRouter } from '@/app/events/eventRouter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
+import { readStoredSessionMachineBinding, writeSessionRuntimeMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { validateSessionDirectTeamCredentialGrantInTx, writeSessionTeamCredentialBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { afterTx, type Tx } from '@/storage/inTx';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 
@@ -115,7 +116,11 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             const placement = readStoredSessionMachineBinding(session);
             const claims = placement && await auth.verifyExternalActionExecutionAuthorizationClaims(publicationProof);
             const binding = claims?.binding;
-            if (placement && binding && 'authentication' in binding
+            const start = binding && readRestrictedSpawnSessionIdentityV1(binding);
+            const moves = binding?.movesSession;
+            // The Session stands on this Machine already, or still on the one this start moves it from.
+            const leaves = placement && moves && placement.machineId === moves.fromMachineId && placement.installationId === moves.fromInstallationId;
+            if (placement && binding && start && 'authentication' in binding
                 && (binding.authentication.kind === 'account' && actor.presentUserIssuer
                     || actor.machineSignInId !== undefined && claims.requesterSignInId === actor.machineSignInId
                         // The Home signs this codec for a `terminal` sign-in only on the Machine it was made for.
@@ -126,11 +131,11 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 && binding.custodianAccountId === admission.custodianAccountId && binding.serverIdentityId === placement.homeId
                 && binding.target.kind === 'machine' && binding.target.machineId === target.machineId
                 && binding.machineId === target.machineId && binding.installationId === target.installationId
-                && placement.machineId === target.machineId && placement.installationId === target.installationId
+                && (leaves || placement.machineId === target.machineId && placement.installationId === target.installationId)
                 && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
                 && !binding.managedContinuation && !binding.managedAdmission && !binding.handoffContinuation && !binding.nativeCredentialSpawnChild
                 && binding.accountEncryptionMode === session.encryptionMode
-                && session.tag === deriveRestrictedSpawnSessionCreationTagV1(binding)
+                && ('id' in start ? session.id === start.id : session.tag === start.tag)
                 && await verifyCurrentExternalActionPrincipalInTx(tx, binding)) {
                 const key = binding.accountEncryptionMode === 'e2ee' ? await tx.accessKey.findUnique({
                     where: { accountId_machineId_sessionId: { accountId: actorAccountId, machineId: target.machineId, sessionId: target.sessionId } },
@@ -138,6 +143,13 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 }) : null;
                 signedPublication = binding.accountEncryptionMode === 'plain'
                     || Boolean(binding.restrictedSessionSpawnCodec && key?.machineEnvelope);
+                if (signedPublication && leaves) {
+                    if (!await writeSessionRuntimeMachineTargetInTx(tx, { id: session.id, AND: [
+                        { runtimeMachineTarget: jsonPathEquals(['machineId'], moves.fromMachineId) },
+                        { runtimeMachineTarget: jsonPathEquals(['installationId'], moves.fromInstallationId) },
+                    ] }, { homeId: placement.homeId, accountId: actorAccountId, ...target })) return failure('machine_unavailable');
+                    await deleteLeftMachineSessionSecretGrantsInTx(tx, target);
+                }
             }
         }
         const stored = new Set((await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target }, select: { subjectKey: true } }))
@@ -332,6 +344,11 @@ export async function readSessionLentAccountsInTx(tx: Tx, input: Readonly<{ acco
 /** Archive or delete retires the Session's placement; idle and runtime exit do not (R5). */
 export async function deleteSessionSecretGrantsInTx(tx: Tx, sessionId: string): Promise<void> {
     await tx.machineSecretGrant.deleteMany({ where: { kind: 'session', sessionId } });
+}
+
+/** A Session that moved leaves nothing readable for the Machine it left. */
+export async function deleteLeftMachineSessionSecretGrantsInTx(tx: Tx, placement: Readonly<{ sessionId: string; machineId: string }>): Promise<void> {
+    await tx.machineSecretGrant.deleteMany({ where: { kind: 'session', sessionId: placement.sessionId, NOT: { machineId: placement.machineId } } });
 }
 
 /** Machine revoke retires every Session grant sealed to it; deployment grants keep their own lifecycle. */

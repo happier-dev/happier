@@ -16,6 +16,7 @@ import {
 } from "@/app/activity/accountActivityBadge";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
 import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding, readSessionPlacementLifecycleReason, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, writeSessionRuntimeMachineTargetInTx, type HomeSessionRuntimePlacement, type SessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
+import { deleteLeftMachineSessionSecretGrantsInTx } from '@/app/session/secretGrants/sessionSecretGrants';
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -1002,6 +1003,10 @@ export function createSessionPublisherPresence(options: Readonly<{
         if (retainedPlacement && runtimeMachineTarget && !("kind" in runtimeMachineTarget)
             && retainedPlacement.machineId !== runtimeMachineTarget.machineId) {
             await moveWaitingInputsToMachineInTx(tx, runtimeMachineTarget);
+        }
+        if (retainedPlacement && runtimeMachineTarget && "machineId" in runtimeMachineTarget
+            && retainedPlacement.machineId !== runtimeMachineTarget.machineId) {
+            await deleteLeftMachineSessionSecretGrantsInTx(tx, runtimeMachineTarget);
         }
         afterTx(tx, () => {
             if (homePlacement) {

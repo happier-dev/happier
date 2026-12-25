@@ -133,6 +133,8 @@ export type ReplaySeedDraftResolution =
 export async function resolveReplaySeedDraft(params: Readonly<{
   credentials: StoredCredentials;
   resolveAuthorizationHeaders?: Parameters<typeof hydrateReplayDialogFromForkChain>[0]['resolveAuthorizationHeaders'];
+  /** Set where only this one Session's key is at hand. */
+  opened?: Parameters<typeof hydrateReplayDialogFromForkChain>[0]['opened'];
   /** A fork's history lease, for a source chain written before a recovery-key replacement. */
   history?: Parameters<typeof hydrateReplayDialogFromForkChain>[0]['history'];
   cwd: string;
@@ -204,6 +206,7 @@ export async function resolveReplaySeedDraft(params: Readonly<{
           credentials: params.credentials,
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
           ...(params.history ? { history: params.history } : {}),
+          ...(params.opened ? { opened: params.opened } : {}),
           startingSessionId: sourceSessionId,
           sourceKind: params.source.kind,
           limit: params.candidateLimit,

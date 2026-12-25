@@ -14,6 +14,15 @@ export type ForkTranscriptSegment = Readonly<{
     upToSeqInclusive?: number;
 }>;
 
+/** The Session as a computer opened it with nothing but that Session's key. */
+export type OpenedReplaySession = Readonly<{
+    rawSession: RawSessionRecord;
+    metadata: Readonly<Record<string, unknown>>;
+    crypto: SessionStoredContentCryptoContext;
+    /** The messages it took over belong to a Session this reader has no key for. */
+    beganAsFork: boolean;
+}>;
+
 /** One lineage acquisition owner; dialog and visual readers retain their own content admission. */
 export async function fetchForkTranscriptSegments(params: Readonly<{
     credentials: StoredCredentials;

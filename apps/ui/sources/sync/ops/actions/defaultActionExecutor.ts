@@ -119,7 +119,7 @@ import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, readLiveC
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
-import { readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation } from '@/sync/api/externalActionAccountTransport';
+import { readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
@@ -220,6 +220,8 @@ import { PluginWebhookActionHttpPathsV1, type PluginWebhookPresentUserActionIdV1
 import { projectPluginFailureText } from '@happier-dev/protocol/plugins/failureProjection';
 import { SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelTransitionRequestV1, type SessionModelTransitionResultV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PendingResetStartWaitingReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -250,7 +252,7 @@ import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/pr
 import { classifyWorkspaceFileRpcError } from '@/sync/ops/machineWorkspaceFileRpcError';
 import { randomUUID } from '@/platform/randomUUID';
 import { executeCurrentUiContextAction, executeCurrentUiContextContributedAction, listCurrentUiContextContributedActionDefinitions, readCurrentUiContextContributedActionSchemas } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
-import { createUiAccountAction, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
+import { createUiAccountAction, isUiAccountActionForeignMachine, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
 import { executeAdmittedClientActionChildAtMachine, type AdmittedClientActionParent } from './admittedClientActionChild';
 import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
 import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -1162,6 +1164,8 @@ function deferActionPort<T>(create: () => T): () => T {
     context: ActionExecutorContext,
     /** The caller's own dispatch. The core executor omits it: that start is already admitted. */
     press?: Readonly<{ confirmInFlow?: boolean; reviewDigest?: string }>,
+    /** The start moves this running Session there; the person's rules for new ones were checked when it began. */
+    movesSession?: MovedSessionStart,
   ) => {
     const { confirmInFlow, reviewDigest } = press ?? {};
     const { actionCaller: _actionCaller, actionRequestId, signal } = context;
@@ -1267,7 +1271,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput,
             approvedHere ? { ...context, presentUserConfirmation: undefined } : context, reviewDigest)
           : context;
-        const needsInvocation = Boolean(confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
+        const needsInvocation = Boolean(movesSession || confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
           && (confirmedContext.surface !== 'ui' || readHostReviewedParentV1(confirmedContext)
             || confirmedContext.presentUserConfirmation?.inputDigest || (confirmedContext.presentUserApproval && isSessionSpawnNewActionIdV1(confirmedContext.presentUserApproval.actionId)));
         const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: 'session.spawn_new',
@@ -1275,7 +1279,7 @@ function deferActionPort<T>(create: () => T): () => T {
           target: { kind: 'machine', machineId: executionTarget.machineId },
         }) : null;
         if (needsInvocation && !invocation) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-        const restrictedSpawnBeforeActionSelection = signsBeforeRules
+        const restrictedSpawnBeforeActionSelection = movesSession ? [] : signsBeforeRules
           ? await readRestrictedSpawnBeforeActionSelectionV1(confirmedContext) : undefined;
         if (signsBeforeRules && !restrictedSpawnBeforeActionSelection) return actionAutomationAdmissionUnavailableV1('selection_unavailable');
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
@@ -1286,6 +1290,7 @@ function deferActionPort<T>(create: () => T): () => T {
           timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
           input: wireInput,
           ...(restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection } : {}),
+          ...(movesSession ? { movesSession } : {}),
           ...(invocation ? { invocation } : {}),
           ...(managedContinuation ? { managedContinuation } : {}),
           actionCaller: _actionCaller, authority: confirmedContext?.authority, ...(signal ? { signal } : {}) });
@@ -1754,6 +1759,56 @@ function deferActionPort<T>(create: () => T): () => T {
   };
   const startStoppedSession: typeof startSession = async (account, stopped, context) =>
     stopped.session.active === false ? await startSession(account, stopped, context) : null;
+  /** Null when this Session or its computers need no recap: then the computers exchange the Agent's own conversation. */
+  const moveOwnSessionByRecap = async (account: LazyActionAccountContext, input: Readonly<{
+    sessionId: string; targetMachineId: string; targetPath?: string; workspaceAction?: HandoffWorkspaceActionV1; requestId: string; signal?: AbortSignal;
+  }>, context: ActionExecutorContext) => {
+    const { sessionId, targetMachineId, signal } = input;
+    const { serverId, accountLifetime } = account;
+    const isForeignMachine = (machineId: string) => isUiAccountActionForeignMachine(account, machineId);
+    const readSession = async () => {
+      const { session, target } = await readAccountSessionControlTarget(account, sessionId, signal);
+      return { session, machineId: target?.machineId ?? null };
+    };
+    const opened = await readSession();
+    if (!isSessionAccessOwner(opened.session.access, opened.session.accessLevel)) return null;
+    const { moveSessionByRecap } = await import('@/sync/domains/sessionHandoff/moveSessionByRecap');
+    return await moveSessionByRecap({ ...input, serverId, opened, readSession, isForeignMachine, settings: readAccountSettingsSnapshot(),
+      readDataKey: async () => {
+        const { readSessionDataKeyForMove } = await import('@/sync/api/session/sessionDataKeyEnvelopesApi');
+        return await readSessionDataKeyForMove({ scope: accountLifetime.scope, sessionId, isCurrent: accountLifetime.isCurrent, signal });
+      },
+      stop: async () => {
+        const stopped = await sessionStopWithServerScope(sessionId, { serverId, stopIntent: 'lifecycle_control', signal, actionContext: context,
+          scope: accountLifetime.scope, isCurrent: accountLifetime.isCurrent, account });
+        return stopped.success || stopped.code === 'session_stop_not_found' ? null
+          : { ok: false, errorCode: stopped.errorCode ?? stopped.code ?? 'session_stop_failed', errorMessage: stopped.message ?? 'session_stop_failed' };
+      },
+      updateMetadata: update => sync.patchSessionMetadataWithRetry(sessionId, update, { serverId, accountLifetime }),
+      startThere: async (moved, movesSession) => {
+        const { executeSessionSpawnNewAction } = await import('./sessionSpawnNewAction');
+        const { executionTarget, agentTarget } = moved.start;
+        const startContext: ActionExecutorContext = { ...context, ...moved.context, actionRequestId: randomUUID(),
+          presentUserConfirmation: undefined, presentUserApproval: undefined, actionAutomationAdmission: undefined,
+          // Its settings were chosen when it began; today's defaults for new Sessions don't change them.
+          sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: { executionTarget, agentTarget }, multiProviderPool: null } };
+        const started = await executeSessionSpawnNewAction(moved.start, startContext, { execute: async (actionId, actionInput, actionContext) => {
+          if (actionId !== 'session.spawn_new') return await executor.execute(actionId, actionInput, actionContext);
+          const result = await forwardSessionSpawnNew(moved.start, startContext, undefined, movesSession);
+          return 'ok' in result ? result : { ok: true, result };
+        } });
+        if (!started.ok) return { ok: false, errorCode: started.errorCode, errorMessage: started.error };
+        const { result } = started;
+        if (result.type === 'error') return { ok: false, errorCode: result.code, errorMessage: result.code };
+        return result.type === 'pending' && result.outcome === 'unknown'
+          ? { ok: false, errorCode: 'outcome_unknown', errorMessage: 'outcome_unknown' } : null;
+      },
+      resumeHere: async (session, machineTarget) => {
+        const resumed = await resumeAccountSession({ account, session, machineTarget, signal, context });
+        if (!resumed) return { ok: false, errorCode: 'target_unavailable', errorMessage: 'target_unavailable' };
+        return resumed.type === 'error' ? { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, errorMessage: resumed.errorMessage } : null;
+      } });
+  };
   const onPublicLinkIssued = opts?.onPublicLinkIssued
     ?? (accountContext ? createUiArtifactPublicLinkDelivery(accountContext) : undefined);
   const readDeploymentActionDeps = accountContext
@@ -4291,11 +4346,14 @@ function deferActionPort<T>(create: () => T): () => T {
       handoffTargetReplacementApprovalReceiptId,
       handoffTargetReplacementApprovalActionInput,
       signal,
-    }) => {
+    }, context) => {
       const sid = String(sessionId ?? '').trim();
       const tid = String(targetMachineId ?? '').trim();
       if (!sid || !tid) return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters' };
 
+      const movedByRecap = accountContext && await moveOwnSessionByRecap(accountContext, { sessionId: sid, targetMachineId: tid,
+        targetPath, workspaceAction, requestId: actionRequestId ?? randomUUID(), signal }, context ?? {});
+      if (movedByRecap) return movedByRecap;
       return await startSessionHandoffOp({
         sessionId: sid,
         targetMachineId: tid,

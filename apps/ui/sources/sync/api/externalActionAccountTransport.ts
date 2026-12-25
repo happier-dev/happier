@@ -586,6 +586,13 @@ export function readCurrentOwnActionMachine(account: LazyActionAccountContext, m
 type ApprovedAskForForeignMachine = NonNullable<
     Parameters<typeof projectExternalActionRequesterInvocationV1>[0]['requesterPolicy']>['approvedAsk'];
 
+/** An encrypted start that moves this person's own Session to that Machine. It keeps its id and its key. */
+export type MovedSessionStart = Readonly<{
+    sessionId: string;
+    dataKey: Uint8Array;
+    recap: NonNullable<RestrictedSessionStartValuesV1['recap']>;
+}>;
+
 type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly<{
     account: LazyActionAccountContext;
     accountMode: 'plain' | 'e2ee';
@@ -603,6 +610,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
+    movesSession?: MovedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
     registryThemeContent?: Parameters<typeof sealExternalActionRequestV2>[0]['registryThemeContent'];
     signal?: AbortSignal;
@@ -851,6 +859,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const foreignGuest = custody !== undefined && custody.custodian.accountId !== account.accountId;
     const foreignSessionSpawn = foreignGuest && custody.sessionStart === 'scoped' && binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const encryptedRestrictedSpawn = foreignSessionSpawn && custody.accountMode === 'e2ee';
+    if (params.movesSession && !encryptedRestrictedSpawn) return failure('target_unavailable');
     const encryptedForeignReview = foreignGuest && custody.accountMode === 'e2ee' && binding.actionId === 'review.start';
     const telemetryRead = params.telemetryCollector?.scope;
     const deploymentReadCarrier = params.deploymentReadCarrier?.scope;
@@ -936,7 +945,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         account.assertCurrent();
         params.signal?.throwIfAborted();
         if (!prepared.ok) return prepared;
-        restrictedStartValues = prepared.startValues;
+        restrictedStartValues = params.movesSession ? { ...prepared.startValues, recap: params.movesSession.recap } : prepared.startValues;
         startSecrets = prepared.secretEnvironment;
         startSkills = prepared.startSkills;
         // The Session's key and grants are published on the Machine's accepted receipt, so this start always asks for it.
@@ -1105,6 +1114,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             } } : {}),
             ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
             ...(encryptedRestrictedSpawn ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
+            ...(params.movesSession ? { movesSessionId: params.movesSession.sessionId } : {}),
             ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
         const mint = await account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
             method: 'POST', headers, body: JSON.stringify(mintRequest),
@@ -1145,6 +1155,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 machineId: mintRequest.machineId, envelope: mintRequest.envelope })) return failure('admission_unavailable');
         const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, sessionSpawnInstallation, ...signedAuthorization } = authorization.data;
         if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
+            || root.movesSession?.sessionId !== params.movesSession?.sessionId
             || Boolean(root.restrictedReviewStartCodec) !== encryptedForeignReview
             || encryptedRestrictedSpawn && !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, params.restrictedSpawnBeforeActionSelection)) {
             return failure('admission_unavailable');
@@ -1224,11 +1235,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         // Every pool is one account by now. The person's own devices read here which accounts to lend again.
                         ...(spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}) } });
                     if (!projection.ok) return failure('invalid_parameters');
-                    const key = await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: async dataKey =>
-                        sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', contentRoot, dataKey, randomBytes: getRandomBytes }) });
+                    const sealOwnKey = async (dataKey: Uint8Array) =>
+                        sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', contentRoot, dataKey, randomBytes: getRandomBytes });
+                    const moved = params.movesSession;
+                    const key = moved ? { mode: 'e2ee' as const, dataKey: moved.dataKey, dataEncryptionKey: encodeBase64(await sealOwnKey(moved.dataKey)) }
+                        : await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: sealOwnKey });
                     if (key?.mode !== 'e2ee') return failure('requester_account_material_unavailable');
                     restrictedSessionDataKey = key.dataKey;
-                    const sessionId = randomUUID();
+                    const sessionId = moved?.sessionId ?? randomUUID();
                     restrictedSessionBirth = {
                         sessionId, sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
                         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: ownerMaterial, writePolicy,
@@ -1685,6 +1699,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & Readonly<{
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
+    movesSession?: MovedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
     registryThemeContent?: Parameters<typeof sealExternalActionRequestV2>[0]['registryThemeContent'];
     /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
@@ -1930,6 +1945,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),
         ...(params.restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
+        ...(params.movesSession ? { movesSession: params.movesSession } : {}),
         ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
         ...(params.registryThemeContent ? { registryThemeContent: params.registryThemeContent } : {}),
         // Open owns checkout effects; an untrusted post-dispatch response cannot

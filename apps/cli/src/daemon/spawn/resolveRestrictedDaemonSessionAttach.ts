@@ -10,6 +10,7 @@ import { opensWaitingSessionMessage } from '@/session/transport/encryption/openW
 import { resolveSessionTransportContextFromMaterial, type SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchRestrictedSessionAttachDetail, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
+import { buildScopedMoveRecap, SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 
 type RestrictedDaemonSessionRead = Readonly<{
@@ -72,23 +73,36 @@ export async function openRestrictedDaemonSession(input: RestrictedDaemonSession
 }
 
 /** With `waitingMessageId` an encrypted Session attaches only when that message, or the person's Resume without one, opens with its key. */
-export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string }>) {
+export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string;
+  /** The Session moved here and its Agent has no conversation of its own here yet. */
+  goesOnFromRecap?: Pick<Parameters<typeof buildScopedMoveRecap>[0], 'directory' | 'recap'>;
+}>) {
   const opened = await openRestrictedDaemonSession(input);
   if (!opened) return null;
   const { rawSession, material } = opened;
   try {
     const crypto = resolveSessionTransportContextFromMaterial({ rawSession, material });
     if (!crypto.ok) return null;
+    const { authority, sessionId, token, signal } = input;
+    const signRuntimeCall = () => authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) }, signal);
     if (input.waitingMessageId !== undefined && crypto.mode === 'e2ee') {
-      const { authority, sessionId, token, signal, waitingMessageId: localId } = input;
-      const proof = await authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) }, signal);
+      const { waitingMessageId: localId } = input;
+      const proof = await signRuntimeCall();
       const waiting = proof && await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => opensWaitingSessionMessage({
         crypto, token, sessionId, localId, signal, resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) }));
       if (!waiting) return { ok: false as const, unopenedMessage: true as const };
     }
-    return await buildExistingSessionAttachContext({ rawSession, credentials: null, restrictedRuntimeAdmission: true,
+    const attach = await buildExistingSessionAttachContext({ rawSession, credentials: null, restrictedRuntimeAdmission: true,
       ...(crypto.mode === 'plain' ? { accountEncryptionMode: 'plain' as const } : { sessionCrypto: crypto.ctx }) });
-  } catch {
+    const metadata = attach.ok ? attach.attachPayload.snapshot?.metadata : undefined;
+    if (!input.goesOnFromRecap || !attach.ok || !metadata) return attach;
+    const proof = await signRuntimeCall();
+    if (!proof) return null;
+    const replaySeedV1 = await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => buildScopedMoveRecap({ ...input.goesOnFromRecap!,
+      sessionId, token, headers: { ...proof, Authorization: `Bearer ${token}` }, session: { rawSession, metadata, crypto } }));
+    return { ...attach, ...(replaySeedV1 ? { replaySeedV1 } : {}) };
+  } catch (error) {
+    if (error instanceof SessionMoveRecapUnavailableError) throw error;
     input.signal?.throwIfAborted();
     return null;
   } finally {

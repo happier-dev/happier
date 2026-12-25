@@ -1461,6 +1461,15 @@ const SessionOwnerHistoryV1Schema = lazyZodSchema(() => z.strictObject({
     // the incumbent durable accepted-delivery status decide the seed's fate after a restart.
     dispatchedToLocalId: z.optional(OptionalOwnerIdentifierSchema),
   })),
+  /** After a move from or to another person's computer: `machineId`, one of the owner's own, starts the Agent from a recap
+   *  the next time it runs this Session. */
+  moveRecapV1: z.optional(z.strictObject({
+    v: z.literal(1),
+    machineId: BoundedIdentifierSchema,
+    path: z.string().check(z.minLength(1), z.maxLength(100_000)),
+    /** The Agent's own conversation on that computer reaches this message. Absent when it has none there. */
+    seenSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
+  })),
   forkInitialPromptV1: z.optional(z.strictObject({
     v: z.literal(1),
     text: z.string().check(z.maxLength(1_000_000)),
@@ -2347,6 +2356,7 @@ const HISTORY_OWNER_KEYS = [
   'sessionRollbackRangesV1',
   'forkV1',
   'replaySeedV1',
+  'moveRecapV1',
   'forkInitialPromptV1',
   'sessionInitialPromptV1',
   'sessionMediaContinuityV1',

@@ -4451,9 +4451,11 @@ describe("external Action execution authorization", () => {
                 accountId: custodian.accountId, machineId, installationId: installationId!,
                 sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(readBody) } } }) };
             const grantsPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
-            const delivered = await app.inject({ method: 'POST', url: grantsPath, payload: readGrants, headers: { authorization: `Bearer ${installedBearer}`,
+            const readByMachine = () => app.inject({ method: 'POST', url: grantsPath, payload: readGrants, headers: { authorization: `Bearer ${installedBearer}`,
                 ...machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId, method: 'POST', path: grantsPath,
                     body: readGrants, privateKey: fixture.keyPair.secretKey }) } });
+            // Its first start: nothing but the birth has placed the Session yet.
+            const delivered = await readByMachine();
             expect(delivered.json(), delivered.body).toEqual({ ok: true, grants: [lent] });
             await expect(openMachineSessionSecretGrantV1({ sessionCipher: createSessionDataKeyCipher(dataKey), issuer: { homeId, accountId: requester.id },
                 machineId, installationId: installationId!, sessionId, grant: delivered.json().grants[0], installationXWingSeed })).resolves.toEqual(lentContent);
@@ -4483,6 +4485,8 @@ describe("external Action execution authorization", () => {
                 const rejoined = await installed('POST', '/v1/sessions', birth);
                 expect(rejoined.statusCode, rejoined.body).toBe(200);
                 expect(rejoined.json()).toMatchObject({ created: false, session: { id: sessionId } });
+                // Started again, the Machine reopens the Session with the start it kept and reads the same secrets.
+                expect((await readByMachine()).json()).toEqual({ ok: true, grants: [lent] });
 
                 const removeAccess = async () => expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.accountId,
                     machineId, principal: { kind: 'team', teamId: fixture.team.id } }))).toMatchObject({ kind: 'removed' });
@@ -4621,7 +4625,7 @@ describe("external Action execution authorization", () => {
                 return await makeOtherComputerSignIn(app, personToken, machineId);
             };
             const mint = async (actionId: string, input: unknown, options: Readonly<{ accountId?: string; agent?: true;
-                signIn?: Parameters<typeof signInFor>[1]; startsWithoutSignIn?: true;
+                signIn?: Parameters<typeof signInFor>[1]; startsWithoutSignIn?: true; movesSessionId?: string;
                 workflowRequesterConfirmation?: unknown }> = {}) => {
                 const accountId = options.accountId ?? requester.accountId;
                 const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
@@ -4641,6 +4645,7 @@ describe("external Action execution authorization", () => {
                     headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId, envelope,
                         ...(actionId === spawnAction && !options.agent ? { restrictedSpawnBeforeActionSelection: [] } : {}),
                         ...(options.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
+                        ...(options.movesSessionId ? { movesSessionId: options.movesSessionId } : {}),
                         ...(options.workflowRequesterConfirmation ? { workflowRequesterConfirmation: options.workflowRequesterConfirmation } : {}),
                         ...(options.agent ? { sessionActionOrigin: origin, sessionActionSource: source,
                             installationProof: signMachineInstallationProof({ privateKey: agentHost.keyPair.secretKey,
@@ -4656,9 +4661,132 @@ describe("external Action execution authorization", () => {
                 expect(response.statusCode, response.body).toBe(200);
                 return response.json().machine;
             };
-            return { fixture, requester, classic, installation, homeId, machineId, installationId, currentPolicyAt, app, mint, signInFor, spawnInput,
+            return { fixture, requesterFixture, presence, requester, classic, installation, homeId, machineId, installationId, currentPolicyAt, app, mint, signInFor, spawnInput,
                 registerInstallationKey, readMachine, startAgentSession };
         }
+
+        async function movableSession() {
+            const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, computeSessionSecretGrantRequestDigestV1, sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
+            const { sealRestrictedSpawnSessionDataKeyV1, bindRestrictedSessionSocketSigningPathV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+            const shared = await sharedFullMachine('plain');
+            const { app, fixture, requesterFixture, requester, machineId, installationId, homeId } = shared;
+            await shared.registerInstallationKey();
+            const own = { machineId: requesterFixture.machine.id, installationId: requesterFixture.machine.installationId! };
+            const there = { machineId, installationId };
+            const sessionOn = async (place: typeof own) => {
+                const id = crypto.randomUUID();
+                await db.session.create({ data: { id, accountId: requester.accountId, tag: crypto.randomUUID(), encryptionMode: 'e2ee', metadata: 'sealed',
+                    runtimeMachineTarget: { homeId, accountId: requester.accountId, sessionId: id, ...place } } });
+                await db.accessKey.create({ data: { accountId: requester.accountId, machineId: place.machineId, sessionId: id, data: 'control' } });
+                return id;
+            };
+            const installedSignIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
+            const installedBearer = await auth.createToken(fixture.account.id, undefined, { signIn: { existing: installedSignIn.id }, kind: 'terminal', authority: 'account_automation' });
+            await db.machine.update({ where: { id: machineId }, data: { signInId: installedSignIn.id } });
+            const sign = async (movesSessionId?: string) => {
+                const { bearer, response } = await shared.mint(spawnAction, shared.spawnInput, { ...(movesSessionId ? { movesSessionId } : {}) });
+                if (response.statusCode !== 200) return { bearer, response };
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                authorizationRequests.set(authorization.token, { target: authorization.binding.target, installationId, requestId: authorization.binding.requestId });
+                return { bearer, response, authorization };
+            };
+            const start = async (movesSessionId?: string) => {
+                const signed = await sign(movesSessionId);
+                if (!signed.authorization) throw new Error(`Expected a signed start: ${signed.response.body}`);
+                return { bearer: signed.bearer, authorization: signed.authorization };
+            };
+            /** What the person's own device does once the other Machine took the start. */
+            const deliver = async (sessionId: string, { bearer, authorization }: Awaited<ReturnType<typeof start>>) => {
+                const machineEnvelope = await sealRestrictedSpawnSessionDataKeyV1({ binding: authorization.binding,
+                    installation: authorization.sessionSpawnInstallation!, dataKey: randomBytes(32), sessionId, randomBytes });
+                await app.inject({ method: 'POST', url: `/v1/access-keys/${sessionId}/${machineId}`, headers: { authorization: `Bearer ${bearer}` },
+                    payload: { data: 'control', machineEnvelope: encodeBase64(machineEnvelope!) } });
+                const typed = await sealMachineSessionSecretGrantV1({ sessionCipher: null, randomBytes, issuer: { homeId, accountId: requester.accountId },
+                    installationXWingPublicKey: shared.installation.publicKey, subject: { v: 1, kind: 'session', sessionId, ...there, credential: { kind: 'startEnvironment' } },
+                    content: { kind: 'startEnvironment', values: { KEY: 'typed' } } });
+                return await app.inject({ method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`,
+                    payload: { operation: 'set', sessionId, ...there, grants: [typed] },
+                    headers: { authorization: `Bearer ${bearer}`, [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: authorization.token } });
+            };
+            /** Status codes of what the other Machine reads of a Session: the Session, its key, its secrets and its messages. */
+            const reads = async (sessionId: string, { authorization }: Pick<Awaited<ReturnType<typeof start>>, 'authorization'>) => {
+                const call = async (method: 'GET' | 'POST', url: string, body?: Record<string, unknown>, path = url) => (await app.inject({ method, url,
+                    ...(body ? { payload: body } : {}), headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${installedBearer}`,
+                        ...machineHeaders({ authorizationToken: authorization.token, effectActionId: spawnAction, method, path, body, privateKey: fixture.keyPair.secretKey }) } })).statusCode;
+                const body = { operation: 'read' as const, sessionId, ...there };
+                return [await call('GET', `/v2/sessions/${sessionId}`), await call('GET', `/v1/access-keys/${sessionId}/${machineId}`),
+                    await call('POST', `/v1/sessions/${sessionId}/machine-secret-grants`, { ...body, proof: signMachineInstallationProof({
+                        privateKey: fixture.keyPair.secretKey, payload: { version: 1, accountId: fixture.account.id, ...there,
+                            sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } } }) }),
+                    await call('GET', `/v1/sessions/${sessionId}/messages?scope=all&afterSeq=0`, undefined, bindRestrictedSessionSocketSigningPathV1(sessionId))];
+            };
+            const placement = async (sessionId: string) => (await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { runtimeMachineTarget: true } })).runtimeMachineTarget;
+            return { ...shared, own, there, sessionOn, sign, start, deliver, reads, placement };
+        }
+
+        it('moves the person\'s encrypted Session to that Machine and back', async () => {
+            const move = await movableSession();
+            const { requester, own, there } = move;
+            try {
+                const sessionId = await move.sessionOn(own);
+                const signed = await move.start(sessionId);
+                const { seq: atSeq } = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { seq: true } });
+                expect(signed.authorization.binding.movesSession).toEqual({ sessionId, fromMachineId: own.machineId, fromInstallationId: own.installationId, atSeq });
+                // The signed start alone opens nothing: the person's device puts the Session there first.
+                expect(await move.reads(sessionId, signed)).toEqual([404, 403, 403, 403]);
+                const delivered = await move.deliver(sessionId, signed);
+                expect(delivered.statusCode, delivered.body).toBe(200);
+                expect(await move.placement(sessionId)).toMatchObject({ sessionId, ...there });
+                expect(await move.reads(sessionId, signed)).toEqual([200, 200, 200, 200]);
+
+                const socket = { data: {} };
+                expect((await move.presence.registerPublisher({ socket, binding: { accountId: requester.accountId, machineId: own.machineId, sessionId },
+                    completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
+                expect(await move.placement(sessionId)).toMatchObject({ sessionId, ...own });
+                // Gone from there: that Machine forgets the start it kept, so no later message starts the Session on it.
+                expect(await move.reads(sessionId, signed)).toEqual([404, 403, 403, 403]);
+                expect(await db.machineSecretGrant.count({ where: { sessionId } })).toBe(0);
+            } finally { await move.app.close(); }
+        });
+
+        it('keeps a moving start to its one Session, its one Machine and the place it was signed for', async () => {
+            const move = await movableSession();
+            const { requester, own, there } = move;
+            try {
+                const sessionId = await move.sessionOn(own);
+                const otherSessionId = await move.sessionOn(own);
+                const signed = await move.start(sessionId);
+                expect((await move.deliver(otherSessionId, signed)).json()).toMatchObject({ ok: false });
+                expect(await move.placement(otherSessionId)).toMatchObject(own);
+                // An ordinary start moves nothing.
+                expect((await move.deliver(sessionId, await move.start())).json()).toMatchObject({ ok: false });
+                expect(await move.placement(sessionId)).toMatchObject(own);
+                // The Session went somewhere else after the start was signed.
+                const elsewhere = { machineId: crypto.randomUUID(), installationId: crypto.randomUUID() };
+                const place = { homeId: move.homeId, accountId: requester.accountId, sessionId };
+                await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: { ...place, ...elsewhere } } });
+                expect((await move.deliver(sessionId, signed)).json()).toMatchObject({ ok: false });
+                expect(await move.placement(sessionId)).toMatchObject(elsewhere);
+                // The same Machine after a new installation isn't the one the start was sealed to.
+                await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: { ...place, ...there, installationId: crypto.randomUUID() } } });
+                expect((await move.reads(sessionId, signed)).every(status => status === 403)).toBe(true);
+                const foreign = await db.session.create({ data: { accountId: move.classic.id, tag: crypto.randomUUID(), encryptionMode: 'e2ee', metadata: 'sealed' } });
+                for (const refused of [await move.sign(foreign.id), await move.sign(crypto.randomUUID())]) {
+                    expect(refused.response.json()).toMatchObject({ code: 'target_unavailable' });
+                }
+            } finally { await move.app.close(); }
+        });
+
+        it('opens a moved Session no more after the person\'s access to that Machine ended', async () => {
+            const move = await movableSession();
+            try {
+                const sessionId = await move.sessionOn(move.own);
+                const signed = await move.start(sessionId);
+                expect((await move.deliver(sessionId, signed)).statusCode).toBe(200);
+                await db.machineGrant.deleteMany({ where: { machineId: move.machineId, accountId: move.requester.accountId } });
+                expect((await move.reads(sessionId, signed))[0]).toBe(403);
+            } finally { await move.app.close(); }
+        });
 
         it.each([
             ['plain', 'terminal', 'full'], ['classic E2EE', 'terminal', 'full'], ['plain', 'terminal', 'restricted'],

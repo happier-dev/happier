@@ -207,7 +207,7 @@ import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMac
 import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
-import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isWorkflowRunHeldByMachine } from '@/app/workflows/workflowRunHeldByMachine';
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
@@ -8808,12 +8808,12 @@ export async function verifyExternalActionMachineRpcExecution(
         return refuse('resolved_target');
     }
     if (spawnInputPurpose) {
-        const session = await db.session.findUnique({ where: { id: spawnInputPurpose.sessionId }, select: { accountId: true, tag: true } });
-        // A Start without the person's Account on the Machine is born under this signed request's own tag.
-        const committedTag = binding.restrictedTarget === true && startsWithoutRequesterAccountKeyV1(binding)
-            ? deriveRestrictedSpawnSessionCreationTagV1(binding) : spawnInputPurpose.creationTag;
+        const session = await db.session.findUnique({ where: { id: spawnInputPurpose.sessionId }, select: { id: true, accountId: true, tag: true } });
+        // A Start without the person's Account on the Machine is known by this signed request alone.
+        const committed = binding.restrictedTarget === true && startsWithoutRequesterAccountKeyV1(binding)
+            ? readRestrictedSpawnSessionIdentityV1(binding) : { tag: spawnInputPurpose.creationTag };
         // The signed creation tag proves presence for this exact input.
-        if (session?.accountId !== binding.accountId || session.tag !== committedTag) return refuse('resolved_target');
+        if (session?.accountId !== binding.accountId || ('id' in committed ? session.id !== committed.id : session.tag !== committed.tag)) return refuse('resolved_target');
     }
     if (stepInputPurpose) {
         const session = await db.session.findUnique({ where: { id: stepInputPurpose.sessionId }, select: { accountId: true, tag: true } });

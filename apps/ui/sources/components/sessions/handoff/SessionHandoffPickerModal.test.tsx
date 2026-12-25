@@ -1901,6 +1901,71 @@ describe('SessionHandoffPickerModal', () => {
         await screen.unmount();
     });
 
+    describe('with another person\u2019s computer', () => {
+        const access = { role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const, custodian: { accountId: 'account-b', displayName: 'Ben' } };
+        const shareMachine = (id: string, change: Partial<Machine> = {}) => {
+            allMachinesState = allMachinesState.map(machine => createMachineFixture({ ...machine, ...(machine.id === id ? { access, ...change } : {}) }));
+            machineListByServerIdState[homeA.id] = allMachinesState;
+        };
+        const open = async () => {
+            let chrome: CustomModalChromeConfig | null = null;
+            const onResolve = vi.fn();
+            const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+            const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} setChrome={next => { chrome = next; }} onResolve={onResolve}
+                sessionId="sess_1" serverId={homeA.id} />);
+            const choose = async (id: string) => {
+                await act(async () => { invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState.find(machine => machine.id === id)); });
+                await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', '/home/there/happier'); });
+            };
+            const start = async () => {
+                const button = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{ onPress: () => void }>;
+                await act(async () => { button.props.onPress(); });
+            };
+            return { screen, onResolve, choose, start };
+        };
+        beforeEach(() => {
+            const metadata = { flavor: 'claude', machineId: 'machine_source', path: '~/projects/happier', homeDir: '/Users/tester' };
+            sessionsByIdState = { sess_1: { id: 'sess_1', encryptionMode: 'e2ee', metadata } };
+            sessionsState = [{ id: 'sess_1', encryptionMode: 'e2ee', metadata }];
+        });
+
+        it('says before the move that the Agent goes on from a recap, and offers only what this move does', async () => {
+            shareMachine('machine_target');
+            const { screen, onResolve, choose, start } = await open();
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeNull();
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
+            expect(screen.findByTestId('session-handoff-transfer-session-data')).toBeNull();
+            expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeNull();
+            await start();
+            expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target', targetPath: '/home/there/happier',
+                stateTransfer: 'transfer', workspaceAction: { kind: 'none' } }));
+            await screen.unmount();
+        });
+
+        it('says the same on the way back, also while the other computer is away', async () => {
+            shareMachine('machine_source', { active: false, activeAt: 0 });
+            const { screen, onResolve, choose, start } = await open();
+            expect(screen.findByTestId('session-handoff-retained-history')).toBeNull();
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
+            await start();
+            expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target', workspaceAction: { kind: 'none' } }));
+            await screen.unmount();
+        });
+
+        it('keeps the usual choices for a Session that is not encrypted', async () => {
+            shareMachine('machine_target');
+            sessionsByIdState.sess_1.encryptionMode = 'plain';
+            sessionsState[0].encryptionMode = 'plain';
+            const { screen, choose } = await open();
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeNull();
+            expect(screen.findByTestId('session-handoff-transfer-session-data')).toBeTruthy();
+            await screen.unmount();
+        });
+    });
+
     it('never probes the engine when the chosen workspace action does not need it', async () => {
         settingsState.sessionHandoffDefaultsV1 = {
             v: 1,

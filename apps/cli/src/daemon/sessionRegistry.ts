@@ -286,7 +286,7 @@ export async function keepsNoScopedSession(sessionId: string): Promise<boolean> 
     && !await isRecorded();
 }
 
-/** Drops what this stopped scoped Session kept to run again: the Session is gone. */
+/** Drops what this stopped scoped Session kept to run again: the Session is gone, or runs elsewhere now. */
 export async function forgetStoppedScopedSession(sessionId: string): Promise<void> {
   if (!(await listStoppedScopedSessions()).some(stopped => stopped.sessionId === sessionId)) return;
   for (const { trackingKey, happySessionId } of await listSessionMarkers()) {

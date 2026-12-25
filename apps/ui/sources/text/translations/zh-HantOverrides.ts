@@ -1268,6 +1268,7 @@ const promptLibraryUxRefinementTranslationExtension = {
 const sessionHandoffTranslationExtensions = {
   'zh-Hant': {
     sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · 目前在 ${machine}`,
+    goesOnFromRecap: ({ machine }: { machine: string }) => `代理會在 ${machine} 上根據摘要繼續。所有訊息都保留在此工作階段中；檔案不會被複製。`,
     route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
     routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → 新的 ${machine}`,
     managedTarget: {

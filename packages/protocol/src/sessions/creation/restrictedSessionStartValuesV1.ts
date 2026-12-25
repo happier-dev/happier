@@ -14,6 +14,8 @@ import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { AiLaunchProfileV1Schema, isLaunchProfileV2, type AiLaunchProfile } from '../../profiles/read.js';
 import { listSecretReferenceOverlayV1BindingNames, readLaunchValuesPresetIdV1, readSecretReferenceOverlayV1Reference,
   type AdmittedPresetSecretBindingsV1, type SavedSecretReferenceV1, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
+import { HappierReplayWritableMaxSeedCharsSchema } from '../replaySeedBudget.js';
+import { SessionRollbackRangesV1Schema } from '../metadata/sessionRollbackRangesV1.js';
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environmentVariables.js';
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
@@ -84,6 +86,13 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   prompts: z.optional(RestrictedStartPromptsV1Schema),
   /** The person's own name for commits. A name set in the repository still wins. */
   gitIdentity: z.optional(ScmGitIdentitySchema),
+  /** For a Session that moves here: what its person's own computer would know when it writes the Agent's recap. */
+  recap: z.optional(z.strictObject({
+    maxSeedChars: z.optional(HappierReplayWritableMaxSeedCharsSchema),
+    sessionRollbackRangesV1: z.optional(SessionRollbackRangesV1Schema),
+    /** The Session is a fork. The messages it took over belong to another Session, whose key stays with its person. */
+    beganAsFork: z.optional(z.literal(true)),
+  })),
   connectedAccountModel: z.optional(z.strictObject({ descriptor: ProviderModelDescriptorV1Schema,
     credentialKind: z.optional(ConnectedServiceCredentialKindSchema) })),
 }));

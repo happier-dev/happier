@@ -43,14 +43,17 @@ import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
 import { isWorkflowRunHeldByMachine, workflowRunHeldByMachineWhere } from "@/app/workflows/workflowRunHeldByMachine";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { isCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
-import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1,
+    readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
     SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SESSION_BIRTH_PROJECT_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 export type RestrictedMachineSessionPlacement = Readonly<{
-    accountId: string; homeId: string; machineId: string; installationId: string; tag: string;
+    accountId: string; homeId: string; machineId: string; installationId: string;
+    /** The one Session this start belongs to. */
+    start: ReturnType<typeof readRestrictedSpawnSessionIdentityV1>;
 }>;
 
 export type RestrictedMachineSessionAdmission =
@@ -129,9 +132,12 @@ export async function admitRestrictedMachineActionRoute(
     if (!sessionRoute || !exactMachineEffect || binding.target.kind !== "machine" || binding.target.machineId !== machineId
         || binding.sessionActionOrigin || binding.workflowActionOrigin || binding.handoffContinuation || binding.managedContinuation) return false;
 
-    const tag = deriveRestrictedSpawnSessionCreationTagV1(binding);
+    const start = readRestrictedSpawnSessionIdentityV1(binding);
     const body = readRecord(request.body);
     if (sessionRoute === "birth") {
+        // A start that moves a Session creates none.
+        if (binding.movesSession) return false;
+        const tag = deriveRestrictedSpawnSessionCreationTagV1(binding);
         const launchHeader = request.headers?.[SESSION_LAUNCH_HEADER_V1];
         const launch = readSessionLaunchHeaderV1(launchHeader);
         const stepRunId = body?.originKind === "run_step" && typeof body.originRunId === "string" ? body.originRunId : undefined;
@@ -160,14 +166,14 @@ export async function admitRestrictedMachineActionRoute(
     if (sessionRoute === "runtime-detail" || sessionRoute === "runtime-socket") {
         const path = sessionRoute === "runtime-detail" ? `/v2/sessions/${encodedSessionId}` : bindRestrictedSessionSocketSigningPathV1(sessionId);
         if (request.method !== "GET" || request.body !== undefined || request.url !== path) return false;
-        return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, tag };
+        return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
     }
     if (sessionRoute === "runtime-call") {
         // The route's own Session access check still runs, as this Session's owner.
         const call = readRestrictedSessionRuntimeCallV1(request.method ?? "", request.routeOptions?.url ?? "");
         if (!call || call.bodyMode !== undefined && body?.mode !== call.bodyMode) return false;
         if (call.enrolledStepInput && !await isEnrolledStepInput(binding, sessionId, params.localId)) return false;
-        const scope = { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, tag };
+        const scope = { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
         return await inReadSnapshot(tx => readRunningRestrictedMachineSessionInTx(tx, scope, sessionId, { admittedWork: true }))
             ? { kind: sessionRoute, ...scope } : false;
     }
@@ -183,10 +189,12 @@ export async function admitRestrictedMachineActionRoute(
         || body?.operation !== "read" || body.sessionId !== sessionId || body.machineId !== machineId
         || body.installationId !== installationId) return false;
 
-    const session = await db.session.findFirst({ where: { id: sessionId, accountId: binding.accountId, tag, archivedAt: null },
-        select: { id: true } });
+    const session = await db.session.findFirst({ where: { id: sessionId, accountId: binding.accountId, AND: start, archivedAt: null },
+        select: { id: true, accountId: true, runtimeMachineTarget: true } });
     if (session !== null && sessionRoute === "session_key") return { kind: sessionRoute };
-    return session === null || sessionRoute === "session_key" ? false : { kind: sessionRoute, custodianAccountId: binding.custodianAccountId,
+    // The birth writes this placement with the Session. A Machine the Session has left reads its key and secrets no more.
+    const placement = session && readRetainedSessionMachineBinding(session);
+    return sessionRoute === "session_key" || placement?.machineId !== machineId || placement.installationId !== installationId ? false : { kind: sessionRoute, custodianAccountId: binding.custodianAccountId,
         installationId };
 }
 
@@ -379,9 +387,13 @@ export async function resolveRestrictedMachineSessionDetailAdmissionInTx(
 
     const session = await readRetainedRestrictedMachineSessionPlacementInTx(tx, scope, sessionId, signed ? { admittedWork: true } : undefined);
     if (session && session.archivedAt !== null) return signed ? "session_archived" : undefined;
-    // The Machine keeps a signed start for a person who may come back, but not for a Session that is deleted.
-    if (!session && signed && !await tx.session.findFirst({ where: { OR: [{ id: sessionId }, { accountId: signed.accountId, tag: signed.tag }] },
-        select: { id: true } })) return "session_gone";
+    // The Machine keeps a signed start for a person who may come back, but not for a Session that is deleted or moved away.
+    if (!session && signed) {
+        const elsewhere = await tx.session.findFirst({ where: { OR: [{ id: sessionId }, { accountId: signed.accountId, ...signed.start }] },
+            select: { id: true, accountId: true, runtimeMachineTarget: true } });
+        const placement = elsewhere && readRetainedSessionMachineBinding(elsewhere);
+        if (!elsewhere || placement && placement.machineId !== signed.machineId) return "session_gone";
+    }
     if (!session || (!signed && session.publisherGeneration === 0n)) return undefined;
 
     const envelope = await readSessionMachineEnvelopeInTx(tx, {
@@ -413,7 +425,7 @@ async function readRetainedRestrictedMachineSessionPlacementInTx(
     options?: Readonly<{ admittedWork: true }>,
 ) {
     const session = await tx.session.findUnique({
-        where: { id: sessionId, ...("tag" in scope ? { accountId: scope.accountId, tag: scope.tag } : {}) },
+        where: { id: sessionId, ...("start" in scope ? { accountId: scope.accountId, AND: scope.start } : {}) },
         select: { id: true, accountId: true, active: true, archivedAt: true, runtimeMachineTarget: true,
             publisherGeneration: true, encryptionMode: true },
     });

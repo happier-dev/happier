@@ -99,7 +99,7 @@ export type SessionRuntimePlacement = SessionInputMachineTargetV1 | HomeSessionR
 /** Record an admitted placement with the row update that establishes it. */
 export async function writeSessionRuntimeMachineTargetInTx(
     tx: Tx,
-    where: Readonly<{ id: string }> & Pick<Prisma.SessionWhereInput, 'lastActiveAt' | 'publisherGeneration'>,
+    where: Readonly<{ id: string }> & Pick<Prisma.SessionWhereInput, 'lastActiveAt' | 'publisherGeneration' | 'AND'>,
     target: SessionRuntimePlacement | undefined,
     publisher?: Pick<Prisma.SessionUpdateManyMutationInput,
         'active' | 'lastActiveAt' | 'publisherGeneration' | 'publisherGenerationLastActiveAt'>,

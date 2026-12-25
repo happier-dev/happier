@@ -350,6 +350,14 @@ async function openBoundSessionKey(
         check, signal: bound.guard.signal });
 }
 
+/** A Session's own key, for the computer its person moves that Session to. */
+export async function readSessionDataKeyForMove(
+    options: Pick<SessionDataKeyEnvelopeRequestOptions, 'scope' | 'sessionId' | 'isCurrent' | 'signal'>,
+): Promise<Uint8Array | null> {
+    return await runWithSessionEnvelopeAuthority(options, async bound =>
+        (await openBoundSessionKey({ ...bound, sessionId: options.sessionId }, bound.guard.isCurrent))?.dataKey ?? null);
+}
+
 /**
  * One preparation pass for the current Session, under one captured authority.
  *

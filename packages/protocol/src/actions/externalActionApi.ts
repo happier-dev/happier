@@ -1925,6 +1925,14 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     /** Home admitted Full on both sides of this sealed start: it carries the person's sign-in for that Machine. */
     sealsRequesterSignIn: z.optional(z.literal(true)),
     restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
+    /** This start moves the person's own Session here instead of creating one. Home names the Machine it stands on now. */
+    movesSession: z.optional(z.strictObject({
+      sessionId: ExternalActionTargetIdV1Schema,
+      fromMachineId: ExternalActionTargetIdV1Schema,
+      fromInstallationId: ExternalActionTargetIdV1Schema,
+      /** The Session's last message at this moment. A later one of the Agent was written after the move. */
+      atSeq: z.number().check(z.int(), z.nonnegative()),
+    })),
     /** Home admitted this step Session for the Run its same-Account cold computer was enrolled for. */
     enrolledWorkflowRunStep: z.optional(EnrolledWorkflowRunStepV1Schema),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
@@ -1988,6 +1996,9 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   if (value.restrictedSpawnBeforeActionSelection !== undefined && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['restrictedSpawnBeforeActionSelection'], message: 'Before-Action selection requires a Restricted E2EE spawn' });
+  }
+  if (value.movesSession && (!value.restrictedSessionSpawnCodec || value.movesSession.fromMachineId === value.machineId)) {
+    context.addIssue({ code: 'custom', path: ['movesSession'], message: 'Only a sealed foreign Session start moves a Session' });
   }
   if (value.enrolledWorkflowRunStep && (!value.restrictedSessionSpawnCodec || !value.restrictedTarget
     || value.accountId !== value.custodianAccountId || value.enrolledWorkflowRunStep.creationKey !== value.requestId)) {
@@ -2657,6 +2668,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   envelope: typeof ExternalActionRequestEnvelopeSchema;
   executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
+  movesSessionId: z.ZodMiniOptional<typeof ExternalActionTargetIdV1Schema>;
   enrolledWorkflowRunStep: z.ZodMiniOptional<typeof EnrolledWorkflowRunStepV1Schema>;
   startsWithoutSignIn: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   deploymentReview: z.ZodMiniOptional<typeof DeploymentReviewReentryV1Schema>;
@@ -2689,6 +2701,8 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
   v: z.literal(1), machineId: ExternalActionTargetIdV1Schema, envelope: ExternalActionRequestEnvelopeSchema,
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
+  /** The person's own Session this encrypted start moves to that Machine. */
+  movesSessionId: z.optional(ExternalActionTargetIdV1Schema),
   enrolledWorkflowRunStep: z.optional(EnrolledWorkflowRunStepV1Schema),
   /** The person didn't press Start: their Agent, a connected assistant or a program did. Their sign-in stays here. */
   startsWithoutSignIn: z.optional(z.literal(true)),
@@ -2715,7 +2729,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
     || value.workflowActionOrigin && !value.installationProof || value.installationProof && !value.workflowActionOrigin
     || value.managedContinuation || value.handoffContinuation || value.handoffPreflight
     || value.nativeCredentialSpawnChild || value.deploymentReview || value.workflowRequesterConfirmation
-    || value.restrictedSpawnBeforeActionSelection !== undefined || value.startsWithoutSignIn)) {
+    || value.restrictedSpawnBeforeActionSelection !== undefined || value.movesSessionId !== undefined || value.startsWithoutSignIn)) {
     context.addIssue({ code: 'custom', path: ['executionAuthorization'], message: 'An admitted relay cannot author fresh origin or continuation claims' });
   }
   if (value.enrolledWorkflowRunStep && (value.enrolledWorkflowRunStep.creationKey !== value.envelope.requestId

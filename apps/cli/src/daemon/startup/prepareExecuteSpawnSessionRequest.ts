@@ -51,6 +51,7 @@ import { mergeSessionTeamCredentialBindingIntents, readTeamCredentialProviderMod
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { applyMoveRecapOnResume, SessionMoveRecapUnavailableError } from '@/daemon/sessions/moveRecap';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { mayRunSessionsDirectly } from '@/daemon/agentIsolation/sessionPreparation';
 
@@ -118,6 +119,8 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
 >;
 
 export type PrepareExecuteSpawnSessionRequestInput = Readonly<{
+    /** This computer. */
+    machineId?: string;
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     options: SpawnSessionOptions;
     /** Account snapshot admitted by the daemon caller; never read from ambient UI/global state. */
@@ -224,14 +227,24 @@ export async function prepareExecuteSpawnSessionRequest(
 
     const {
         normalizedExistingSessionId,
-        effectiveResume,
         effectiveBackendTargetV2,
         effectiveAgentTarget,
-        sessionAttachPayload,
         catalogAgentId,
-        ownerMetadata,
         existingSessionWorkspacePath,
     } = backendIdentityResolution;
+    let { effectiveResume, sessionAttachPayload, ownerMetadata } = backendIdentityResolution;
+    if (sessionAttachPayload && ownerMetadata?.history?.moveRecapV1) {
+        try {
+            const moved = await applyMoveRecapOnResume({ credentials: params.request.credentials, sessionId: normalizedExistingSessionId,
+                ownerMetadata, machineId: params.request.machineId, resume: effectiveResume, attach: sessionAttachPayload });
+            effectiveResume = moved.resume;
+            sessionAttachPayload = moved.attach;
+            ownerMetadata = moved.attach.snapshot?.ownerMetadata ?? ownerMetadata;
+        } catch (error) {
+            if (!(error instanceof SessionMoveRecapUnavailableError)) throw error;
+            return projectSpawnValidationFailure(error.code, error.message);
+        }
+    }
     const retainedRecipe = ownerMetadata?.system?.sessionCreationCorrespondenceV1?.recipe;
     // Only a handoff this Machine prepared takes a Session out of its sandbox. Whoever may open the Session may not
     // choose to run it on this Machine, so another folder in the request is ignored and it goes on where it worked.

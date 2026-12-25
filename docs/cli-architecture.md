@@ -9659,6 +9659,21 @@ the host serves the MCP session in-process (see the Session MCP paragraph). A ho
 restart ends the relays' connections; the adopted Agent's MCP server then reports
 closed (the new host's endpoint has a new context).
 
+An encrypted Session moves between its person's computer and another person's by a recap,
+because the Agent's own conversation can't be exchanged with a computer that has only the
+Session's key. The App leads the move (`moveSessionByRecap`): it stops the Session and signs a
+start whose binding carries `movesSession`, the Session and the computer it stands on. That
+start creates no Session. The Home changes the placement when it delivers the start's grants,
+and only while the Session still stands where the binding says. The receiving daemon reads the
+messages with the Session's key and builds the recap with `buildBoundedActivationBrief`, the
+owner that also serves a change of Agent; its runner keeps the recap in memory and puts it
+before the next message. Until the Agent has answered there (`answeredSinceMove`), a reopened
+Session builds it again. On the way back the person's own daemon does the same from
+`moveRecapV1` in the owner metadata (`applyMoveRecapOnResume`), and resumes the conversation it
+still has with only the later messages. A recap starts no turn. The computer that was left gets
+no new messages or secrets and forgets the start it kept, but it still knows the Session's key,
+as after unsharing.
+
 ### One tree terminator and owner-end recovery
 
 [`processes/terminate/terminateProcessTree.ts`](../apps/cli/src/processes/terminate/terminateProcessTree.ts)

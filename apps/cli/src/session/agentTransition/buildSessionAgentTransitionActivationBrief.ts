@@ -76,6 +76,8 @@ export type BuildSessionAgentTransitionActivationBrief = (
     /** Captured requester settings; explicit null must not use the daemon's active Account. */
     accountSettings?: Readonly<Record<string, unknown>> | null;
     resolveAuthorizationHeaders?: Parameters<typeof resolveReplaySeedDraft>[0]['resolveAuthorizationHeaders'];
+    /** Set where only this one Session's key is at hand, as on another person's computer. */
+    opened?: Parameters<typeof resolveReplaySeedDraft>[0]['opened'];
     /**
      * The bound the pass runs to. For the transition this is head U captured
      * after the confirmed stop; for the read-only preview it is the cutoff the
@@ -201,6 +203,7 @@ export const buildBoundedActivationBrief: BuildSessionAgentTransitionActivationB
   const resolved = await resolveReplaySeedDraft({
     credentials: input.credentials,
     ...(input.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: input.resolveAuthorizationHeaders } : {}),
+    ...(input.opened ? { opened: input.opened } : {}),
     cwd,
     source: {
       // The Session is the same one; only the Agent running it changed. Asking

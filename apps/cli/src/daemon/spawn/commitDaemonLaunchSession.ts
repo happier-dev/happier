@@ -37,6 +37,8 @@ import { buildExistingSessionAttachContext, resolveExistingSessionAttachContext 
 import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSessionCredentials';
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
+import { readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
+import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 import { isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
 import { readRestrictedDaemonSessionEnvironment, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
@@ -158,9 +160,14 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const launchMetadata = buildCommittedLaunchMetadata({ options, directory: input.directory,
       agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
       ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) });
-    // A reopening attaches to the Session its first start created, and to nothing else.
-    const birth = scopedSessionReopen
-      ? { sessionId: scopedSessionReopen.sessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
+    // A reopening attaches to the Session its first start created, and to nothing else. A start that moves a Session
+    // brings that Session's key and no other; the Home puts the Session here once the person's device has sent its grants.
+    const { movesSession } = authorization.binding;
+    const existingSessionId = scopedSessionReopen?.sessionId ?? movesSession?.sessionId;
+    if (!scopedSessionReopen && movesSession
+      && readRestrictedSessionBirthCarrier(authorization)?.birth.sessionId !== movesSession.sessionId) return refuse();
+    const birth = existingSessionId !== undefined
+      ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
       metadata: launchMetadata,
     }).catch(error => {
@@ -192,7 +199,13 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
     const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead,
       ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId } : {}),
+      // Once the Agent has answered here it resumes its own conversation instead.
+      ...(movesSession && !options.resume ? { goesOnFromRecap: { directory: input.directory, recap: requester?.startValues?.recap } } : {}),
+    }).catch(error => {
+      if (error instanceof SessionMoveRecapUnavailableError) return { unread: error };
+      throw error;
     });
+    if (attach && 'unread' in attach) return { ok: false as const, result: projectSpawnValidationFailure(attach.unread.code, attach.unread.message) };
     if (attach && 'unopenedMessage' in attach) return { ok: false as const, result: {
       ...projectSpawnValidationFailure('encryption_material_unavailable'), runtimeFailureReason: 'encryption_material_unavailable' as const } };
     if (!attach?.ok || !attach.attachPayload.snapshot) return refuse();
@@ -205,7 +218,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       organizationPlacement: birth.organizationPlacement };
     const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = options;
     // A rejoined birth carries no identity here; the existing-Session identity owner refuses it visibly.
-    const identity = birth.created ? mintedIdentity : undefined;
+    const identity = birth.created || !scopedSessionReopen && movesSession ? mintedIdentity : undefined;
     return { ok: true, session: {
       sessionId: birth.sessionId, created: birth.created, sessionCreationOutcome: creationOutcome,
       restrictedEnvironment: grants.environment,
@@ -218,7 +231,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
           projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),
         // The person's sealed settings don't open here, so the runner gets what limits the start with it.
         snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome,
-          metadata: { ...keepSessionStartLimits(launchMetadata, attach.attachPayload.snapshot.metadata) } },
+          metadata: { ...keepSessionStartLimits(launchMetadata, attach.attachPayload.snapshot.metadata),
+            ...('replaySeedV1' in attach ? { replaySeedV1: attach.replaySeedV1 } : {}) } },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,
         ...(identity ? { connectedServiceMaterializationIdentityV1: identity } : {}),

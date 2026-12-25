@@ -81,6 +81,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readManagedMachineSelectionName, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { movesSessionByRecap } from '@/sync/domains/sessionHandoff/moveSessionByRecap';
 import { SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED, SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 import { ModalBackButton } from '@/modal/components/card/ModalBackButton';
@@ -296,6 +297,11 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         () => machines.find((machine: any) => normalizeId(machine?.id) === normalizeId(selectedMachineId)) ?? null,
         [machines, selectedMachineId],
     );
+    // Another person's computer can't exchange the Agent's own conversation, so the Agent goes on from a recap, without files.
+    const isForeignMachine = (machine: typeof sourceMachine) => Boolean(scope && machine?.access && machine.access.custodian.accountId !== scope.accountId);
+    const foreignSource = isForeignMachine(sourceMachine);
+    const movedSession = sessionRecord ?? sessionRenderable;
+    const movesByRecap = Boolean(movedSession && movesSessionByRecap({ session: movedSession, foreignSource, foreignTarget: isForeignMachine(selectedMachine) }));
     const canAttemptSelectedMachine = managedTarget !== null || canAttemptMachineSpawn({ machine: selectedMachine, selectedMachineId, scope });
     const recentTargetPaths = useStableRecentPathsForMachine({
         machineId: selectedMachineId,
@@ -330,7 +336,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const isSameMachine = Boolean(resolvedSourceMachineId && selectedMachineId === resolvedSourceMachineId);
     const [transferSessionData, setTransferSessionData] = React.useState(true);
     const existingStateAvailability = useSessionHandoffExistingStateAvailability({ serverId, sourceMachineId: resolvedSourceMachineId, targetMachineId: selectedMachineId });
-    const canChooseExistingState = !sourceWithoutFolder && !managedTarget && !isSameMachine;
+    const canChooseExistingState = !movesByRecap && !sourceWithoutFolder && !managedTarget && !isSameMachine;
     const existingStateRequested = canChooseExistingState && !transferSessionData;
     const transferChoiceDisabled = awaitingAdmission || existingStateAvailability !== 'available';
     const transferHintKey = existingStateAvailability === 'checking'
@@ -426,7 +432,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     }, [onClose, onResolve]);
 
     const parsedWorkspaceAction = React.useMemo(() => {
-        if (existingStateRequested) return HandoffWorkspaceActionV1Schema.parse({ kind: 'none' });
+        if (existingStateRequested || movesByRecap) return HandoffWorkspaceActionV1Schema.parse({ kind: 'none' });
         if (!sourceWithoutFolder && selectedLinkedWorkspace && linkedWorkspaceChoice) return HandoffWorkspaceActionV1Schema.parse({ kind: 'linked_workspace' });
         const candidate = buildSessionHandoffWorkspaceAction({
             workspaceSyncRelationshipId: sourceWithoutFolder ? undefined : selectedRelationshipSummary?.relationshipId,
@@ -438,9 +444,9 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         if (!candidate) return null;
         const parsed = HandoffWorkspaceActionV1Schema.safeParse(candidate);
         return parsed.success ? parsed.data : null;
-    }, [contentSelection, existingStateRequested, ignoredIncludeGlobs, includeIgnoredMode, linkedWorkspaceChoice, selectedLinkedWorkspace, selectedRelationshipSummary?.relationshipId, sourceWithoutFolder, workspaceSyncMode]);
+    }, [contentSelection, existingStateRequested, ignoredIncludeGlobs, includeIgnoredMode, linkedWorkspaceChoice, movesByRecap, selectedLinkedWorkspace, selectedRelationshipSummary?.relationshipId, sourceWithoutFolder, workspaceSyncMode]);
 
-    const workspaceEngineRequired = !sourceWithoutFolder && !existingStateRequested && Boolean(selectedRelationshipSummary || selectedLinkedWorkspace || workspaceSyncMode !== 'none');
+    const workspaceEngineRequired = !movesByRecap && !sourceWithoutFolder && !existingStateRequested && Boolean(selectedRelationshipSummary || selectedLinkedWorkspace || workspaceSyncMode !== 'none');
     const sourceEngineReadiness = useWorkspaceSyncEngineReadiness(
         workspaceEngineRequired && resolvedSourceMachineId
             ? { serverId, machineId: resolvedSourceMachineId }
@@ -454,7 +460,8 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const startReadiness = resolveSessionHandoffStartReadiness({
         targetMachineSelected: Boolean(selectedMachine || managedTarget),
         targetMachineAttemptable: canAttemptSelectedMachine,
-        sourceMachineAttemptable: canAttemptSourceMachine,
+        // A recap is read from the Session itself, not from the computer it leaves.
+        sourceMachineAttemptable: canAttemptSourceMachine || movesByRecap,
         relationshipRequested: !sourceWithoutFolder && !existingStateRequested && Boolean(selectedRelationshipId || selectedLinkedWorkspace),
         relationshipResolved: Boolean(selectedRelationshipSummary || (selectedLinkedWorkspace && linkedWorkspaceChoice)),
         workspaceActionResolved: Boolean(parsedWorkspaceAction),
@@ -466,7 +473,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         sourcePathAllowed: workspaceSourcePathSafety.allowed,
         // The target daemon allocates a no-folder session's private folder itself.
         targetPathAllowed: sourceWithoutFolder || (
-            (!isSameMachine || sameMachineDestinationAllowed)
+            (!isSameMachine || sameMachineDestinationAllowed && !movesByRecap)
             && (!workspaceEngineRequired || workspaceTargetPathSafety.allowed)
         ),
         sourceEngineReadiness,
@@ -538,7 +545,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     // its retained history on another machine), never a form that can't succeed.
     // Only a source the inventory shows and the current Account can't reach: an inventory still loading, a
     // presence not yet answered, or an Account binding not yet current isn't a verdict.
-    const sourceUnavailable = scope !== null && sourceMachine !== null && !canAttemptSourceMachine && !awaitingAdmission
+    const sourceUnavailable = !movesByRecap && scope !== null && sourceMachine !== null && !canAttemptSourceMachine && !awaitingAdmission
         && resolveMachineReachability(scope, sourceMachine) !== 'unknown';
     const continueElsewhere = React.useCallback(() => {
         if (!binding?.isCurrent()) return;
@@ -716,7 +723,17 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                             })
                             : null}
                     />
-                    {managedTarget ? <ItemGroup>
+                    {movesByRecap && (selectedMachine || managedTarget) ? (
+                        <NoticeLine
+                            testID="session-handoff-goes-on-from-recap"
+                            iconName="info"
+                            iconColor={theme.colors.text.secondary}
+                            title={t('sessionHandoff.goesOnFromRecap', { machine: selectedMachine ? getMachineSentenceName(selectedMachine, undefined, allServerMachines)
+                                : readManagedMachineSelectionName(managedTarget) ?? t('managedMachines.picker.newMachine') })}
+                            wrap
+                        />
+                    ) : null}
+                    {managedTarget && !movesByRecap ? <ItemGroup>
                         <Item
                             testID="session-handoff-transfer-session-data-new-machine"
                             title={t('sessionHandoff.transferSessionData.title')}
@@ -743,7 +760,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                         />
                         {inlineErrorCode === 'existing_session_state_unavailable' ? <Text testID="session-handoff-session-data-error" accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: theme.colors.text.destructive }}>{t('sessionHandoff.transferSessionData.sessionMissing')}</Text> : null}
                     </ItemGroup> : null}
-                    {!sourceWithoutFolder ? <ItemGroup
+                    {!sourceWithoutFolder && !movesByRecap ? <ItemGroup
                         title={t('settingsSession.handoff.groupTitle')}
                     >
                         <WorkspaceActivationModeField

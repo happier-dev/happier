@@ -13,6 +13,7 @@ import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { buildSpawnSessionOptionsFromRespawnDescriptorV1 } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import { forgetStoppedScopedSession, listStoppedScopedSessions, readKeptScopedSession, type StoppedScopedSession } from '../sessionRegistry';
 import { readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
+import { answeredSinceMove } from './moveRecap';
 import { classifyPendingActivationSpawnResult, type PendingSessionResumePort } from './activatePendingInactiveSession';
 
 type ScopedSessionHost = Readonly<{
@@ -81,6 +82,12 @@ type ScopedSessionAuthority = NonNullable<Awaited<ReturnType<typeof readScopedSe
 const readDetailProof = (authority: ScopedSessionAuthority, sessionId: string) =>
   authority.authorizeRequest({ method: 'GET', path: `/v2/sessions/${encodeURIComponent(sessionId)}` });
 
+async function readAnsweredSinceMove(host: ScopedSessionHost, authority: ScopedSessionAuthority, sessionId: string, atSeq: number): Promise<boolean> {
+  const proof = await authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) });
+  if (!proof) return true;
+  return await answeredSinceMove({ sessionId, atSeq, token: host.token, headers: { ...proof, Authorization: `Bearer ${host.token}` } });
+}
+
 /** The person reads the reason beside their waiting message. */
 async function reportFailedStart(host: ScopedSessionHost, authority: ScopedSessionAuthority, sessionId: string, request: ScopedReopenRequest,
   failureDetails: PendingActivationFailureDetailsV1): Promise<void> {
@@ -92,7 +99,7 @@ async function reportFailedStart(host: ScopedSessionHost, authority: ScopedSessi
 
 /**
  * Reads the request that waits at the Home. Without access nothing runs, but the owner can let the person in again, so
- * only a Session that is gone is forgotten.
+ * only a Session that is gone or moved to another computer is forgotten.
  */
 async function readWaitingRequest(host: ScopedSessionHost, stopped: StoppedScopedSession, detailProof: DetailProof): Promise<ScopedReopenRequest | null> {
   const { sessionId } = stopped;
@@ -137,6 +144,9 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   const request = await readRequest(detailProof);
   if (!request) return;
 
+  const moved = authorization.binding.movesSession;
+  // Stopped here before the Agent answered, a moved Session starts from its recap again.
+  const resume = moved && conversationId && !await readAnsweredSinceMove(host, authority, sessionId, moved.atSeq) ? undefined : conversationId;
   const { existingSessionId: _existing, spawnNonce: _nonce, resume: _resume, ...restored } = buildSpawnSessionOptionsFromRespawnDescriptorV1(
     respawn, host.deviceLocalSecretStorage ? { deviceLocalSecretStorage: host.deviceLocalSecretStorage } : {});
   // The kept start values hold the Preset this Session started on. One the start didn't name itself was its Crew row's.
@@ -147,7 +157,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     ...(limits ? { allowedTools: limits.allowedTools ?? undefined, unlistedTools: limits.unlistedTools ?? undefined,
       nativeSandbox: limits.nativeSandbox ?? undefined, workspaceWrites: limits.workspaceWrites ?? undefined,
       approvalProfileId: limits.approvalProfileId, approvalProfileTeamOrGroupDerived: limits.approvalProfileTeamOrGroupDerived ?? undefined } : {}),
-    ...(conversationId ? { resume: conversationId } : {}),
+    ...(resume ? { resume } : {}),
     spawnNonce: `scoped-reopen:${sessionId}:${request.requestId}:${request.requestedAt}`,
     approvedNewDirectoryCreation: false,
     scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requester },

@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+
+import { createSessionDataKeyFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import type { Metadata, Session } from '@/sync/domains/state/storageTypes';
+
+import { moveSessionByRecap } from './moveSessionByRecap';
+
+const OWN = 'machine-own';
+const BENS = 'machine-ben';
+type MoveInput = Parameters<typeof moveSessionByRecap>[0];
+
+/** One Session behind the ports: what a step wrote is what the next one reads. */
+function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Session> = {}) {
+    let stored = { flavor: 'claude', path: '/home/ada/app', host: 'own', homeDir: '/home/ada', machineId: OWN, permissionMode: 'default', ...metadata } as unknown as Metadata;
+    let active = true;
+    const steps: string[] = [];
+    const started: Parameters<MoveInput['startThere']>[] = [];
+    const resumed: Parameters<MoveInput['resumeHere']>[] = [];
+    const read = () => {
+        const owner = createSessionOwnerMetadataV1({ metadata: stored });
+        if (!owner.ok) throw new Error(owner.unsupportedFields.join(', '));
+        const { ownerMetadata } = owner;
+        return createSessionFixture({ id: 'session-1', encryptionMode: 'e2ee', seq: 7, active, metadata: stored,
+            [SESSION_OWNER_METADATA_PROJECTION]: { kind: 'owner', ownerMetadata, ownerMetadataEnvelope: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata) }, ...facts });
+    };
+    const move = async (targetMachineId: string, overrides: Partial<MoveInput> = {}) => await moveSessionByRecap({
+        targetMachineId, serverId: 'home', requestId: 'request-1', settings: { sessionReplayMaxSeedChars: 9000 },
+        isForeignMachine: id => id === BENS,
+        opened: { session: read(), machineId: stored.machineId ?? null },
+        readSession: async () => ({ session: read() }),
+        readDataKey: async () => createSessionDataKeyFixture(),
+        stop: async () => { steps.push('stop'); active = false; return null; },
+        updateMetadata: async update => { steps.push('write'); stored = update(stored); },
+        startThere: async (...args) => { steps.push('start'); started.push(args); return null; },
+        resumeHere: async (...args) => { steps.push('resume'); resumed.push(args); return null; },
+        ...overrides,
+    });
+    return { move, steps, started, resumed, metadata: () => stored };
+}
+
+describe('moveSessionByRecap', () => {
+    it('starts the stopped Session on the other computer as it was, and brings it back to where its Agent stopped', async () => {
+        const world = sessionWorld({ allowedTools: ['Read'], workspaceWrites: 'deny', approvalProfileId: 'careful', permissionMode: 'plan' });
+        expect(await world.move(BENS, { targetPath: '/home/ben/app' })).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+
+        expect(world.steps).toEqual(['stop', 'write', 'start', 'write']);
+        const [[moved, session]] = world.started;
+        expect(moved).toMatchObject({ context: { workspaceWrites: 'deny' }, start: { executionTarget: { machineId: BENS },
+            directory: { kind: 'path', path: '/home/ben/app' }, allowedTools: ['Read'], approvalProfileId: 'careful', permissionMode: 'plan', transcriptStorage: 'persisted' } });
+        expect(session).toEqual({ sessionId: 'session-1', dataKey: createSessionDataKeyFixture(), recap: { maxSeedChars: 9000 } });
+        expect(world.metadata()).toMatchObject({ machineId: BENS, path: '/home/ben/app',
+            moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
+
+        expect(await world.move(OWN, { targetPath: '/home/ada/app' })).toMatchObject({ ok: true });
+        expect(world.resumed[0]?.[1]).toEqual({ machineId: OWN, basePath: '/home/ada/app' });
+        expect(world.metadata()).toMatchObject({ machineId: OWN, moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
+    });
+
+    it('comes back to a folder or computer the Agent never worked in with a recap of everything', async () => {
+        const world = sessionWorld({ machineId: BENS, path: '/home/ben/app', moveRecapV1: { v: 1, machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
+        await world.move(OWN, { targetPath: '/home/ada/other' });
+        expect(world.metadata().moveRecapV1).toEqual({ v: 1, machineId: OWN, path: '/home/ada/other' });
+    });
+
+    it('leaves the Session on its own computer when the other one refuses it', async () => {
+        const world = sessionWorld();
+        const refused = { ok: false as const, errorCode: 'context_unavailable', errorMessage: 'Try again.' };
+        expect(await world.move(BENS, { startThere: async () => refused })).toEqual(refused);
+        expect(world.metadata()).toMatchObject({ machineId: OWN, path: '/home/ada/app', moveRecapV1: { machineId: OWN, seenSeq: 7 } });
+    });
+
+    it('writes and starts nothing when the Session could not be stopped, or when files should come along', async () => {
+        const world = sessionWorld();
+        const busy = { ok: false as const, errorCode: 'session_stop_requested', errorMessage: 'Still stopping.' };
+        expect(await world.move(BENS, { stop: async () => busy })).toEqual(busy);
+        expect(await world.move(BENS, { workspaceAction: { kind: 'linked_workspace' } })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+        expect(world.steps).toEqual([]);
+    });
+
+    it.each([
+        ['between two own computers', 'machine-other', {}, {}],
+        ['that is not encrypted', BENS, {}, { encryptionMode: 'plain' }],
+        ['whose messages are only on its computer', BENS, {}, { currentStorageState: 'machine_only' }],
+    ] as const)('is not the way for a Session %s', async (_name, target, metadata, facts) => {
+        const world = sessionWorld(metadata, facts);
+        expect(await world.move(target)).toBeNull();
+        expect(world.steps).toEqual([]);
+    });
+
+    it('tells the other computer that the first messages belong to a Session it can not read', async () => {
+        const world = sessionWorld({ forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 3, createdAtMs: 1, strategy: 'replay' } });
+        await world.move(BENS);
+        expect(world.started[0]?.[1].recap).toMatchObject({ beganAsFork: true });
+    });
+});

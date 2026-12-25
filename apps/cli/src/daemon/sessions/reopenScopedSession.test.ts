@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 describe('reopening a stopped Session of another person', () => {
@@ -22,22 +23,28 @@ describe('reopening a stopped Session of another person', () => {
   let home: Server;
   let homeDir: string;
   let answer: () => Readonly<{ status: number; body: unknown }>;
+  /** The newest message of the Agent, which only the Session's own signed read gets. */
+  let agentAnsweredAt: number | undefined;
   let asked: string[];
   let started: SpawnSessionOptions[];
 
   beforeEach(async () => {
     asked = [];
     started = [];
+    agentAnsweredAt = undefined;
     homeDir = await mkdtemp(join(tmpdir(), 'happier-scoped-reopen-'));
     process.env.HAPPIER_HOME_DIR = homeDir;
     home = createServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on('data', chunk => chunks.push(chunk));
       request.on('end', () => {
-        asked.push(new URL(request.url ?? '', 'http://home.test').pathname);
+        const { pathname } = new URL(request.url ?? '', 'http://home.test');
+        asked.push(pathname);
         // The Home shows this Session only beside the start it signed.
         const signed = chunks.length > 0 && decodeExternalActionHttpBodyV1(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        const { status, body } = signed ? answer() : { status: 404, body: { error: 'Session not found' } };
+        const messages = signed && agentAnsweredAt !== undefined && pathname === `/v1/sessions/${sessionId}/messages`;
+        const { status, body } = messages ? { status: 200, body: createReplayMessagesPage({ hasMore: true, messages: [{ seq: agentAnsweredAt, localId: null,
+          sidechainId: null, messageRole: 'agent', createdAt: 1, updatedAt: 1, content: { t: 'encrypted', c: 'sealed' } }] }) } : signed ? answer() : { status: 404, body: { error: 'Session not found' } };
         response.writeHead(status, { 'content-type': 'application/json' });
         response.end(JSON.stringify(body));
       });
@@ -53,7 +60,7 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
-  async function stopGuestSession({ exiting = false, place = {} }: { exiting?: boolean; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement' | 'profileId'> } = {}) {
+  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq }: { exiting?: boolean; movedAtSeq?: number; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement' | 'profileId'> } = {}) {
     const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
     const { installationId } = readOrCreateInstallationIdentitySync();
@@ -71,7 +78,8 @@ describe('reopening a stopped Session of another person', () => {
           start: { v: 1, token: 'signed-start', binding: {
             actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
             accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId,
-            requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId: 'machine' } } } } });
+            requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId: 'machine' },
+            ...(movedAtSeq === undefined ? {} : { accountEncryptionMode: 'e2ee' as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [], movesSession: { sessionId, fromMachineId: 'before', fromInstallationId: 'instance-before', atSeq: movedAtSeq } }) } } } });
     }
     await removeSessionMarker(legacyPidSessionTrackingKey(12_351));
     expect(await readKeptText()).toContain(typedPresetValue);
@@ -113,6 +121,19 @@ describe('reopening a stopped Session of another person', () => {
     expect(JSON.stringify(started[0])).not.toMatch(/home\/says|home-conversation|yolo/u);
     // One request to the Home for each stopped Session.
     expect(asked).toEqual([`/v2/sessions/${sessionId}`]);
+  });
+
+  it.each([
+    ['with the conversation its Agent has here', 'answered', 9, 'stored-conversation'],
+    ['from the messages again', 'not answered', 8, undefined],
+  ] as const)('starts a Session that moved here %s once stopped after its Agent had %s', async (_from, _answered, lastAnswer, resume) => {
+    const { installationId } = await stopGuestSession({ movedAtSeq: 8 });
+    agentAnsweredAt = lastAnswer;
+    answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+      admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+    await (await machine()).reconnect();
+    expect(started).toHaveLength(1);
+    expect(started[0]?.resume).toBe(resume);
   });
 
   it.each([

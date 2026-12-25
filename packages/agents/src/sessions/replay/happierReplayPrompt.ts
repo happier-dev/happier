@@ -1474,7 +1474,7 @@ function resolveHappierReplayFrameLayout(
         ? '- Background for a side question. Answer the question without continuing the conversation below.'
         : sameSession
         ? nativeReturnPriorSeq === null
-          ? '- Handoff: same Happier session, now running under a different coding agent.'
+          ? '- Handoff: same Happier session, now running under a different coding agent or on another computer.'
           : '- Handoff: same Happier session, returning to you.'
         : HAPPIER_REPLAY_SEED_FRAME.previousSessionHandoff,
       // Only true of a target that never ran this Session. A returning Agent's

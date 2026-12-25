@@ -116,6 +116,12 @@ export function deriveRestrictedSpawnSessionCreationTagV1(binding: Pick<External
   });
 }
 
+/** The one Session a foreign start belongs to: the one it moves, or the one it created. */
+export function readRestrictedSpawnSessionIdentityV1(binding: Parameters<typeof deriveRestrictedSpawnSessionCreationTagV1>[0]
+  & Pick<ExternalActionExecutionAuthorizationBindingV1, 'movesSession'>): Readonly<{ id: string } | { tag: string }> {
+  return binding.movesSession ? { id: binding.movesSession.sessionId } : { tag: deriveRestrictedSpawnSessionCreationTagV1(binding) };
+}
+
 type RestrictedSpawnRecipientInput = Readonly<{
   binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
     'actionId' | 'accountEncryptionMode' | 'accountId' | 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId'

@@ -953,10 +953,12 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account', 'own connected account, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account', 'own connected account, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const unfinishedUpgrade = caller === 'unfinished Account upgrade';
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply';
         const refusedSignIn = caller === 'refused sign-in for the Machine';
+        const otherMoved = caller === 'another Session than the moved one';
+        const moves = caller === 'moved Session' || otherMoved;
         const ownRefused = caller === 'own connected account that needs a new sign-in';
         const ownAccount = caller === 'own connected account' || caller === 'own connected account, Restricted access' || ownRefused;
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
@@ -1003,23 +1005,26 @@ describe('captured Account Action response decoding', () => {
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
         }) });
         const root = { ...binding, actionId: 'session.spawn_new' as const, requestId: 'restricted-encrypted-birth' };
-        const beforeRules = RestrictedSpawnBeforeActionSelectionV1Schema.parse([
+        const beforeRules = RestrictedSpawnBeforeActionSelectionV1Schema.parse(moves ? [] : [
             { automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 3 },
         ]);
         const actionPath = `/v1/actions/${root.actionId}`;
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
-            const { envelope, restrictedSpawnBeforeActionSelection } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const { envelope, restrictedSpawnBeforeActionSelection, movesSessionId } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(movesSessionId).toBe(moves ? sessionId : undefined);
             expect(envelope.v).toBe(2);
             // The Home refuses this start when the requester's evaluated Before rules are absent.
             if (!restrictedSpawnBeforeActionSelection) return { status: 403, body: { error: 'credential_scope_denied' } };
             return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
                 custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection,
                 ...(teamPick || refusedSignIn || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
+                ...(moves ? { movesSession: { sessionId: otherMoved ? 'another-session' : sessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 7 } } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } } };
         } });
         const sessionId = 'accepted-encrypted-birth';
         const ownGitName = { name: 'Guest Person', email: 'guest@example.test' };
+        const movedKey = new Uint8Array(32).fill(77);
         let sessionDataKey: Uint8Array | undefined;
         // What the started Session's own key opens; the installation's key alone is not enough.
         const sessionCipher = () => {
@@ -1039,6 +1044,12 @@ describe('captured Account Action response decoding', () => {
                 installationXWing: { recipient: installedXWing, kem: installedKem } });
             if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-prepared birth');
             sessionDataKey = decodeBase64(opened.restrictedSessionBirth.sessionDataKey);
+            if (moves) {
+                // The Session keeps its id and its key, and the computer learns how to write the Agent's recap.
+                expect(opened.restrictedSessionBirth.sessionId).toBe(sessionId);
+                expect(sessionDataKey).toEqual(movedKey);
+                expect(opened.startValues?.recap).toEqual({ maxSeedChars: 9000 });
+            }
             expect(opened.startValues?.gitIdentity).toEqual(ownAccount ? ownGitName : undefined);
             // Full access on both sides brings the sign-in made for that Machine in the same box; any other start says nothing of it.
             expect(opened.restrictedSessionBirth.credentials).toEqual(teamPick || caller === 'own connected account'
@@ -1167,6 +1178,7 @@ describe('captured Account Action response decoding', () => {
         try {
             const result = executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
                 authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules, signal: cancellation.signal,
+                ...(moves ? { movesSession: { sessionId, dataKey: movedKey, recap: { maxSeedChars: 9000 } } } : {}),
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -1193,6 +1205,9 @@ describe('captured Account Action response decoding', () => {
                     .toContain(t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required'));
             } else if (caller === 'lost Team pick reply') {
                 await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+            } else if (otherMoved) {
+                await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+                expect(sessionDataKey).toBeUndefined();
             } else if (refusedSignIn) {
                 await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
                 expect(sessionDataKey).toBeUndefined();
@@ -1203,7 +1218,7 @@ describe('captured Account Action response decoding', () => {
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
             }
-            expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn ? [] : caller === 'Team pick' ? ['pick', 'open', 'set']
+            expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : caller === 'Team pick' ? ['pick', 'open', 'set']
                 : teamPick ? ['pick'] : ['set']);
         } finally { installHomeGovernanceBoundaries(homes); }
     }, 25_000);

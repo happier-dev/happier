@@ -71,6 +71,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, Metadata, ServerToClientEvents, Session, Update, UserMessage } from '../types'
 import { keepSessionStartLimits } from './keepSessionStartLimits';
+import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import { readSessionOwnerTupleBasis, shouldSyncSessionSnapshotOnConnect, type AppliedSessionOwnerTuple,
@@ -4234,6 +4235,15 @@ export class ApiSessionClient extends EventEmitter {
         publisherPrecondition?: SessionMetadataPublisherPreconditionV1,
         expectedMetadataRevision?: number,
     ): Promise<void> {
+        if (this.transport.sessionDetailProof !== undefined && this.metadata) {
+            // Only this runner holds the recap a moved Session started with, so what became of it stays here too.
+            const recap = readReplaySeedV1FromMetadata(this.metadata);
+            const settled = recap && readReplaySeedV1FromMetadata(handler(this.metadata));
+            if (settled && settled !== recap) {
+                this.metadata = { ...this.metadata, replaySeedV1: settled };
+                return;
+            }
+        }
         if (
             this.metadataLayoutVersion !== 0
             && this.metadataLayoutVersion

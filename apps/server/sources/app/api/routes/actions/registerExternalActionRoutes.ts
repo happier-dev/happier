@@ -78,6 +78,7 @@ import { readActiveMachineAdmissionInTx, readRestrictedTargetForAccountCustody, 
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
+import { readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, ManagedMachineActionIdV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
@@ -157,6 +158,15 @@ function readExternalActionRouteRequestId(body: unknown): string | undefined {
 /** The Machine on which this Action ends running work. The daemon there decides whose work it is. */
 function readEndedWorkMachineId(actionId: string, target: ReturnType<typeof readExternalActionMachineReachTargetV1>): string | null {
     return target?.kind === 'machine' && endsMachineProcessesActionV1(actionId) ? target.machineId : null;
+}
+
+/** The person's own Session a start moves, and the Machine it stands on now. */
+async function readMovedSession(accountId: string, sessionId: string, toMachineId: string): Promise<ExternalActionExecutionAuthorizationBindingV1['movesSession'] | null> {
+    const session = await db.session.findFirst({ where: { id: sessionId, accountId, encryptionMode: 'e2ee', archivedAt: null },
+        select: { id: true, accountId: true, seq: true, runtimeMachineTarget: true } });
+    const placement = session && readRetainedSessionMachineBinding(session);
+    return placement && placement.machineId !== toMachineId
+        ? { sessionId, fromMachineId: placement.machineId, fromInstallationId: placement.installationId, atSeq: session.seq } : null;
 }
 
 /** Both public dispatch and proof issuance consume the same installed Session provenance. */
@@ -1306,6 +1316,9 @@ export function registerExternalActionRoutes(
                     }
                     return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
                 }
+                const movesSession = body.data.movesSessionId === undefined ? undefined : restrictedSessionSpawnCodec
+                    ? await readMovedSession(principal.accountId, body.data.movesSessionId, receivingMachineId) : null;
+                if (movesSession === null) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
                 const { authority: _authority, ...provenance } = principal;
                 const machineRuntimeDemand = readExternalActionMachineRuntimeDemandV1(actionId.data, body.data.envelope);
                 const terminalSession = projectExternalActionTerminalSessionBindingV1({ actionId: actionId.data,
@@ -1348,6 +1361,7 @@ export function registerExternalActionRoutes(
                         restrictedSessionSpawnCodec: true as const,
                         ...(body.data.restrictedSpawnBeforeActionSelection === undefined ? {}
                             : { restrictedSpawnBeforeActionSelection: body.data.restrictedSpawnBeforeActionSelection }),
+                        ...(movesSession ? { movesSession } : {}),
                         ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                     } : {}),
                     ...(restrictedReviewStartCodec ? { restrictedReviewStartCodec: true as const } : {}),

@@ -1267,6 +1267,7 @@ const promptLibraryUxRefinementTranslationExtension = {
 const sessionHandoffTranslationExtensions = {
   it: {
     sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · ora su ${machine}`,
+    goesOnFromRecap: ({ machine }: { machine: string }) => `L’agente continua su ${machine} da un riepilogo. Tutti i messaggi restano in questa sessione; i file non vengono copiati.`,
     route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
     routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine} (nuova)`,
     managedTarget: {

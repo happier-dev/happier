@@ -285,6 +285,13 @@ const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
         /** Pending row the seed was composed into; the daemon owns and reconciles it. */
         dispatchedToLocalId: z.optional(z.string()),
     })),
+    /** The owner's own computer that starts the Agent from a recap the next time it runs this Session. */
+    moveRecapV1: z.optional(z.object({
+        v: z.literal(1),
+        machineId: z.string(),
+        path: z.string(),
+        seenSeq: z.optional(z.number()),
+    })),
     forkInitialPromptV1: z.optional(z.object({
         v: z.literal(1),
         text: z.string(),
