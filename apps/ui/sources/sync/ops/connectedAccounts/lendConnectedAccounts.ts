@@ -1,4 +1,4 @@
-import { readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
+import { readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -53,7 +53,10 @@ export async function lendConnectedAccountsInContext(account: LazyActionAccountC
         lent.push({ account: { service, accountId }, result: material && mode
             ? projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
                 authenticationModeId: material.snapshot.authenticationModeId, credentialRevision: material.snapshot.credentialRevision,
-                credential: material.credential, nowMs: Date.now() })
+                credential: material.credential, nowMs: Date.now(),
+                // Settings such as the region decide where the account's key is good.
+                configuration: await readQualifiedConnectedAccountConfigurationMaterial({ material, readConfiguration: persistence.readConfiguration,
+                    openConfigurationContent: (accountMode, envelope) => persistence.content.open('configuration', accountMode, envelope) }) })
             : { ok: false, code: 'connected_account_not_lendable' } });
     }
     return lent;

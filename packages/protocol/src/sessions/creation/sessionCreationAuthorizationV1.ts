@@ -248,6 +248,8 @@ export function projectConnectedServiceSessionGrantContentV1(input: ConnectedAcc
   authenticationModeId: string;
   credentialRevision: ConnectedServiceCredentialRevisionV1;
   credential: QualifiedConnectedAccountCredentialPayloadV1;
+  /** The account's own settings, or null where it has none. They travel sealed like the credential, secret ones only with a whole key. */
+  configuration: Readonly<{ values: Readonly<Record<string, unknown>>; secretValues?: Readonly<Record<string, string>> }> | null;
   nowMs: number;
 }>): Readonly<{ ok: true; content: Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }> }>
   | Extract<ConnectedAccountLendableMaterialV1, { ok: false }> {
@@ -255,7 +257,8 @@ export function projectConnectedServiceSessionGrantContentV1(input: ConnectedAcc
   if (!lendable.ok) return lendable;
   if (lendable.credential.secretRefs !== undefined) return { ok: false, code: 'connected_account_not_lendable' };
   return { ok: true, content: { kind: 'connectedService', authenticationModeId: input.authenticationModeId,
-    credentialRevision: input.credentialRevision, payload: { v: 1, values: { ...lendable.credential.values } } } };
+    credentialRevision: input.credentialRevision, payload: { v: 1, values: { ...lendable.credential.values } },
+    ...(input.configuration ? { configuration: { values: { ...input.configuration.values }, secretValues: input.accessOnlyExport ? {} : { ...input.configuration.secretValues } } } : {}) } };
 }
 
 /** One picked credential and the member's own opener for it; `null` means it can't be handed over. */

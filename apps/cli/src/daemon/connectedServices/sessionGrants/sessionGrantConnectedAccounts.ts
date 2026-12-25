@@ -57,11 +57,20 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
       const grant = findGrant(ref);
       return grant ? {
         ref: grant.account, revisionSemantics: 'revisioned', credentialRevision: grant.content.credentialRevision,
-        authenticationModeId: grant.content.authenticationModeId, configurationRevision: null,
+        authenticationModeId: grant.content.authenticationModeId,
+        // The settings came with exactly this credential.
+        configurationRevision: grant.content.configuration ? grant.content.credentialRevision : null,
         content: { t: 'plain', v: grant.content.payload }, metadata: { scopes: [] },
       } : null;
     },
-    readConfiguration: async () => null,
+    readConfiguration: async ({ target }) => {
+      const grant = target.kind === 'account' ? findGrant(target.ref) : undefined;
+      const { configuration, credentialRevision, authenticationModeId } = grant?.content ?? {};
+      return grant && configuration && credentialRevision && authenticationModeId ? {
+        target: { kind: 'account', ref: grant.account }, revisionSemantics: 'revisioned', credentialRevision, authenticationModeId,
+        configurationRevision: credentialRevision, configurationContent: { t: 'plain', v: { ...configuration, secretRefs: {} } },
+      } : null;
+    },
     configuration: {
       read: async () => null,
       secrets: {
@@ -70,8 +79,8 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
         has: async () => false,
       },
     },
-    openContent: ({ kind, envelope }) => {
-      if (kind !== 'credential' || envelope.t !== 'plain') throw outOfScope();
+    openContent: ({ envelope }) => {
+      if (envelope.t !== 'plain') throw outOfScope();
       return envelope.v;
     },
     sealCredentialContent: () => { throw outOfScope(); },

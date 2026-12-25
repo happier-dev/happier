@@ -428,7 +428,7 @@ describe('commitDaemonLaunchSession', () => {
           if (!mode) throw new Error('Expected the bundled Codex OAuth declaration');
           const lent = projectConnectedServiceSessionGrantContentV1({
             ...resolveConnectedAccountExportDeclarationV1(mode, 'oauth'),
-            authenticationModeId: mode.id, credentialRevision: 'csr_CCCCCCCCCCCCCCCCCCCCCC', nowMs: 49_999,
+            authenticationModeId: mode.id, credentialRevision: 'csr_CCCCCCCCCCCCCCCCCCCCCC', configuration: null, nowMs: 49_999,
             credential: { v: 1, values: {
               accessToken: 'member-access-token', refreshToken: 'member-refresh-token', expiresAtMs: '50000',
             } },

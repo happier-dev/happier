@@ -15,7 +15,7 @@ import type { StoredCredentials } from '@/persistence';
 import { ConnectedServicesDefaultUnavailableError, createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver,
   resolveSessionSpawnConnectedServicesDefaultsPayload } from '@/session/services/spawnConnectedServicesDefaults';
 
-import { readQualifiedConnectedAccountCredentialMaterial } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 
 type Lender = Readonly<{
   credentials: StoredCredentials;
@@ -34,9 +34,10 @@ export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, acc
     candidate.pluginId === service.pluginId && candidate.definition.id === service.localId)
     ?.definition.authentication.modes.find(candidate => candidate.id === material.snapshot.authenticationModeId);
   if (!material || !mode) return { ok: false, code: 'connected_account_not_lendable' };
+  const configuration = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountConfigurationMaterial({ credentials, material, signal }));
   return projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
     authenticationModeId: material.snapshot.authenticationModeId, credentialRevision: material.snapshot.credentialRevision,
-    credential: material.credential, nowMs: Date.now() });
+    credential: material.credential, configuration, nowMs: Date.now() });
 }
 
 /** This person's default accounts for one Agent. */

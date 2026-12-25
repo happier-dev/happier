@@ -3,7 +3,7 @@ import { readHttpStatus } from '@/api/client/httpStatusError';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/utils/logger';
-import { createConnectedAccountEstablishedRuntimeOwner, readQualifiedConnectedAccountCredentialMaterial as readCredentialMaterial, type ConnectedAccountEstablishedRuntimeRegistry, type QualifiedConnectedAccountEstablishedRuntimeOwner as PortableEstablishedRuntimeOwner, type QualifiedConnectedAccountScheduledReceipt as PortableScheduledReceipt, type QualifiedConnectedAccountCredentialSeal, type QualifiedConnectedAccountMaterialSnapshot, type QualifiedConnectedAccountScheduledOperationOptions, type QualifiedConnectedAccountEstablishedInvocationBasis, type QualifiedConnectedAccountCredentialMutationPreparationInput, type QualifiedConnectedAccountCredentialReplacementPreparation } from '@happier-dev/cli-common/connectedAccounts';
+import { createConnectedAccountEstablishedRuntimeOwner, readQualifiedConnectedAccountConfigurationMaterial as readConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial as readCredentialMaterial, type ConnectedAccountEstablishedRuntimeRegistry, type QualifiedConnectedAccountEstablishedRuntimeOwner as PortableEstablishedRuntimeOwner, type QualifiedConnectedAccountScheduledReceipt as PortableScheduledReceipt, type QualifiedConnectedAccountCredentialSeal, type QualifiedConnectedAccountMaterialSnapshot, type QualifiedConnectedAccountScheduledOperationOptions, type QualifiedConnectedAccountEstablishedInvocationBasis, type QualifiedConnectedAccountCredentialMutationPreparationInput, type QualifiedConnectedAccountCredentialReplacementPreparation } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountCredentialConflictError, mutateQualifiedConnectedAccountCredentialHealthV4, readQualifiedConnectedAccountConfigurationV4, readQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { admitConnectedAccountContentSeal, openConnectedAccountContent } from './accountScopedCryptoMaterial';
 import type { AccountEncryptionModeReadOptions, ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
@@ -72,6 +72,20 @@ export async function readQualifiedConnectedAccountCredentialMaterial(input: Rea
       expectedScopeKey: resolveAccountSettingsScopeKey(input.credentials),
     }),
     signal: input.signal,
+  });
+}
+
+/** The own settings of the account whose credential was just read with these credentials. */
+export async function readQualifiedConnectedAccountConfigurationMaterial({ credentials, material, signal }: Readonly<{
+  credentials: StoredCredentials;
+  material: NonNullable<Awaited<ReturnType<typeof readQualifiedConnectedAccountCredentialMaterial>>>;
+  signal?: AbortSignal;
+}>) {
+  const serverBaseUrl = resolveServerHttpBaseUrl();
+  return await readConfigurationMaterial({ material,
+    readConfiguration: ref => readQualifiedConnectedAccountConfigurationV4({ token: credentials.token, target: { kind: 'account', ref },
+      requestPurpose: 'connected-accounts:purpose-binding', signal }),
+    openConfigurationContent: (accountMode, envelope) => openEnvelope({ kind: 'configuration', accountMode, credentials, envelope, signal, serverBaseUrl }),
   });
 }
 

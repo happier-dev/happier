@@ -146,8 +146,9 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   for a Session start and seals to its X-Wing key a sign-in for that Machine and
   the connected accounts this Run uses: those it names, or the guest's default
   for its Agent (`runSignIns`, read by `readBackgroundRunSignInNeedsV1`). Each
-  account is cut to what a Session start may lend. No Account or recovery key
-  goes along. A Pool lends the account it uses at the start (`pools`), and the Run
+  account is cut to what a Session start may lend; its own settings, such as a
+  region, go along in the same sealed content, secret ones only for an account
+  lent as a whole key. No Account or recovery key goes along. A Pool lends the account it uses at the start (`pools`), and the Run
   keeps to it. When an account can't be lent, as with an empty Pool or a Team's account,
   the start is refused before anything runs. The Machine keeps the accounts in
   memory with the Run's requester custody and never writes them to the Run's

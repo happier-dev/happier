@@ -10,7 +10,7 @@ import type { SessionDataKeyCipher } from '../crypto/sessionDataKeyBundleV0.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '../connect/qualifiedConnectedAccountContentEnvelope.js';
-import { TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
+import { TeamCredentialDirectConnectedAccountConfigurationV1Schema, TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '../teams/credentials/sessionBindingIntentV1.js';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '../teams/credentials/sessionBindingRejectionV1.js';
 import {
@@ -38,6 +38,8 @@ export const ConnectedServiceSessionGrantContentV1Schema = lazyZodSchema(() => z
     /** The Account credential revision this content was read from. */
     credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
     payload: QualifiedConnectedAccountCredentialPayloadV1Schema,
+    /** The account's own settings, such as its region. */
+    configuration: z.optional(TeamCredentialDirectConnectedAccountConfigurationV1Schema),
 }).check(z.refine(content => content.payload.secretRefs === undefined)));
 
 /**

@@ -1,4 +1,4 @@
-import type { QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import {
     QualifiedConnectedAccountCredentialSecretUnavailableError,
     resolveQualifiedConnectedAccountCredentialValuesV1,
@@ -8,6 +8,7 @@ import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-de
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 
+import { parseConnectedAccountConfigurationRecordContent, type ConnectedAccountConfigurationRecord } from './configurationOwner.js';
 import { QualifiedConnectedAccountMaterialError } from './materialError.js';
 
 type SecretReadOptions = Readonly<{ signal?: AbortSignal }>;
@@ -114,4 +115,20 @@ export async function readQualifiedConnectedAccountCredentialMaterial(input: Rea
         : credential;
     assertNotAborted(input.signal);
     return Object.freeze({ snapshot, credential: resolved, storageMode: accountMode });
+}
+
+/** The account's own settings, read for exactly the credential just opened. Null where the account has none. */
+export async function readQualifiedConnectedAccountConfigurationMaterial(input: Readonly<{
+    material: QualifiedConnectedAccountCredentialMaterial;
+    readConfiguration(account: QualifiedConnectedAccountRef): Promise<QualifiedConnectedAccountConfigurationSnapshotV4 | null>;
+    openConfigurationContent(mode: 'plain' | 'e2ee', envelope: StoredJsonContentEnvelope): unknown | Promise<unknown>;
+}>): Promise<ConnectedAccountConfigurationRecord | null> {
+    const { snapshot: { ref, configurationRevision }, storageMode } = input.material;
+    if (configurationRevision === null) return null;
+    const row = await input.readConfiguration(ref);
+    if (row?.revisionSemantics !== 'revisioned' || row.configurationRevision !== configurationRevision) {
+        throw new QualifiedConnectedAccountMaterialError('credential_snapshot_revision_mismatch', 'Connected-account snapshot revisions do not describe one exact account state');
+    }
+    return parseConnectedAccountConfigurationRecordContent(
+        await input.openConfigurationContent(storageMode, row.configurationContent), configurationRevision, 'account');
 }

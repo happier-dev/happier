@@ -8,8 +8,9 @@ import { signMachineInstallationBindingV1 } from '../../machines/identity/machin
 import { openMachineInstallationDataKeyEnvelopeV1 } from '../../machines/identity/machineInstallationDataKeyV1.js';
 import { encodeCanonicalBase64Url } from '../../machines/peer/mediation/strictBase64Url.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
+import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { openMachineSessionSecretGrantV1 } from '../../deployments/machineSessionSecretGrantV1.js';
-import { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
+import { projectConnectedServiceSessionGrantContentV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
   sealRestrictedSpawnSessionDataKeyV1, verifyRestrictedSpawnSessionRecipientV1 } from './sessionCreationAuthorizationV1.js';
 
 const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -110,6 +111,19 @@ describe('credentials a person picks for a start on another person\'s Machine', 
     // A Pool names several accounts, not the one picked for this start.
     expect(readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: { v: 2,
       bindingsByServiceId: { 'happier.agent.claude/claude': { source: 'connected', selection: 'group', groupId: 'pool' } } } })).toBeNull();
+  });
+
+  it.each([
+    { lent: 'the whole key', declaration: { directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } },
+      values: { token: 'key', refresh: 'renews', until: '2000' }, secretValues: { clientSecret: 'client-secret' } },
+    { lent: 'only its access token', declaration: { accessOnlyExport: { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+      accessTokenKey: 'token', expiresAtMsKey: 'until', metadataKeys: [] } }, values: { token: 'key', until: '2000' }, secretValues: {} },
+  ])('lends $lent of an account with its settings, secret ones only beside the whole key', ({ declaration, values, secretValues }) => {
+    expect(projectConnectedServiceSessionGrantContentV1({ ...declaration, authenticationModeId: 'invented', credentialRevision: `csr_${'a'.repeat(22)}`,
+      credential: { v: 1, values: { token: 'key', refresh: 'renews', until: '2000' } }, nowMs: 1000,
+      configuration: { values: { region: 'eu' }, secretValues: { clientSecret: 'client-secret' } } }))
+      .toEqual({ ok: true, content: { kind: 'connectedService', authenticationModeId: 'invented', credentialRevision: `csr_${'a'.repeat(22)}`,
+        payload: { v: 1, values }, configuration: { values: { region: 'eu' }, secretValues } } });
   });
 
   it('hands over a member\'s direct Team pick for a purpose with the shared account its service selection discloses', () => {

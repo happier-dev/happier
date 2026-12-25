@@ -196,7 +196,7 @@ describe('installed Restricted Session birth', () => {
         .modes.find(candidate => candidate.id === pick.modeId);
       if (!mode) throw new Error(`${pick.service.localId} has no ${pick.modeId} sign-in`);
       const lent = projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, pick.kind),
-        authenticationModeId: pick.modeId, credentialRevision: `csr_${'b'.repeat(22)}`, credential: { v: 1, values: pick.values }, nowMs });
+        authenticationModeId: pick.modeId, credentialRevision: `csr_${'b'.repeat(22)}`, credential: { v: 1, values: pick.values }, configuration: null, nowMs });
       if (!lent.ok) throw new Error(`${pick.service.localId}/${pick.modeId} refused: ${lent.code}`);
       return { credential: { kind: 'connectedService' as const, service: pick.service, accountId: `${pick.service.localId}-member` },
         open: async () => lent.content };

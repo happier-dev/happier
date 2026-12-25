@@ -918,7 +918,7 @@ describe('captured Account Action response decoding', () => {
             activeConnectedAccountId: 'own-account', generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [] } } }
             : { status: 404, body: { error: 'not_found' } };
     };
-    async function installOwnCodexAccount(captured: Awaited<ReturnType<typeof captureEncryptedActionHome>>, mode: 'plain' | 'e2ee' = 'e2ee') {
+    async function installOwnCodexAccount(captured: Awaited<ReturnType<typeof captureEncryptedActionHome>>, mode: 'plain' | 'e2ee' = 'e2ee', settings?: unknown) {
         if (!captured) throw new Error('Expected captured Account');
         const { service, revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
         const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/codex/src/manifest');
@@ -940,9 +940,14 @@ describe('captured Account Action response decoding', () => {
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
         homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
             ref: { service, accountId: 'own-account' }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
-            credentialRevision: ownCredentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
+            credentialRevision: ownCredentialRevision, configurationRevision: settings ? 'own-settings' : null, metadata: { kind: 'oauth', scopes: [] },
             content: await createUiConnectedAccountContent(captured).seal('credential', mode, { v: 1, values: {
                 accessToken: 'own-access', refreshToken: 'own-refresh', expiresAtMs: ownExpiry } }),
+        } });
+        if (settings) homes.answer(serverId, 'GET /v4/connect/qualified/configuration', { body: {
+            target: { kind: 'account', ref: { service, accountId: 'own-account' } }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+            credentialRevision: ownCredentialRevision, configurationRevision: 'own-settings',
+            configurationContent: await createUiConnectedAccountContent(captured).seal('configuration', mode, settings),
         } });
     }
 
@@ -1905,7 +1910,9 @@ describe('captured Account Action response decoding', () => {
             const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
             publishAppliedActiveServerSnapshot({ serverId: '', serverUrl: '', generation: 0 }, false);
         });
-        await installOwnCodexAccount(captured);
+        // The account's own settings go with it; a secret one stays home like the refresh token.
+        const settings = variant === 'named account' ? { values: { region: 'global' } } : undefined;
+        await installOwnCodexAccount(captured, 'e2ee', settings && { ...settings, secretValues: { clientSecret: 'own-client-secret' }, secretRefs: {} });
         const machineId = 'machine-1';
         const installationId = 'guest-run-installation';
         const custodian = { accountId: 'custodian' };
@@ -1963,9 +1970,9 @@ describe('captured Account Action response decoding', () => {
             defaultsByAgentTargetKey: variant === 'saved default' ? { 'agent:happier.agent.codex/codex': ownCodex.selection } : {},
             ...(variant === 'named Pool' ? { pools: [{ service: account.service, groupId: 'pool', accountId: account.accountId }] } : {}),
             accounts: [{ account, content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCodex.revision,
-                payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownCodex.expiry } } } }] });
+                payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownCodex.expiry } }, ...(settings ? { configuration: { ...settings, secretValues: {} } } : {}) } }] });
         const carried = JSON.stringify(opened);
-        expect(['own-refresh', ...[secret, contentRoot].flatMap(key => [encodeBase64(key), encodeBase64(key, 'base64url')])]
+        expect(['own-refresh', 'own-client-secret', ...[secret, contentRoot].flatMap(key => [encodeBase64(key), encodeBase64(key, 'base64url')])]
             .some(value => carried.includes(value))).toBe(false);
     });
 
