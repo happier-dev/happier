@@ -22,7 +22,7 @@ it.each([
   const postgres = dbProvider === 'postgres' ? await startDatabaseWorkbenchPostgres({ preloadStatistics: false }) : undefined;
   if (postgres) onTestFinished(() => postgres.stop());
   const fixture = await startProjectDaemonFixture({
-    testDir: run.testDir(`${dbProvider}-${mode}`), dbProvider, daemonAuthentication: 'existing-terminal',
+    testDir: run.testDir(`${dbProvider}-${mode}`), dbProvider, ...(mode === 'plain' ? { daemonAuthentication: 'existing-terminal' as const } : {}),
     personActionSurface: 'coreAction',
     serverEnv: {
       ...(postgres ? { DATABASE_URL: postgres.homeDatabaseUrl } : {}),

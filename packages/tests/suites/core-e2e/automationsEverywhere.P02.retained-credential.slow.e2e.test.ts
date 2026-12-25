@@ -131,7 +131,7 @@ it('returns the original signed API requester’s encrypted terminal approval re
   try {
     const home = await startProjectDaemonFixture({
       testDir: await mkdtemp(join(tmpdir(), 'approval-receipt-')),
-      daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+      personActionSurface: 'coreAction',
       observeActionRequests: true, advertiseRequestObservationEndpoint: true,
       serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl },
     });

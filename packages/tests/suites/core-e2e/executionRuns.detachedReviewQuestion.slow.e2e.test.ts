@@ -25,7 +25,7 @@ it('answers a detached Review question on its native Agent and rejects an answer
     await writeFile(join(workspaceDir, 'README.md'), 'Review fixture edit\n');
 
     const home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
-        daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction' });
+        personActionSurface: 'coreAction' });
     try {
         const account = await home.createAccount('detached-review-question-owner');
         const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'native'),

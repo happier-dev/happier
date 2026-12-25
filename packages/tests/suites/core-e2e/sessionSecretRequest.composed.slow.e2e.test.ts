@@ -24,7 +24,7 @@ it.runIf(process.platform === 'linux')('delivers an Agent request through a real
     const root = run.testDir('session-secret-request');
     const database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
     onTestFinished(() => database.stop());
-    const fixture = await startTeamSetupFFixture({ testDir: root, daemonAuthentication: 'existing-terminal',
+    const fixture = await startTeamSetupFFixture({ testDir: root,
         serverEnv: { DATABASE_URL: database.homeDatabaseUrl } });
     onTestFinished(() => fixture.stop());
     const baseUrl = fixture.server.baseUrl;

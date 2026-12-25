@@ -25,7 +25,7 @@ async function readOwnedProcess(pid: number) {
 
 it.skipIf(process.platform !== 'linux')('ends the real Session host on its first authentication refusal after Account erasure', async () => {
   const testDir = createRunDirs({ runLabel: 'session-host-account-erasure' }).testDir('erasure-reconnect');
-  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
     advertiseRequestObservationEndpoint: true });
   onTestFinished(() => fixture.stop());
   const account = await fixture.createAccount('host-account');

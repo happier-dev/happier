@@ -225,7 +225,7 @@ describe('Team setup A: published Project setup', () => {
     const testDir = await mkdtemp(join(tmpdir(), 'team-setup-a-apply-'));
     statementCensusPath = join(testDir, 'project-setup-statement-census.jsonl');
     sharedSetupFixture = await startProjectDaemonFixture({ testDir,
-      dbProvider: 'postgres', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+      dbProvider: 'postgres', personActionSurface: 'coreAction',
       serverPreloadModules: [new URL('../../src/testkit/process/projectSetupStatementCensusPreload.mjs', import.meta.url).href],
       serverEnv: { HAPPIER_E2E_PROJECT_SETUP_STATEMENT_CENSUS: JSON.stringify({ path: statementCensusPath,
         sources: '/v1/projects/sources', rows: PROJECT_ACCOUNT_ROWS_ROUTE_V1, trust: PROJECT_TRUST_ROUTE_V1,
@@ -664,7 +664,7 @@ describe('Project environment preparation', () => {
     const testDir = await mkdtemp(join(tmpdir(), 'team-setup-a-env-'));
     agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'provider'),
       captureEnvironmentKeys: ['DATABASE_URL'], logFullStdin: false });
-    environmentHome = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+    environmentHome = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres',
       personActionSurface: 'coreAction', daemonEnv: { HAPPIER_CLAUDE_PATH: agent.executablePath,
         HAPPIER_CLAUDE_CONFIG_DIR: agent.configDir } });
   });
@@ -818,7 +818,7 @@ describe('TS.A.remove runs trusted teardown before removal and preserves failure
   let refusedHomeDeletes = 0;
   beforeAll(async () => {
     removalFixture = await startProjectDaemonFixture({ testDir: await mkdtemp(join(tmpdir(), 'team-setup-a-remove-')),
-      dbProvider: 'postgres', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction', advertiseRequestObservationEndpoint: true,
+      dbProvider: 'postgres', personActionSurface: 'coreAction', advertiseRequestObservationEndpoint: true,
       personActionClient,
       serverEnv: { HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1', HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1' },
       daemonEnv: { HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
@@ -1485,11 +1485,11 @@ describe('Linked Project setup', () => {
       mkdtemp(join(tmpdir(), 'team-setup-a-agent-')),
     ]);
     const [linked, focused] = await Promise.allSettled([
-      startProjectDaemonFixture({ testDir: linkedDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+      startProjectDaemonFixture({ testDir: linkedDir, dbProvider: 'postgres',
         daemonEnv: { HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(), HAPPIER_CLAUDE_CONFIG_DIR: agentConfig },
         observeActionRequests: true, advertiseRequestObservationEndpoint: true,
         personActionSurface: 'coreAction', personActionClient }),
-      startProjectDaemonFixture({ testDir: focusedDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+      startProjectDaemonFixture({ testDir: focusedDir, dbProvider: 'postgres',
         observeActionRequests: true, advertiseRequestObservationEndpoint: true,
         personActionSurface: 'coreAction', personActionClient }),
     ]);

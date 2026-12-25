@@ -102,7 +102,7 @@ it.each([
     const home = await startProjectDaemonFixture({
         testDir: dirs.testDir(`approved-team-source-attach-${mode}-${randomUUID()}`),
         dbProvider: 'sqlite', observeActionRequests: true, advertiseRequestObservationEndpoint: true,
-        personActionSurface: 'coreAction', daemonAuthentication: 'existing-terminal',
+        personActionSurface: 'coreAction', ...(mode === 'plain' ? { daemonAuthentication: 'existing-terminal' as const } : {}),
         ...(mode === 'plain' ? { serverEnv: {
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',

@@ -20,7 +20,7 @@ it.runIf(process.platform === 'linux')('enforces the target Machine permission c
     const workspace = run.testDir('organization-policy-machine');
     const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
     onTestFinished(() => postgres.stop());
-    const fixture = await startTeamSetupFFixture({ testDir: workspace, daemonAuthentication: 'existing-terminal',
+    const fixture = await startTeamSetupFFixture({ testDir: workspace,
         serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl } });
     onTestFinished(() => fixture.stop());
     const account = await fixture.createAccount('machine-policy-owner');

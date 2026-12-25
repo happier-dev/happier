@@ -115,7 +115,6 @@ it('connects two Account Machines to one real Home before cross-Machine journeys
     fixture = await startProjectDaemonFixture({
       testDir: await mkdtemp(join(tmpdir(), 'cross-machine-journeys-')),
       dbProvider: 'sqlite',
-      daemonAuthentication: 'existing-terminal',
     });
     const owner = await fixture.createAccount('source-owner');
     const member = await fixture.createAccount('target-owner');
@@ -134,7 +133,7 @@ it('journey 1 exact replica commits All files through real Home', async () => {
   console.info(JSON.stringify({ journey, testDir }));
   const home = await startProjectDaemonFixture({
     testDir,
-    dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',
+    dbProvider: 'sqlite',
   });
   try {
     const owner = await home.createAccount('source-owner');

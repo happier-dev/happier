@@ -88,7 +88,6 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
     await writeFile(requestCensusPath, '');
     fixture = await startTeamSetupFFixture({ testDir,
       dbProvider: 'postgres',
-      daemonAuthentication: 'existing-terminal',
       serverPreloadModules: [new URL('../../src/testkit/process/sessionDefaultsRequestCensusPreload.mjs', import.meta.url).href],
       serverEnv: { ...features, HAPPIER_E2E_SESSION_DEFAULTS_REQUEST_CENSUS: JSON.stringify({
         path: requestCensusPath, homeRoute: homeDefaultsPath, privateRowsReadRoute: `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`,

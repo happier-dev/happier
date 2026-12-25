@@ -18,7 +18,7 @@ import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '
 import { repoRootDir } from '../../src/testkit/paths';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession, fetchMessagesPage, maxMessageSeq } from '../../src/testkit/sessions';
+import { fetchMessagesPage, maxMessageSeq } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 const testDir = createRunDirs({ runLabel: 'work-loop-durable-tasks' }).testDir('ready-claim-result');
@@ -29,7 +29,7 @@ let claimRace: { path: string; writes: number; gate: PromiseWithResolvers<void> 
 
 beforeAll(async () => {
   database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
-  fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+  fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres',
     serverEnv: { DATABASE_URL: database.homeDatabaseUrl, SERVER_ROLE: 'api' },
     personActionSurface: 'coreAction', observeActionRequests: true, advertiseRequestObservationEndpoint: true,
     beforeHttpRequest: async request => {
@@ -76,7 +76,7 @@ it('admits one claimant per revision, rejects an evicted result and leaves unkno
   await waitForFakeClaudeUserText(native.logPath, text => text.includes('Durable Tasks control turn'));
   await waitFor(async () => (await fetchMessagesPage({ ...transcript, afterSeq: beforeTurn, role: 'agent' }))
     .messages.length > 0, { context: 'ordinary Session reply is committed to Postgres' });
-  const worker = await createSession(home.server.baseUrl, account.auth.token);
+  const worker = await home.assertKnownGoodSessionControl(account, machine);
 
   const client = await connectUiTriageActionClient({
     ...home.personActionConnection, accountSecret: account.auth.accountSigningSeed, withAccountLifecycle: true,

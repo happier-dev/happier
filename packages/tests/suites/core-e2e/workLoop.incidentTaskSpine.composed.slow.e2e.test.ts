@@ -21,7 +21,7 @@ let starterKeys: readonly string[];
 beforeAll(async () => {
   database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   fixture = await startProjectDaemonFixture({
-    testDir: dirs.testDir('incident'), dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+    testDir: dirs.testDir('incident'), dbProvider: 'postgres',
     personActionSurface: 'coreAction',
     serverEnv: {
       DATABASE_URL: database.homeDatabaseUrl,

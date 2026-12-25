@@ -19,7 +19,7 @@ it('wakes an idle Session for the schedule its admitted agent created', async ()
   let home: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;
   try {
     const fixture = home = await startProjectDaemonFixture({
-      testDir: run.testDir('home'), dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+      testDir: run.testDir('home'), dbProvider: 'postgres',
       serverEnv: { DATABASE_URL: database.homeDatabaseUrl },
     });
     const account = await fixture.createAccount('scheduled-wake-owner');

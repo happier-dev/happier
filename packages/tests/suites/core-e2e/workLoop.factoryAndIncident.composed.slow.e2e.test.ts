@@ -61,7 +61,7 @@ it('leaves a claimed incident in review at PR open and completes only at the exa
   try {
     database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
     home = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres',
-      daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+      personActionSurface: 'coreAction',
       serverEnv: { DATABASE_URL: database.homeDatabaseUrl } });
     const account = await home.createAccount('incident-worker');
     const repoDir = join(testDir, 'repository');

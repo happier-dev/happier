@@ -68,7 +68,6 @@ beforeAll(async () => {
   fixture = await startTeamSetupFFixture({
     testDir,
     dbProvider: 'postgres',
-    daemonAuthentication: 'existing-terminal',
     personActionSurface: 'coreAction',
     observeActionRequests: true,
     advertiseRequestObservationEndpoint: true,

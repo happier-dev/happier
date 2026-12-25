@@ -27,7 +27,7 @@ it('observes a Run question, refuses the retired answer and delivers a Run Follo
   let failure: unknown;
   try {
     const home = await startProjectDaemonFixture({
-      testDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+      testDir, dbProvider: 'postgres',
       serverEnv: { DATABASE_URL: database.homeDatabaseUrl },
     });
     fixture = home;

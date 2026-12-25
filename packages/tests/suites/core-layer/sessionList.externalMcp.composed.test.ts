@@ -22,7 +22,7 @@ it('tells a signed standalone MCP caller that listing encrypted Sessions needs a
   const testDir = await mkdtemp(join(tmpdir(), 'happier-session-list-mcp-'));
   let home: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;
   try {
-    home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal' });
+    home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite' });
     const { actionServerApiUrl: endpoint, sourceOptions } = home;
     const account = await home.createAccount('Session list MCP');
     const accountId = readAccountIdFromToken(account.auth.token);

@@ -93,7 +93,7 @@ it.each([
   const workspace = join(testDir, 'workspace');
   const native = await prepareMuseInterruptFixture(testDir, workspace, refuseInterrupt);
   const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
-    ...(scope === 'attached' ? {} : { daemonAuthentication: 'existing-terminal' }), personActionSurface: 'coreAction' });
+    personActionSurface: 'coreAction' });
   try {
     const account = await fixture.createAccount('standalone-interrupt-owner');
     const machine = await fixture.enrollDaemon(account, { workspaceDir: workspace, env: {

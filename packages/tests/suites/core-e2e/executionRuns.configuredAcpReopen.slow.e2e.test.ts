@@ -53,8 +53,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   await writeFile(command, process.platform === 'win32'
     ? `@echo off\r\n"${process.execPath}" "${script}"\r\n`
     : `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' '${script.replaceAll("'", "'\\''")}'\n`, { mode: 0o755 });
-  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
-    daemonAuthentication: 'existing-terminal' });
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite' });
   try {
     const account = await fixture.createAccount('standalone-acp-model-owner');
     const backendId = 'retained-test-model';

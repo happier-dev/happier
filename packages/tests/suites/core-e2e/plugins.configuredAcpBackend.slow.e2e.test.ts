@@ -45,7 +45,6 @@ describe('core e2e: Account-configured Custom ACP Agent', () => {
     fixture = await startProjectDaemonFixture({
       testDir,
       dbProvider: 'sqlite',
-      daemonAuthentication: 'existing-terminal',
       personActionSurface: 'coreAction',
       personActionClient,
     });

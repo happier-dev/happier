@@ -47,7 +47,7 @@ let fixture: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;
 beforeAll(async () => {
   database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   fixture = await startProjectDaemonFixture({
-    testDir: dirs.testDir('dispatch'), dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+    testDir: dirs.testDir('dispatch'), dbProvider: 'postgres',
     personActionSurface: 'coreAction', advertiseRequestObservationEndpoint: true,
     requestObservation: { captureRequestBody: request => request.path === claimPath },
     serverEnv: { DATABASE_URL: database.homeDatabaseUrl, ...features },

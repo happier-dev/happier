@@ -93,7 +93,7 @@ describe('encrypted Neon callers', () => {
     testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-callers-'));
     provider = await startDeploymentProvidersHttp({ seedManagedProjects: true });
     home = await startProjectDaemonFixture({
-      testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+      testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
       serverEnv: { ...provider.env, NODE_ENV: process.env.NODE_ENV, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' }, serverPreloadModules: [providerPreload],
     });
   }, 0);

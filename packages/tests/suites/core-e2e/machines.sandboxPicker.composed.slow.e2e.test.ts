@@ -29,7 +29,7 @@ it.skipIf(!image)('uses the controller and Docker preset chosen in Add Sandbox f
   await mkdir(testDir, { recursive: true });
   const agent = join(testDir, 'sandbox-claude');
   execFileSync('cc', [join(repoRootDir(), 'packages/tests/fixtures/machines/sandbox-claude.c'), '-o', agent]);
-  const home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal', guestReachableHome: true,
+  const home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', guestReachableHome: true,
     personActionSurface: 'coreAction' });
   try {
     const account = await home.createAccount('sandbox-picker-owner');

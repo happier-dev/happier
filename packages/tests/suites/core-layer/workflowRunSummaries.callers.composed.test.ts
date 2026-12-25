@@ -33,7 +33,7 @@ it('reads a settled Workflow Run summary over CLI, external MCP, SDK and HTTP af
     onTestFailed(() => { console.error(`Workflow summary fixture stage: ${stage}`); });
     try {
         home = await startProjectDaemonFixture({
-            testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+            testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
             serverEnv: {
                 NODE_ENV: process.env.NODE_ENV, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
             },

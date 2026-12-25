@@ -45,7 +45,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
   let machine: Awaited<ReturnType<Fixture['enrollDaemon']>>;
   beforeEach(async () => {
     fixture = await startProjectDaemonFixture({ testDir: run.testDir(randomUUID()),
-      dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',
+      dbProvider: 'sqlite',
       serverEnv: { ...process.env,
         HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
         HAPPIER_FEATURE_LOCAL_SERVICES_ACTIONS_TERMINATE__ENABLED: '1' } });

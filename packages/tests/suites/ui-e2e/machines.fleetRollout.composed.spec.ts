@@ -131,7 +131,7 @@ test('reviews and rolls out exact packages across two Machines, then stops on a 
   const uiEnv = process.env;
   test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiEnv));
   const testDir = run.testDir('fleet');
-  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal' });
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'unconfirmed-terminal' });
   try {
     const account = await fixture.createAccount('fleet-owner');
     const credentials = decodeStoredCredentials(account.uiCredentials);

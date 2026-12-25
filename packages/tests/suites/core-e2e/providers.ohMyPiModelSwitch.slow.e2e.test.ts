@@ -15,7 +15,6 @@ import { writeExecutableShimSync } from '../../../../apps/cli/src/testkit/fs/exe
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { callSessionScopedRpc, waitForAssistantMessageContaining } from '../../src/testkit/providers/scenarios/sessionRuntime';
 
 const run = createRunDirs({ runLabel: 'providers-ohmypi-model-switch' });
@@ -110,7 +109,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(nativePath)} "$@"\n` });
   postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres',
-    daemonAuthentication: 'existing-terminal', serverEnv: {
+    serverEnv: {
       DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
     } });
   const account = await fixture.createAccount('custom-provider-user');
@@ -151,7 +150,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         ref: { source: 'account_provider_connection', agentTargetKey, providerConnectionId: connectionId, modelId } },
       connectedServices: { v: 2, bindingsByServiceId: {} },
     });
-    if (!result.ok) throw new Error(`Session start refused: ${result.errorCode}`);
+    if (!result.ok) throw new Error(`Session start refused: ${JSON.stringify(result)}`);
     const session = SessionSpawnNewActionResultV1Schema.parse(result.result);
     if (session.type !== 'success') throw new Error(`Session start did not succeed (${JSON.stringify(session)})`);
     return session.sessionId;
@@ -162,8 +161,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const text = `model-switch-prompt-${randomUUID()}`;
     expect(await account.execute('session.message.send', { sessionId, message: text, reply: 'none' }))
       .toMatchObject({ ok: true, result: { status: 'accepted' } });
-    const crypto = await readDecryptedSessionMetadataV2({ baseUrl, token: account.auth.token,
-      sessionId, machineKeys: [account.auth.accountMachineKey] });
+    const crypto = await account.readSessionCrypto(sessionId);
     if (!crypto.selectedSecret) throw new Error('Missing fixture Session content key');
     const target = { baseUrl, token: account.auth.token, sessionId, secret: crypto.selectedSecret,
       encryptionVariant: crypto.selectedUsesDataKeyVariant ? 'dataKey' as const : 'legacy' as const };

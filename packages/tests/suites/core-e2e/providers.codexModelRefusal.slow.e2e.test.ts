@@ -8,7 +8,6 @@ import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemo
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { waitForAssistantMessageContaining } from '../../src/testkit/providers/scenarios/sessionRuntime';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -22,7 +21,7 @@ it('retains the native Codex model refusal in Home and offers Choose model', asy
     requestLogPath: join(testDir, 'native-requests.jsonl'), refuseModelForPrompt, assistantReply });
   const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   onTestFinished(() => postgres.stop());
-  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres',
     serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl } });
   onTestFinished(() => fixture.stop());
   const account = await fixture.createAccount('codex-model-refusal');
@@ -45,8 +44,8 @@ it('retains the native Codex model refusal in Home and offers Choose model', asy
   if (session.type !== 'success') throw new Error(`Fixture Codex Session launch returned ${session.type}`);
   const { sessionId } = session;
   const { baseUrl } = fixture.server;
-  const { token, accountMachineKey } = account.auth;
-  const crypto = await readDecryptedSessionMetadataV2({ baseUrl, token, sessionId, machineKeys: [accountMachineKey] });
+  const { token } = account.auth;
+  const crypto = await account.readSessionCrypto(sessionId);
   if (!crypto.selectedSecret) throw new Error('Missing fixture Session content key');
   const send = async (message: string) => {
     expect(await account.execute('session.message.send', { sessionId, message, reply: 'none' }))

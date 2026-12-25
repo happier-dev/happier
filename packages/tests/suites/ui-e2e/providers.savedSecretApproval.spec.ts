@@ -25,7 +25,7 @@ test('approves a CLI Provider using its newly saved key and keeps a refused requ
         const vendor = await startProviderUiE2eEndpoint();
         try {
             const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres',
-                daemonAuthentication: 'existing-terminal', serverEnv: {
+                daemonAuthentication: 'unconfirmed-terminal', serverEnv: {
                     DATABASE_URL: postgres.homeDatabaseUrl,
                     HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
                     HAPPIER_FEATURE_ACTIONS_APPROVALS__ENABLED: '1',

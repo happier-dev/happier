@@ -19,7 +19,7 @@ afterEach(async () => {
 it.each(['long_lived', 'bounded'] as const)('answers only the named native request on a reopened %s detached Run', async (runClass) => {
   const testDir = run.testDir(`execution-runs-detached-${runClass}-permission`);
   projectFixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
-    daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction' });
+    personActionSurface: 'coreAction' });
   const account = await projectFixture.createAccount('standalone-detached-run-owner');
   const fakeClaudeLog = resolve(testDir, 'fake-claude.jsonl');
   const workspaceDir = resolve(testDir, 'workspace');

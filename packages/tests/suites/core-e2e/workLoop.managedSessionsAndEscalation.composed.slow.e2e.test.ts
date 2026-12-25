@@ -58,7 +58,6 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     const home = await startProjectDaemonFixture({
       testDir,
       dbProvider: 'postgres',
-      daemonAuthentication: 'existing-terminal',
       serverEnv: { DATABASE_URL: database.homeDatabaseUrl, SERVER_ROLE: 'api' },
       personActionSurface: 'coreAction',
     });

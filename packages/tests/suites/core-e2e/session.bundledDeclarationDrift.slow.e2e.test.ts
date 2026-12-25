@@ -19,7 +19,6 @@ it('starts source Sessions before and after rewriting a bundled Agent declaratio
   const fixture = await startProjectDaemonFixture({
     testDir,
     dbProvider: 'sqlite',
-    daemonAuthentication: 'existing-terminal',
     personActionSurface: 'coreAction',
   });
   try {

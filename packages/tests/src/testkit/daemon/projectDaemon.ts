@@ -60,8 +60,14 @@ type ExecuteProjectPersonAction = (actionId: ActionId, input: unknown,
  * every consent is made separately by the person through the real UI client. */
 export async function startProjectDaemonFixture(params: Readonly<{
   testDir: string;
-  /** Mint a real terminal credential for each Machine when pairing is outside the journey. */
-  daemonAuthentication?: 'existing-terminal';
+  /**
+   * How a Machine gets its sign-in when pairing is outside the journey.
+   * `existing-terminal`: a ready-made one, only for Accounts without encryption or from before post-quantum enrollment.
+   * An encrypted Account's Machine is paired instead, with a line in the log: only pairing confirms its key, and without
+   * that the Home refuses to start a Session there (`session-content-root-upgrade-pending`).
+   * `unconfirmed-terminal`: a ready-made one for every Account, for a journey about that refusal or without a Session start.
+   */
+  daemonAuthentication?: 'existing-terminal' | 'unconfirmed-terminal';
   completeTerminalConnect?: typeof completeTerminalConnectForTest;
   /** Real TLS ingress; a guest network may name its actual controller-side interface. */
   guestReachableHome?: boolean | Readonly<{ host: string }>;
@@ -112,10 +118,10 @@ export async function startProjectDaemonFixture(params: Readonly<{
     HAPPIER_PUBLIC_SERVER_URL: ingress?.baseUrl ?? requestProxy?.baseUrl ?? homeTarget, ...params.serverEnv };
   // Transform the real UI approver while Home is being prepared. Enrollment
   // still waits for it before asking the CLI for an expiring pairing link.
-  const terminalApprover = params.daemonAuthentication === 'existing-terminal' ? undefined
-    : params.completeTerminalConnect ? Promise.resolve(params.completeTerminalConnect)
-    : loadTerminalEnrollmentApprover();
-  void terminalApprover?.catch(() => {}); // Enrollment reports the rejection if needed.
+  let terminalApprover: ReturnType<typeof loadTerminalEnrollmentApprover> | undefined;
+  const loadApprover = () => terminalApprover ??= params.completeTerminalConnect
+    ? Promise.resolve(params.completeTerminalConnect) : loadTerminalEnrollmentApprover();
+  if (!params.daemonAuthentication) void loadApprover().catch(() => {}); // Enrollment reports the rejection if needed.
   // Transform the real Action receiver alongside Home setup, before a person
   // starts an Action. Loading it does not sign in or select an Account.
   const loadPersonActions = async () => params.personActionClient ?? await import('@happier-tests/ui-action-client');
@@ -528,14 +534,18 @@ export async function startProjectDaemonFixture(params: Readonly<{
         await Promise.all([mkdir(workspaceDir, { recursive: true }), mkdir(claudeConfigDir, { recursive: true })]);
         const enrollment = await (async () => {
           if (options.pairedHome) return readEnrolledProjectDaemonHome({ homeDir, serverId, accountToken: account.auth.token });
-          if (params.daemonAuthentication === 'existing-terminal') {
+          if (params.daemonAuthentication === 'unconfirmed-terminal'
+            || (params.daemonAuthentication && account.terminalProofSuite !== 'ml-dsa-65')) {
             const terminal = await createTestTerminalAuth(actionServerApiUrl, account.auth, account.terminalProofSuite);
             return seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: actionServerApiUrl,
               auth: terminal, mode: account.cliAuthMode, expectedHomeServerIdentityId: serverId });
           }
+          if (params.daemonAuthentication) {
+            console.warn(`[project fixture] ${account.name} is encrypted, so its computer is paired; "existing-terminal" is only for Accounts without encryption or from before post-quantum enrollment.`);
+          }
           return enrollProjectDaemonHome({ homeDir, testDir: directory,
             serverUrl: actionServerApiUrl, serverId, sourceOptions, account, cliLaunchSpec: options.cliLaunchSpec, env: enrollmentEnv,
-            completeTerminalConnect: await terminalApprover });
+            completeTerminalConnect: await loadApprover() });
         })();
         const env = {
           ...process.env, ...enrollmentEnv, CI: '1', HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: actionServerApiUrl,

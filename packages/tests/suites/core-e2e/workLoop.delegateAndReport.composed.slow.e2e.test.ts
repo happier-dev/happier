@@ -37,7 +37,6 @@ async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
   try {
     const home = await startProjectDaemonFixture({
       testDir, dbProvider: 'postgres', personActionSurface: 'coreAction',
-      ...(agentId === 'codex' ? { daemonAuthentication: 'existing-terminal' } : {}),
       serverEnv: { DATABASE_URL: database.homeDatabaseUrl, SERVER_ROLE: 'api' },
     });
     fixture = home;
@@ -245,7 +244,7 @@ it('returns the exact parent reply after its Delegate Run settles', { timeout: j
   onTestFailed(() => { console.info(`Delegate reply fixture checkpoint: ${checkpoint}`); });
   const testDir = run.testDir('work-loop-delegate-parent-reply');
   const home = await startProjectDaemonFixture({
-    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', daemonAuthentication: 'existing-terminal',
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
   });
   try {
     checkpoint = 'enroll the daemon and start the parent Session';

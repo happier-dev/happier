@@ -59,7 +59,7 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
 
   const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   onTestFinished(() => postgres.stop());
-  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres',
     personActionSurface: 'coreAction', serverEnv: {
       DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
       HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',

@@ -13,8 +13,7 @@ it.each(['interrupt', undefined] as const)('refuses an exact bounded interventio
   const testDir = run.testDir(`execution-run-bounded-intervention-${delivery ?? 'default'}`);
   const workspace = resolve(testDir, 'workspace');
   const nativeLog = resolve(testDir, 'fake-claude.jsonl');
-  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
-    daemonAuthentication: 'existing-terminal' });
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite' });
   try {
     const account = await fixture.createAccount('standalone-bounded-owner');
     const machine = await fixture.enrollDaemon(account, { workspaceDir: workspace, env: {

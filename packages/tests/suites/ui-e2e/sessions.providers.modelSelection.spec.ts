@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ApprovalRequestDecideInputSchema } from '@happier-dev/protocol/actions/specs/approvals';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
@@ -15,6 +16,7 @@ import {
   fakeClaudeEchoResponseText,
   fakeClaudeFixturePath,
   waitForFakeClaudeInvocation,
+  waitForFakeClaudeUserText,
 } from '../../src/testkit/fakeClaude';
 import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import {
@@ -29,6 +31,7 @@ import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/build
 import { enableEnhancedSessionWizard } from '../../src/testkit/uiE2e/enableEnhancedSessionWizard';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
+import { waitForTerminalConnectReadySurface } from '../../src/testkit/uiE2e/terminalConnectApprovalFlow';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 const CONNECTION_ID = 'pc_e2e_lmstudio_1';
@@ -79,6 +82,7 @@ test.describe('ui e2e: Provider model selection', () => {
   let providerEndpoint: StartedProviderUiE2eEndpoint | null = null;
   let secondProviderEndpoint: StartedProviderUiE2eEndpoint | null = null;
   let uiBaseUrl: string | null = null;
+  let approverPage: Page | null = null;
 
   test.beforeAll(async () => {
     test.setTimeout(900_000);
@@ -87,7 +91,15 @@ test.describe('ui e2e: Provider model selection', () => {
     fixture = await startProjectDaemonFixture({
       testDir: suiteDir,
       dbProvider: 'sqlite',
-      daemonAuthentication: 'existing-terminal',
+      // The person approves this computer in the App they are signed in to.
+      completeTerminalConnect: async ({ connectUrl, waitForSuccess }) => {
+        if (!approverPage || !uiBaseUrl) throw new Error('missing signed-in App for the pairing');
+        const link = new URL(connectUrl);
+        await gotoDomContentLoadedWithRetries(approverPage, `${uiBaseUrl}${link.pathname}${link.search}${link.hash}`);
+        expect(await waitForTerminalConnectReadySurface(approverPage)).toBe('approve');
+        await approverPage.getByTestId('terminal-connect-approve').click();
+        await waitForSuccess();
+      },
       serverEnv: {
         ...process.env,
         HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
@@ -121,8 +133,9 @@ test.describe('ui e2e: Provider model selection', () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const account = await fixture.createAccount('provider-model-selection');
     await installAuthBootstrapStorageSnapshot(page, buildAuthBootstrapStorageSnapshot({
-      auth: account.auth, serverUrl: fixture.server.baseUrl, mode: 'dataKey', storageScope,
+      auth: account.auth, serverUrl: fixture.server.baseUrl, serverIdentityId: fixture.serverId, mode: 'dataKey', storageScope,
     }));
+    approverPage = page;
     const machine = await fixture.enrollDaemon(account, {
       env: {
         HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
@@ -130,6 +143,7 @@ test.describe('ui e2e: Provider model selection', () => {
         HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `provider-session-${run.runId}`,
         HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: `provider-invocation-${run.runId}`,
         HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'echo-user-text',
+        HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
         HAPPIER_E2E_FAKE_CLAUDE_CAPTURE_ENV_KEYS: 'ANTHROPIC_BASE_URL,ANTHROPIC_API_KEY,ANTHROPIC_AUTH_TOKEN',
         // Deliberately make native Claude credentials available to the daemon. A revoked
         // Provider-bound launch must still refuse instead of borrowing either credential.
@@ -140,7 +154,17 @@ test.describe('ui e2e: Provider model selection', () => {
     const { machineId } = machine.target;
     const providerKey = `synthetic-model-selection-${run.runId}`;
     const setup = async (actionId: ActionId, input: unknown): Promise<unknown> => {
-      const result = await account.executeReviewed(actionId, input, { presentUserConfirmation: { actionId } });
+      // The App's test client doesn't load in Playwright, so the person approves in a second tab of their own App.
+      const result = await account.executeReviewed(actionId, input, { presentUserConfirmation: { actionId } }, async (_decide, request) => {
+        const { artifactId } = ApprovalRequestDecideInputSchema.parse(request);
+        const approvals = await page.context().newPage();
+        try {
+          await gotoDomContentLoadedWithRetries(approvals, `${uiBaseUrl}/inbox/approvals/${encodeURIComponent(artifactId)}`);
+          await approvals.getByTestId('approvals.approve').click({ timeout: 120_000 });
+          await expect(approvals.getByTestId('approvals.approve')).toHaveCount(0, { timeout: 120_000 });
+        } finally { await approvals.close(); }
+        return { ok: true, result: null };
+      });
       if (!result.ok) throw new Error(`Fixture ${actionId} refused: ${result.errorCode}`);
       return result.result;
     };
@@ -174,6 +198,8 @@ test.describe('ui e2e: Provider model selection', () => {
     await expect(page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 120_000 });
     await selectProviderModel(page);
     await submitNewSession(page, `provider launch ${run.runId}`);
+    // The composer stays open after Send and offers the started Session behind Open.
+    await page.getByTestId('new-session-docked-open').filter({ visible: true }).first().click({ timeout: 180_000 });
     await page.waitForURL((url) => sessionIdFromUrl(url.toString()) !== null, { timeout: 180_000 });
     const sessionId = sessionIdFromUrl(page.url());
     if (!sessionId) throw new Error(`expected session id in URL: ${page.url()}`);
@@ -210,6 +236,9 @@ test.describe('ui e2e: Provider model selection', () => {
     const unarm = page.getByTestId('agent-input-route-unarm');
     const composer = page.getByTestId('session-composer-input');
     const send = page.getByTestId('session-composer-send');
+    // The composer of the new Session leaves the screen first; its model button looks the same.
+    await expect(composer).toBeVisible({ timeout: 120_000 });
+    await expect(page.getByTestId('new-session-composer-input').filter({ visible: true })).toHaveCount(0);
     await selectProviderModel(page, SECOND_CONNECTION_ID);
     await expect(unarm).toBeVisible();
     await expect(divider).toHaveCount(0);
@@ -217,10 +246,13 @@ test.describe('ui e2e: Provider model selection', () => {
     await expect(unarm).toHaveCount(0);
     await expect(divider).toHaveCount(0);
 
+    // The Agent gets the message with its input context, and its echo is made from all it received.
+    const replyTo = async (prompt: string) => page.getByText(fakeClaudeEchoResponseText(
+      await waitForFakeClaudeUserText(fakeClaudeLogPath, received => received.endsWith(prompt), { timeoutMs: 120_000 })), { exact: true });
     const firstPrompt = 'Reply on the original route';
     await composer.fill(firstPrompt);
     await send.click();
-    const firstReply = page.getByText(fakeClaudeEchoResponseText(firstPrompt), { exact: true });
+    const firstReply = await replyTo(firstPrompt);
     await expect(firstReply).toBeVisible({ timeout: 120_000 });
     await expect(divider).toHaveCount(0);
 
@@ -230,7 +262,7 @@ test.describe('ui e2e: Provider model selection', () => {
     const secondPrompt = 'Reply on the newly selected route';
     await composer.fill(secondPrompt);
     await send.click();
-    const secondReply = page.getByText(fakeClaudeEchoResponseText(secondPrompt), { exact: true });
+    const secondReply = await replyTo(secondPrompt);
     await expect(secondReply).toBeVisible({ timeout: 120_000 });
     await expect(divider).toHaveCount(1);
     const nextEnvironment = expectedEnvironment(new URL(secondProviderEndpoint.baseUrl).toString());

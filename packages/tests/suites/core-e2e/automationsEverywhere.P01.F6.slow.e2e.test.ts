@@ -277,7 +277,7 @@ it('P01.F6 settled producer fact survives notification fan-out', async () => {
 
 it('Storage reviews squash and rewritten worktrees as Safe and restores the exact retired checkout', async () => {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir('storage-worktree-patch-id');
-  fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal' });
+  fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite' });
   const actor = await fixture.createAccount('storage-owner');
   const machine = await fixture.enrollDaemon(actor);
   await fixture.assertKnownGoodMachineControl(actor, machine);
