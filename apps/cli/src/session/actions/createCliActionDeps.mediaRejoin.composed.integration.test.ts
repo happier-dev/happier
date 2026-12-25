@@ -1,3 +1,6 @@
+import { createSessionRpcAuthorization } from '@/api/session/client/sessionRpcAuthorization';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { createOwnerFilesystemEffectAdmission } from '@/rpc/handlers/encryptedRpc.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -43,7 +46,6 @@ describe('host media Action retry through HTTP and SQLite input custody', () => 
     const directory = join(harness.baseDir, `issued-uploads-${session.id}`);
     await mkdir(directory);
     const localId = randomUUID();
-    const rpc = new RpcHandlerManager({ scopePrefix: session.id, encryptionMode: 'plain' });
     let registration: ReturnType<typeof registerSessionHandlers> | undefined;
     const transcript = createSessionClientTranscriptApi({
       token: 'fixture', sessionId: session.id, outboundShapeLogger: { log: () => undefined },
@@ -67,9 +69,19 @@ describe('host media Action retry through HTTP and SQLite input custody', () => 
       // preserve them for final transcript admission rather than run them here.
       transformSessionInputBeforeCommit: () => { throw new Error('Generic hooks ran before original Pending custody'); },
     });
-    registration = registerSessionHandlers(rpc, directory, { sessionId: session.id,
+    // The computer's owner calls, as their own App does through the Home.
+    const installation = await readOrCreateInstallationIdentity();
+    const rpc = new RpcHandlerManager({ scopePrefix: session.id, scopeKind: 'session', localMachineId: 'machine', encryptionMode: 'plain',
+      authorizeRequest: createSessionRpcAuthorization({ sessionId: session.id, localMachineId: 'machine',
+        serverUrl: 'https://media-home.test', isClosed: () => false, readHomeServerIdentityId: () => 'home',
+        readSessionAttachmentRequester: method => registration!.readSessionAttachmentRequester(method) }) });
+    registration = registerSessionHandlers(rpc, directory, { sessionId: session.id, readSessionAttachmentNativeRuntime: () => null,
+      filesystemEffectAdmission: createOwnerFilesystemEffectAdmission(),
       sessionRuntimeControls: { preparePendingMessageComposerAdmission: transcript.preparePendingMessageComposerAdmission },
     });
+    const call = (method: string, params: unknown) => rpc.handleRequest({ method: `${session.id}:${method}`, params, callerAuthority: 'present_user',
+      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: installation.installationId,
+        role: 'manage', encryptionMode: 'plain' } }, undefined, 'authenticated_home_socket');
     const app = createAuthenticatedTestApp();
     let failCustodyReads = false;
     let failedCustodyReads = 0;
@@ -92,13 +104,9 @@ describe('host media Action retry through HTTP and SQLite input custody', () => 
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
     // The socket transport is the only substituted boundary. Registered RPC
     // parsing, issued upload ownership, transcript preparation and HTTP/DB stay real.
-    const socket = vi.spyOn(sessionRpc, 'callSessionRpc').mockImplementation(request => rpc.handleRequest({
-      method: request.method.startsWith(`${session.id}:`) ? request.method : `${session.id}:${request.method}`,
-      params: request.request,
-    }));
+    const socket = vi.spyOn(sessionRpc, 'callSessionRpc').mockImplementation(request => call(request.method.replace(`${session.id}:`, ''), request.request));
     try {
       await runWithServerHttpBaseUrl(origin, async () => {
-        const call = (method: string, params: unknown) => rpc.handleRequest({ method: `${session.id}:${method}`, params });
         const files = [
           { name: 'notes.txt', bytes: Buffer.from('First authored attachment\n') },
           { name: 'summary.txt', bytes: Buffer.from('Second authored attachment\n') },
@@ -163,12 +171,9 @@ describe('host media Action retry through HTTP and SQLite input custody', () => 
           name: files[index]!.name, sizeBytes: files[index]!.bytes.length,
           sha256: createHash('sha256').update(files[index]!.bytes).digest('hex'),
         }));
-        expect(pending.content).toMatchObject({ t: 'plain', v: { content: { type: 'text', text: expect.stringContaining(input.message) }, meta: {
+        expect(pending.content).toMatchObject({ t: 'plain', v: { content: { type: 'text', text: input.message }, meta: {
           happierStructuredInputV1: { v: 1 }, happier: { kind: 'attachments.v1', payload: { attachments: expectedAttachments } },
         } } });
-        for (const upload of uploads) expect(pending.content).toMatchObject({ v: {
-          content: { text: expect.stringContaining(upload.path) },
-        } });
         expect(pending.content).not.toHaveProperty('v.meta.happierStructuredInputV1.sessionAttachments');
         await registration!.dispose();
         expect(registration!.resolveSessionAttachment(uploads[0]!.handle)).toBeNull();
@@ -201,7 +206,7 @@ describe('host media Action retry through HTTP and SQLite input custody', () => 
         }
         socket.mockResolvedValueOnce({ ok: true, text: input.message, structuredInput: { v: 1 }, stagedMediaHandles: [] });
         expect(await executor.execute('session.message.send', { ...input, localId: randomUUID() }, context))
-          .toMatchObject({ ok: false, errorCode: 'session_input_target_update_required' });
+          .toMatchObject({ ok: true, result: { status: 'rejected', code: 'session_input_target_update_required' } });
         socket.mockRejectedValueOnce(Object.assign(new Error('Session temporarily unavailable'), { code: 'session_rpc_failed' }));
         expect(await executor.execute('session.message.send', input, context))
           .toMatchObject({ ok: false, errorCode: 'session_rpc_failed' });

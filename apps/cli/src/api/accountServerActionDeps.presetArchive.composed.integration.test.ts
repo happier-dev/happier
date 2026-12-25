@@ -1,3 +1,4 @@
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import fastify from 'fastify';
 import { enableExternalActionHttpBody } from '../../../server/sources/app/api/utils/externalActionHttpBody';
 import tweetnacl from 'tweetnacl';
@@ -105,6 +106,8 @@ it.each([
         const homeRequests: string[] = [];
         const hostAvailabilityRequests: string[] = [];
         app.addHook('onRequest', async request => { homeRequests.push(`${request.method} ${request.url.split('?')[0]}`); });
+        // An Action first asks Home whether anything must run before it.
+        app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
         app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
         app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1, settingsVersion: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
@@ -153,7 +156,7 @@ it.each([
         const restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
         const fixtureFetch = vi.fn<typeof fetch>(async (url, init) => {
             const address = new URL(String(url));
-            if (address.origin === serverHttpBaseUrl && address.pathname === '/features') return Response.json({
+            if (address.origin === serverHttpBaseUrl && /\/features(\/authenticated)?$/u.test(address.pathname)) return Response.json({
                 features: { connectedServices: { enabled: true }, machines: { enabled: true, managed: { enabled: true } } },
                 capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } });
             if (address.origin !== 'https://app.daytona.io') {
