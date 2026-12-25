@@ -11,7 +11,7 @@ import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/r
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { projectAgentConnectedAccounts } from '@/plugins/projection/registry/projection/v2';
-import { groupHasEnabledMember } from './switchSessionConnectedServiceAuth';
+import { groupHasEnabledMember } from './groupHasEnabledMember';
 
 type Binding = ConnectedServiceBindingsV2['bindingsByServiceId'][string];
 
