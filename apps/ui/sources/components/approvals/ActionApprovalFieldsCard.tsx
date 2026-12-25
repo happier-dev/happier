@@ -31,7 +31,12 @@ import { Text } from '@/components/ui/text/Text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
+import { useWorkflowReferenceDefinition } from '@/components/workflows/presentation/useWorkflowReferenceDefinition';
+import { useHeldWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
 import {
+    describeApprovalRequestFields,
+    readTriggerStandingApproval,
     readPluginEventTriggerApprovalEnvironmentId,
     readPluginEventTriggerApprovalSummary,
     readDatabaseChangeApprovalTarget,
@@ -177,9 +182,13 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
         </DeploymentEnvironmentApprovalFields>
     );
-    if ((props.anatomy === 'page' || detailsOpen) && props.request && props.serverId) {
+    // What will run without asking again is what the person decides, so it also leads a folded card.
+    const standingTrigger = props.request ? readTriggerStandingApproval(props.request) : null;
+    if ((props.anatomy === 'page' || detailsOpen || standingTrigger) && props.request && props.serverId) {
         const automationId = readTriggerUpdateApprovalAutomationId(props.request);
         const triggerEnvironmentId = readPluginEventTriggerApprovalEnvironmentId(props.request);
+        if (standingTrigger) return <StandingTriggerApprovalFields {...reading} request={props.request} standing={standingTrigger}
+            automationId={automationId} environmentId={triggerEnvironmentId} />;
         if (automationId || triggerEnvironmentId) {
             return <WorkflowTriggerApprovalFields {...reading} request={props.request}
                 automationId={automationId} environmentId={triggerEnvironmentId} />;
@@ -253,11 +262,38 @@ function DatabaseChangeApprovalFields(props: ApprovalFieldsReadingProps & Readon
     return <ApprovalFieldsReading {...props} presentation={{ ...presentation, rows }} />;
 }
 
-function WorkflowTriggerApprovalFields(props: ApprovalFieldsReadingProps & Readonly<{
+type WorkflowTriggerApprovalFieldsProps = ApprovalFieldsReadingProps & Readonly<{
     request: ApprovalFieldsRequest;
     environmentId: string | null;
     automationId: string | null;
+}>;
+
+/** The Workflow a trigger will run without asking again: its name, and its steps as a request to run them lists them. */
+function StandingTriggerApprovalFields(props: WorkflowTriggerApprovalFieldsProps & Readonly<{
+    standing: NonNullable<ReturnType<typeof readTriggerStandingApproval>>;
 }>) {
+    const { automationId, presentation, standing: { added, updated } } = props;
+    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    const automationIds = React.useMemo(() => automationId ? [automationId] : [], [automationId]);
+    const savedTarget = useHeldWorkflowTriggerSets(automationIds, binding).get(automationId ?? '')?.target;
+    const asked = updated?.patch.target ?? added?.target;
+    const target = asked ?? savedTarget;
+    const workflow = added?.workflow ?? (target?.kind === 'workflow' ? target.ref : null);
+    const referenced = useWorkflowReferenceDefinition(workflow, true, binding);
+    // A Workflow written in the request itself is among its fields already.
+    const definition = referenced.definition ?? (!asked && savedTarget?.kind === 'inline' ? savedTarget.definition : null);
+    const rows = React.useMemo((): readonly ApprovalFieldRow[] => [
+        ...(workflow && !presentation.rows.some(row => row.path === 'workflow') ? [{ kind: 'value' as const, path: 'workflow',
+            title: localizeBuiltinInputFieldTitle('Workflow'), value: workflow, lead: true, reference: { kind: 'workflow' as const, id: workflow } }] : []),
+        ...presentation.rows.map(row => row.path === 'workflow' ? { ...row, lead: true } : row),
+        ...(definition ? describeApprovalRequestFields({ actionId: 'workflow.run.start', actionArgs: { source: { kind: 'inline', definition } } })
+            .rows.filter(row => row.path === 'source.definition').map(row => ({ ...row, lead: true })) : []),
+    ], [definition, presentation.rows, workflow]);
+    // A saved Workflow is named above; a trigger's own steps go by the name of the trigger.
+    return <WorkflowTriggerApprovalFields {...props} automationId={workflow ? null : automationId} presentation={{ ...presentation, rows }} />;
+}
+
+function WorkflowTriggerApprovalFields(props: WorkflowTriggerApprovalFieldsProps) {
     const { name: environmentName } = useEnvironmentName(props.serverId ?? null, props.environmentId);
     const automationName = useAutomation(props.automationId ?? '', { serverId: props.serverId })?.name;
     const presentation = React.useMemo(() => {

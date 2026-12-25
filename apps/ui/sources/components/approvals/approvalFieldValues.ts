@@ -107,6 +107,12 @@ export function readTriggerUpdateApprovalAutomationId(input: WorkflowTriggerAppr
     return readWorkflowTriggerApproval(input)?.updated?.automationId ?? null;
 }
 
+/** The review of a trigger whose Workflow will run without asking again, or null when each step still asks. */
+export function readTriggerStandingApproval(input: WorkflowTriggerApprovalInput) {
+    const change = readWorkflowTriggerApproval(input);
+    return (change?.updated?.patch ?? change?.added)?.actionApproval === 'automatic' ? change : null;
+}
+
 const DATABASE_CHANGE_ACTION_IDS: ReadonlySet<string> = new Set([
     DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1,
     DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1,
