@@ -4,6 +4,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import type { ProtocolJsonValue as JsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { evaluateWorkflowCondition, materializeWorkflowStepInput } from '../../../../apps/cli/src/daemon/workflows/input.js';
 import { normalizePluginWorkflowContributionV1 } from '../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { SOCIAL_ACTIONS } from './actionIds.js';
 import { socialDrafts } from './drafts.js';
@@ -16,11 +17,31 @@ const now = Date.now();
 const alice = { service: { pluginId: social.manifest.id, localId: 'bluesky' }, accountId: 'alice' };
 const bob = { service: { pluginId: social.manifest.id, localId: 'x' }, accountId: 'bob' };
 
-async function fixture(seoInstalled = true) {
+async function fixture(seoInstalled = true, learning?: { placement: 'machine' | 'cloud'; body?: string }) {
     const posts = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
     const drafts = createInMemoryAccountCollection({ definition: socialDrafts, pluginId: social.manifest.id }).collection;
     const effects: unknown[] = [];
-    const execute = vi.fn(async (action: string | { pluginId: string; localId: string }, _input: unknown, options?: ActionExecutionOptions) => {
+    const execute = vi.fn(async (action: string | { pluginId: string; localId: string }, input: unknown, options?: ActionExecutionOptions) => {
+        if (action === 'workflow.trigger.list') {
+            expect(input).toEqual({ workflow: 'plugin:happier.social/social-weekly-learning' });
+            return { sets: learning ? [{ automationId: 'learning-schedule' }] : [] };
+        }
+        if (action === 'workflow.run.list') {
+            expect(input).toMatchObject({ automationId: 'learning-schedule', origin: 'automation', states: ['succeeded'], limit: 1 });
+            return { runs: [{ id: 'learning-run', machineId: learning?.placement === 'cloud' ? null : 'learning-machine' }] };
+        }
+        if (action === 'workflow.run.get') {
+            expect(input).toMatchObject({ runId: 'learning-run' });
+            return { result: { artifactId: 'learning-artifact', posts: 1 } };
+        }
+        if (action === 'artifact.create' && learning) {
+            learning.body = (input as { body: string }).body;
+            return { artifactId: 'learning-artifact' };
+        }
+        if (action === 'artifact.get') {
+            expect(input).toEqual({ artifactId: 'learning-artifact' });
+            return { artifact: { body: learning?.body } };
+        }
         if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.list) { options?.cloudSocialPost?.openedPage?.({ rows: [] }); return { count: 0 }; }
         if (typeof action !== 'string' && action.localId === SOCIAL_ACTIONS.metrics) return { status: 'available', counts: { likes: 7 } };
         if (typeof action !== 'string' && action.pluginId === 'happier.seo') {
@@ -76,6 +97,42 @@ it('stores next week’s proposals as drafts marked Proposed, and schedules, pub
     ]));
     expect(proposed).toHaveLength(3);
     expect(account.effects).toEqual([]);
+});
+
+it.each(['machine', 'cloud'] as const)('uses the current revision of the Artifact from a %s learning run in the next proposal input', async placement => {
+    const learning: { placement: 'machine' | 'cloud'; body?: string } = { placement };
+    const account = await fixture(true, learning);
+    await account.publish('launch', 2.5, 'Lumen 1.43 is out.', alice, 'lumen');
+    if (placement === 'machine') {
+        await expect(account.run(SOCIAL_ACTIONS.weeklyLearning, {})).resolves.toMatchObject({ artifactId: 'learning-artifact' });
+    } else {
+        learning.body = '# Weekly Social takeaways';
+    }
+    learning.body += '\nThe readers asked for a short migration walkthrough.';
+    const { definition } = normalizePluginWorkflowContributionV1(
+        social.manifest.contributes.workflows?.find(({ id }) => id === SOCIAL_WEEKLY_PROPOSALS), social.manifest.id);
+    const [context, propose] = definition.blocks;
+    if (context?.kind !== 'action' || propose?.kind !== 'if') throw new Error('Unexpected weekly proposal Workflow');
+    const [write] = propose.then;
+    if (write?.kind !== 'step') throw new Error('Missing proposal Agent step');
+
+    const input = await account.run(SOCIAL_ACTIONS.proposalsRead, {});
+    expect(input).toMatchObject({ posts: 1, campaigns: [{ campaign: 'lumen' }] });
+    const runtime = {
+        inputs: {},
+        resolveResult: async ({ blockId }: { blockId: string }) => {
+            if (blockId !== context.id) throw new Error('Unexpected proposal input producer');
+            return input as JsonValue;
+        },
+        resolveWorkspace: async () => { throw new Error('Proposal inputs do not need a workspace'); },
+    };
+    await expect(evaluateWorkflowCondition(propose.when, runtime)).resolves.toBe(true);
+    const prompt = await materializeWorkflowStepInput({ document: write.document, references: write.input, runtime });
+    const { takeaways } = input as { takeaways: string };
+    expect(takeaways).toContain(learning.body);
+    expect(prompt.values).toContain(takeaways);
+    // Today's numbers stay beside the saved text.
+    expect(takeaways.split('# Weekly Social takeaways')).toHaveLength(3);
 });
 
 it('reads its context without the SEO plugin', async () => {

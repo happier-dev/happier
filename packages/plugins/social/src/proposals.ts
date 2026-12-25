@@ -4,11 +4,11 @@ import { document, literal, result } from '@happier-dev/plugin-sdk/automations';
 import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
-import { SOCIAL_ACTIONS, socialActionId } from './actionIds.js';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
 import { listDrafts, saveDraft, type SocialDraft } from './drafts.js';
 import { closed, text } from './postRecords.js';
 import { asObject } from './providers/contract.js';
-import { learningInput, readAccountLearning } from './workflows.js';
+import { learningInput, readAccountLearning, SOCIAL_WEEKLY_LEARNING } from './workflows.js';
 
 export const SOCIAL_WEEKLY_PROPOSALS = 'social-weekly-proposals';
 
@@ -41,6 +41,30 @@ async function readKeywords(context: PluginInvocationContext) {
     return lists;
 }
 
+/** The last weekly learning as it reads now, with what the person changed in it. */
+async function readSavedTakeaways(context: PluginInvocationContext) {
+    const { services, signal } = context;
+    const schedules = await services.actions.execute('workflow.trigger.list', {
+        workflow: `plugin:${SOCIAL_PLUGIN_ID}/${SOCIAL_WEEKLY_LEARNING}`,
+    }, { signal });
+    if (isPluginActionApprovalRequestCreated(schedules)) return schedules;
+    // With several schedules nothing says which one this proposal should follow.
+    if (schedules.sets.length !== 1) return;
+    const runs = await services.actions.execute('workflow.run.list', {
+        automationId: schedules.sets[0]!.automationId, origin: 'automation', states: ['succeeded'], limit: 1,
+    }, { signal });
+    if (isPluginActionApprovalRequestCreated(runs)) return runs;
+    const run = runs.runs[0];
+    if (!run) return;
+    const detail = await services.actions.execute('workflow.run.get', { runId: run.id, includeUsage: false }, { signal });
+    if (isPluginActionApprovalRequestCreated(detail)) return detail;
+    const { artifactId } = asObject(detail.result);
+    if (typeof artifactId !== 'string') return;
+    const result = await services.actions.execute('artifact.get', { artifactId }, { signal });
+    if (isPluginActionApprovalRequestCreated(result)) return result;
+    if (typeof result.artifact?.body === 'string') return result.artifact.body;
+}
+
 /** What next week's posts can build on: how recent posts did, their words, campaigns and phrasing. Saves nothing. */
 export async function readProposalContext(request: ReturnType<typeof learningInput.parse>, context: PluginInvocationContext) {
     const campaigns = new Map<string, { accounts: Map<string, QualifiedConnectedAccountRef>; lists: Set<string>; posts: Set<string> }>();
@@ -52,10 +76,12 @@ export async function readProposalContext(request: ReturnType<typeof learningInp
         known.posts.add(parts.map(part => part.text).join('\n\n'));
     });
     if (isPluginActionApprovalRequestCreated(report)) return report;
+    const saved = report.posts > 0 ? await readSavedTakeaways(context) : undefined;
+    if (isPluginActionApprovalRequestCreated(saved)) return saved;
     const keywords = [...campaigns.values()].some(({ lists }) => lists.size > 0) ? await readKeywords(context) : new Map<string, string[]>();
     const { items } = await listDrafts({}, context);
     return {
-        posts: report.posts, takeaways: report.markdown, drafts: items.map(({ draft }) => draft.text),
+        posts: report.posts, takeaways: saved ? `${saved}\n\n${report.markdown}` : report.markdown, drafts: items.map(({ draft }) => draft.text),
         campaigns: [...campaigns].map(([campaign, { accounts, lists, posts }]) => ({
             campaign, networks: [...new Set([...accounts.values()].map(({ service }) => service.localId))],
             keywords: [...lists].flatMap(id => keywords.get(id) ?? []), posts: [...posts],
@@ -95,6 +121,7 @@ export const proposalsWorkflow: Omit<PluginWorkflowContributionV1, 'id'> = {
                     kind: 'step', id: 'write', name: 'Write the proposals',
                     document: document([
                         'Propose three to five social posts for next week. The values are: how recent posts did, the campaigns with their networks, keywords and recent posts, and the drafts that already wait.',
+                        'Takeaways can hold two reports: the last saved one, which the person may have edited, then today’s numbers. Follow the person’s conclusions; take the numbers from the newer one.',
                         'Build on what did well and vary the angle. Do not repeat a recent post or a waiting draft.',
                         'Use only facts found in these posts. Do not invent features, numbers, dates or links. Missing metrics mean unknown, not zero.',
                         'Write in the language and voice of the recent posts, use a campaign’s keywords where they fit naturally, and stay within the length limit of every network that campaign posts to.',
