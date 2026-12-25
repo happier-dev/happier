@@ -74,7 +74,7 @@
   },
   "devDependencies": {
     "@happier-dev/protocol": "0.0.0",
-    "expo": "^55.0.0",
+    "expo": "58.1.2",
     "typescript": "^5.9.2",
     "vitest": "^5.1.2"
   }
