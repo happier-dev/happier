@@ -201,7 +201,7 @@ describe("Machine installation data keys (SQLite integration)", () => {
         expect((await read()).installationKeySelfBindingV1).toBeNull();
     });
 
-    it("delivers a Session key to an unsigned Full installation, but not its Machine key or to an unsigned Restricted one", async () => {
+    it("delivers a Session key to an unsigned Full installation, but not its Machine key or to an unsigned Restricted one of an encrypted Account", async () => {
         const unbound = await boundMachine({ signed: false });
         const scope = { purpose: "session", sessionId: unbound.sessionId } as const;
         const envelope = (await unbound.seal(sessionKey, scope))!;
@@ -209,8 +209,16 @@ describe("Machine installation data keys (SQLite integration)", () => {
         await expect(inTx(tx => setMachineInstallationDataKeyInTx(tx, { accountId: unbound.accountId, machineId: unbound.machineId,
             installationDataEncryptionKey: envelope }))).resolves.toEqual({ ok: false, reason: "machine-recipient-unavailable" });
         await db.machine.update({ where: { id: unbound.machineId }, data: { accessClass: "restricted" } });
-        await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { ...unboundBinding, data: "nonce", machineEnvelope: envelope })))
+        // An encrypted Account signs for its Restricted Machines; a plain one has no key to sign with (001d596f2fc).
+        await db.account.update({ where: { id: unbound.accountId }, data: { encryptionMode: "e2ee" } });
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: unbound.machineId }, select: { installationId: true } });
+        await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { ...unboundBinding, data: "nonce", machineEnvelope: envelope,
+            admittedMachineInstallationId: installationId! })))
             .resolves.toEqual({ ok: false, reason: "machine-recipient-unavailable" });
+        await db.account.update({ where: { id: unbound.accountId }, data: { encryptionMode: "plain" } });
+        await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { ...unboundBinding, data: "nonce", machineEnvelope: envelope })))
+            .resolves.toMatchObject({ ok: true });
+        await db.accessKey.deleteMany({ where: unboundBinding });
         await db.machine.update({ where: { id: unbound.machineId }, data: { accessClass: "full" } });
         await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { ...unboundBinding, data: "nonce", machineEnvelope: envelope })))
             .resolves.toMatchObject({ ok: true });
