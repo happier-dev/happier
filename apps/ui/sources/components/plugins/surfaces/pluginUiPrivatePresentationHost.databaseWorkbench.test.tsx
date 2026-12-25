@@ -81,8 +81,8 @@ describe('mounted database workbench host owners', () => {
         } };
         // Only the external Host API is substituted. This no-demand mount must never read it.
         const unexpectedRead = () => { throw new Error('An unpresented mount must not read the Host API'); };
-        const boundary = { readResource: unexpectedRead, watchResource: unexpectedRead, executeAction: unexpectedRead,
-            setUnsavedChanges: async () => {} } satisfies Pick<PluginUiHostApi, 'readResource' | 'watchResource' | 'executeAction' | 'setUnsavedChanges'>;
+        const boundary: Pick<PluginUiHostApi, 'readResource' | 'watchResource' | 'executeAction' | 'setUnsavedChanges'> = {
+            readResource: unexpectedRead, watchResource: unexpectedRead, executeAction: unexpectedRead, setUnsavedChanges: async () => {} };
         const mount = (viewer: typeof scope) => {
             const context: RenderContext = {
                 plugin: { id: 'happier.database', version: '0.0.0' }, signal: new AbortController().signal,
@@ -269,9 +269,8 @@ describe('mounted database workbench host owners', () => {
             selectedTarget: descriptor, cataloguePageRows: 10, activityResource: host.databaseWorkbench.activityResource,
             consoleStorage: () => ({ read: async () => null, write: async () => {} }), statementRanges: () => [],
             client: { operation, targets: async () => ({ targets: [], completeness: { complete: true } }),
-                commit: async () => ({ ok: false, status: 'cancelled', code: 'database_cancelled' }),
                 access: async () => { throw new Error('Not requested'); }, subscribeOwnWrites: () => () => {},
-                cancel: async () => {}, navigate: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError: () => {} },
+                navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError: () => {} },
         });
         let activityRenders = 0;
         const activity = await renderHook((presented: boolean) => {

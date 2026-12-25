@@ -4834,7 +4834,7 @@ describe('Database workbench surfaces', () => {
     const connected = { ...descriptor, target, access: { canRead: true, canWrite: true } };
     const sql = 'CREATE TABLE invoices (id integer primary key)';
     let configured = false;
-    const write = vi.fn(async (_request: Parameters<Parameters<typeof createPluginUiActionControlTestHost>[0]>[0]) => configured
+    const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => configured
       ? { ok: true as const, result: { ok: true, operation: 'statement.run', results: [] } }
       : { ok: false as const, errorCode: 'write_role_setup_required', error: 'Write login required' });
     const control = createPluginUiActionControlTestHost(write);
@@ -4885,7 +4885,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('Workbench could not confirm the result, so check what changed in the database before trying again.')).toBeTruthy();
       expect(await fixture.queryByText('Nothing was changed.')).toBeUndefined();
       // Another person's computer refuses the Action itself: the host says which access is missing.
-      const failureCause = { phase: 'execution_authorization', errorClass: 'HttpStatusError', errorCode: 'machine_manage_required', httpStatus: 403 };
+      const failureCause = { phase: 'execution_authorization', errorClass: 'HttpStatusError', errorCode: 'machine_manage_required', httpStatus: 403 } as const;
       write.mockResolvedValueOnce({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', failureCause });
       await act(async () => control.press('Run'));
       await settle(5);
