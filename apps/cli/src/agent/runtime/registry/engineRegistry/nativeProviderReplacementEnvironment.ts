@@ -10,7 +10,10 @@ export function projectNativeProviderReplacementEnvironment(
     overlay: SessionEnvOverlayV1,
 ): PluginSessionBindingInput['bootstrap'] {
     const previousKeys = previousBinding?.sessionBindingMetadata?.runtimeBindingBasis?.agentSupport.authIsolation.ownedEnvKeys ?? [];
-    const next = projectProviderLaunchEnvironment(overlay);
+    const previousHome = previousBinding?.materialization.kind === 'configFile' ? previousBinding.materialization.nativeHome : undefined;
+    // The previous Provider's own home goes with it. The conversation is in the ordinary one.
+    const next = projectProviderLaunchEnvironment([
+        ...(previousHome ? [{ name: previousHome.environmentKey, value: previousHome.ordinaryRoot, source: 'provider' as const }] : []), ...overlay]);
     const newKeys = Object.keys(next.environment);
     const assigned = new Set(newKeys.map(name => name.toUpperCase()));
     return {

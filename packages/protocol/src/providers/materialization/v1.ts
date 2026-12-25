@@ -355,6 +355,8 @@ const AgentProviderBindingLaunchMaterializationDataV1Schema = lazyZodSchema(() =
     kind: z.literal('configFile'),
     rootPath: HostMaterializedRootPathV1Schema,
     relativePaths: ProviderBindingLaunchRelativePathsV1Schema,
+    /** The Agent's ordinary home that this Provider's own home stands in for. */
+    nativeHome: z.optional(z.strictObject({ environmentKey: z.string().check(z.minLength(1)), ordinaryRoot: HostMaterializedRootPathV1Schema })),
   }),
 ]));
 export type AgentProviderBindingLaunchMaterialization =
@@ -369,6 +371,7 @@ export type AgentProviderBindingLaunchMaterialization =
       kind: 'configFile';
       rootPath: string;
       relativePaths: readonly string[];
+      nativeHome?: Readonly<{ environmentKey: string; ordinaryRoot: string }>;
     }>;
 export type AgentProviderBindingLaunchMaterializationV1 =
   AgentProviderBindingLaunchMaterialization;

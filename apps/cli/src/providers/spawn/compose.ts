@@ -209,6 +209,7 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
       .map(file => [file.relativePath.replaceAll('\\', '/'), createJsonObjectOverlay(file.utf8)]));
     let copiedConfigEntries: readonly string[] = [];
     let isolatedNativeHome: ComposedProviderBindingMaterialization['isolatedNativeHome'];
+    let ordinaryHome: Readonly<{ environmentKey: string; ordinaryRoot: string }> | undefined;
     if (materialization.nativeHome) {
       const context = input.nativeHome;
       const declaration = context?.descriptor.nativeHome;
@@ -252,6 +253,7 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
       if (input.isolatedNativeHomeSourceRoot) {
         isolatedNativeHome = { environmentKey: declaration.environmentKey, root: nativeHomeRoot };
       }
+      ordinaryHome = { environmentKey: declaration.environmentKey, ordinaryRoot: sourceRoot };
       const projected = { ...stateSharing.envOverrides, [declaration.environmentKey]: nativeHomeRoot };
       const projectedNames = new Set(Object.keys(projected).map(name => name.toUpperCase()));
       providerEnvironmentOverlay = [
@@ -283,7 +285,7 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
     }
     return {
       providerEnvironmentOverlay,
-      launchMaterialization,
+      launchMaterialization: { ...launchMaterialization, ...(ordinaryHome ? { nativeHome: ordinaryHome } : {}) },
       ...(memberNativeConfig.length ? { memberNativeConfig } : {}),
       ...(isolatedNativeHome ? { isolatedNativeHome } : {}),
       additionalRedactionValues,

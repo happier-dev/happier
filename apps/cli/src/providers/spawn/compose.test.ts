@@ -29,6 +29,7 @@ import { PI_PROVIDER_BINDING_ADAPTER } from '../../../../../packages/plugins/pi/
 import { OH_MY_PI_PROVIDER_BINDING_ADAPTER } from '../../../../../packages/plugins/ohmypi/src/agent/providerBinding';
 import { KIMI_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/kimi/src/agent/providerBinding';
 import { createAcpProviderJournalFollower } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
+import { projectNativeProviderReplacementEnvironment } from '@/agent/runtime/registry/engineRegistry/nativeProviderReplacementEnvironment';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { executeAgentLaunchPayload, publishAgentLaunchMaterials } from '@/daemon/agentIsolation/agentLaunchShim';
@@ -41,6 +42,35 @@ import {
 } from './compose';
 
 describe('provider binding host materialization', () => {
+  it.each([
+    ['Pi', { providerId: 'pi', ...PI_STATE_SHARING }],
+    ['Oh My Pi', { providerId: 'ohmypi', ...OH_MY_PI_STATE_SHARING }],
+    ['Kimi', { providerId: 'kimi', ...KIMI_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor }],
+  ])('gives a running %s its ordinary home again when it leaves the Provider', async (_name, descriptor) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-provider-leave-'));
+    try {
+      const key = descriptor.nativeHome.environmentKey;
+      const ordinary = join(root, 'ordinary');
+      await mkdir(ordinary);
+      const composed = await composeProviderBindingMaterialization({
+        materialization: { v: 1, kind: 'configFile', nativeHome: true, env: [{ name: 'PROVIDER_KEY', value: 'key', source: 'provider' }],
+          files: [{ relativePath: 'models.json', utf8: '{}' }] },
+        materializationBaseDir: join(root, 'materialized'), sessionId: 'running-session',
+        nativeHome: { descriptor, sourceEnvironment: { [key]: ordinary }, homeDir: root },
+      });
+      const running = Object.fromEntries(composed.providerEnvironmentOverlay.map(entry => [entry.name, entry.value ?? '']));
+      expect(running[key]).not.toBe(ordinary);
+      const left = projectNativeProviderReplacementEnvironment({ source: 'daemon', environmentVariables: running },
+        { v: 1, materialization: composed.launchMaterialization } as Parameters<typeof projectNativeProviderReplacementEnvironment>[1], []);
+      expect(left.environmentVariables?.[key]).toBe(ordinary);
+      const other = projectNativeProviderReplacementEnvironment({ source: 'daemon', environmentVariables: running },
+        { v: 1, materialization: composed.launchMaterialization } as Parameters<typeof projectNativeProviderReplacementEnvironment>[1],
+        [{ name: key, value: '/another/provider', source: 'provider' }]);
+      expect(other.environmentVariables?.[key]).toBe('/another/provider');
+      composed.cleanup?.();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('retains the Grok unified Session store across Provider binding Stop and resume', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-grok-provider-resume-'));
     const sourceHome = join(root, 'native-grok');
