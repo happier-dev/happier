@@ -26,7 +26,7 @@ import { useSimulatorRelayIngestion, type SimulatorRelayTransport } from '@/comp
 import { useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
 import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
-import { listBrowserDaemonViewsViaMachineRpc, watchBrowserDaemonViewsViaMachineRpc, type BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
+import { dispatchBrowserDaemonControlCommandViaMachineRpc, listBrowserDaemonViewsViaMachineRpc, watchBrowserDaemonViewsViaMachineRpc, type BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
 import { resolveBrowserDaemonStreamTarget } from '@/sync/domains/browser/store';
@@ -354,11 +354,18 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         ? discovery.closedAfterRestart : undefined;
     const reopen = useEventCallback(async () => {
         if (!closedAfterRestart || !machineId) return;
-        const result = await executeForPresentation('browser.view.open', {
-            ...closedAfterRestart, commandId: randomUUID(),
-        }, { defaultSessionId: sessionRpcSessionId ?? browserSessionId ?? undefined,
-            // Somebody the Session is shared with reaches the Browser through the Session, as for every other command.
-            ...(requestedMachineId ? { externalActionTarget: { kind: 'machine' as const, machineId: requestedMachineId } } : {}) });
+        const command = { ...closedAfterRestart, commandId: randomUUID() };
+        if (!requestedMachineId) {
+            // Somebody the Session is shared with has no Machine to address the Action to; without one it would open the
+            // page on their own device. Their command goes through the Session, as every other one does.
+            const sent = await dispatchBrowserDaemonControlCommandViaMachineRpc({ sessionId: sessionRpcSessionId, serverId, command });
+            const code = !sent.ok ? sent.errorCode ?? sent.reason : sent.result.status === 'failed' ? sent.result.error.code : null;
+            if (!code) return retry();
+            alertActionFailure({ reason: presentActionExecutionFailure({ ok: false, errorCode: code, error: code }).reason, code });
+            return;
+        }
+        const result = await executeForPresentation('browser.view.open', command, { defaultSessionId: browserSessionId ?? undefined,
+            externalActionTarget: { kind: 'machine' as const, machineId: requestedMachineId } });
         if (!result) return;
         if (!result.ok) {
             const presentation = presentActionExecutionFailure(result);

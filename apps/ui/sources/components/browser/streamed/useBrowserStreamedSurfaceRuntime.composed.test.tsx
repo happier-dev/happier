@@ -448,6 +448,30 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             expect(state.viewsById[view.viewId]).toMatchObject({ engineKind: 'streamedSurface' });
         } finally { await hook.unmount(); }
     });
+    it('reopens a closed page through the Session for somebody it is shared with, never on their own device', async () => {
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const command = { kind: 'openView', commandId: 'first-open', browserSessionId: view.browserSessionId, viewId: view.viewId,
+            platform: 'web', target: view.target, focus: true };
+        const closed = { protocolVersion: 1, machineId: 'machine_1', views: [{ ...daemonView(), sourceId: 'restarted:view_1',
+            closedAfterRestart: command, events: [] }] };
+        network.setRpcAckResponder(async request => request.method === RPC_METHODS.DAEMON_BROWSER_VIEW_LIST ? { ok: true, result: closed }
+            : request.method === RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH ? { ok: true, result: { protocolVersion: 1,
+                result: { v: 1, commandId: 'any', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] } } }
+            : { ok: false, error: 'RPC method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+        const hook = await renderHook(() => useBrowserStreamedSurfaceRuntime({
+            view, sessionRpcSessionId: view.browserSessionId, sessionMachineId: 'machine_1', serverId,
+        }));
+        try {
+            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent()?.onReopen).toBeDefined()); });
+            await act(async () => { await hook.getCurrent()?.onReopen?.(); });
+            const sent = network.requests.filter(request => request.method === RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH);
+            expect(sent).toHaveLength(1);
+            expect(sent[0]!.targetId).toBe(view.browserSessionId);
+        } finally {
+            await hook.unmount();
+            network.setRpcAckResponder(async () => ({ ok: false, error: 'RPC method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }));
+        }
+    });
     it('tells somebody the Session is shared with that its Machine is offline, and looks again when it is back', async () => {
         const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
         const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
