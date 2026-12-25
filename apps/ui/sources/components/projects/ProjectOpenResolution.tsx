@@ -3,9 +3,10 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { isManagedWorkspaceRefV2, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import type { WorkspaceRefResolutionV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import type { WorkspaceRefUnconfirmed } from './detail/useWorkspaceRefById';
+import type { WorkspaceRefHomeUnbound, WorkspaceRefUnconfirmed } from './detail/useWorkspaceRefById';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -178,11 +179,14 @@ export function openProjectCandidate(
  * mounted only in that state, so the opening hooks never run beside a resolved Project.
  */
 export function ProjectOpenResolutionPage(
-  props: Readonly<{ resolution: WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed | undefined }>,
+  props: Readonly<{ resolution: WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed | WorkspaceRefHomeUnbound | undefined }>,
 ) {
   const router = useRouter();
   const openProject = useOpenProject();
   const retry = useProjectRowsRetry();
+  if (props.resolution?.kind === 'homeUnbound') {
+    return <UnboundSessionHomeScopeCard resolution={props.resolution.resolution} serverId={props.resolution.serverId} testIDPrefix="project-open" />;
+  }
   const issue: ProjectOpenIssue =
     props.resolution && props.resolution.kind !== 'resolved'
       ? props.resolution

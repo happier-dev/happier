@@ -35,7 +35,7 @@ import { useDestinationPaneScopeId } from '@/components/appShell/workspace/Desti
 import { PROJECT_ROUTE_ROOT_SENTINEL, type ProjectPageV1, type ProjectMobileSurface, type ProjectAttachedDashboardSelection } from './detail/projectRouteState';
 import { ProjectCockpitShell } from '@/components/workspaceCockpit/project/ProjectCockpitShell';
 import { WorkspaceDetailsPanel } from '@/components/projects/panes/WorkspaceDetailsPanel';
-import { useAddressedWorkspaceRefResolutionById, type WorkspaceRefUnconfirmed } from './detail/useWorkspaceRefById';
+import { useAddressedWorkspaceRefResolutionById, type WorkspaceRefHomeUnbound, type WorkspaceRefUnconfirmed } from './detail/useWorkspaceRefById';
 import { ProjectRightPanel, ProjectRightSidebarProvider, ProjectRightSidebarRail } from './detail/ProjectRightPanel';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { ProjectOpenResolutionPage } from './ProjectOpenResolution';
@@ -91,7 +91,7 @@ type ProjectDetailProps = Readonly<{
     onPluginSurfaceOpenChange?: (handler: PluginSurfaceOpenHandler | undefined) => void;
 }>;
 
-type ProjectDetailResolution = WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed;
+type ProjectDetailResolution = WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed | WorkspaceRefHomeUnbound;
 
 function AddressedProjectDetailScreen(props: ProjectDetailProps) {
     const workspaceResolution = useAddressedWorkspaceRefResolutionById(props.workspaceRefId, props.serverId);

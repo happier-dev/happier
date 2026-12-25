@@ -9,6 +9,7 @@ const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await i
 const { storage } = await import('@/sync/domains/state/storage');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { useAddressedWorkspaceRefResolutionById } = await import('./useWorkspaceRefById');
+const { ProjectOpenResolutionPage } = await import('../ProjectOpenResolution');
 
 afterEach(() => { standardCleanup(); });
 
@@ -54,6 +55,17 @@ describe('Project destination on the Home its route names', () => {
         const seen = { current: null as Resolution | null };
         const screen = await renderScreen(<Probe workspaceRefId="absent-checkout" serverId={serverId} seen={seen} />);
         await vi.waitFor(() => expect(seen.current?.kind).toBe('missing'));
+        await screen.unmount();
+    });
+
+    it('names the unknown Home instead of refusing the Project when this device has not saved that Home', async () => {
+        await addHomes([]);
+        function Page() {
+            return <ProjectOpenResolutionPage resolution={useAddressedWorkspaceRefResolutionById('some-checkout', 'srv_never_saved')} />;
+        }
+        const screen = await renderScreen(<Page />);
+        await vi.waitFor(() => expect(screen.findByTestId('project-open-unknown-home')).toBeTruthy());
+        expect(screen.findByTestId('project-open-resolution')).toBeNull();
         await screen.unmount();
     });
 });
