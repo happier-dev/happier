@@ -6130,7 +6130,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.mutations.refused.state_changed": "此条目在 GitHub 上的当前状态无法完成这次更改。",
   "plugins.github.ui.mutations.rejected.description": "GitHub 上没有任何内容被更改（{code}）。",
   "plugins.github.ui.mutations.reopen": "重新打开拉取请求",
-  "plugins.github.ui.mutations.reopenIssue": "重新打开议题",
   "plugins.github.ui.mutations.review.includeWalkthrough": "包含逐步讲解",
   "plugins.github.ui.mutations.review.proposal": "评审评论",
   "plugins.github.ui.mutations.review.submit": "提交评审",

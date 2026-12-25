@@ -6130,7 +6130,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.mutations.refused.state_changed": "El estado en el que está esta entrada en GitHub no permite este cambio.",
   "plugins.github.ui.mutations.rejected.description": "No se cambió nada en GitHub ({code}).",
   "plugins.github.ui.mutations.reopen": "Reabrir pull request",
-  "plugins.github.ui.mutations.reopenIssue": "Reabrir incidencia",
   "plugins.github.ui.mutations.review.includeWalkthrough": "Incluir la explicación paso a paso",
   "plugins.github.ui.mutations.review.proposal": "Comentarios de revisión",
   "plugins.github.ui.mutations.review.submit": "Enviar revisión",

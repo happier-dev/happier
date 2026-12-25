@@ -6130,7 +6130,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.mutations.refused.state_changed": "Текущее состояние этой записи на GitHub не позволяет выполнить это изменение.",
   "plugins.github.ui.mutations.rejected.description": "На GitHub ничего не изменено ({code}).",
   "plugins.github.ui.mutations.reopen": "Снова открыть пул-реквест",
-  "plugins.github.ui.mutations.reopenIssue": "Снова открыть задачу",
   "plugins.github.ui.mutations.review.includeWalkthrough": "Включить разбор изменений",
   "plugins.github.ui.mutations.review.proposal": "Комментарии рецензии",
   "plugins.github.ui.mutations.review.submit": "Отправить рецензию",

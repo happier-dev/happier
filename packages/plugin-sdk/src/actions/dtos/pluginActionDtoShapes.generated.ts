@@ -16762,6 +16762,9 @@ export type ActionDtoShape_458d62161720828c = [
 export type ActionDtoShape_45922cb943da8234 = [
     undefined | ActionDtoShape_37a9c657ef9bbc80
 ][0];
+export type ActionDtoShape_459cc3dd7513c116 = [
+    ActionDtoShape_cabedc8e490a939c | ActionDtoShape_fb274396cd2f8b3e | ActionDtoShape_7e0731e82c0620b6
+][0];
 export type ActionDtoShape_45a7019e91eec155 = [
     {
         [x: string]: unknown;
@@ -30153,6 +30156,15 @@ export type ActionDtoShape_7e04190be4c7ac98 = [
         required: boolean;
     }
 ][0];
+export type ActionDtoShape_7e0731e82c0620b6 = [
+    {
+        v: 1;
+        subject: ActionDtoShape_90c4df259e11a5d8;
+        checks: ActionDtoShape_78b6708c1ba38bbe[];
+        alerts?: ActionDtoShape_f5420a98d7ef1e8c;
+        investigation?: ActionDtoShape_714f67d4926d3afd;
+    }
+][0];
 export type ActionDtoShape_7e0c86ca0d2583b5 = [
     {
         kind: 'fixedOrigin';
@@ -34671,6 +34683,9 @@ export type ActionDtoShape_90b861d015d745ac = [
 ][0];
 export type ActionDtoShape_90c40a51117d6c07 = [
     undefined | ActionDtoShape_a1ad7646137fabd7
+][0];
+export type ActionDtoShape_90c4df259e11a5d8 = [
+    ActionDtoShape_2f72d48a2e4514d6 | ActionDtoShape_fa673a1ea57e7dd3
 ][0];
 export type ActionDtoShape_90cba93f270fbecf = [
     {
@@ -48806,6 +48821,15 @@ export type ActionDtoShape_caafd05e7c0e04c0 = [
 export type ActionDtoShape_cab52f5e049d92f4 = [
     undefined | ActionDtoShape_7036dbbc2e83a570
 ][0];
+export type ActionDtoShape_cabedc8e490a939c = [
+    {
+        alerts: ActionDtoShape_28f94e9cc0e148f9;
+        subject: ActionDtoShape_2f72d48a2e4514d6;
+        checks: ActionDtoShape_78b6708c1ba38bbe[];
+        v: 1;
+        investigation?: ActionDtoShape_714f67d4926d3afd;
+    }
+][0];
 export type ActionDtoShape_cac12c6102e48e81 = [
     ActionDtoShape_95b0bfa5b9b07abb | ActionDtoShape_f7c802bc8bcea2f3
 ][0];
@@ -59851,6 +59875,17 @@ export type ActionDtoShape_fb1a0d9d948df2a6 = [
     {
         kind: 'artifact';
         id: string;
+    }
+][0];
+export type ActionDtoShape_fb274396cd2f8b3e = [
+    {
+        investigation: {
+            mode: 'inbox';
+        };
+        subject: ActionDtoShape_2f72d48a2e4514d6;
+        checks: ActionDtoShape_78b6708c1ba38bbe[];
+        v: 1;
+        alerts?: ActionDtoShape_f5420a98d7ef1e8c;
     }
 ][0];
 export type ActionDtoShape_fb2c38b9154d2468 = [
