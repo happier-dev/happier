@@ -49,7 +49,7 @@ describe('Usage evidence component admission', () => {
         ];
         let windowStatements = 0;
         const stop = observeSqliteRequests({ before(request) {
-            if (request.action === 'queryRaw' && JSON.stringify(request.args).includes('managerSourceSessionId')) windowStatements++;
+            if (request.action === 'queryRaw' && JSON.stringify(request.args).includes('terminalAt')) windowStatements++;
         } });
         try {
             await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
@@ -90,7 +90,7 @@ describe('Usage evidence component admission', () => {
         const stop = observeSqliteRequests({ before(request) {
             if (request.action !== 'queryRaw') return;
             const args = JSON.stringify(request.args);
-            if (args.includes('managerSourceSessionId')) timingQueries.push(args);
+            if (args.includes('terminalAt')) timingQueries.push(args);
         } });
         try { await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',

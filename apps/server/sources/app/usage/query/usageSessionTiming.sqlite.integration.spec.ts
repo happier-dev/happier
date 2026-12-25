@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectUsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { writeLegacySessionTupleInTx } from '@/app/session/metadata/writeLegacySessionTuple';
@@ -68,6 +69,47 @@ describe('persisted Usage timing demand', () => {
                 for (let index = 1; index < costs.length; index++) expect(costs[index].httpBytes).toBeGreaterThan(costs[index - 1].httpBytes);
             } finally { stop(); }
         });
+    });
+
+    it('reads managed Sessions only for a period they were active in, however many there are', async () => {
+        const nowMs = Date.UTC(2026, 10, 5, 12), day = 86_400_000;
+        const settled = { v: 1, minMs: null, maxMs: null };
+        const readDay = async (silentCount: number) => {
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const make = (daysAgo: number) => db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain',
+                metadata: '{}', createdAt: new Date(nowMs - daysAgo * day), updatedAt: new Date(nowMs - daysAgo * day),
+                lastActiveAt: new Date(nowMs - daysAgo * day), usageTimingV1: { v: 1, metadata: settled, agentState: settled } } });
+            const lead = await make(40);
+            const manage = async (id: string) => {
+                await db.sessionFollowEdge.create({ data: { sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: id }),
+                    sourceSessionId: id, destinationSessionId: lead.id, managerSourceSessionId: id, relation: 'manager',
+                    policyJson: '{"preset":"important"}' } });
+                return id;
+            };
+            const turn = (sessionId: string, startedAt: number, terminalAt: number | null) => db.sessionTurn.create({ data: { sessionId,
+                turnId: randomUUID(), agentId: 'codex', status: terminalAt === null ? 'in_progress' : 'completed',
+                startedAt: BigInt(startedAt), terminalAt: terminalAt === null ? null : BigInt(terminalAt),
+                updatedAt: BigInt(terminalAt ?? startedAt), lastMutationId: randomUUID() } });
+            for (let index = 0; index < silentCount; index++) {
+                await turn(await manage((await make(30)).id), nowMs - 30 * day, nowMs - 30 * day + 1_000);
+            }
+            const worked = await manage((await make(30)).id), spanning = await manage((await make(30)).id), running = await manage((await make(30)).id);
+            await turn(worked, nowMs - 2_000, nowMs - 1_000);
+            await turn(spanning, nowMs - 2 * day, nowMs - 1_000);
+            await turn(running, nowMs - 20 * day, null);
+            let read = 0;
+            await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
+                    headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { nowMs, requests: [{ query: normalizeUsageQuery({ period: { relative: 'today' }, includeWorkEvidence: false }) }] } });
+                expect(response.statusCode, response.body).toBe(200);
+                const body = response.json();
+                expect(body.requests[0].sessionIds.sort()).toEqual([worked, spanning, running].sort());
+                read = body.results.length;
+            });
+            return read;
+        };
+        expect([await readDay(2), await readDay(20)]).toEqual([3, 3]);
     });
 
     it('keeps cold window reads proportional to the selected Sessions', assertColdUsageSessionEvidenceReadCost);

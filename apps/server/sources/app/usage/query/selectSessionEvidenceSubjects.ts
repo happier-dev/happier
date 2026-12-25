@@ -115,9 +115,6 @@ async function readSessionEvidenceSubjectsInWindowInTx(tx: Tx, input: Readonly<{
         AND (${prismaRuntime.raw(c('t', 'terminalAt'))} IS NULL OR ${prismaRuntime.raw(c('t', 'terminalAt'))}>${start}))`;
     const createdOrigin = prismaRuntime.sql`(${prismaRuntime.raw(c('s', 'originKind'))} IN ('session','execution_run')
         AND ${inWindow(dateMs(c('s', 'createdAt')))})`;
-    // Manager reports are intentionally untimed in the canonical Usage fold.
-    const managerReport = prismaRuntime.sql`EXISTS (SELECT 1 FROM ${prismaRuntime.raw(j.column('SessionFollowEdge'))} manager
-        WHERE ${prismaRuntime.raw(c('manager', 'managerSourceSessionId'))}=${prismaRuntime.raw(c('s', 'id'))})`;
     // Content mode and owner-document encryption independently hide filter identity.
     const opaqueFacts = prismaRuntime.sql`(${prismaRuntime.raw(c('s', 'encryptionMode'))}<>'plain'
         OR (${prismaRuntime.raw(c('s', 'metadataLayoutVersion'))}=1 AND ${prismaRuntime.raw(j.text(ownerEnvelope, 't'))}='encrypted'))`;
@@ -130,7 +127,7 @@ async function readSessionEvidenceSubjectsInWindowInTx(tx: Tx, input: Readonly<{
             IN (${sqlTextSetSubquery(j.dialect, input.query.machines, 'utf8mb4_bin')}))` : prismaRuntime.empty;
     const filters = prismaRuntime.sql`${agentFilter} ${machineFilter}`;
     // Known bounds retain exact handling in both modes; only unknowns use activity.
-    const predicate = prismaRuntime.join([privateDocumentsWindow, turnWindow, messageWindow, createdOrigin, managerReport], ' OR ');
+    const predicate = prismaRuntime.join([privateDocumentsWindow, turnWindow, messageWindow, createdOrigin], ' OR ');
     const idColumn = prismaRuntime.raw(j.column('id'));
     const id = prismaRuntime.raw(c('s', 'id'));
     const select = (scope: ReturnType<typeof prismaRuntime.sql>) => prismaRuntime.sql`

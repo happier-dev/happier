@@ -56,7 +56,7 @@ describe('Session timing grants the content CAS', () => {
         const ids = [knownOutside.id, overlappingWait.id, embedded.id, legacyUnknown.id, managed.id];
         const selected = await inTx(tx => selectSessionEvidenceSubjectsInTx(tx, { accountId: account.id, candidateIds: ids,
             query: normalizeUsageQuery({ period: { startMs: 200, endMs: 400 } }), nowMs: 400 }));
-        expect(selected.sort()).toEqual([overlappingWait.id, embedded.id, legacyUnknown.id, managed.id].sort());
+        expect(selected.sort()).toEqual([overlappingWait.id, embedded.id, legacyUnknown.id].sort());
     });
 
     it('keeps recipient membership independent of private owner timing while owners still prune', async () => {
