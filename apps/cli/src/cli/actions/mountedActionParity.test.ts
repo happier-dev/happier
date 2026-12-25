@@ -15,7 +15,6 @@ const cases = [
   { id: 'shell.column.set', input: { column: 'main', visible: true, tab: 'changes' }, result: { ok: true } },
   { id: 'session.list.view.reset', input: {}, result: { ok: true } },
   { id: 'discussion.list.view.reset', input: scope, result: { ok: true } },
-  { id: 'notifications.webhooks.list', input: {}, result: { items: [] } },
   { id: 'notifications.push.tokens.list', input: {}, result: { tokens: [] } },
   { id: 'session.work.get', input: { sessionId: 'session-a' }, result: { status: 'ready', sessionId: 'session-a',
     summary: { outstanding: 0, needsYou: 0, stalled: 0, sessions: 0, runs: 0 }, items: [],

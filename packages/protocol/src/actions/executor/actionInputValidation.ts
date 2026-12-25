@@ -34,7 +34,8 @@ function isJsonPrimitive(value: unknown): value is JsonPrimitive {
 
 const { localeError: formatSchemaIssue } = z.locales.en();
 
-const safeRefinementMessage = Symbol('safe Action input refinement message');
+// Registered, because the command line loads the Action catalog with `require` beside its imports: two copies of this module.
+const safeRefinementMessage = Symbol.for('happier.safeActionInputRefinementMessage');
 
 export const MANAGED_PURPOSE_BINDING_INPUT_ISSUE = {
   code: 'managed_purpose_bindings_invalid',

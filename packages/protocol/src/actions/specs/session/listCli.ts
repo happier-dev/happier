@@ -15,12 +15,13 @@ import {
   SessionListViewV1Schema,
 } from '../../../sessions/awareness/action.js';
 import { actionCliDerivedDefault, type ActionCliBindContext, type ActionCliProjection } from '../../actionCliProjection.js';
+import { actionInputRefinementMessage } from '../../executor/actionInputValidation.js';
 
 const SelectorSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const GroupSelectorSchema = lazyZodSchema(() => SelectorSchema.check(z.refine((value) => {
   const parts = value.split('/');
   return parts.length === 2 && parts.every((part) => part.trim().length > 0);
-}, { message: 'Expected <teamId>/<groupId>' })));
+}, actionInputRefinementMessage('Expected <teamId>/<groupId>'))));
 
 /**
  * The established friendly `session list` grammar. Canonical fields stay
@@ -52,13 +53,13 @@ export const SessionListCliInputSchema = lazyZodSchema(() => z.strictObject({
   plain: z.optional(z.boolean()),
 }).check(z.superRefine((value, ctx) => {
   if (value.activeOnly && value.archivedOnly) {
-    ctx.addIssue({ code: "custom", path: ['archivedOnly'], message: 'active and archived cannot be combined' });
+    ctx.addIssue({ code: "custom", ...actionInputRefinementMessage('active and archived cannot be combined', ['archivedOnly']) });
   }
   if (value.cursor !== undefined && value.attentionCursor !== undefined) {
-    ctx.addIssue({ code: "custom", path: ['attentionCursor'], message: 'cursor and attentionCursor cannot be combined' });
+    ctx.addIssue({ code: "custom", ...actionInputRefinementMessage('cursor and attentionCursor cannot be combined', ['attentionCursor']) });
   }
   if (value.view !== undefined && value.awareness !== undefined) {
-    ctx.addIssue({ code: "custom", path: ['awareness'], message: 'view and awareness cannot be combined' });
+    ctx.addIssue({ code: "custom", ...actionInputRefinementMessage('view and awareness cannot be combined', ['awareness']) });
   }
   const querySelectors = [
     value.underSessionId,
@@ -80,22 +81,21 @@ export const SessionListCliInputSchema = lazyZodSchema(() => z.strictObject({
   ) {
     ctx.addIssue({
       code: "custom",
-      path: ['limit'],
-      message: `limit must be at most ${SESSION_LIST_PAGE_MAX_LIMIT} for a canonical query`,
+      ...actionInputRefinementMessage(`limit must be at most ${SESSION_LIST_PAGE_MAX_LIMIT} for a canonical query`, ['limit']),
     });
   }
   if (value.query !== undefined && querySelectors) {
-    ctx.addIssue({ code: "custom", path: ['query'], message: 'query cannot be combined with friendly query selectors' });
+    ctx.addIssue({ code: "custom", ...actionInputRefinementMessage('query cannot be combined with friendly query selectors', ['query']) });
   }
   if (value.query !== undefined) {
     for (const field of ['limit', 'cursor', 'activeOnly', 'archivedOnly', 'resumableOnly'] as const) {
       if (value[field] !== undefined && value[field] !== false) {
-        ctx.addIssue({ code: "custom", path: [field], message: `${field} cannot be combined with query` });
+        ctx.addIssue({ code: "custom", ...actionInputRefinementMessage(`${field} cannot be combined with query`, [field]) });
       }
     }
   }
   if ((value.query !== undefined || querySelectors) && (value.activeOnly || value.resumableOnly)) {
-    ctx.addIssue({ code: "custom", path: ['activeOnly'], message: 'active/resumable cannot be combined with a canonical query' });
+    ctx.addIssue({ code: "custom", ...actionInputRefinementMessage('active/resumable cannot be combined with a canonical query', ['activeOnly']) });
   }
 })));
 export type SessionListCliInput = z.infer<typeof SessionListCliInputSchema>;

@@ -270,7 +270,8 @@ describe('happier session send (action executor)', () => {
         kind: 'session_send',
         error: {
           code: 'invalid_arguments',
-          message: 'message: Invalid input: expected string, received undefined',
+          message: 'message: Expected string',
+          details: { issues: [{ code: 'invalid_type', path: ['message'], message: 'Expected string', expected: 'string' }] },
         },
       });
       expect(execute).not.toHaveBeenCalled();

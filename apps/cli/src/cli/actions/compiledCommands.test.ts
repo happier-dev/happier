@@ -128,7 +128,8 @@ it.each(['json', 'flags'])('keeps invitation links refused with typed guidance w
   const refused = compose(`https://app.example/join/${token}?target=opaque&targetBinding=binding`);
   expect(refused).toMatchObject({ ok: false, code: 'invitation_token_expected', message: expect.stringContaining('open the link in the app') });
   expect(JSON.stringify(refused)).not.toContain(token);
-  expect(compose()).toMatchObject({ ok: false, code: 'invitation_token_expected' });
+  expect(compose()).toMatchObject(mode === 'json' ? { ok: false, code: 'invitation_token_expected' }
+    : { ok: false, code: 'invalid_arguments', message: '--token is required for the selected input.' });
   expect(compose(token)).toMatchObject({ ok: true, input: { v: 1, token } });
 });
 
@@ -553,6 +554,8 @@ describe('compileActionCliCommands', () => {
       ['poolId', '--pool-id', 'string'],
       ['name', '--name', 'string'],
       ['description', '--description', 'string'],
+      ['audience', '--audience', 'json'],
+      ['routing', '--routing', 'enum'],
       ['members', '--members', 'json'],
     ]);
   });
@@ -1144,7 +1147,8 @@ describe('parseActionCliInput without a declared command path', () => {
   it('keeps the friendly cross-field rules when a canonical JSON base is composed with flags', () => {
     // Without JSON the real list caller schema refuses the combination.
     expect(composeCompiled(['session', 'list'], ['--active', '--team', 'team1']))
-      .toMatchObject({ ok: false, code: 'invalid_arguments' });
+      .toMatchObject({ ok: false, code: 'invalid_arguments',
+        message: 'activeOnly: active/resumable cannot be combined with a canonical query' });
     // An empty JSON base must not switch that rule off: the list binder drops
     // `activeOnly` once it builds the Team query, so no later check could see it.
     expect(composeCompiled(['session', 'list'], ['--input-json', '{}', '--active', '--team', 'team1']))

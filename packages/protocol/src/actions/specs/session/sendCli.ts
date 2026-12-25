@@ -3,6 +3,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 
 import { parseAgentPermissionIntentV1Alias } from '../../../runtime/permissionIntentV1.js';
 import { actionCliDerivedDefault, type ActionCliBindContext, type ActionCliProjection } from '../../actionCliProjection.js';
+import { actionInputRefinementMessage } from '../../executor/actionInputValidation.js';
 import type { ActionInputHints } from '../../metadata.js';
 
 /**
@@ -34,14 +35,10 @@ export const SessionSendCliInputSchema = lazyZodSchema(() => z.strictObject({
    * bytes — leading whitespace, newlines, quotes, Unicode — reach the Action.
    * Only blankness is rejected, the same way the incumbent command rejects it.
    */
-  message: z.string().check(z.refine((value) => value.trim().length > 0, {
-    message: 'message must not be blank',
-  })),
+  message: z.string().check(z.refine((value) => value.trim().length > 0, actionInputRefinementMessage('must not be blank'))),
   /** The Session-owned interactive Execution Run this input targets. */
   run: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  permissionMode: z.optional(z.string().check(z.trim(), z.minLength(1), z.refine((value) => parseAgentPermissionIntentV1Alias(value) !== null, {
-      message: 'Invalid permission mode',
-    }))),
+  permissionMode: z.optional(z.string().check(z.trim(), z.minLength(1), z.refine((value) => parseAgentPermissionIntentV1Alias(value) !== null, actionInputRefinementMessage('Invalid permission mode')))),
   model: z.optional(z.string().check(z.trim(), z.minLength(1))),
   providerConnection: z.optional(z.string().check(z.trim(), z.minLength(1))),
   localId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -50,7 +47,7 @@ export const SessionSendCliInputSchema = lazyZodSchema(() => z.strictObject({
   timeoutSeconds: z.optional(z.number().check(z.int(), z.minimum(1))),
 }).check(z.superRefine((value, ctx) => {
   if (value.reply !== undefined && value.wait !== undefined) {
-    ctx.addIssue({ code: 'custom', path: ['reply'], message: 'reply and legacy wait cannot be combined' });
+    ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('reply and legacy wait cannot be combined', ['reply']) });
   }
   // The canonical schema owns the same rule, but it can only name the canonical
   // field. Naming the caller's flags keeps the established diagnostic.
@@ -62,7 +59,7 @@ export const SessionSendCliInputSchema = lazyZodSchema(() => z.strictObject({
   ) {
     ctx.addIssue({
       code: "custom",
-      message: '--provider-connection requires --model <model-id>',
+      ...actionInputRefinementMessage('--provider-connection requires --model <model-id>'),
     });
   }
 })));

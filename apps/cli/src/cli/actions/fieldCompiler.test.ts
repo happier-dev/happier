@@ -16,4 +16,24 @@ describe('union caller fields', () => {
     expect(fields.find(field => field.path === 'keys')).toMatchObject({ kind: 'string_list', required: false });
     expect(fields.find(field => field.path === 'value')).toMatchObject({ kind: 'json', required: false });
   });
+
+  it('takes plain text for a name that may also be sealed, and follows a shared definition', () => {
+    const fields = compileActionCliFieldsFromJsonSchema({ jsonSchema: {
+      type: 'object',
+      properties: {
+        name: { anyOf: [{ $ref: '#/$defs/Text' }, { type: 'object', properties: { ciphertext: { type: 'string' } } }] },
+        title: { $ref: '#/$defs/Text' },
+        level: { anyOf: [{ $ref: '#/$defs/Level' }, { type: 'null' }] },
+        cover: { $ref: '#/$defs/MaybeText' },
+        choice: { anyOf: [{ enum: ['auto'] }, { type: 'object', properties: { id: { type: 'string' } } }] },
+        unknown: { $ref: '#/$defs/Missing' },
+      },
+      $defs: { Text: { type: 'string' }, Level: { type: 'string', enum: ['normal', 'high'] },
+        MaybeText: { anyOf: [{ $ref: '#/$defs/Text' }, { type: 'null' }] } },
+    } });
+    expect(Object.fromEntries(fields.map(field => [field.path, field.kind]))).toEqual({
+      name: 'string', title: 'string', level: 'enum', cover: 'string', choice: 'json', unknown: 'json',
+    });
+    expect(fields.find(field => field.path === 'level')?.choices).toEqual(['normal', 'high']);
+  });
 });

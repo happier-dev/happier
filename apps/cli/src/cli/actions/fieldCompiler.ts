@@ -103,18 +103,31 @@ export function readEnumChoices(schema: JsonSchemaObject): readonly string[] | n
     : null;
 }
 
-export function resolveFieldKind(rawSchema: JsonSchemaObject): Readonly<{
+/** The projection names a schema once and points to it when a recursive shape elsewhere in the input uses it too. */
+function followLocalReference(schema: JsonSchemaObject, root: JsonSchemaObject): JsonSchemaObject {
+  const name = typeof schema.$ref === 'string' ? /^#\/\$defs\/([^/]+)$/u.exec(schema.$ref)?.[1] : undefined;
+  const target = name !== undefined && isSchemaObject(root.$defs) ? root.$defs[name] : undefined;
+  return isSchemaObject(target) && target.$ref === undefined ? target : schema;
+}
+
+export function resolveFieldKind(rawSchema: JsonSchemaObject, root: JsonSchemaObject = rawSchema): Readonly<{
   kind: ActionCliFieldKind;
   choices: readonly string[] | null;
 }> {
-  const schema = unwrapNullableSchema(rawSchema);
+  const schema = followLocalReference(unwrapNullableSchema(followLocalReference(rawSchema, root)), root);
   const arms = schema.anyOf ?? schema.oneOf;
   if (Array.isArray(arms) && arms.length && arms.every(isSchemaObject)) {
-    const variants = arms.map(resolveFieldKind);
+    const variants = arms.map(arm => resolveFieldKind(arm, root));
     const first = variants[0]!;
     if (variants.every(variant => variant.kind === first.kind)) {
       return { kind: first.kind, choices: variants.every(variant => variant.choices !== null)
         ? Object.freeze([...new Set(variants.flatMap(variant => variant.choices ?? []))]) : null };
+    }
+    // A name that may also be given sealed, as an object: typed text can only mean the text.
+    if (variants.every(({ kind, choices }) => kind === 'json' || kind === 'string' && choices === null)
+      && arms.every((arm, index) => variants[index]!.kind === 'string'
+        || readSchemaType(followLocalReference(arm, root)) === 'object')) {
+      return { kind: 'string', choices: null };
     }
     return { kind: 'json', choices: null };
   }
@@ -232,7 +245,7 @@ export function compileActionCliFieldsFromJsonSchema(params: Readonly<{
     const propertySchema = variants.length === 1 ? variants[0]! : { anyOf: variants };
     const hint = findHint(params.hints, path);
     const effectiveSchema = unwrapNullableSchema(propertySchema);
-    const { kind, choices } = resolveFieldKind(effectiveSchema);
+    const { kind, choices } = resolveFieldKind(effectiveSchema, params.jsonSchema);
     const flag = projectActionCliFieldFlag({ path, kind, occupied });
     for (const spelling of generatedFlagSpellings(kind, flag)) occupied.add(spelling);
     return Object.freeze({
