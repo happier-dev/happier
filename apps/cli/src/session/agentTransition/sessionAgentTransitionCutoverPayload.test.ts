@@ -47,7 +47,7 @@ describe('buildSessionAgentTransitionDividerPayload', () => {
       returningAgentLastSeenSeqInclusive: null, routeModel: transition,
     } as const;
     const divider = buildSessionAgentTransitionDividerPayload(params);
-    expect(divider.localId).toBe(buildSessionAgentTransitionDividerLocalId(params.submittedLocalId));
+    expect(divider.localId.startsWith(buildSessionAgentTransitionDividerLocalId(params.submittedLocalId))).toBe(true);
     const record = TranscriptRawRecordV1Schema.parse(divider.content.t === 'plain' ? divider.content.v : null);
     if (record.role !== 'agent' || record.content.type !== 'event') throw new Error('Expected a transcript event');
     expect(record.content.data).toMatchObject({
@@ -58,6 +58,10 @@ describe('buildSessionAgentTransitionDividerPayload', () => {
     expect(readSessionAgentTransitionDividerV1({ localId: divider.localId, event: record.content.data })).toBeNull();
     expect(agentEventAttentionImpact(record.content.data, divider.localId)).toEqual(SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT);
     expect(buildSessionAgentTransitionDividerPayload(params)).toEqual(divider);
+    // A message sent again after another model change gets a line of its own beside the first one.
+    expect(buildSessionAgentTransitionDividerPayload({ sessionId: 'session', mode: 'plain', ctx: null,
+      submittedLocalId: params.submittedLocalId,
+      routeModel: { ...transition, from: transition.to, to: transition.from } }).localId).not.toBe(divider.localId);
   });
 
   const build = (

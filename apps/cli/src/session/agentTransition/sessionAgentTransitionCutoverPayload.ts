@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import {
   MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY,
   SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
@@ -162,7 +164,6 @@ export function buildSessionAgentTransitionDividerPayload(
     poolSwitch?: MultiProviderPoolSwitchV1;
   }> | Readonly<{ routeModel: SessionRouteModelTransitionDividerV2 }>) & SessionStoredContentCryptoContext,
 ): SessionAgentTransitionDividerPayload {
-  const localId = buildSessionAgentTransitionDividerLocalId(params.submittedLocalId);
   const sidecar = 'routeModel' in params
     ? SessionRouteModelTransitionDividerV2Schema.parse(params.routeModel)
     : SessionAgentTransitionDividerV1Schema.parse({
@@ -174,6 +175,9 @@ export function buildSessionAgentTransitionDividerPayload(
           ? {}
           : { returningAgentLastSeenSeqInclusive: params.returningAgentLastSeenSeqInclusive }),
       });
+  // A refused message can be sent again after another model change; that change is a line of its own.
+  const localId = buildSessionAgentTransitionDividerLocalId(sidecar.v === 1 ? params.submittedLocalId
+    : `${params.submittedLocalId}:${createHash('sha256').update(JSON.stringify([sidecar.from, sidecar.to])).digest('hex').slice(0, 16)}`);
   const payload = {
     role: 'agent',
     content: {
