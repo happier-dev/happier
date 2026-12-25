@@ -721,7 +721,7 @@ export function createVoiceToolHandlers(
         res = await answer;
       } else if (!heldItem?.success && waitingRequests && actionRequestId) {
         res = await waitingRequests.follow({ actionId, input: actionInput, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
-          cardKey: actionRequestId, once: true, run: async ({ signal, ask, onSending }) => {
+          cardKey: actionRequestId, once: artifactId => resolveDecisionLedger().hasReadoutBegun(`approval:${artifactId}`), run: async ({ signal, ask, onSending }) => {
             const result = await invoke(undefined, signal);
             if (result.voiceApprovalGuidance === undefined || !isVoiceActionApprovalPending(result.ok ? result.result : null)) return result;
             const [{ settleAskedAction }, { resolveDefaultActionInvocationServerId }, { readSpokenApprovalQuestion }] = await Promise.all([

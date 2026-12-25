@@ -26,6 +26,10 @@ export type VoiceSpokenDecisionLedger = Readonly<{
   recordRequestObserved(requestKey: string, options?: Readonly<{ created?: boolean }>): void;
   /** Host-only: captures which pending requests exist when a spoken reply starts. */
   snapshotPendingReadout(): ReadonlySet<string>;
+  /** Host-only: the spoken reply that reads these out can be heard now. */
+  markReadoutBegun(keys: ReadonlySet<string>): void;
+  /** Whether the person heard this question at least begin, so that a short one can stand for it. */
+  hasReadoutBegun(requestKey: string): boolean;
   /** Host-only: called only when the spoken reply finishes audio playback without interruption. */
   markObservedRequestsReadOut(keys?: ReadonlySet<string>): void;
   canDecide(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
@@ -36,6 +40,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   let currentTurnSeq = 0;
   const pendingReadout = new Set<string>();
   const presentedAtTurn = new Map<string, number>();
+  const begun = new Set<string>();
   /** Read out before a newer request came: a yes now is for the newer one, until this one is asked again. */
   const superseded = new Set<string>();
   const consumedTurns = new Set<number>();
@@ -72,6 +77,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
       // Re-reading an already-presented request in list/get must not reset it;
       // only an unknown request or a newly created one starts as pending read-out.
       if (options?.created) {
+        begun.delete(requestKey);
         presentedAtTurn.delete(requestKey);
         supersedeReadOut();
         pendingReadout.add(requestKey);
@@ -82,6 +88,10 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     snapshotPendingReadout() {
       return new Set(pendingReadout);
     },
+    markReadoutBegun(keys) {
+      for (const key of keys) begun.add(key);
+    },
+    hasReadoutBegun: requestKey => begun.has(requestKey),
     markObservedRequestsReadOut(keys) {
       if (pendingReadout.size === 0) return;
       const targets = keys ? [...keys].filter(key => pendingReadout.has(key)) : [...pendingReadout];

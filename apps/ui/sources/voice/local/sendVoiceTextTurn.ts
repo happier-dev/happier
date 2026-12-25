@@ -377,6 +377,7 @@ async function dispatchVoiceTextTurn(
         const trimmed = chunkText.trim();
         if (!trimmed) return;
         pendingReadoutAtStreamStart ??= decisionLedger.snapshotPendingReadout();
+        decisionLedger.markReadoutBegun(pendingReadoutAtStreamStart);
         queuedChunkCount += 1;
         pendingChunks.push(trimmed);
         // Emit eagerly (no terminal marker) so audio starts as deltas stream;
@@ -502,6 +503,7 @@ async function dispatchVoiceTextTurn(
           networkTimeoutMs,
           registerPlaybackStopper,
           onSpeaking: () => {
+            decisionLedger.markReadoutBegun(pendingAtSpeakStart);
             seedReplyTtsGuard(assistantText);
             voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
           },

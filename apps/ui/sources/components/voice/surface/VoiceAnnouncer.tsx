@@ -363,7 +363,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
             id: 'waiting-request',
             transitionKey: `voice-waiting-request:${waitingRequest?.artifactId ?? 'none'}`,
             text: waitingRequest ? t(waitingRequest.guidance === 'spoken_decision'
-                ? 'voiceSurface.approvalAnswerRequired' : 'voiceSurface.approvalTapRequired') : null,
+                ? 'voicePresence.needsYouHint.spoken' : 'voiceSurface.approvalTapRequired') : null,
         },
     ], [
         control.statusCell,

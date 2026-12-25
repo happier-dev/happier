@@ -18,6 +18,8 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { t } from '@/text';
 import { REDACTED_PATH_TOKEN, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 
+import type { SpokenApprovalQuestion } from '@/voice/visual/voiceWaitingRequest';
+
 import { voiceHooks } from './voiceHooks';
 
 /** Names that say what somebody works on; every other name says what they have. */
@@ -36,7 +38,8 @@ function readOwnWords(input: unknown): ReadonlySet<string> {
 
 /**
  * The question Voice reads out before a spoken yes: the title and the facts of the request's own approval card. What
- * the person does not share with Voice stays out, and the question says that it is on the screen.
+ * the person does not share with Voice stays out, and the question says that it is on the screen. The short question is
+ * the title alone, with what happens, where and what is lost; when that may not be said in full, there is none.
  */
 export async function readSpokenApprovalQuestion({ artifactId, account, input, prefs }: Readonly<{
     artifactId: string;
@@ -44,15 +47,16 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     /** What Voice itself asked for. It knows these words already. */
     input: unknown;
     prefs: VoiceSettings['privacy'];
-}>): Promise<string> {
+}>): Promise<SpokenApprovalQuestion> {
     const { serverId } = account;
+    const onScreen = { full: t('voiceSurface.approvalDetailsOnScreen'), short: null };
     const artifact = await account.fetchArtifact(artifactId, { prepareRecipientKeys: false });
     const parsed = typeof artifact?.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-    if (!artifact || parsed?.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request)) return t('voiceSurface.approvalDetailsOnScreen');
+    if (!artifact || parsed?.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request)) return onScreen;
     const { request } = parsed;
     // A stored request can hold an Action that no longer exists.
     const known = ActionIdSchema.safeParse(request.actionId);
-    if (!known.success) return t('voiceSurface.approvalDetailsOnScreen');
+    if (!known.success) return onScreen;
     const actionId = known.data;
     const sharesNames = prefs.shareSessionSummary && prefs.shareDeviceInventory;
     const ownWords = readOwnWords(input);
@@ -90,8 +94,10 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     const asked = counted ?? request.summary;
     if (asked !== request.summary) withheld = true;
     const sentence = sharesNames && isScmActionIdV1(actionId) ? sayable(asked) : null;
-    const title = sentence ?? sayable(resolveApprovalRequestTitle({ ...(sharesNames ? titleInput : { storedTitle: null, actionId }), serverId, subject: subjectName }).title)
+    const named = resolveApprovalRequestTitle({ ...(sharesNames ? titleInput : { storedTitle: null, actionId }), serverId, subject: subjectName }).title;
+    const title = sentence ?? sayable(named)
         ?? t('approvals.untitled');
+    const saysWhat = sentence !== null ? sentence === asked : !isScmActionIdV1(actionId) && title === named && (subject ? subjectName !== null : sharesNames);
 
     const facts: string[] = [];
     const fields = presentRequestFields(resolveApprovalRequestApproveAdmission(request).presentation, request, serverId, account.accountLifetime.scope);
@@ -119,5 +125,6 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
             }
         } else withheld = true;
     }
-    return inSentences([title, ...facts, ...(withheld ? [t('voiceSurface.approvalDetailsOnScreen')] : [])]);
+    return { full: inSentences([title, ...facts, ...(withheld ? [t('voiceSurface.approvalDetailsOnScreen')] : [])]),
+        short: saysWhat ? inSentences([title]) : null };
 }

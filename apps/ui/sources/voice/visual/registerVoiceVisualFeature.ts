@@ -49,7 +49,7 @@ import type {
     VoiceVisualWatchState,
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
-import { setVoiceGlanceOpen } from '@/components/voice/presence/voiceCompanionSectionReveal';
+import { presentVoiceCard } from '@/components/voice/presence/voiceCompanionSectionReveal';
 import type { ComputerWatchStream } from '@/components/computer/ComputerScreenStreamScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
@@ -293,7 +293,7 @@ export async function registerVoiceVisualFeature(
     // What Voice asks for waits with the call, whether or not this build can show it something.
     const waitingRequests = createVoiceWaitingRequests({
         signal: attempt.signal,
-        present: () => { setVoiceGlanceOpen(true); },
+        present: presentVoiceCard,
         tell(end) {
             voiceHooks.onWatchReport(() => {
                 const continues = end.continues();
@@ -368,7 +368,7 @@ export async function registerVoiceVisualFeature(
                 expectedAccountId: accountScope.accountId, externalActionTarget: { kind: 'machine', machineId }, signal,
             }),
         readApprovalGuidance: () => selectVoiceCanApproveRequests(getStorage().getState().settings) ? 'spoken_decision' : 'tap_required',
-        present: () => { setVoiceGlanceOpen(true); },
+        present: presentVoiceCard,
         withdraw: artifactId => { waitingRequests.withdraw(artifactId); },
     });
     /** The person has just answered the review of this exact form, so Send runs as their own confirmed Action and isn't asked twice. */

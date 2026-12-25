@@ -5,6 +5,7 @@ import {
 import type { VoiceVisualSelection } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { t } from '@/text';
+import { describeReviewedForm } from './voiceReviewedForm';
 import { randomUUID } from '@/platform/randomUUID';
 import { recordActiveVoiceSpokenRequestObserved, type VoiceApprovalAsk, type VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -56,8 +57,8 @@ export type VoiceBrowserWork = Readonly<{
     handBack(): Promise<void>;
     /** Settle one review with an admitted decision. `by` says who is told the outcome or asked again. */
     decide(reviewId: string, decision: 'approve' | 'reject', by: 'voice' | 'tap'): Promise<VoiceBrowserActionResult>;
-    /** The question of the form under review, for an answer that came before it was asked. */
-    askAgain(): VoiceBrowserActionResult | null;
+    /** The question of the form under review, for an answer that came before it was asked: only where it goes, when the person heard it begin and the card shows them the rest. */
+    askAgain(begun: boolean): VoiceBrowserActionResult | null;
 }>;
 
 const REVIEW_ID_PREFIX = 'browser_review:';
@@ -89,8 +90,8 @@ export function createVoiceBrowserWork(host: Readonly<{
     signal: AbortSignal;
     control(kind: 'takeControl' | 'handBack', selection: VoiceVisualSelection): Promise<ActionExecuteResult>;
     readApprovalGuidance(): VoiceApprovalGuidance;
-    /** Bring the card in front of the person. */
-    present(): void;
+    /** Bring the card in front of the person. False when they can't see it. */
+    present(): boolean;
     /** Takes back the request of a step that waits for the person's own approval. */
     withdraw(artifactId: string): void;
 }>) {
@@ -312,7 +313,19 @@ export function createVoiceBrowserWork(host: Readonly<{
             openGate(true);
             return settleOutcome(next, result, by, allowReview);
         },
-        askAgain: () => state?.phase === 'review' && state.review ? handReviewToVoice(state.review) : null,
+        askAgain(begun) {
+            const review = state?.phase === 'review' ? state.review : null;
+            if (!review) return null;
+            if (!begun || !host.present()) return handReviewToVoice(review);
+            const [destination] = describeReviewedForm(review.form);
+            return {
+                ok: true,
+                result: { kind: 'approval_request_created', artifactId: review.id, actionId: 'browser.automation.click' },
+                voiceApprovalGuidance: host.readApprovalGuidance(),
+                voiceApprovalQuestion: `${[...(review.changed ? [t('voicePresence.browserWork.changed')] : []), t('voicePresence.browserWork.ready'),
+                    `${destination.label}: ${destination.value}`].join('. ')}.`,
+            };
+        },
     };
 
     return {

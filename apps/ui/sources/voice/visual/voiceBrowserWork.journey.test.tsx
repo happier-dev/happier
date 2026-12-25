@@ -34,6 +34,7 @@ installHomeGovernanceBoundaries(home);
 await loadSyncSingletonForTests();
 const { admitVoiceVisualTurn, createVoiceToolHandlers } = await import('../tools/handlers');
 const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot, getVoiceSessionAttemptId } = await import('../session/voiceSessionStore');
+const { registerVoiceGlancePresentation } = await import('@/components/voice/presence/voiceCompanionSectionReveal');
 const { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { createRealtimeToolBarrierForVoiceHandlers } = await import('../tools/defaultRealtimeToolBarrier');
 const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
@@ -212,6 +213,8 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
             payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'whatever Voice thinks' } } } }),
         answer: (artifactId: string, decision: 'approve' | 'reject' = 'approve') => call('approval.request.decide', { artifactId, decision }),
         readOut: () => ledger.markObservedRequestsReadOut(),
+        /** The person hears the question begin and talks over it. */
+        startsReading: () => ledger.markReadoutBegun(ledger.snapshotPendingReadout()),
         personSpeaks,
         /** The tab goes to another page, as its mounted Browser shows it. */
         shows(change: Readonly<{ title: string; currentUrl: string }>) {
@@ -345,6 +348,41 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(sent).toEqual(['nora@example.test']);
     });
 
+    it('asks a form again in one short question that says where it goes, and takes a no at once', async () => {
+        allowSpokenApproval(true);
+        const { tool, sent, work } = draft;
+        const hideCard = registerVoiceGlancePresentation(() => {});
+        try {
+            await draft.fill('#to', 'nora@example.test');
+            const send = async () => (await tool('action_execute', { actionId: 'browser.automation.click',
+                input: { payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'nora@example.test' } } } } })).output.result.artifactId;
+            const decide = (artifactId: string, decision: string) => tool('approval_request_decide', { artifactId, decision });
+            const first = await send();
+            for (let early = 0; early < 2; early++) {
+                draft.startsReading();
+                await draft.personSpeaks();
+                await decide(first, 'approve');
+                expect(draft.asksAloud()).toBe(`${t('voicePresence.browserWork.ready')}. ${t('voicePresence.browserWork.destination')}: mail.example.test/send. ${t('voiceSurface.approvalAnswerRequired')}`);
+            }
+            expect(sent).toEqual([]);
+            draft.readOut();
+            await draft.personSpeaks();
+            await decide(first, 'approve');
+            expect(sent).toEqual(['nora@example.test']);
+        } finally { hideCard(); }
+        expect(work.read()?.review).toBeNull();
+    });
+
+    it.each([['reject', true], ['cancel', true], ['cancel', false]] as const)('takes a no to a form before it was read out (%s, yes by voice %s)', async (decision, allowed) => {
+        allowSpokenApproval(allowed);
+        await draft.fill('#to', 'nora@example.test');
+        const { artifactId } = (await draft.askToSend()).result;
+        await draft.personSpeaks();
+        expect(await draft.tool('approval_request_decide', { artifactId, decision })).toMatchObject({ status: 'success', output: { status: 'not_sent' } });
+        expect(draft.work.read()).toMatchObject({ phase: 'cancelled', review: null });
+        expect(draft.sent).toEqual([]);
+    });
+
     it('asks to send with the call Voice is told, and the same call asks again once the tab was shared anew', async () => {
         allowSpokenApproval(true);
         const { tool, sent } = draft;
@@ -451,7 +489,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             fields: [{ label: 'To', value: 'nora@example.test' }, { label: 'Subject', value: 'Kickoff notes' }],
         } } } });
         // The answer itself says that nothing was sent and what the person has to do.
-        expect(asked.summary).toMatch(/nothing has happened yet.*say yes/i);
+        expect(asked.summary).toMatch(/yes or no\?$/i);
         site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
         draft.readOut();
         await draft.personSpeaks();

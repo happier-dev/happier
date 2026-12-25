@@ -1,3 +1,5 @@
+import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
+
 /**
  * The one hand-off from a container's caption to the Companion's Voice section (§4.3): while the
  * section is mounted beside the work, the caption reveals it there instead of opening a second copy
@@ -58,6 +60,10 @@ export function setVoiceGlanceOpen(open: boolean): boolean {
     if (!glance) return false;
     glance(open);
     return true;
+}
+/** Brings the Voice card in front of the person, floating or in the Companion. False when they can't see it: no Voice view, or the App is not in front. */
+export function presentVoiceCard(): boolean {
+    return (setVoiceGlanceOpen(true) || isVoiceCompanionSectionOnScreen()) && isRuntimeActive();
 }
 // Setup unfolded in place over the work (from the composer mark) answers before a host's tile (Home's
 // Get set up, Settings → Voice), which re-registers as its items change; each falls back on unmount.

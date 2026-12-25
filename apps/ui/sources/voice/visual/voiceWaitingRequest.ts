@@ -20,8 +20,11 @@ export type VoiceWaitingRequest = Readonly<{ artifactId: string; actionId: Actio
     /** The person said yes, here or on another device, and it is on its way: nothing waits for them any more. */
     sending?: true }>;
 
+/** What is asked aloud: everything, and the one sentence that stands for it once the person has heard it begin. */
+export type SpokenApprovalQuestion = Readonly<{ full: string; /** None when the sentence may not say what happens and where. */ short: string | null }>;
+
 /** Reports the approval an Action asked for. Without a question it takes only a tap. */
-export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope, spokenQuestion?: string) => void;
+export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope, spokenQuestion?: SpokenApprovalQuestion) => void;
 
 export type VoiceRequestEnd = Readonly<{ actionId: ActionId; input: unknown; result: ActionExecuteResult;
     /** The person said yes and has not stopped the work since, so Voice goes on with what they asked for. */
@@ -38,8 +41,8 @@ type VoiceRequest = Readonly<{
     subject?: AbortSignal;
     /** Draws the request on the Voice card, where it replaces an earlier one with the same key. A step that is drawn with its work has none. */
     cardKey?: string;
-    /** The same Action with the same input, asked for again, is the request that still waits. */
-    once?: true;
+    /** The same Action with the same input, asked for again, is the request that still waits. Says whether the person heard its question begin. */
+    once?: (artifactId: string) => boolean;
     run(asking: Readonly<{ signal: AbortSignal; ask: AskVoiceApproval; isWanted(): boolean; onSending(): void }>): Promise<ActionExecuteResult>;
 }>;
 
@@ -49,6 +52,8 @@ export type VoiceWaitingRequests = Readonly<{
     subscribe(listener: () => void): () => void;
     /** What Voice was answered when it asked for this request, while that still waits: who decides it and what is asked aloud. */
     readAsked(artifactId: unknown): (ActionExecuteResult & VoiceApprovalAsk) | null;
+    /** Asks a request that still waits once more: in one sentence when the person heard its question begin and the card shows them the rest. */
+    askAgain(artifactId: unknown, begun: boolean): (ActionExecuteResult & VoiceApprovalAsk) | null;
     /** Voice decided this request itself. How it ended is the answer to that call, so it isn't told again. */
     decided(artifactId: unknown, answer: Promise<ActionExecuteResult>): void;
     /** Takes back one request, or, when the person stops the work, all of them. One that was already approved still ends as it does. Answers whether the one named was taken back. */
@@ -66,13 +71,13 @@ const TAKEN_BACK: ReadonlySet<string> = new Set(['approval_canceled', 'cancelled
  */
 export function createVoiceWaitingRequests(host: Readonly<{
     signal: AbortSignal;
-    /** Bring the Voice card in front of the person. */
-    present(): void;
+    /** Bring the Voice card in front of the person. False when they can't see it. */
+    present(): boolean;
     tell(end: VoiceRequestEnd): void;
 }>): VoiceWaitingRequests {
     const listeners = new Set<() => void>();
     const waiting = new Map<string, Readonly<{
-        actionId: ActionId; input: unknown; once?: true; answer: ActionExecuteResult & VoiceApprovalAsk;
+        actionId: ActionId; input: unknown; once: VoiceRequest['once']; answer: ActionExecuteResult & VoiceApprovalAsk; short?: string | null;
         withdraw(): Promise<ActionExecuteResult>; decided(answer: Promise<ActionExecuteResult>): void;
     }>>();
     let stops = 0;
@@ -89,6 +94,12 @@ export function createVoiceWaitingRequests(host: Readonly<{
             return () => { listeners.delete(listener); };
         },
         readAsked: artifactId => waiting.get(String(artifactId))?.answer ?? null,
+        askAgain(artifactId, begun) {
+            const asked = waiting.get(String(artifactId));
+            if (!asked) return null;
+            return begun && asked.short && cards.some(card => card.artifactId === artifactId) && host.present()
+                ? { ...asked.answer, voiceApprovalQuestion: asked.short } : asked.answer;
+        },
         decided(artifactId, answer) { waiting.get(String(artifactId))?.decided(answer); },
         async withdraw(artifactId) {
             if (artifactId !== undefined) return await waiting.get(artifactId)?.withdraw() ?? null;
@@ -97,8 +108,8 @@ export function createVoiceWaitingRequests(host: Readonly<{
             return null;
         },
         follow({ actionId, input, signal, stopSignal, subject, cardKey, once, run }) {
-            const open = once && [...waiting.values()].find(request => request.once && request.actionId === actionId && sameStrictJsonValue(request.input, input));
-            if (open) return Promise.resolve(open.answer);
+            const open = once && [...waiting].find(([, request]) => request.once && request.actionId === actionId && sameStrictJsonValue(request.input, input));
+            if (open) return Promise.resolve(work.askAgain(open[0], once?.(open[0]) === true) ?? open[1].answer);
             const call = new AbortController();
             const endCall = () => call.abort();
             if (signal?.aborted) endCall();
@@ -136,8 +147,8 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     if (cardKey !== undefined) for (const card of cards) if (card.cardKey === cardKey) void waiting.get(card.artifactId)?.withdraw();
                     const guidance = spokenQuestion === undefined ? 'tap_required' : 'spoken_decision';
                     const answer = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: guidance,
-                        ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion } : {}) } as const;
-                    waiting.set(artifactId, { actionId, input, once, answer, withdraw, decided(result) {
+                        ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion.full } : {}) } as const;
+                    waiting.set(artifactId, { actionId, input, once, answer, short: spokenQuestion?.short, withdraw, decided(result) {
                         // An approval that still runs ends later, and only then is there something to tell.
                         decided = result.then(({ ok, ...decision }) => ok && 'result' in decision
                             && !isVoiceActionApprovalPending(decision.result) && readRecord(decision.result).status !== 'approved', () => false);
@@ -186,7 +197,7 @@ export async function settleAskedAction(input: Readonly<{
     /** The person's answer is in, wherever it was given. What they approved can still run for a while. */
     onAnswered(): void;
     /** What to ask aloud, when the person's spoken yes is enough for this request. */
-    readSpokenQuestion?(artifactId: string, account: LazyActionAccountContext): Promise<string>;
+    readSpokenQuestion?(artifactId: string, account: LazyActionAccountContext): Promise<SpokenApprovalQuestion>;
 }>): Promise<ActionExecuteResult> {
     const { result, readSpokenQuestion } = input;
     const expected = input.scope.accountId === undefined ? undefined : input.scope;
@@ -196,7 +207,7 @@ export async function settleAskedAction(input: Readonly<{
     const account = await captureLazyActionAccountContext(input.scope.serverId, undefined, undefined, expected);
     const scope = expected ?? account.accountLifetime.scope;
     try {
-        input.ask(outcome.artifactId, scope, await readSpokenQuestion?.(outcome.artifactId, account).catch(() => t('voiceSurface.approvalDetailsOnScreen')));
+        input.ask(outcome.artifactId, scope, await readSpokenQuestion?.(outcome.artifactId, account).catch(() => ({ full: t('voiceSurface.approvalDetailsOnScreen'), short: null })));
         return await waitForDeferredActionResult({ result, actionId: input.actionId, requestId: input.requestId,
             lifetime: account.accountLifetime,
             async fetchArtifact(id, reading) {

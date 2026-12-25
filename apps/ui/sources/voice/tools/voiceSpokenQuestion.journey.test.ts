@@ -48,6 +48,8 @@ const { createDefaultActionExecutor } = await import('@/sync/ops/actions/default
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createApprovalArtifact, writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
 const { storage } = await import('@/sync/domains/state/storage');
+const { registerVoiceGlancePresentation } = await import('@/components/voice/presence/voiceCompanionSectionReveal');
+const { VOICE_RUNTIME_CONFIG_DEFAULTS } = await import('../runtime/voiceRuntimeConfigDefaults');
 const { t } = await import('@/text');
 const initial = storage.getState();
 
@@ -139,7 +141,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         machine: { connecting() {}, connected() {}, ending() {}, disconnected() {}, failed() {} },
         createConnection: async () => createSdkHandleConnection({ driver: {
             open: async ({ onControl }) => { deliver = onControl; }, close: async () => {}, sendControl: async () => {} } }),
-        isSelectionCurrent: () => true, onCanonicalEvent: async () => {},
+        isSelectionCurrent: () => true, onCanonicalEvent: async () => {}, clientRequestsResponses: true,
         createToolBarrier: ({ decisionLedger }) => createRealtimeToolBarrierForVoiceHandlers({
             handlers: createVoiceToolHandlers({ playHostText: async ({ text }) => {
                 if (!speaksExactWords) return { status: 'unavailable', code: 'host_text_playback_unavailable' };
@@ -182,20 +184,25 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             await goesOn;
             return result!;
         },
-        /** Voice says its reply; the person may speak over it. The word before the tool call may end only now. */
-        async reads({ over = false, wordEnds = false } = {}) {
+        /** Voice says its reply; the person may speak over it, or only in its last moment. The word before the tool call may end only now. */
+        async reads({ over = false, wordEnds = false, lastMoment = false } = {}) {
             const wordId = `reply-${reply}`;
             const responseId = `reply-${++reply}`;
             deliver({ type: 'response_created', responseId });
             deliver({ type: 'assistant_output_started', responseId });
-            if (over && !wordEnds) deliver({ type: 'input_speech_started' });
+            await new Promise(resolve => setTimeout(resolve, 0));
+            const beganAt = Date.now();
             deliver({ type: 'response_finished', responseId });
+            if ((over || lastMoment) && !wordEnds) deliver({ type: 'input_speech_started' });
             if (wordEnds) {
                 deliver({ type: 'assistant_output_stopped', responseId: wordId });
                 if (over) deliver({ type: 'input_speech_started' });
             }
+            await new Promise(resolve => setTimeout(resolve, 0));
+            const later = over ? vi.spyOn(Date, 'now').mockReturnValue(beganAt + VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.endpointHysteresis.confirmMs + 1_000) : null;
             deliver({ type: 'assistant_output_stopped', responseId });
             await new Promise(resolve => setTimeout(resolve, 0));
+            later?.mockRestore();
         },
         tap: (artifactId: string) => createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
             { surface: 'ui', authority: 'present_user', serverId }),
@@ -212,11 +219,15 @@ describe('What Voice asks aloud before it does something', () => {
     let call: Awaited<ReturnType<typeof startCall>>;
     const begin = async (...args: Parameters<typeof startCall>) => { call = await startCall(...args); call.personSpeaks(); };
     const asksForSetting = (value: number) => call.calls('action_execute', { actionId: 'settings.set', input: { anchor: SETTING, value } });
-    const says = (artifactId: string, decision: 'approve' | 'reject' = 'approve') =>
+    let hideCard = () => {};
+    const showCard = () => { hideCard = registerVoiceGlancePresentation(() => {}); };
+    const says = (artifactId: string, decision: 'approve' | 'reject' | 'cancel' = 'approve') =>
         call.calls('action_execute', { actionId: 'approval.request.decide', input: { artifactId, decision } });
     beforeEach(async () => { await home.reset(); });
     afterEach(async () => {
         await call.end();
+        hideCard();
+        hideCard = () => {};
         resetVoiceSessionStoreForTests();
         resetVoiceAdapterRegistryForTests();
         storage.setState(initial, true);
@@ -270,6 +281,14 @@ describe('What Voice asks aloud before it does something', () => {
         expect(answered.summary, JSON.stringify(answered)).toBe(t('voiceSurface.sessionStartUnsure'));
     });
 
+    it('starts in a private folder when Voice names no folder', async () => {
+        await begin();
+        const asked = await call.calls('spawnSession', { initialInput: { text: 'say hello' },
+            executionTarget: { serverId: 'srv_voice_asks', machineId: MACHINE } });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
+        expect(call.requests()).toMatchObject([{ actionArgs: { directory: { kind: 'managed' } } }]);
+    });
+
     it('asks nothing for an Agent it does not know, and says where the names are', async () => {
         await begin();
         const answered = await call.calls('spawnSession', { spokenAgentName: 'Nonesuch', initialInput: { text: 'say hello' },
@@ -313,21 +332,31 @@ describe('What Voice asks aloud before it does something', () => {
         expect(asked.summary).not.toContain(t('voiceSurface.approvalDetailsOnScreen'));
     });
 
-    it('answers a yes that came over the question with that question, asks the same request again and then does exactly that', async () => {
+    it('answers a yes that came over the question with one short question, asks the same request again and then does exactly that', async () => {
         await begin();
+        showCard();
         const asked = await asksForSetting(1100);
         const { artifactId } = asked.output.result ?? asked.output;
         expect(asked.summary).toContain('1.1 s');
         await call.reads({ over: true });
         call.personSpeaks();
         const early = await says(artifactId);
-        expect(early).toMatchObject({ status: 'success', summary: asked.summary });
+        const short = early.summary;
+        expect(short).toMatch(/Yes or no\?$/);
+        expect(short.length).toBeLessThan(asked.summary.length);
+        expect(asked.summary.startsWith(short.replace(/ Yes or no\?$/, ''))).toBe(true);
+        expect(short).not.toContain('1.1 s');
         expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }]);
+        // Talked over again, it is still only the short one.
+        await call.reads({ over: true });
+        call.personSpeaks();
+        expect(await says(artifactId)).toMatchObject({ status: 'success', summary: short });
+        expect(call.saved()).toBe(0);
 
         // The model asks for the same thing again, as it did live, with its fields in another order.
         const again = await call.calls('action_execute', { input: { value: 1100, anchor: SETTING }, actionId: 'settings.set' });
         expect((again.output.result ?? again.output).artifactId).toBe(artifactId);
-        expect(again.summary).toBe(asked.summary);
+        expect(again.summary).toBe(short);
         expect(call.requests()).toHaveLength(1);
         await call.reads();
         call.personSpeaks();
@@ -342,6 +371,46 @@ describe('What Voice asks aloud before it does something', () => {
         await vi.waitFor(() => expect(call.waiting()).toEqual([]));
         await new Promise(resolve => setTimeout(resolve, 50));
         expect(call.told).toEqual([]);
+    });
+
+    it('reads everything again when no card shows the rest, or when nothing was read yet', async () => {
+        await begin();
+        const asked = await asksForSetting(1100);
+        const { artifactId } = asked.output.result ?? asked.output;
+        await call.reads({ over: true });
+        call.personSpeaks();
+        expect(await says(artifactId)).toMatchObject({ status: 'success', summary: asked.summary });
+
+        showCard();
+        const next = await asksForSetting(1200);
+        // The model decides at once, before a word of this question was heard.
+        expect(await says((next.output.result ?? next.output).artifactId)).toMatchObject({ status: 'success', summary: next.summary });
+        expect(call.saved()).toBe(0);
+    });
+
+    it('counts a yes that began in the last moment of the question', async () => {
+        await begin();
+        showCard();
+        const asked = await asksForSetting(1100);
+        await call.reads({ lastMoment: true });
+        call.personSpeaks();
+        const answered = await says((asked.output.result ?? asked.output).artifactId);
+        expect(answered.summary).not.toMatch(/Yes or no/);
+        expect(call.saved()).toBe(1);
+    });
+
+    it.each(['reject', 'cancel'] as const)('takes a no over the question at once (%s)', async decision => {
+        await begin();
+        const asked = await asksForSetting(1100);
+        const { artifactId } = asked.output.result ?? asked.output;
+        await call.reads({ over: true });
+        call.personSpeaks();
+        const answered = await says(artifactId, decision);
+        expect(answered, JSON.stringify(answered)).toMatchObject({ status: 'success' });
+        expect(answered.summary ?? '').not.toMatch(/Yes or no/);
+        expect(call.requests()).toMatchObject([{ id: artifactId, status: decision === 'reject' ? 'rejected' : 'canceled' }]);
+        expect(call.saved()).toBe(0);
+        await vi.waitFor(() => expect(call.waiting()).toEqual([]));
     });
 
     it('hears no yes over the question when the word it said before asking ends only then', async () => {
@@ -456,6 +525,12 @@ describe('What Voice asks aloud before it does something', () => {
             expect(asked, JSON.stringify(asked)).toMatchObject({ output: { result: { kind: 'approval_request_created' } } });
             for (const fact of facts) expect(asked.summary).toContain(fact);
             expect(git_('status', '--porcelain')).toContain('login.txt');
+            // Asked again after an early yes, it is short and still says it.
+            showCard();
+            await call.reads({ over: true });
+            call.personSpeaks();
+            const short = (await says(idOf(asked))).summary;
+            for (const fact of facts) expect(short).toContain(fact);
             // Without a new turn of the person there is no yes.
             await says(idOf(asked));
             expect(call.requests()).toMatchObject([{ status: 'open' }]);
@@ -476,6 +551,13 @@ describe('What Voice asks aloud before it does something', () => {
             const chosen = await asks('scm.commit.create', { message: 'Fix', scope: { kind: 'paths', include: paths.slice(0, 2) } });
             expect(chosen.summary, JSON.stringify(chosen)).toContain('2 files');
             for (const path of paths) for (const said of [asked, chosen]) expect(said.summary).not.toContain(path.split('/').at(-1));
+            showCard();
+            await call.reads({ over: true });
+            call.personSpeaks();
+            const short = (await says(idOf(asked))).summary;
+            for (const fact of ['4 files', 'can’t be undone']) expect(short).toContain(fact);
+            expect(short).not.toContain(t('voiceSurface.approvalDetailsOnScreen'));
+            expect(git_('status', '--porcelain')).not.toBe('');
             await call.reads();
             call.personSpeaks();
             expect(await says(idOf(asked))).toMatchObject({ status: 'success' });

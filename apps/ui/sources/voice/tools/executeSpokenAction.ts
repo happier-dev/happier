@@ -52,15 +52,18 @@ export function announceVoiceApprovalTap(
     { tag: 'voice.approvalTapPlayback', logError: false });
 }
 
+/** A no only takes back, so it counts whether or not the question was read out. */
+const isNo = (decision: unknown): boolean => decision === 'reject' || decision === 'cancel';
+
 /** A form Voice wants to send lives with this call, not with an approval record; the ordinary spoken consent settles it. */
 async function decideBrowserReview(input: unknown): Promise<VoiceBrowserActionResult | null> {
   const { artifactId, decision } = readRecord(input);
-  if (!isVoiceBrowserReviewId(artifactId) || (decision !== 'approve' && decision !== 'reject')) return null;
-  if (!mayVoiceApproveBySpokenConsent(selectVoiceCanApproveRequests(getStorage().getState().settings), 'present_user')) {
+  if (!isVoiceBrowserReviewId(artifactId) || (decision !== 'approve' && !isNo(decision))) return null;
+  if (decision === 'approve' && !mayVoiceApproveBySpokenConsent(selectVoiceCanApproveRequests(getStorage().getState().settings), 'present_user')) {
     return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
   }
   const feature = await getRegisteredVoiceVisualFeature();
-  return feature?.available ? feature.browserWork.decide(artifactId, decision, 'voice')
+  return feature?.available ? feature.browserWork.decide(artifactId, decision === 'approve' ? 'approve' : 'reject', 'voice')
     : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
 }
 
@@ -76,11 +79,11 @@ async function decideWaitingRequest(input: unknown): Promise<ActionExecuteResult
 }
 
 /** The answer came before the question was heard to its end. The request is still open, so it is asked again. */
-async function askOpenRequestAgain(input: unknown): Promise<(ActionExecuteResult & VoiceApprovalAsk) | null> {
+async function askOpenRequestAgain(input: unknown, begun: boolean): Promise<(ActionExecuteResult & VoiceApprovalAsk) | null> {
   const { artifactId } = readRecord(input);
   const feature = await getRegisteredVoiceVisualFeature();
-  return isVoiceBrowserReviewId(artifactId) ? feature?.available ? feature.browserWork.askAgain() : null
-    : feature?.waitingRequests.readAsked(artifactId) ?? null;
+  return isVoiceBrowserReviewId(artifactId) ? feature?.available ? feature.browserWork.askAgain(begun) : null
+    : feature?.waitingRequests.askAgain(artifactId, begun) ?? null;
 }
 
 /** Consume shared admission facts; the live carrier owns only read-back completion. */
@@ -103,10 +106,12 @@ export async function executeSpokenAction(
     const waiting = actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && turnOrigin === 'person' ? await decideWaitingRequest(input) : null;
     if (waiting) return waiting;
     const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input);
-    if (!decisionKey || !decisionTurn || !decisionTurn.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq)) {
+    const admitted = !!decisionKey && !!decisionTurn?.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq);
+    const saidNo = !!decisionKey && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && turnOrigin === 'person' && isNo(readRecord(input).decision);
+    if (!admitted && !saidNo) {
       // The person is speaking but hasn't answered this request yet: Voice should ask, not send them to tap.
       const mayAsk = decisionKey && decisionTurn && turnOrigin === 'person';
-      const asked = mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 ? await askOpenRequestAgain(input) : null;
+      const asked = mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 ? await askOpenRequestAgain(input, decisionTurn.ledger.hasReadoutBegun(decisionKey)) : null;
       if (asked) return asked;
       const errorCode = mayAsk ? 'spoken_decision_required' : 'present_user_required';
       return { ok: false, errorCode, error: errorCode };

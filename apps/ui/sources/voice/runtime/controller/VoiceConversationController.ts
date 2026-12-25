@@ -322,6 +322,8 @@ type Attempt = {
   replyIdForReadout: string | null;
   replyFinishedForReadout: boolean;
   outputStoppedForReadout: boolean;
+  /** Since when the person speaks over the reply that reads a question out. Whether that cut it shows when the reply ends. */
+  speechOverReadoutAtMs: number | null;
 };
 
 function invalidatePendingReadout(attempt: Attempt): void {
@@ -329,6 +331,7 @@ function invalidatePendingReadout(attempt: Attempt): void {
   attempt.pendingReadoutForReply = null;
   attempt.replyFinishedForReadout = false;
   attempt.outputStoppedForReadout = false;
+  attempt.speechOverReadoutAtMs = null;
 }
 
 function maybeMarkPendingReadoutComplete(attempt: Attempt): void {
@@ -965,12 +968,17 @@ export function createVoiceConversationController(
             continue;
           }
           if (event.type === 'input_speech_started') {
-            invalidatePendingReadout(attempt);
+            // A reply that is still made, or whose provider cuts it by itself, ends here. A finished one plays on until the speech is taken for an interruption.
+            if (deps.clientRequestsResponses && attempt.replyFinishedForReadout && attempt.pendingReadoutForReply?.size) attempt.speechOverReadoutAtMs ??= Date.now();
+            else invalidatePendingReadout(attempt);
             attempt.silentWorkId = null;
           }
           if (event.type === 'assistant_output_started') {
             attempt.replySounded = true;
             attempt.silentWorkId = null;
+            if (attempt.pendingReadoutForReply && (event.responseId === undefined || event.responseId === attempt.replyIdForReadout)) {
+              attempt.decisionLedger.markReadoutBegun(attempt.pendingReadoutForReply);
+            }
           }
           // A provider that answers by itself owes its reply from here, before it commits the audio.
           if (event.type === 'input_speech_stopped' && !deps.clientRequestsResponses) attempt.replyAwaited = true;
@@ -991,8 +999,15 @@ export function createVoiceConversationController(
           // The word said before a tool call can end after the question began. Only the question's own end counts.
           if (event.type === 'assistant_output_stopped'
             && (event.responseId === undefined || event.responseId === attempt.replyIdForReadout)) {
-            attempt.outputStoppedForReadout = true;
-            maybeMarkPendingReadoutComplete(attempt);
+            const overAt = attempt.speechOverReadoutAtMs;
+            // It ended before the speech could cut it, so the person began in its last moment and heard what was asked.
+            if (overAt !== null && Date.now() - overAt >= VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.endpointHysteresis.confirmMs) {
+              invalidatePendingReadout(attempt);
+            } else {
+              attempt.outputStoppedForReadout = true;
+              attempt.speechOverReadoutAtMs = null;
+              maybeMarkPendingReadoutComplete(attempt);
+            }
           }
           if (event.type === 'response_created') {
             attempt.replySign = 'response';
@@ -1010,6 +1025,7 @@ export function createVoiceConversationController(
             attempt.replyIdForReadout = event.responseId;
             attempt.replyFinishedForReadout = false;
             attempt.outputStoppedForReadout = false;
+            attempt.speechOverReadoutAtMs = null;
             if (!attempt.responseInputs.has(event.responseId)) {
               attempt.responseInputs.set(event.responseId, attempt.pendingResponseInput ?? { origin: unattendedTurnOrigin(attempt) });
               attempt.pendingResponseInput = null;
@@ -1207,6 +1223,7 @@ export function createVoiceConversationController(
       replyIdForReadout: null,
       replyFinishedForReadout: false,
       outputStoppedForReadout: false,
+      speechOverReadoutAtMs: null,
     };
     attempt.unregisterDecisionLedger = registerActiveVoiceDecisionLedger(attempt.decisionLedger);
     const claiming = claimAttemptOwnership(attempt);

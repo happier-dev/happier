@@ -23,7 +23,7 @@ describe('spoken Action owner outcomes', () => {
       .toBe(t('voiceSurface.approvalAnswerRequired'));
   });
   it.each([
-    { guidance: 'spoken_decision', says: /nothing has happened yet.*say yes/i },
+    { guidance: 'spoken_decision', says: /yes or no\?$/i },
     { guidance: 'tap_required', says: /nothing has happened yet.*tap/i },
   ])('tells the model that no Action has run while its request is open: $guidance', ({ guidance, says }) => {
     const receipt = { kind: 'approval_request_created', actionId: 'browser.automation.click', artifactId: 'request-1' };
