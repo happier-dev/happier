@@ -4,6 +4,8 @@ import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol';
 import { refuseAgentActionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -165,6 +167,16 @@ it('refuses the Agent of a Session without its person’s sign-in before the Mac
       effectAttempted: false, failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 },
     } } });
   }
+  // The Session's process saves its own title unless its person said no. The start brought what they chose.
+  const setTitle = () => execute('session.title.set', { sessionId: h.sessionId, title: 'From the Agent' });
+  const choose = (settingsVersion: number, choice: object) => rememberRequesterActionChoices('guest', { settingsVersion,
+    settings: normalizeActionsSettingsV1({ v: 1, actions: { 'session.title.set': choice } }) });
+  choose(1, {});
+  expect(await setTitle()).toMatchObject({ result: { outcome: { ok: false, failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } } } });
+  choose(2, { disabledSurfaces: ['agent'] });
+  expect(await setTitle()).toMatchObject({ result: { outcome: { ok: false, errorCode: 'action_disabled' } } });
+  choose(3, { approvalRequiredSurfaces: ['agent'] });
+  expect(await setTitle()).toMatchObject({ result: { outcome: { ok: false, errorCode: 'approvals_not_supported', error: refuseAgentActionWithoutRequesterSignInV1().error } } });
   expect(homePaths).toEqual([]);
 
   // The Machine owner's own scoped Session still acts as that owner.

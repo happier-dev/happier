@@ -319,6 +319,7 @@ import {
 import { executeLegacyDaemonPresetStart } from './executeLegacyDaemonPresetStart';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { refuseByRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
 import { createLocalServicesDaemonRestartPreparation, createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
@@ -13522,7 +13523,9 @@ export async function startDaemonSessionControlRuntime(
           // Requester custody names why this Session's sign-in is unavailable.
           if (!requesterResolved && isPluginError(error)) {
             const withoutSignIn = refuseAgentActionWithoutRequesterSignInV1();
-            return error.code === withoutSignIn.errorCode ? withoutSignIn : { ok: false, errorCode: failure.errorCode, error: failure.errorCode, failureCause: failure.failureCause };
+            const requesterAccountId = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), authority.sessionId)?.scopedSessionRequester?.attribution.accountId;
+            return error.code === withoutSignIn.errorCode
+              ? (requesterAccountId && refuseByRequesterActionChoices(requesterAccountId, operation.actionId, operation.surface ?? 'agent')) || withoutSignIn : { ok: false, errorCode: failure.errorCode, error: failure.errorCode, failureCause: failure.failureCause };
           }
           return { ok: false, errorCode: 'internal_error', error: 'internal_error', failureCause: failure.failureCause };
         } finally {

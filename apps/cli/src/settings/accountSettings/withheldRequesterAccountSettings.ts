@@ -1,7 +1,11 @@
 import { SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
-import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import type { ActionId } from '@happier-dev/protocol';
+import { readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createApprovalNotSupportedFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { RequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -60,6 +64,19 @@ const withheldSettings = memoizeActionSpecValue(() => {
     v: 1, actions, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1,
   }) };
 });
+
+/**
+ * The Agent of a Session without its person's sign-in asked for something its own process may still do. The Off and Ask
+ * choices known here hold there too, and nobody here can ask the person. Null when they say nothing against it.
+ */
+export function refuseByRequesterActionChoices(accountId: string, actionId: ActionId, surface: 'agent' | 'mcp'): ActionExecuteFailure | null {
+  const settings = readRequesterActionChoices(accountId)?.settings;
+  if (!settings) return null;
+  if (!isActionEnabledByActionsSettings(actionId, settings, { surface })) return { ok: false, errorCode: 'action_disabled', error: 'action_disabled' };
+  return readExplicitActionApprovalPreferenceV1(actionId, settings, { surface }) === true
+    ? { ...createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired),
+      error: refuseAgentActionWithoutRequesterSignInV1().error } : null;
+}
 
 export function createWithheldRequesterAccountSettings(credentials: StoredCredentials, settingsVersion: number): AccountSettingsContext {
   const accountId = readAccountIdFromToken(credentials.token);

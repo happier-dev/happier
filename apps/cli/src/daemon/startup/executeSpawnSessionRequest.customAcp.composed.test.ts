@@ -5492,6 +5492,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
     pick?: 'account' | 'team direct' | 'team brokered'; runs?: true;
     /** The start picks a Team's model; its Home records the pick unless it says otherwise. */
     teamModel?: 'direct' | 'brokered'; recorded?: false; subscriptionEndsAtMs?: number;
+    /** The person has Restricted access here, so their sign-in stays on their device. */
+    restricted?: true;
     /** The start's Preset fills this name from a saved secret of the person who starts. */
     presetKeyName?: string;
     /** The Off and Ask choices the person's App sealed into the start. */
@@ -5515,7 +5517,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     if (!paired) throw new Error('Expected the installation binding');
     const dataKey = new Uint8Array(randomBytes(32));
     const birth = { sessionId, sessionDataKey: encodeBase64(dataKey),
-      credentials: { token: 'synthetic-person-sign-in' },
+      ...(input.restricted ? {} : { credentials: { token: 'synthetic-person-sign-in' } }),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1 }, randomBytes }),
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: randomBytes(32), purpose: 'session', dataKey, randomBytes })) };
@@ -5527,7 +5529,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       requestId: 'another-person-picked-account', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
       restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
       // Full access on both sides: the start carries the person's sign-in.
-      sealsRequesterSignIn: true,
+      ...(input.restricted ? {} : { sealsRequesterSignIn: true as const }),
     } as const;
     const { requesterAccountContext } = sealManagedControllerActionCodecV1({
       authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding }),
@@ -5794,6 +5796,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
       } });
     // What they left on works, what they switched off isn't there, and a restarted daemon still knows both.
     expect(seen).toEqual([{ secrets: true, archive: false, kept: 4 }]);
+  });
+
+  it('knows the Off and Ask choices of a guest with Restricted access from their start', async () => {
+    const { readRequesterActionChoices } = await import('@/settings/accountSettings/withheldRequesterAccountSettings');
+    await launchWithPickedAccount({ grant: 'served', restricted: true,
+      actionChoices: { settingsVersion: 5, settings: normalizeActionsSettingsV1({ v: 1, actions: { 'session.title.set': { disabledSurfaces: ['agent'] } } }) } });
+    expect(readRequesterActionChoices('another-person')).toMatchObject({ settingsVersion: 5, settings: { actions: { 'session.title.set': { disabledSurfaces: ['agent'] } } } });
   });
 
   it("starts with the account another person picked, not with their Preset's key for the same Agent", async () => {

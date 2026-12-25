@@ -57,6 +57,8 @@ type SessionStateFieldWrite = Parameters<NonNullable<ActionExecutorDeps['session
 export function createSessionAgentTitleWriteGuard(
   write: SessionStateFieldWrite,
   readSettings: () => unknown,
+  /** The behavior a running Session was given, where its process has no Settings of its person. */
+  readBehavior?: () => CodingPromptBehaviorV1 | null | undefined,
 ): ((metadata: unknown) => void) | undefined {
   if (write.fieldId !== 'display.title'
     || write.context.surface !== 'agent'
@@ -66,7 +68,7 @@ export function createSessionAgentTitleWriteGuard(
     const profileId = metadata && typeof metadata === 'object' && 'profileId' in metadata
       && typeof metadata.profileId === 'string' ? metadata.profileId : null;
     const correspondence = readSessionCreationCorrespondence(metadata);
-    const { sessionTitleUpdates } = resolveEffectiveCodingPromptBehaviorV1({
+    const { sessionTitleUpdates } = readBehavior?.() ?? resolveEffectiveCodingPromptBehaviorV1({
       settings: readSettings(),
       profileId,
       admittedOverrides: correspondence ? correspondence.recipe.codingPromptBehaviorOverrides ?? {} : undefined,

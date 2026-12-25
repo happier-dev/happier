@@ -8,6 +8,8 @@ import { isHostExternalSessionActionId } from '@happier-dev/protocol/actions/exe
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
+import { isSessionFieldLeftToOwnProcessV1, isSessionStateFieldActionId, type SessionStateFieldActionId } from '@happier-dev/protocol/actions/sessionStateFieldActions';
+import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import { configuration } from '@/configuration';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
@@ -59,6 +61,8 @@ export function createSessionAccountActionExecutor(params: Readonly<{
   /** The host was lent a reader for its admitted Session corpus, as Runs are. */
   hasSessionReader?: boolean;
   executeInCurrentProcess?(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<CurrentProcessPluginActionExecutionAttempt>;
+  /** Saves a field of this Session with the Session's own key, after the daemon admitted the Action. */
+  writeOwnSessionField?(actionId: SessionStateFieldActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult>;
 }>): ActionExecutor {
   const execute = async (actionId: ActionId, input: unknown, context?: OccurrenceBoundActionExecutorContext,
     routingDescriptorRead = false): Promise<ActionExecuteResult> => {
@@ -262,8 +266,20 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           }),
         });
         if (!response) return sessionActionTargetUnavailable('runner_authority_refused');
-        if (response.ok) return response.result.kind === 'action.execution' && response.result.requestId === requestId
-          ? response.result.outcome : uncertain();
+        if (response.ok) {
+          if (response.result.kind !== 'action.execution' || response.result.requestId !== requestId) return uncertain();
+          const { outcome } = response.result;
+          if (isSessionStateFieldActionId(actionId)) {
+            if (params.writeOwnSessionField && isSessionFieldLeftToOwnProcessV1(outcome)) return await params.writeOwnSessionField(actionId, input, context);
+            // Without its person's sign-in the daemon only knows what they switched off or want to be asked about. The process applies its own rules to its own Session.
+            if (!executionRun && requestedSessionId === params.client.sessionId && isActionRefusedWithoutRequesterSignInV1(outcome)) {
+              const own = await params.base.execute(actionId, input, context);
+              // Nobody can be asked here: the daemon's answer says what the person can do.
+              return own.ok || own.errorCode !== 'approvals_not_supported' ? own : outcome;
+            }
+          }
+          return outcome;
+        }
         return response.error.code === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE ? uncertain() : {
           ok: false, errorCode: response.error.code, error: response.error.message,
           ...(response.error.cause ? { details: response.error.cause } : {}),

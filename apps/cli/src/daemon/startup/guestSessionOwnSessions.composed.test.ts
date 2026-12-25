@@ -1066,6 +1066,47 @@ it("runs no command for an encrypted guest who can only use the computer", async
   expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, details: { reason: 'machine_manage_required' } });
 }, 180_000);
 
+it.each(['view', 'admin'] as const)("saves what a plain guest's Agent changes in its own Session (%s)", async level => {
+  const { sessionId, run } = await openGuestJourney('plain', undefined, level);
+  for (const [actionId, input] of [['session.title.set', { sessionId, title: 'From the Agent' }], ['session.bot.set', { sessionId, bot: { kind: 'bot' } }],
+    ['session.status.set_reason', { reason: 'Waiting' }]] as const) {
+    const saved = await run(actionId, input);
+    expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+  }
+  expect(JSON.parse((await readRow(sessionId)).metadata)).toMatchObject({ summary: { text: 'From the Agent' }, bot: { kind: 'bot' } });
+}, 180_000);
+
+it("leaves what an encrypted guest's Agent changes in its own Session to that Session's process, which alone holds the key", async () => {
+  const { fixture, guest, sessionId, ownId, run, createExecutor, bootstrap } = await openGuestJourney('e2ee', undefined, 'admin', { key: randomBytes(32),
+    serve: calls => { calls.registerHandler('abort', async () => null); } });
+  const { serverId } = fixture;
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
+  await device.saveActions({});
+  await device.sendAnyRequest();
+  const before = await readRow(sessionId);
+  const ownProcess = { ok: false, errorCode: 'session_field_saved_by_own_process' };
+  for (const [actionId, input] of [['session.title.set', { sessionId, title: 'From the Agent' }], ['session.bot.set', { sessionId, bot: { kind: 'bot' } }],
+    ['session.bot.face.set', { sessionId, face: { style: 'solid' } }], ['session.status.set_reason', { reason: 'Waiting' }],
+    ['session.status.set_progress', { progress: { done: 1, total: 2 } }], ['session.status.clear', {}],
+    ['session.context.update', { sessionId, serverId, expectedMetadataRevision: 0, intent: { kind: 'detach', entryId: 'notes' } }],
+    ['session.memory.set', { sessionId, serverId, expectedMetadataRevision: 0, enabled: false }]] as const) {
+    expect(await run(actionId, input), actionId).toMatchObject(ownProcess);
+  }
+  // This one asks the person first, and nobody here could prepare that question.
+  expect(await run('session.approval_profile.set', { sessionId, serverId, expectedMetadataRevision: 0, approvalProfileId: null }))
+    .toMatchObject({ ok: false, errorCode: 'session_field_not_saved' });
+  // Its other Sessions have their own process.
+  await db.session.update({ where: { id: ownId }, data: { encryptionMode: 'e2ee' } });
+  const other = await run('session.title.set', { sessionId: ownId, title: 'From the Agent' });
+  expect(other, JSON.stringify(other)).toMatchObject({ ok: false });
+  expect(other).not.toMatchObject(ownProcess);
+  // What the guest switched off stays off.
+  await device.saveActions({ 'session.title.set': { disabledSurfaces: ['agent'] } });
+  await device.sendAnyRequest();
+  expect(await run('session.title.set', { sessionId, title: 'From the Agent' })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  expect(await readRow(sessionId)).toMatchObject({ metadata: before.metadata, metadataVersion: before.metadataVersion });
+}, 180_000);
+
 it('keeps a refused signature refused, and keeps asking for one in the owner\'s own Session', async () => {
   const { fixture, run, executed } = await openGuestJourney('plain');
   const refused = await run('sessions.external.status.get', { sessionId: 'external' });

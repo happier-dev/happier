@@ -73,7 +73,10 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
 import type { MemorySearchResultV1, MemoryWindowV1, SessionStateCapabilitiesV1 } from '@happier-dev/protocol';
-import { createSessionStateSyncEngine } from '@happier-dev/agents/session/state/syncEngine';
+import { createSessionStateSyncEngine, type SessionStateMetadataWriteResult } from '@happier-dev/agents/session/state/syncEngine';
+import { getActionSpec, type AdmittedActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
+import { completeActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { resolveSessionStateFieldActionWrite, SESSION_FIELD_NOT_SAVED_V1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
 import {
@@ -105,6 +108,7 @@ const MCP_SESSION_STATE_CAPABILITIES: SessionStateCapabilitiesV1 = {
       providerToHappier: { supported: false },
     },
     bot: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+    botFace: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
   },
 };
 
@@ -161,7 +165,7 @@ async function writeMcpSessionStateFieldMetadata(params: Readonly<{
   write: Parameters<NonNullable<ActionExecutorDeps['sessionStateFieldSet']>>[0];
   metadataReason: string;
   checkMetadata?: (metadata: Metadata) => void;
-}>): Promise<boolean> {
+}>): Promise<SessionStateMetadataWriteResult> {
   const engine = createSessionStateSyncEngine({
     capabilities: MCP_SESSION_STATE_CAPABILITIES,
     facet: null,
@@ -175,7 +179,7 @@ async function writeMcpSessionStateFieldMetadata(params: Readonly<{
       },
     },
   });
-  const result = await engine.writeHappierField({
+  return await engine.writeHappierField({
     sessionId: params.client.sessionId,
     fieldId: params.write.fieldId,
     value: params.write.value,
@@ -183,7 +187,6 @@ async function writeMcpSessionStateFieldMetadata(params: Readonly<{
     metadataReason: params.metadataReason,
     mirrorToProvider: false,
   });
-  return result.ok;
 }
 
 // Native `tools/list` wire projection depends only on the admitted `toolInventory`.
@@ -379,6 +382,51 @@ function createHappierMcpToolRuntime(
     readSessionWakeAvailable: () => isSessionWakeControlAvailable(client),
     readServerFeaturesSnapshot: () => client.getServerFeaturesSnapshot?.(),
   });
+  /** The Session's own process writes its shared record with the Session key. */
+  const sessionStateFieldSet: NonNullable<ActionExecutorDeps['sessionStateFieldSet']> = async (write) => {
+    const { sessionId, value, fieldId } = write;
+    const normalizedSessionId = String(sessionId ?? '').trim();
+    if (!normalizedSessionId) {
+      return { ok: false as const, errorCode: 'invalid_parameters' as const, error: 'invalid_parameters' as const };
+    }
+    if (fieldId === 'display.title' && !value.trim()) {
+      return { ok: false as const, errorCode: 'invalid_parameters' as const, error: 'invalid_parameters' as const };
+    }
+    if (normalizedSessionId !== client.sessionId) {
+      return { ok: false as const, errorCode: 'not_authenticated' as const, error: 'not_authenticated' as const };
+    }
+
+    try {
+      const result = await writeMcpSessionStateFieldMetadata({
+        client,
+        write,
+        metadataReason: `mcp-${write.actionId}`,
+        checkMetadata: createSessionAgentTitleWriteGuard(write, () => actionSettingsProvider.getAccountSettings?.(), client.readCodingPromptBehavior),
+      });
+      if (!result.ok) {
+        if (result.reason === 'unsupported') return SESSION_FIELD_NOT_SAVED_V1;
+        return { ok: false as const, errorCode: 'metadata_update_failed' as const, error: 'metadata_update_failed' as const };
+      }
+    } catch (error) {
+      if (error instanceof SessionAgentTitleUpdateDenied) {
+        return { ok: false as const, errorCode: error.code, error: error.code };
+      }
+      // The Bot mark also keeps the person's memory choice, which is in their private part.
+      if (error instanceof Error && 'code' in error && error.code === 'metadata_privacy_upgrade_required') return SESSION_FIELD_NOT_SAVED_V1;
+      logger.debug('[mcp] Failed to update registered metadata via session-scoped bridge', {
+        sessionId: normalizedSessionId,
+        error,
+      });
+      return { ok: false as const, errorCode: 'metadata_update_failed' as const, error: 'metadata_update_failed' as const };
+    }
+
+    return {
+      ok: true as const,
+      sessionId: normalizedSessionId,
+      ...(fieldId === 'display.title' ? { title: value } : fieldId === 'display.botFace' ? { face: value } : { bot: value }),
+      metadataUpdated: true as const,
+    };
+  };
   const cryptoContext = resolveSessionMetadataCryptoFromCredentials(sessionCredentials);
   // The Board is Session-placed. It needs this Session's
   // transport credentials and its stored-content material, not Account
@@ -697,47 +745,7 @@ function createHappierMcpToolRuntime(
           }
         },
       } satisfies Pick<ActionExecutorDeps, 'sessionTasksSet'> : {}),
-      sessionStateFieldSet: async (write) => {
-        const { sessionId, value, fieldId } = write;
-        const normalizedSessionId = String(sessionId ?? '').trim();
-        if (!normalizedSessionId) {
-          return { ok: false as const, errorCode: 'invalid_parameters' as const, error: 'invalid_parameters' as const };
-        }
-        if (fieldId === 'display.title' && !value.trim()) {
-          return { ok: false as const, errorCode: 'invalid_parameters' as const, error: 'invalid_parameters' as const };
-        }
-        if (normalizedSessionId !== client.sessionId) {
-          return { ok: false as const, errorCode: 'not_authenticated' as const, error: 'not_authenticated' as const };
-        }
-
-        try {
-          const ok = await writeMcpSessionStateFieldMetadata({
-            client,
-            write,
-            metadataReason: `mcp-${write.actionId}`,
-            checkMetadata: createSessionAgentTitleWriteGuard(write, () => actionSettingsProvider.getAccountSettings?.()),
-          });
-          if (!ok) {
-            return { ok: false as const, errorCode: 'metadata_update_failed' as const, error: 'metadata_update_failed' as const };
-          }
-        } catch (error) {
-          if (error instanceof SessionAgentTitleUpdateDenied) {
-            return { ok: false as const, errorCode: error.code, error: error.code };
-          }
-          logger.debug('[mcp] Failed to update registered metadata via session-scoped bridge', {
-            sessionId: normalizedSessionId,
-            error,
-          });
-          return { ok: false as const, errorCode: 'metadata_update_failed' as const, error: 'metadata_update_failed' as const };
-        }
-
-        return {
-          ok: true as const,
-          sessionId: normalizedSessionId,
-          ...(fieldId === 'display.title' ? { title: value } : { bot: value }),
-          metadataUpdated: true as const,
-        };
-      },
+      sessionStateFieldSet,
       executionRunStart: executionRunStartRpc,
       // Like the registered Run executor, this in-process adapter calls the
       // current V2 owner directly. Only remote transports need negotiation;
@@ -963,6 +971,13 @@ function createHappierMcpToolRuntime(
   }));
   const accountExecutor = createSessionAccountActionExecutor({ base: localExecutor, client, hasAccountAuthority: credentials !== null,
     hasSessionReader: Boolean(opts?.sessionList),
+    writeOwnSessionField: async (actionId, input, context) => {
+      const admission = resolveInitiatingActionCaller();
+      if (!admission.ok) return admission.result;
+      const parsed = getActionSpec(actionId).inputSchema.parse(input) as AdmittedActionInputById[typeof actionId];
+      return completeActionResult(await sessionStateFieldSet({ context: { ...context, actionCaller: admission.caller }, actionId, sessionId: client.sessionId,
+        ...resolveSessionStateFieldActionWrite(actionId, parsed) }));
+    },
     ...(authenticationHost ? { executeInCurrentProcess: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) =>
       authenticationHost.executeAction(actionId, input, context, async (id, operands, admittedContext, host) => {
         const admission = resolveInitiatingActionCaller();

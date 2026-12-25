@@ -83,6 +83,17 @@ export const SESSION_STATE_FIELD_ACTIONS = {
 
 export type SessionStateFieldActionId = keyof typeof SESSION_STATE_FIELD_ACTIONS;
 
+const SESSION_FIELD_SAVED_BY_OWN_PROCESS_V1 = 'session_field_saved_by_own_process';
+/** Nobody on this computer can write the person's private part of the Session's record. */
+export const SESSION_FIELD_NOT_SAVED_V1 = { ok: false as const, errorCode: 'session_field_not_saved', effectAttempted: false as const,
+  error: "This wasn't saved: this computer can't write that part of the Session. The Session's owner can change it in their App." };
+/** The daemon admitted the Action but has no key to the Session. The Session's own process has it and saves the field. */
+export const SESSION_FIELD_LEFT_TO_OWN_PROCESS_V1 = { ...SESSION_FIELD_NOT_SAVED_V1, errorCode: SESSION_FIELD_SAVED_BY_OWN_PROCESS_V1 };
+
+export function isSessionFieldLeftToOwnProcessV1(result: Readonly<{ ok: boolean; errorCode?: string }>): boolean {
+  return !result.ok && result.errorCode === SESSION_FIELD_SAVED_BY_OWN_PROCESS_V1;
+}
+
 /** Private approval preview fact at the same scope as the registered metadata write. */
 export const SessionStateFieldApprovalBasisV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

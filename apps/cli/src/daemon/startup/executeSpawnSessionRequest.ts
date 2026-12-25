@@ -367,8 +367,6 @@ async function openScopedSessionSignIn(input: Readonly<{
     const attribution = { ...requester.attribution, serverId: configuration.activeServerId };
     const credentials = readScopedSessionStartSignIn(authorization);
     if (credentials) {
-        await retainActionChoicesOfRequest({ happyHomeDir: configuration.happyHomeDir, serverId: attribution.serverId,
-            binding: authorization.binding, invocation: readRestrictedSessionBirthCarrier(authorization)?.invocation });
         const actionChoices = readRequesterActionChoices(attribution.accountId);
         const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir, sessionId, attribution,
             credentials, homeServerIdentityId: requester.homeServerIdentityId,
@@ -1680,6 +1678,11 @@ export async function executeSpawnSessionRequest(
                 }
                 launchOptions = { ...launchOptions, requesterSessionCredentialFile: custody.path };
                 launchResourceScope.register({ onFailure: custody.cleanup, onExit: () => undefined });
+            }
+            // The start also brought its person's Off and Ask choices, with Restricted access too.
+            if (scopedSessionRequester && scopedStartAuthorization) {
+                await retainActionChoicesOfRequest({ happyHomeDir: configuration.happyHomeDir, serverId: configuration.activeServerId,
+                    binding: scopedStartAuthorization.binding, invocation: readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.invocation });
             }
             // With Full access the person's sign-in came sealed in the start, beside the Session's key. Without a
             // current one the Session runs as on a restricted computer; the installed Account never stands in for it.

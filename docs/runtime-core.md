@@ -1042,6 +1042,15 @@ The model works the same way there: the runner applies the choice, holds it for
 its own process and returns it as `unsavedIntent` in the transition result. The
 person's App or CLI saves it with that time and removes the field from its answer.
 
+An Agent changes its own Session through its daemon. Where the daemon has no key to
+that Session, it admits the Action and answers `session_field_saved_by_own_process`;
+the Session's process then saves the field with the Session key. Without the person's
+sign-in the daemon only applies the Off and Ask choices their start brought, which it
+forgets when it restarts. The process then applies its own Action rules to its own
+Session. Only the title and the Bot face are in the part this key can write. Every
+other field gets `session_field_not_saved`, also the Bot mark, which keeps the person's
+private memory choice.
+
 In 0.3 development, an Agent can declare `sessions.forkWorkspace: 'source'`
 when its native fork retains the source workspace. Auto selects Replay for
 that Agent when a managed child needs its own workspace. Native-only requests

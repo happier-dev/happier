@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
@@ -35,6 +38,8 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
 }));
 
 import { ApiSessionClient } from './sessionClient';
+import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { nameSessionAfterFirstMessage } from '@/agent/executionRuns/tasks/sessionTitle';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
@@ -265,6 +270,73 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         const { client } = createGuestClient(cases[0]!, []);
         await expect(client.enqueueRegisteredSessionStateFieldMutation(role('runtime'))).rejects.toMatchObject({ code: 'session_role_not_saved' });
         expect(client.getMetadataSnapshot()?.work?.sessionRolesV1).toBeUndefined();
+    });
+
+    // The Agent of such a Session asks its computer's daemon, which holds no key to the Session either.
+    async function openAgentTools(client: ApiSessionClient, daemonAnswers: ActionExecuteResult) {
+        const daemon = await createSessionDaemonAuthorityFixture({ sessionId: SESSION_ID, execute: async () => daemonAnswers });
+        const turn = { turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1],
+            agentStartCaller: { kind: 'session' as const, sessionId: SESSION_ID, starterDepth: 0, turnDepth: 0 } };
+        // The running Session lends its tools the turn that is going on in it.
+        const runtime = createHappierMcpServer(Object.assign(client, { getActiveTurnAdmissionWitness: () => turn,
+            getServerFeaturesSnapshot: () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: { bots: { enabled: true } }, capabilities: {} }) }) }), { authorityScope: 'session', sessionCredentials: { token: MACHINE_BEARER, encryption: null },
+            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => null } });
+        onTestFinished(async () => { await runtime.mcp.close(); await daemon.close(); vi.unstubAllEnvs(); });
+        return (actionId: ActionId, input: object) => runtime.executeTool({ toolName: 'action_execute', args: { actionId, input } });
+    }
+    const savedByOwnProcess = { ok: false as const, errorCode: 'session_field_saved_by_own_process', error: 'session_field_saved_by_own_process' };
+    const withoutSignIn = refuseAgentActionWithoutRequesterSignInV1();
+
+    it.each(cases.flatMap(guest => [savedByOwnProcess, withoutSignIn].map(answer => ({ name: guest.name, code: answer.errorCode, guest, answer }))))(
+        "saves its Agent's title and Bot face with the Session key when the daemon answers $code, for $name", async ({ guest, answer }) => {
+        let version = 4;
+        let stored = guest.raw({ metadataVersion: 4, agentStateVersion: 2 });
+        fetchSessionByIdCompatMock.mockImplementation(async () => ({ ...stored, metadataVersion: version }));
+        const { client, tuplePatches } = createGuestClient(guest, Array.from({ length: 2 }, () => () => {
+            const patch = tuplePatches().at(-1)!;
+            version += 1;
+            stored = { ...stored, metadata: patch.sharedMetadata.ciphertext };
+            return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version }, agentState: { version: 2 } };
+        }));
+        const run = await openAgentTools(client, answer);
+        expect(await run('session.title.set', { sessionId: SESSION_ID, title: 'From the Agent' })).toMatchObject({ ok: true, result: { title: 'From the Agent' } });
+        expect(await run('session.bot.face.set', { sessionId: SESSION_ID, face: { style: 'solid' } })).toMatchObject({ ok: true, result: { face: { style: 'solid' } } });
+        const patches = tuplePatches();
+        expect(patches).toHaveLength(2);
+        expect(guest.openAgentState(patches[1]!.sharedMetadata.ciphertext ?? '')).toMatchObject({ summary: { text: 'From the Agent' }, botFace: { style: 'solid' } });
+        // The mark also keeps the person's memory choice, which only they can read.
+        expect(await run('session.bot.set', { sessionId: SESSION_ID, bot: { kind: 'bot' } })).toMatchObject({ ok: false, errorCode: 'session_field_not_saved' });
+        expect(tuplePatches()).toHaveLength(2);
+        expect(readStoredCredentialsMock).not.toHaveBeenCalled();
+    });
+
+    it.each(cases)("tells its Agent that its person's private values weren't saved, for $name", async guest => {
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches } = createGuestClient(guest, []);
+        const run = await openAgentTools(client, savedByOwnProcess);
+        for (const [actionId, input] of [['session.status.set_reason', { reason: 'Waiting' }], ['session.status.set_reason', { reason: null }],
+            ['session.status.set_progress', { progress: { done: 1, total: 2 } }], ['session.status.clear', {}]] as const) {
+            expect(await run(actionId, input), actionId).toMatchObject({ ok: false, errorCode: 'session_field_not_saved', effectAttempted: false,
+                error: expect.stringContaining('App') });
+        }
+        expect(tuplePatches()).toEqual([]);
+    });
+
+    it("keeps the daemon's no, and never writes for another Session", async () => {
+        const guest = cases[0]!;
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches } = createGuestClient(guest, []);
+        const off = { ok: false as const, errorCode: 'action_disabled', error: 'action_disabled' };
+        expect(await (await openAgentTools(client, off))('session.title.set', { sessionId: SESSION_ID, title: 'No' })).toMatchObject(off);
+        const withoutPerson = await openAgentTools(client, withoutSignIn);
+        expect(await withoutPerson('session.title.set', { sessionId: 'sess-other', title: 'No' })).toMatchObject(withoutSignIn);
+        // What asks the person first can't be asked here.
+        for (const [actionId, input] of [['session.view.toolCalls.set', { sessionId: SESSION_ID, toolCalls: 'hidden' }],
+            ['session.bot.set', { sessionId: SESSION_ID, bot: { kind: 'bot' }, pausedAt: 5 }]] as const) {
+            const asked = await withoutPerson(actionId, input);
+            expect(asked, JSON.stringify(asked)).toMatchObject(withoutSignIn);
+        }
+        expect(tuplePatches()).toEqual([]);
     });
 
     it('refuses a write to facts only the Account key opens', async () => {

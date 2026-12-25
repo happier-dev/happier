@@ -22,6 +22,7 @@ import type { updateSessionStateFieldForTarget } from '@/session/services/update
 import type { resolveCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { SESSION_FIELD_LEFT_TO_OWN_PROCESS_V1, SESSION_FIELD_NOT_SAVED_V1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import type { fetchSessionById, setSessionManager } from '@/session/transport/http/sessionsHttp';
@@ -45,6 +46,10 @@ export function mapSessionUpdatePostRpcRequest(input: unknown) {
   }
   return { accepted: true as const, ...request.data };
 }
+
+/** A Session of somebody else on this computer: its own Agent asks, and only its own process has the key. */
+const isOwnSessionWithoutKey = (code: string, context: ActionExecutorContext, sessionId: string): boolean =>
+  code === 'encryption_material_unavailable' && context.actionCaller?.kind === 'session' && context.actionCaller.sessionId === sessionId;
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionUpdatePost' | 'sessionManagerSet' | 'sessionOrganizationPinSet' | 'sessionAttentionSet' | 'sessionApprovalReviewerSet' | 'prepareSessionStateFieldApproval' | 'sessionStateFieldSet' | 'currentSessionPresentationApply'>;
 
@@ -213,7 +218,8 @@ export function createCliMetadataActionDeps(
       if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated', effectAttempted: false };
       if (!isSameActionHomeId(serverId)) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch', effectAttempted: false };
       const transport = await resolveTransportForSession(sessionId, context.signal, { context, actionId }, { sessionId, serverId });
-      if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code, effectAttempted: false };
+      if (!transport.ok) return isOwnSessionWithoutKey(transport.code, context, sessionId) ? SESSION_FIELD_NOT_SAVED_V1
+        : { ok: false, errorCode: transport.code, error: transport.code, effectAttempted: false };
       if (transport.rawSession.metadataVersion !== expectedMetadataRevision) {
         return { ok: false, errorCode: 'conflict', error: 'conflict', effectAttempted: false };
       }
@@ -295,6 +301,7 @@ export function createCliMetadataActionDeps(
           throw error;
         });
       if (!res.ok) {
+        if (isOwnSessionWithoutKey(res.code, context, sessionId)) return SESSION_FIELD_LEFT_TO_OWN_PROCESS_V1;
         return { ok: false, errorCode: res.code, error: res.error ?? res.code, ...(res.candidates ? { candidates: res.candidates } : {}),
           ...('effectAttempted' in res && res.effectAttempted === false ? { effectAttempted: false } : {}) };
       }
