@@ -195,6 +195,7 @@ dependencies = [
  "webkit2gtk",
  "webpki-roots",
  "webview2-com 0.38.0",
+ "webview2-com 0.39.1",
  "window-vibrancy",
  "windows 0.62.2",
  "windows-core 0.61.2",

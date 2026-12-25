@@ -166,7 +166,8 @@ pub(crate) fn on_web_content_process_terminate(webview: &tauri::Webview) {
 
 #[cfg(target_os = "windows")]
 fn observe_overlay_process(app: &AppHandle, webview: tauri::webview::PlatformWebview) -> Result<(), String> {
-    use webview2_com::{
+    // This window is Tauri's, so it speaks the WebView2 version Tauri uses, not our child views' one.
+    use webview2_com_039::{
         Microsoft::Web::WebView2::Win32::{
             COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
