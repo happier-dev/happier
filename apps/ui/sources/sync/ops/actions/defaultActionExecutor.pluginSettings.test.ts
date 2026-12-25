@@ -3,8 +3,6 @@ import * as React from 'react';
 import { PluginHostApiProvider } from '@happier-dev/plugin-ui/advanced';
 import { useTriageSessionPullRequestWatchDefaultsV1 } from '../../../../../../packages/plugins/triage/src/sessions/useSessionPullRequestControls';
 import { createPackageAssetArchiveV1, PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
-import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
 import { PluginAccountSettingsMutationRequestV1Schema, PluginAccountSettingsValuesV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -193,16 +191,13 @@ describe('Plugin Settings through the default Account Action host', () => {
         homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, actions: { 'plugins.settings.set': { approvalRequiredSurfaces: ['ui'] } } },
         } } } });
-        const proposed = await executor.execute('plugins.settings.set', {
+        // The person's own press is reviewed where they are; nothing waits in the Inbox for them.
+        const review = vi.fn(async () => true);
+        const reviewed = await createDefaultActionExecutor({ presentUserActionConfirmation: review }).execute('plugins.settings.set', {
             ...input, localId: 'claudeRemoteDebugEnabled', value: true, expectedRevision: '8',
-        }, { ...context, externalActionTarget: { kind: 'machine', machineId: 'origin-machine' } });
-        expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-        const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(proposed.ok ? proposed.result : null);
-        const approval = ApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
-        expect(approval).toMatchObject({ v: 2, executionOriginV1: { surface: 'ui', authority: 'present_user', accountId: 'alice',
-            machineId: 'origin-machine', target: { kind: 'machine', machineId: 'origin-machine' } } });
-        expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context))
-            .toMatchObject({ ok: true, result: { status: 'executed' } });
+        }, context);
+        expect(reviewed, JSON.stringify(reviewed)).toMatchObject({ ok: true, result: { data: { revision: '9' } } });
+        expect(review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId: 'plugins.settings.set' }));
         expect(values.claudeRemoteDebugEnabled).toBe(true);
         replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 2,
             intentReads: [{ pluginId, response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({

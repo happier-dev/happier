@@ -6,6 +6,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { createPlainMachineRowFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 const rpc = vi.hoisted(() => ({ machine: vi.fn() }));
@@ -41,7 +42,8 @@ describe('Project definition Actions through the UI executor', () => {
                 execution: { ok: true, result: inspectionReply } }) };
         } });
         // The real Action root discovers custody before retaining the own-Machine RPC path.
-        const machine = createPlainMachineRowFixture({ id: workspace.machineId, accountId: 'alice' });
+        const machine = { ...createPlainMachineRowFixture({ id: workspace.machineId, accountId: 'alice' }),
+            installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
         harness.answer(serverId, '/v1/machines', { body: [machine] });
         harness.answer(serverId, 'GET /v1/machines/machine', { body: { machine } });
         // These cases exercise direct guarded editor outcomes, not Ask-first's mounted continuation.
@@ -92,6 +94,11 @@ describe('Project definition Actions through the UI executor', () => {
         harness.answer(workspace.serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'projects.setup.set': ['ui'] } },
         } } } });
+        // The setup's effect is read against the checkout itself, on the computer that holds it.
+        const inspections: unknown[] = [];
+        await answerExternalActionAccountForHome(harness, workspace.serverId, { machineId: workspace.machineId,
+            installationId: 'project-installation', actionId: 'projects.inspect', tokenEpoch: 0,
+            execute: value => { inspections.push(value); return inspectionReply; } });
         const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
         const input = { projectRef: { serverId: home, projectKey: workspace.workspaceId }, workspace: address,
             expectedRevision: 0, intent: { kind: 'personal', setupOverrides: null } };
@@ -108,6 +115,7 @@ describe('Project definition Actions through the UI executor', () => {
             { key },
             { key: { kind: 'workspace-ref', serverId: home, id: workspace.workspaceId } },
         ]);
+        expect(inspections).toEqual([{ workspace: address, read: { kind: 'editor', target: 'repository' } }]);
         expect(rpc.machine).not.toHaveBeenCalled();
 
         const sourceId = 'shared-source';
