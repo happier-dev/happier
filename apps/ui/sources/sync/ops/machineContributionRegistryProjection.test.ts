@@ -1,7 +1,8 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 import '@happier-dev/protocol';
 
+import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -1532,6 +1533,34 @@ describe('machine contribution registry projection ops', () => {
                 serviceId: 'database', database: 'app' } },
         });
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('sends a guest\'s mounted read that Home opens to Machine Use through the admitted relay, and the owner\'s through the Machine RPC', async () => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
+        const previous = storage.getState();
+        onTestFinished(() => storage.setState(previous));
+        const holdRole = (role: 'use' | 'manage') => storage.setState({ machineListByServerId: { [serverAId]: [createMachineFixture({
+            id: 'machine-1', isShared: true, access: { role, accessState: 'ready', resourceMode: 'plain',
+                custodian: { accountId: 'owner', displayName: 'Owner' } } })] }, machineListStatusByServerId: { [serverAId]: 'idle' } });
+        const execute = (localId: string, input: PluginJsonValueV2) => machinePluginStructuredMessageActionExecute('machine-1', {
+            serverId: serverAId, expectedContributorOccurrenceId: 'happier.telemetry:29',
+            qualifiedActionId: `happier.telemetry/${localId}`, invocation: mountedActionInvocation, executionSurface: 'ui', input,
+        });
+        const worktree = { kind: 'worktree', projectKey: 'project',
+            workspace: { serverId: 'home', machineId: 'machine-1', workspaceId: 'workspace', rootPath: '/workspace' } };
+        machineRpcWithServerScopeMock.mockResolvedValue({ ok: true, result: null });
+
+        holdRole('use');
+        await execute('capture/queries/list', { source: worktree });
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        // An Action nobody opened to Machine Use keeps its transport and Home's refusal there.
+        await execute('capture/clear', { source: worktree });
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
+        holdRole('manage');
+        await execute('capture/queries/list', { source: worktree });
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
     });
 
     it.each(['worktree', 'connection'] as const)('keeps a mounted selected %s source read on original Account custody when Home denies Machine access', async kind => {

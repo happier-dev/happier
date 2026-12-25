@@ -47,7 +47,9 @@ import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACTIVITY_CANCEL_ACTION_ID_V
     DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1,
     DATABASE_STRUCTURE_READ_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
+    DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
+    DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -746,6 +748,39 @@ describe('Machine current access (real SQLite)', () => {
             .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
         expect(await status(member.id)).toMatchObject({ kind: 'admitted', role: 'use',
             actorAccountId: member.id, custodianAccountId: f.owner.id });
+    });
+
+    it('admits a guest’s reads of their own recorded requests with Machine Use, while clearing keeps Manage', async () => {
+        const f = await fixture();
+        const guest = await account();
+        const outsider = await account();
+        await grant(f.owner.id, f.machine.id, guest.id, 'view');
+        const project = { serverId: 'home', machineId: f.machine.id, projectId: 'guest-project' };
+        const source = { kind: 'worktree', ...project, workspaceId: 'guest-worktree' };
+        const range = { from: 0, to: 1 };
+        const admit = (actorAccountId: string, actionId: string, input: JsonValue) =>
+            inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId, machineId: f.machine.id, actionId: 'action.invoke', carrier: 'select',
+                envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: f.machine.id },
+                    input: { action: parseQualifiedPluginActionId(actionId)!, input } },
+                authentication: { authenticationAuthority: 'present_user' },
+            }));
+        // The capture owner still selects the requester's own partition.
+        const reads: ReadonlyArray<readonly [string, JsonValue]> = [
+            [DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, { source, range }],
+            [DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, { source, id: 'query' }],
+            [DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, { source, range }],
+            [DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, { source, traceId: 'trace' }],
+            [DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, { source, range }],
+            [DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, { source, range }],
+        ];
+        for (const [actionId, input] of reads) {
+            expect(await admit(guest.id, actionId, input), actionId).toMatchObject({ kind: 'admitted', role: 'use',
+                actorAccountId: guest.id, custodianAccountId: f.owner.id });
+            expect(await admit(outsider.id, actionId, input), actionId).toEqual({ kind: 'denied', code: 'access_denied' });
+        }
+        expect(await admit(guest.id, DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, { source }))
+            .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
     });
 
     it('admits a shared analytics View read with Machine Use for a recipient and its guest Session, refusing no-grant callers', async () => {

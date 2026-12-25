@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { projectDeploymentReadAdmissionV1, isEnvironmentDatabaseAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { projectTelemetryCaptureTrendDemandV1, readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
@@ -1265,21 +1266,22 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         const target = facts.machineId ? facts : resolveDaemonBinding(facts);
         return !target?.machineId || canManageMachine(resolveServerScopedMachine(storage.getState(), target.serverId, target.machineId));
     };
-    // Home carries a database Action on an Environment database with Machine Use (P3 M7); the same
-    // projector decision admits that one exact call while other Actions keep the Manage affordance.
-    const isEnvironmentDatabaseCall = (method: PluginUiHostMethodV1, payload: unknown): boolean => {
+    // Home carries a database Action on an Environment database (P3 M7) and each Action whose owner declares
+    // Machine Use. The mount reads those same two decisions; other Actions keep the Manage affordance.
+    const isMachineUseCall = (method: PluginUiHostMethodV1, payload: unknown): boolean => {
         if (method !== 'executeAction') return false;
         const parsed = PluginUiExecuteActionRequestV1Schema.safeParse(payload);
         if (!parsed.success) return false;
         const action = typeof parsed.data.action === 'string'
             ? { pluginId: input.facts.pluginId, localId: parsed.data.action } : parsed.data.action;
-        return isEnvironmentDatabaseAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
-            { action, input: parsed.data.input }));
+        return readContributedActionMachineAdmissionV1(action) === 'use'
+            || isEnvironmentDatabaseAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
+                { action, input: parsed.data.input }));
     };
     const isMethodAvailable = (method: PluginUiHostMethodV1, payload?: unknown): boolean => {
         // Control registration carries presentation only. The control owner checks the prepared invocation.
         if ((method === 'executeAction' || method === 'admitAction')
-            && !canManageActions() && !isEnvironmentDatabaseCall(method, payload)) return false;
+            && !canManageActions() && !isMachineUseCall(method, payload)) return false;
         return method === 'context' || method === 'openSurface' || method === 'openConnectedAccounts'
             || (isInteractionCurrent() && (((canAdmitHostReads || hasAccountResources()) && (method === 'readResource' || method === 'watchResource'))
                 || !isDaemonOwnedPluginSurfaceMethod(method) || isDaemonInteractionEnabled(false)));

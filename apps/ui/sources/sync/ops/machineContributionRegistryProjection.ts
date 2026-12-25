@@ -67,6 +67,10 @@ import type { DaemonProjectionSectionStore } from './machineProjectionSectionSto
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storageStore';
 import { isEnvironmentDatabaseAdmissionV1, projectDeploymentReadAdmissionV1, projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { PluginActionFailureResponseV1Schema } from '@happier-dev/protocol/plugins/actions/failureResponse';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -1137,6 +1141,11 @@ export async function machinePluginStructuredMessageActionExecute(
         const admission = actionInput && !selectedRead
             ? projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, actionInput) : undefined;
         const environmentDatabase = isEnvironmentDatabaseAdmissionV1(admission);
+        // The raw Machine RPC asks for Manage. A guest's read that its owner opens to Machine Use goes through Home's
+        // signed admission, which reads that declaration; whoever manages the Machine keeps the direct RPC.
+        const machineUseRead = !!machineRequest && !!mounted && !!action && !selectedRead
+            && readContributedActionMachineAdmissionV1(action) === 'use' && !canManageMachine(resolveServerScopedMachine(storage.getState(),
+                resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId), machineId));
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
         const environmentIssues = telemetryCarrier?.kind === 'environmentIssues';
         const environmentTelemetry = environmentIssues || telemetryCarrier?.kind === 'nativeRead' && !payload.invocation
@@ -1148,11 +1157,11 @@ export async function machinePluginStructuredMessageActionExecute(
                 && !(environmentIssues && payload.invocation.kind === 'clientPluginAction')))) {
             return { supported: false, reason: 'error' };
         }
-        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || environmentDatabase || environmentTelemetry) {
+        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || machineUseRead || environmentDatabase || environmentTelemetry) {
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
-                : !environmentDatabase && !environmentIssues && payload.requiredReadOnly)) return {
+                : !machineUseRead && !environmentDatabase && !environmentIssues && payload.requiredReadOnly)) return {
                 supported: true, result: { ok: false, code: 'plugin_action_unavailable' },
             };
             const serverId = resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId);

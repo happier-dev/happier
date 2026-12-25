@@ -210,7 +210,7 @@ it.each(['own', 'parent'] as const)('keeps a Can-use plugin view readable while 
     expect(controller.actionsReadOnly).toBe(false);
 });
 
-it('admits Can-use executeAction only for a database Action on an Environment database target', async () => {
+it('admits Can-use executeAction for an Environment database target and for the reads Home opens to Machine Use', async () => {
     // P3 M7: Home carries an Environment database Action with Machine Use; the mount consumes the same
     // projector decision instead of withdrawing every Action for a chosen editor.
     const previous = storage.getState();
@@ -228,8 +228,13 @@ it('admits Can-use executeAction only for a database Action on an Environment da
     await expect(database('describe', { operation: 'describe', target: environmentTarget })).resolves.not.toMatchObject(methodRefusal);
     await expect(database('targets/list', { scope: { kind: 'environment', environment: environmentTarget.environment } }))
         .resolves.not.toMatchObject(methodRefusal);
-    await expect(database('describe', { operation: 'describe', target: { kind: 'manual', associationId: 'association' } }))
-        .resolves.toMatchObject(methodRefusal);
+    // A guest's own worktree: Home admits these declared reads with Machine Use, so the mount may not refuse them first.
+    const worktree = { kind: 'worktree', projectKey: 'project', workspace: { serverId: 'home', machineId: FACTS.machineId, workspaceId: 'w' } };
+    await expect(database('describe', { operation: 'describe', target: worktree })).resolves.not.toMatchObject(methodRefusal);
+    await expect(Promise.resolve(controller.hostApi.handleRequest(request('executeAction', { action: { pluginId: 'happier.telemetry',
+        localId: 'capture/queries/list' }, input: { source: worktree } })))).resolves.not.toMatchObject(methodRefusal);
+    await expect(database('targets/list', { scope: worktree })).resolves.toMatchObject(methodRefusal);
+    await expect(database('edits/apply', { target: worktree })).resolves.toMatchObject(methodRefusal);
     await expect(Promise.resolve(controller.hostApi.handleRequest(request('executeAction', { action: 'install', input: {} }))))
         .resolves.toMatchObject(methodRefusal);
 });
