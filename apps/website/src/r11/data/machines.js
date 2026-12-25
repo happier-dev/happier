@@ -616,7 +616,7 @@ const shareHTML = () => `<div class="ms-sh">
   </div>
   <figure class="aui ms-sh__app" aria-label="The Sharing page for build-01: Maya Park is the owner, Jules Chen can use it, Alex Rivera can manage it, and the Acme team can use it.">
     <div class="ms-sh__head"><span class="ms-svg" aria-hidden="true">${ico('server')}</span><span><b>Sharing</b><small>build-01 · Ubuntu · always on</small></span></div>
-    <p class="ms-sh__desc">People and Teams you add can start sessions, run scripts and open terminals in workspaces on build-01.</p>
+    <p class="ms-sh__desc">People and Teams you add can start sessions in workspaces on build-01.</p>
     <div class="aui-group">
       <p class="aui-group__t">Who has access</p>
       <ul class="aui-group__sheet">${SH_PEOPLE.map((p) => `<li class="aui-row">${p.team ? `<span class="aui-row__g ms-svg">${ico('people')}</span>` : `<span class="ms-sh__av" data-hue="${p.hue}" aria-hidden="true">${p.av}</span>`}<span class="aui-row__t"><b>${esc(p.name)}</b>${p.sub ? `<small>${esc(p.sub)}</small>` : ''}</span><span class="aui-row__meta ms-sh__role${p.fixed ? '' : ' is-pick'}">${esc(p.role)}${p.fixed ? '' : '<i aria-hidden="true">⌄</i>'}</span></li>`).join('')}</ul>
