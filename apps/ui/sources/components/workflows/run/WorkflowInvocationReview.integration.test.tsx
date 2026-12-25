@@ -95,7 +95,10 @@ vi.mock('@/text', async () => {
 await vi.hoisted(async () => {
     vi.stubGlobal('React', await import('react'));
 });
-beforeEach(() => { vi.stubGlobal('React', React); });
+beforeEach(() => {
+    vi.stubGlobal('React', React);
+    vi.stubGlobal('Image', class { src = ''; });
+});
 // Radix supplies the DOM portal primitives; confirmation and custom modal custody stay real.
 vi.mock('@/utils/web/radixCjs', async () => {
     const { createRadixCjsModuleMock } = await import('@/dev/testkit/mocks/radixCjs');
@@ -368,17 +371,23 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
     const screen = await renderScreen(<ModalProvider><ObserveModals /></ModalProvider>, {
         // Anchor/content geometry comes from the renderer's platform-node boundary;
         // the real chip, Popover measurement and positioning owners still execute.
-        createNodeMock: () => Object.assign(new EventTarget(), {
-            // WebDropTargetView attaches/removes real DOM drag listeners on its
-            // host ref; retain EventTarget behavior rather than mocking that owner.
-            ownerDocument: new EventTarget(),
-            getBoundingClientRect: () => ({ x: 40, y: 400, left: 40, top: 400, right: 360, bottom: 560, width: 320, height: 160 }),
-            contains: () => false,
-            closest: () => null,
-            focus: () => {},
-            scrollTo: () => {},
-            measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(40, 400, 320, 160),
-        }),
+        createNodeMock: () => {
+            const attributes = new Map<string, string>();
+            return Object.assign(new EventTarget(), {
+                getAttribute: (name: string) => attributes.get(name) ?? null,
+                setAttribute: (name: string, value: string) => { attributes.set(name, value); },
+                removeAttribute: (name: string) => { attributes.delete(name); },
+                // WebDropTargetView attaches/removes real DOM drag listeners on its
+                // host ref; retain EventTarget behavior rather than mocking that owner.
+                ownerDocument: new EventTarget(),
+                getBoundingClientRect: () => ({ x: 40, y: 400, left: 40, top: 400, right: 360, bottom: 560, width: 320, height: 160 }),
+                contains: () => false,
+                closest: () => null,
+                focus: () => {},
+                scrollTo: () => {},
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(40, 400, 320, 160),
+            });
+        },
     });
     await screen.update(<ModalProvider><ObserveModals /><Host /></ModalProvider>);
     disposals.push(async () => {
@@ -883,6 +892,7 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             expect(h.readProgress().review?.decision).toEqual({ kind: 'use_result', requestedFromContentRevision: '7',
                 followUp: { kind: 'editing' } });
             await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')).toBeNull());
+            await settleRunComposerExitMotion();
             expect(editorPromptInput(h.screen)?.props.value).toBe('Implement my edited proposal');
             startPlan.mockImplementation(async raw => {
                 const input = WorkflowRunStartRequestV1Schema.parse(raw);
@@ -890,8 +900,8 @@ describe('Review through the real Account Action owner and HTTP storage boundary
                 expect(input.source).toMatchObject({ kind: 'inline', definition: { blocks: [{ document: { text: 'Implement my edited proposal' } }] } });
                 return WorkflowRunStartResultV1Schema.parse({ run: { ...h.run, id: input.runId, state: 'queued' }, admission: 'created' });
             });
+            expect(admissions()).toHaveLength(0);
             await h.screen.pressByTestIdAsync('workflow-editor-run-now');
-            await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
             await vi.waitFor(() => expect(admissions()).toHaveLength(1));
             expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toHaveLength(1);
         }
